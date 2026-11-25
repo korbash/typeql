@@ -449,15 +449,24 @@ impl Reader<'_> {
                 let Some((name, members)) = members.split_first() else {
                     return Err("missing saved object".into());
                 };
-                let Some(candidate) = self.store.cell_get_name(&Key::object(namespace, name))?
-                else {
-                    return Err("saved object name is missing or ambiguous".into());
+                // `ns.TABLE.name` reads the metric of the set stored by the table.
+                let table = super::published_tables(self.store, &namespace)?
+                    .into_iter()
+                    .find(|(table, _)| table == name);
+                let object = match table {
+                    Some((_, table)) => table.domain(self.store)?,
+                    None => {
+                        self.store
+                            .cell_get_name(&Key::object(&namespace, name))?
+                            .ok_or("saved object name is missing or ambiguous")?
+                            .cell
+                    }
                 };
                 let qualification = qualification
                     .as_ref()
                     .map(|value| self.namespace(value))
                     .transpose()?;
-                return self.chain(candidate.cell.clone(), members, qualification.as_deref());
+                return self.chain(object, members, qualification.as_deref());
             }
             Reference::LocalDimension {
                 constructor_line,
@@ -474,6 +483,10 @@ impl Reader<'_> {
                 return Ok((cell, None));
             }
             Reference::Qualified { receiver, .. } => return self.reference(receiver, depth),
+            // `t.name` reads the metric `name` of the set stored by `t`.
+            Reference::Table { domain, .. } => {
+                return Ok((self.reference(domain, depth + 1)?.0, None))
+            }
             Reference::Literal(_) | Reference::LuaGlobal(_) => {
                 return Err("missing saved members".into())
             }
@@ -556,6 +569,57 @@ pub(super) fn read_reference(
         _ => None,
     };
     reader.view(engine, types, current, binding, namespace.as_deref(), name)
+}
+
+/// The presentation of a table apart from its rows.
+pub(super) struct TableHeader {
+    pub name: String,
+    pub storage: String,
+    pub binding: Option<String>,
+    pub definition: Option<crate::lua_boundary::DeclarationLocation>,
+    pub columns: Vec<String>,
+}
+
+/// The set whose facts are the rows of a table.
+pub(super) enum TableRows<'a> {
+    Reference(&'a Reference),
+    Cell(crate::storage::CellId),
+}
+
+pub(super) fn read_table(
+    store: &Store,
+    engine: &crate::Engine,
+    types: &TypePresentation,
+    rows: TableRows<'_>,
+    path: &str,
+    header: TableHeader,
+) -> Result<ExpressionView, CoreError> {
+    let mut reader = Reader {
+        store,
+        evaluator: engine.with(crate::module_graph::cell_evaluator)?,
+        views: Default::default(),
+        path,
+    };
+    let (current, binding) = match rows {
+        TableRows::Reference(reference) => reader.reference(reference, 0)?,
+        TableRows::Cell(cell) => (cell, None),
+    };
+    let ExpressionView::Dimension(rows) =
+        reader.view(engine, types, current, binding, None, &header.name)?
+    else {
+        return Err(CoreError::UnavailableReference(
+            "the rows of a table are not a dimension".into(),
+        ));
+    };
+    Ok(ExpressionView::Table(TableView {
+        name: header.name,
+        storage: header.storage,
+        binding: header.binding,
+        definition: header.definition,
+        columns: header.columns,
+        rows,
+        methods: TableView::methods(),
+    }))
 }
 
 pub(super) fn read_chain(

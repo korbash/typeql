@@ -22,7 +22,7 @@ observations.id=Observation.id
 observations.group=Observation.group:with_namespace(schema).id
 for _,name in ipairs{'amount','flag','note','day'} do observations[name]=Observation[name] end
 tables.OBSERVATIONS=observations
-Observation:from{tables.OBSERVATIONS,tables.GROUPS}
+Observation:from{tables.OBSERVATIONS}
 return schema
 "#;
 
@@ -541,7 +541,7 @@ deals.id=deal.id
 deals.buyer=deal.buyer:with_namespace(schema).id
 deals.amount=deal.amount
 tables.DEALS=deals
-deal:from{tables.DEALS,tables.USERS}
+deal:from{tables.DEALS}
 local output=tq.file_namespace('metrics')
 local bot=Bot:with_namespace(output)
 tq.set_default_namespace(tq.file_namespace('group_keys'))

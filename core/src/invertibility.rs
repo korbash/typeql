@@ -47,6 +47,12 @@ pub(crate) struct Invertibility {
     pub premises: Vec<CellId>,
 }
 
+impl Invertibility {
+    fn new(rule: InvertibilityRule, premises: Vec<CellId>) -> Self {
+        Self { rule, premises }
+    }
+}
+
 fn cells(formula: &CellFormula) -> Vec<CellId> {
     formula
         .inputs
@@ -98,20 +104,15 @@ fn invertibility_at(
         return Ok(None);
     }
     let inputs = cells(&formula);
-    let declared = || Invertibility {
-        rule: InvertibilityRule::Declared,
-        premises: vec![*metric],
-    };
+    let declared = || Invertibility::new(InvertibilityRule::Declared, vec![*metric]);
     let nested = |cell: &CellId, fetch: &mut Fetch| invertibility_at(cell, fetch, depth + 1);
     Ok(match &formula.operation {
         Operation::SourceField { unique, .. } => unique.then(declared),
         Operation::Formula { unique: true } => Some(declared()),
         // A published formula restricts its body to the declared domain.
         Operation::Formula { unique: false } => match inputs.get(1) {
-            Some(body) => nested(body, fetch)?.map(|proof| Invertibility {
-                rule: InvertibilityRule::Restriction,
-                premises: proof.premises,
-            }),
+            Some(body) => nested(body, fetch)?
+                .map(|proof| Invertibility::new(InvertibilityRule::Restriction, proof.premises)),
             None => None,
         },
         Operation::NamedValue { .. } => match inputs.first() {
@@ -129,10 +130,10 @@ fn invertibility_at(
             };
             let (_, receiver) = fetch(&receiver_cell)?;
             match receiver.value {
-                Value::Set { .. } => Some(Invertibility {
-                    rule: InvertibilityRule::Restriction,
-                    premises: function.premises,
-                }),
+                Value::Set { .. } => Some(Invertibility::new(
+                    InvertibilityRule::Restriction,
+                    function.premises,
+                )),
                 Value::Metric(_) => nested(&receiver_cell, fetch)?.map(|receiver| {
                     let mut premises = function.premises;
                     for premise in receiver.premises {
@@ -140,19 +141,19 @@ fn invertibility_at(
                             premises.push(premise);
                         }
                     }
-                    Invertibility {
-                        rule: InvertibilityRule::Composition,
-                        premises,
-                    }
+                    Invertibility::new(InvertibilityRule::Composition, premises)
                 }),
                 _ => None,
             }
         }
         Operation::Binary { .. } | Operation::Unary(_) => {
             match arithmetic_inverse(&formula, fetch)? {
-                Some((input, _)) => nested(&input, fetch)?.map(|proof| Invertibility {
-                    rule: InvertibilityRule::Arithmetic,
-                    premises: proof.premises,
+                // The step itself is a premise of the explanation, like an
+                // explicit inverse (semantics §5.4: rule, columns, premises).
+                Some((input, _)) => nested(&input, fetch)?.map(|proof| {
+                    let mut premises = proof.premises;
+                    premises.push(*metric);
+                    Invertibility::new(InvertibilityRule::Arithmetic, premises)
                 }),
                 None => None,
             }
@@ -164,10 +165,7 @@ fn invertibility_at(
             Some(explicit) => nested(&explicit.input, fetch)?.map(|proof| {
                 let mut premises = proof.premises;
                 premises.push(*metric);
-                Invertibility {
-                    rule: InvertibilityRule::Explicit,
-                    premises,
-                }
+                Invertibility::new(InvertibilityRule::Explicit, premises)
             }),
             None => None,
         },
@@ -178,12 +176,12 @@ fn invertibility_at(
                     continue;
                 };
                 if let Some(component) = nested(cell, fetch)? {
-                    proof = Some(Invertibility {
-                        rule: InvertibilityRule::TupleComponent {
+                    proof = Some(Invertibility::new(
+                        InvertibilityRule::TupleComponent {
                             role: field.name.clone().unwrap_or_else(|| position.to_string()),
                         },
-                        premises: component.premises,
-                    });
+                        component.premises,
+                    ));
                     break;
                 }
             }
@@ -200,6 +198,11 @@ pub(crate) enum Undo {
     Binary {
         operator: Operator,
         operands: [Option<Datum>; 2],
+        /// The input is an `Integer`: the inverse keeps that type, and a
+        /// value it maps outside the integers lies outside the image and
+        /// gives `null` (rule 5).
+        #[serde(default)]
+        integer: bool,
     },
     /// `-value`.
     Negate,
@@ -214,6 +217,29 @@ fn exact_number(value: &Completed) -> Result<bool> {
         .result
         .without_null(&null)?
         .subtype(&Type::builtin(BuiltinKind::Number))
+}
+
+/// Whether the input of an arithmetic step is an `Integer`.
+fn integer_input(value: &Completed) -> Result<bool> {
+    let StaticType::Metric(dtype) = &value.r#type else {
+        return Ok(false);
+    };
+    let null = Type::builtin(BuiltinKind::Null);
+    let result = dtype.result.without_null(&null)?;
+    let integer = Type::refined(
+        Type::builtin(BuiltinKind::Number),
+        crate::sets::Predicate::Integer,
+    );
+    Ok(!result.is_empty()? && result.subtype(&integer)?)
+}
+
+/// An integral literal: adding or subtracting it keeps an `Integer` exact.
+fn integral(value: &Datum) -> bool {
+    match value {
+        Datum::Integer(_) | Datum::Unsigned(_) => true,
+        Datum::Number(value) => value.is_finite() && value.fract() == 0.0,
+        _ => false,
+    }
 }
 
 fn numeric(value: &Datum) -> Option<f64> {
@@ -240,21 +266,25 @@ fn undo(operator: Operator, operands: &[Option<Datum>; 2]) -> Option<Undo> {
         (Operator::Add, _) => Undo::Binary {
             operator: Operator::Subtract,
             operands: [None, literal],
+            integer: false,
         },
         // y = x - c: x = y + c.
         (Operator::Subtract, true) => Undo::Binary {
             operator: Operator::Add,
             operands: [None, literal],
+            integer: false,
         },
         // y = c - x: x = c - y.
         (Operator::Subtract, false) => Undo::Binary {
             operator: Operator::Subtract,
             operands: [literal, None],
+            integer: false,
         },
         // y = x * c or c * x with c ≠ 0: x = y / c.
         (Operator::Multiply, _) if number != 0.0 => Undo::Binary {
             operator: Operator::Divide,
             operands: [None, literal],
+            integer: false,
         },
         _ => return None,
     })
@@ -278,6 +308,17 @@ pub(crate) fn arithmetic_inverse(
     let undo = match &formula.operation {
         Operation::Unary(Operator::Subtract) => Undo::Negate,
         Operation::Binary { operator, operands } => match undo(*operator, operands) {
+            Some(Undo::Binary {
+                operator: inverse,
+                operands: inverse_operands,
+                ..
+            }) => Undo::Binary {
+                integer: integer_input(&value)?
+                    && !(matches!(inverse, Operator::Add | Operator::Subtract)
+                        && operands.iter().flatten().all(integral)),
+                operator: inverse,
+                operands: inverse_operands,
+            },
             Some(undo) => undo,
             None => return Ok(None),
         },
@@ -339,6 +380,17 @@ pub(crate) fn forward_input(
     fetch: &mut Fetch,
 ) -> Result<std::result::Result<CellId, String>> {
     let (formula, _) = fetch(forward)?;
+    if matches!(
+        formula.operation,
+        Operation::Call {
+            method: Method::WithInverse,
+            ..
+        }
+    ) {
+        return Ok(Err(
+            "with_inverse уже задан для этой формулы; у формулы одна обратная".into(),
+        ));
+    }
     if !value_operation(&formula) {
         return Ok(Err(
             "with_inverse: формула должна быть выражением от одной метрики и литералов".into(),
@@ -411,7 +463,11 @@ mod tests {
     use super::*;
 
     fn binary(operator: Operator, operands: [Option<Datum>; 2]) -> Option<Undo> {
-        Some(Undo::Binary { operator, operands })
+        Some(Undo::Binary {
+            operator,
+            operands,
+            integer: false,
+        })
     }
 
     #[test]

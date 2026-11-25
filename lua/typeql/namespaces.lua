@@ -13,7 +13,9 @@ local methods={}
 local sets=require('typeql.dimensions.set')
 local function D() return require('typeql.dimensions.core') end
 local function copy(t) local out={};for k,v in pairs(t or {}) do out[k]=v end;return out end
-function M.begin_request() file_imports={};registry={} end
+-- Modules whose execution in this request declared each namespace.
+local declared={}
+function M.begin_request() file_imports={};registry={};declared={} end
 function M.saved_callables(exports)
   callable_exports={}
   for _,export in ipairs(exports) do
@@ -64,20 +66,26 @@ function M.restore(state)
   spaces[value]=state;registry[state.name]=value
   return value
 end
+-- `tq.namespace` declares the namespace in every module that calls it; Rust
+-- orders those declarations independently of which modules executed. A
+-- reference (`tq.use`, a restored view) declares nothing.
 local function namespace(name,borrowed,file)
   local err=native.namespace_name(name,file)
   if err then return declarations.invalid(err) end
   local value=registry[name]
-  if value then
-    local state=spaces[value]
-    if state and state.borrowed and not borrowed then
-      state.borrowed=nil
+  if not value then
+    value=M.restore{name=name,borrowed=borrowed}
+    if borrowed then declarations.namespace(value,name,D().scope.location(),true) end
+  end
+  if not borrowed then
+    spaces[value].borrowed=nil
+    local module=require('typeql.runtime.definitions').executing_module() or ''
+    local modules=declared[name] or {};declared[name]=modules
+    if not modules[module] then
+      modules[module]=true
       declarations.namespace(value,name,D().scope.location())
     end
-    return value
   end
-  value=M.restore{name=name,borrowed=borrowed}
-  declarations.namespace(value,name,D().scope.location(),borrowed)
   return value
 end
 function M.namespace(name) return namespace(name,false) end
@@ -133,7 +141,7 @@ local function normalize(value,options)
   if type(value)=='string' then
     local err=native.namespace_name(value)
     if err then return nil,err end
-    value=M.namespace(value)
+    value=namespace(value,true)
   end
   local state=as_view(value)
   if not state or not state.namespace then return nil,'expected a namespace or namespace view' end
@@ -159,7 +167,7 @@ M.use=native.file_use(function(path,value,options)
   imports[#imports+1]=fact
   declarations.file_scope(path,imports)
   -- normalize validated a string name; an object may be a file namespace.
-  return namespace(fact.namespace,false,true)
+  return namespace(fact.namespace,true,true)
 end,'tq.use')
 function methods:include(value)
   if not spaces[self] then return declarations.invalid('include requires a namespace') end

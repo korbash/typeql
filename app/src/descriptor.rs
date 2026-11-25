@@ -1,7 +1,27 @@
 //! Pure descriptor contract shared by the native runtime and WASM editor adapter.
+/// The descriptor as a JSON object. The `execution` member, when present,
+/// holds the section's exact JSON text as a string: the section belongs to
+/// Snowflake execution alone, which checks every value of it (a number such as
+/// `1e400` that no JSON value can hold included) with the key it belongs to.
 pub fn parse(source: &str) -> Result<serde_json::Value, String> {
-    let value: serde_json::Value = serde_json::from_str(source).map_err(|e| e.to_string())?;
-    let object = value.as_object().ok_or("descriptor must be an object")?;
+    use serde_json::value::RawValue;
+    let raw: &RawValue = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    if !raw.get().starts_with('{') {
+        return Err("descriptor must be an object".into());
+    }
+    let members: std::collections::BTreeMap<String, &RawValue> =
+        serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+    let mut object = serde_json::Map::new();
+    for (key, member) in members {
+        let value = if key == "execution" {
+            serde_json::Value::String(member.get().to_owned())
+        } else {
+            serde_json::from_str(member.get()).map_err(|e| e.to_string())?
+        };
+        object.insert(key, value);
+    }
+    let value = serde_json::Value::Object(object);
+    let object = value.as_object().unwrap();
     // The execution section belongs to Snowflake execution alone; its errors,
     // including repeated keys, are reported when the limits are resolved.
     if let Some(path) = first_duplicate_key(source).filter(|path| path[0] != "execution") {
@@ -58,7 +78,7 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
 /// valid JSON without repetitions. Plain text scan: the editor adapter shares
 /// this file and depends on serde_json alone.
 pub fn first_duplicate_key(source: &str) -> Option<Vec<String>> {
-    serde_json::from_str::<serde_json::Value>(source).ok()?;
+    serde_json::from_str::<&serde_json::value::RawValue>(source).ok()?;
     enum Frame {
         Object {
             keys: std::collections::BTreeSet<String>,
@@ -170,6 +190,8 @@ mod tests {
             r#"{"execution":{"retries":3,"max_rows":"10"}}"#,
             r#"{"execution":{"max_rows":1,"max_rows":2}}"#,
             r#"{"execution":[120]}"#,
+            r#"{"execution":null}"#,
+            r#"{"execution":{"max_rows":1e400}}"#,
         ] {
             assert!(parse(source).is_ok(), "{source}");
         }

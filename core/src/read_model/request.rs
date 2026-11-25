@@ -105,6 +105,13 @@ pub enum Reference {
         receiver: Box<Reference>,
         qualification: Namespace,
     },
+    /// `D:materialized_as{database=..., table=...}`: a local table whose
+    /// `t.name` reads the metric `name` of `D` (semantics §5.3).
+    Table {
+        domain: Box<Reference>,
+        database: String,
+        table: String,
+    },
 }
 
 pub use crate::explorer::Options as ExplorerOptions;

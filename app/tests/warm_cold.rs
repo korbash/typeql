@@ -1,7 +1,9 @@
-//! A warm rebuild after each saved edit reports exactly what a cold build of
-//! the same files reports (AGENTS.md: rebuilding replaces a module's
-//! declarations atomically; an old result is never the current declaration).
+//! A warm rebuild after each saved edit gives exactly the model of a cold
+//! build of the same files (AGENTS.md: rebuilding replaces a module's
+//! declarations atomically; an old result is never the current declaration):
+//! the same diagnostics, cells, names, `typeql sql` and `typeql schema`.
 use super::lsp_binary::lsp_test_binary;
+use crate::temp_project::TempProject;
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
@@ -23,10 +25,9 @@ fn write(root: &Path, files: &[(&str, Option<&str>)]) {
     }
 }
 
-fn root(entry: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!("typeql-warm-cold-{}", uuid::Uuid::new_v4()));
+fn root(entry: &str) -> TempProject {
+    let root = TempProject::new("typeql-warm-cold");
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("typeql.json"),
         json!({"library":sdk,"entrypoint":entry}).to_string(),
@@ -35,24 +36,97 @@ fn root(entry: &str) -> std::path::PathBuf {
     root
 }
 
-fn command(root: &Path, args: &[&str], store: Option<&str>) -> std::process::Output {
-    let mut command = Command::new(lsp_test_binary());
-    command
+fn command(root: &Path, args: &[&str], store: &str) -> std::process::Output {
+    Command::new(lsp_test_binary())
         .args(args)
         .current_dir(root)
         .env("TYPEQL_SELECTED_LAUNCHER", "test")
         .env("TYPEQL_EXPLORER_AUTOSTART", "0")
         .env("TYPEQL_EDITOR_BRIDGE", "0")
         .env_remove("TYPEQL_ROOT")
-        .env_remove("TYPEQL_STORE_FILE");
-    if let Some(store) = store {
-        command.env("TYPEQL_STORE_FILE", store);
-    }
-    command.output().unwrap()
+        .env("TYPEQL_STORE_FILE", store)
+        .output()
+        .unwrap()
 }
 
-/// `file:line message`, sorted: the whole diagnostic text of a build.
-fn errors(output: std::process::Output) -> Vec<String> {
+/// The whole observable model of one build, with the project root spelled
+/// `ROOT`: sorted `file:line message` diagnostics, the `cells` and `names`
+/// of the build report, and the complete `typeql sql` and `typeql schema`
+/// outputs (status, stdout and stderr).
+#[derive(Debug, PartialEq)]
+struct Snapshot {
+    errors: Vec<String>,
+    cells: String,
+    names: String,
+    sql: String,
+    schema: String,
+}
+
+fn spelled(root: &Path, text: &str) -> String {
+    let mut text = text.to_owned();
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(canonical) = root.canonicalize() {
+        roots.push(canonical.display().to_string());
+    }
+    roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+    for root in roots {
+        text = text.replace(&root, "ROOT");
+    }
+    sited(&text)
+}
+
+/// A diagnostic Name is keyed `<cell>:<hash of its site>` and a memoized
+/// call by the hash of its function, and both hold the absolute path of the
+/// project: they are spelled `SITE` and `CALL`.
+fn sited(text: &str) -> String {
+    let text = called(text);
+    let text = text.as_str();
+    let hex = |part: &[u8]| part.len() == 64 && part.iter().all(u8::is_ascii_hexdigit);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(':') {
+        let (before, after) = (rest[..at].as_bytes(), rest[at..].as_bytes());
+        out.push_str(&rest[..at]);
+        if before.len() >= 64
+            && hex(&before[before.len() - 64..])
+            && after.len() > 64
+            && hex(&after[1..65])
+        {
+            out.push_str(":SITE");
+            rest = &rest[at + 65..];
+        } else {
+            out.push(':');
+            rest = &rest[at + 1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn called(text: &str) -> String {
+    const CALL: &str = "\"call\": \"";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(CALL) {
+        let start = at + CALL.len();
+        out.push_str(&rest[..start]);
+        let hash = rest.as_bytes()[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_hexdigit())
+            .count();
+        if hash == 64 {
+            out.push_str("CALL");
+            rest = &rest[start + 64..];
+        } else {
+            rest = &rest[start..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn snapshot(root: &Path, store: &str) -> Snapshot {
+    let output = command(root, &["rebuild"], store);
     assert!(
         output.status.success(),
         "{}",
@@ -75,30 +149,90 @@ fn errors(output: std::process::Output) -> Vec<String> {
         })
         .collect::<Vec<_>>();
     errors.sort();
-    errors
-        .into_iter()
-        .map(|(file, line, message)| format!("{file}:{line} {message}"))
-        .collect()
+    let pretty = |value: &Value| spelled(root, &serde_json::to_string_pretty(value).unwrap());
+    let text = |args: &[&str]| {
+        let output = command(root, args, store);
+        spelled(
+            root,
+            &format!(
+                "status {:?}\n--- stdout\n{}--- stderr\n{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
+    };
+    Snapshot {
+        errors: errors
+            .into_iter()
+            .map(|(file, line, message)| format!("{file}:{line} {message}"))
+            .collect(),
+        cells: pretty(&report["cells"]),
+        names: pretty(&report["names"]),
+        sql: text(&["sql"]),
+        schema: text(&["schema"]),
+    }
 }
 
-fn cold(entry: &str, files: &[(String, String)]) -> Vec<String> {
+/// Lines of `warm` and `cold` that the other side lacks, for a readable
+/// failure of a large comparison.
+fn line_diff(warm: &str, cold: &str) -> String {
+    let mut only = Vec::new();
+    for (sign, from, other) in [("warm", warm, cold), ("cold", cold, warm)] {
+        let mut remaining = other.lines().collect::<Vec<_>>();
+        for line in from.lines() {
+            match remaining.iter().position(|candidate| *candidate == line) {
+                Some(index) => {
+                    remaining.remove(index);
+                }
+                None => only.push(format!("{sign}: {line}")),
+            }
+        }
+    }
+    only.truncate(60);
+    only.join("\n")
+}
+
+fn assert_same(warm: &Snapshot, cold: &Snapshot, what: &str) {
+    assert_eq!(warm.errors, cold.errors, "{what}: errors");
+    for (part, warm, cold) in [
+        ("cells", &warm.cells, &cold.cells),
+        ("names", &warm.names, &cold.names),
+        ("sql", &warm.sql, &cold.sql),
+        ("schema", &warm.schema, &cold.schema),
+    ] {
+        if warm != cold {
+            let kept =
+                std::env::temp_dir().join(format!("typeql-warm-cold-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&kept).unwrap();
+            fs::write(kept.join("warm"), warm).unwrap();
+            fs::write(kept.join("cold"), cold).unwrap();
+            panic!(
+                "{what}: {part} differ (both kept in {})\n{}",
+                kept.display(),
+                line_diff(warm, cold)
+            );
+        }
+    }
+}
+
+fn cold(entry: &str, files: &[(String, String)]) -> Snapshot {
     let root = root(entry);
     for (path, source) in files {
         write(&root, &[(path, Some(source))]);
     }
-    let report = errors(command(&root, &["rebuild"], Some(":memory:")));
-    command(&root, &["owner", "stop"], Some(":memory:"));
-    let _ = fs::remove_dir_all(root);
-    report
+    let store = root.join("cold.redb").to_string_lossy().into_owned();
+    snapshot(&root, &store)
 }
 
 /// Each step's warm rebuild over one store file, then a rebuild by a
-/// restarted owner over the same store, equal the expected errors and a cold
-/// build of the same files.
+/// restarted owner over the same store, equal a cold build of the same
+/// files, whose diagnostics are the expected ones.
 fn assert_steps(entry: &str, steps: &[Step]) {
     let warm = root(entry);
     let store = warm.join("warm.redb").to_string_lossy().into_owned();
     let mut current = std::collections::BTreeMap::new();
+    let mut last = None;
     for (index, (files, expected)) in steps.iter().enumerate() {
         write(&warm, files);
         for (path, source) in files.iter() {
@@ -112,28 +246,22 @@ fn assert_steps(entry: &str, steps: &[Step]) {
             .iter()
             .map(|(path, source)| (path.clone(), source.clone()))
             .collect::<Vec<_>>();
-        assert_eq!(
-            cold(entry, &files),
-            expected,
-            "cold build of step {}",
-            index + 1
+        let cold = cold(entry, &files);
+        assert_eq!(cold.errors, expected, "cold build of step {}", index + 1);
+        let built = snapshot(&warm, &store);
+        assert_same(
+            &built,
+            &cold,
+            &format!("warm rebuild of step {}", index + 1),
         );
-        assert_eq!(
-            errors(command(&warm, &["rebuild"], Some(&store))),
-            expected,
-            "warm rebuild of step {}",
-            index + 1
-        );
+        last = Some(cold);
     }
-    let expected = steps.last().unwrap().1;
-    command(&warm, &["owner", "stop"], Some(&store));
-    assert_eq!(
-        errors(command(&warm, &["rebuild"], Some(&store))),
-        expected,
-        "warm rebuild after an owner restart"
+    command(&warm, &["owner", "stop"], &store);
+    assert_same(
+        &snapshot(&warm, &store),
+        &last.unwrap(),
+        "warm rebuild after an owner restart",
     );
-    command(&warm, &["owner", "stop"], Some(&store));
-    let _ = fs::remove_dir_all(warm);
 }
 
 const CORE_USER: &str = "local tq = require('typeql')\nlocal core = tq.namespace('core')\ncore.User = tq.dimension()\nreturn core.User\n";
@@ -222,6 +350,9 @@ fn equal_domains_from_a_changed_dimension_are_one_duplicate_check() {
     let main =
         "local tq = require('typeql')\nlocal User = require('core')\nrequire('m')\nreturn User\n";
     let dup: &[&str] = &["m.lua:9 duplicate export core.m"];
+    // When the change makes the two domains equal, the second publication of
+    // the module waits at its parked address in both builds and follows its
+    // own domain, so it returns when the domains differ again.
     assert_steps(
         "main",
         &[
@@ -383,6 +514,337 @@ fn a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades() {
                 &["project.lua:8 no method nope for receiver"],
             ),
             (&[("project.lua", Some(good.as_str()))], &[]),
+        ],
+    );
+}
+
+const DEALS_SCHEMA: &str = "local tq = require('typeql')
+local deals = tq.namespace('deals')
+tq.use(deals)
+deals.User = tq.dimension()
+deals.Deal = tq.dimension()
+local user = deals.User:with_namespace(deals)
+user:declare('id', tq.Integer, {inverse=true})
+user:declare('country', tq.String | nil)
+local deal = deals.Deal:with_namespace(deals)
+deal:declare('id', tq.Integer, {inverse=true})
+deal:declare('amount', tq.Number)
+return true
+";
+const DEALS_TABLES: &str = "local tq = require('typeql')
+local deals = tq.use('deals')
+local dwh = tq.namespace('dwh')
+local u = deals.User:materialized_as{database='dwh', table='USERS'}
+u.USER_ID = u.id
+u.COUNTRY = u.country
+dwh.USERS = u
+local t = deals.Deal:materialized_as{database='dwh', table='DEALS'}
+t.DEAL_ID = t.id
+t.AMOUNT = t.amount
+t.RAW_FLAG = tq.unused
+dwh.DEALS = t
+deals.Deal:from{dwh.DEALS}
+deals.User:from{dwh.USERS}
+return true
+";
+const DEALS_METRICS: &str = "local tq = require('typeql')
+local deals = tq.use('deals')
+local fin = tq.namespace('fin')
+tq.set_default_namespace(fin)
+local Deal, User = deals.Deal, deals.User
+Deal.double = Deal.amount * 2
+User.code = User.id + 1
+return true
+";
+const DEALS_PROJECT: &str = "local tq = require('typeql')
+require('schema')
+require('tables')
+require('metrics')
+local deals = tq.use('deals')
+tq.use('fin')
+return deals.Deal
+";
+
+fn deals() -> [(&'static str, Option<&'static str>); 4] {
+    [
+        ("project.lua", Some(DEALS_PROJECT)),
+        ("schema.lua", Some(DEALS_SCHEMA)),
+        ("tables.lua", Some(DEALS_TABLES)),
+        ("metrics.lua", Some(DEALS_METRICS)),
+    ]
+}
+
+/// Review 8, 3.1: the tables and their `from` move to a module that executes
+/// before the old holder re-executes, and back.
+#[test]
+fn moving_table_publications_between_modules_matches_a_cold_build() {
+    let body = DEALS_TABLES
+        .trim_start_matches("local tq = require('typeql')\n")
+        .trim_end_matches("return true\n");
+    let metrics = DEALS_METRICS.replace("return true\n", body) + "return true\n";
+    let empty = "local tq = require('typeql')\nreturn true\n";
+    assert_steps(
+        "project",
+        &[
+            (&deals(), &[]),
+            (
+                &[("tables.lua", Some(empty)), ("metrics.lua", Some(&metrics))],
+                &[],
+            ),
+            (
+                &[
+                    ("tables.lua", Some(DEALS_TABLES)),
+                    ("metrics.lua", Some(DEALS_METRICS)),
+                ],
+                &[],
+            ),
+        ],
+    );
+}
+
+/// Review 8, 3.3: a namespace entry is declared by `tq.namespace`, not by a
+/// `tq.use` of the module that happened to execute again; it stays while a
+/// module declares it.
+#[test]
+fn namespace_entries_follow_their_declarations_not_the_executed_modules() {
+    let extra = "local tq = require('typeql')
+local deals = tq.use('deals')
+tq.set_default_namespace(tq.namespace('fin'))
+deals.Deal.triple = deals.Deal.amount * 3
+return true
+";
+    let with_extra = DEALS_PROJECT.replace(
+        "require('metrics')\n",
+        "require('metrics')\nrequire('extra')\n",
+    );
+    let without_use = with_extra.replace("tq.use('fin')\n", "");
+    assert_steps(
+        "project",
+        &[
+            (&deals(), &[]),
+            (
+                &[
+                    ("project.lua", Some(&with_extra)),
+                    ("extra.lua", Some(extra)),
+                ],
+                &[],
+            ),
+            (&[("project.lua", Some(&without_use))], &[]),
+            (
+                &[("project.lua", Some(DEALS_PROJECT)), ("extra.lua", None)],
+                &[],
+            ),
+        ],
+    );
+}
+
+/// Review 8, 3.3: a syntax error leaves no names of the failed module, like a
+/// cold build that never executes it.
+#[test]
+fn a_syntax_error_leaves_the_names_of_a_cold_build() {
+    let schema = DEALS_SCHEMA.replace("return true\n", "deal:declare('x' tq.Number\nreturn true\n");
+    let metrics = DEALS_METRICS.replace("Deal.amount * 2", "= 3");
+    assert_steps(
+        "project",
+        &[
+            (&deals(), &[]),
+            (
+                &[("schema.lua", Some(&schema))],
+                &[
+                    "project.lua:2 Invalid Lua syntax in module schema",
+                    "schema.lua:12 Expected ) in module schema",
+                    "schema.lua:12 Invalid Lua syntax in module schema",
+                ],
+            ),
+            (&[("schema.lua", Some(DEALS_SCHEMA))], &[]),
+            (
+                &[("metrics.lua", Some(&metrics))],
+                &[
+                    "metrics.lua:6 Invalid Lua syntax in module metrics",
+                    "project.lua:4 Invalid Lua syntax in module metrics",
+                ],
+            ),
+            (&[("metrics.lua", Some(DEALS_METRICS))], &[]),
+        ],
+    );
+}
+
+/// Review 8, 3.2: swapping two `declare` lines changes no cell, so the
+/// identity chosen for a table must not depend on the declaration order.
+#[test]
+fn swapping_declarations_keeps_the_identity_of_a_cold_build() {
+    let project = "local tq = require('typeql')
+local deals = tq.namespace('deals')
+tq.use(deals)
+deals.User = tq.dimension()
+local user = deals.User:with_namespace(deals)
+user:declare('uid', tq.String, {inverse=true})
+user:declare('id', tq.Integer, {inverse=true})
+local dwh = tq.namespace('dwh')
+local u = deals.User:materialized_as{database='dwh', table='USERS'}
+u.A = u.id
+u.B = u.uid
+dwh.USERS = u
+deals.User:from{dwh.USERS}
+return deals.User
+";
+    let swapped = project.replace(
+        "user:declare('uid', tq.String, {inverse=true})\nuser:declare('id', tq.Integer, {inverse=true})\n",
+        "user:declare('id', tq.Integer, {inverse=true})\nuser:declare('uid', tq.String, {inverse=true})\n",
+    );
+    assert_steps(
+        "project",
+        &[
+            (&[("project.lua", Some(project))], &[]),
+            (&[("project.lua", Some(&swapped))], &[]),
+            (&[("project.lua", Some(project))], &[]),
+        ],
+    );
+}
+
+/// Review 7 sequences: a deleted required module, then restored.
+#[test]
+fn a_deleted_and_restored_module_matches_a_cold_build() {
+    let a = "local tq = require('typeql')
+local A = tq.namespace('A')
+tq.set_default_namespace(A)
+A.X = tq.dimension()
+A.X.v = 1
+return A.X
+";
+    let main = "local tq = require('typeql')
+local X = require('a')
+tq.use('A')
+local y = X.v
+return X
+";
+    assert_steps(
+        "main",
+        &[
+            (&[("main.lua", Some(main)), ("a.lua", Some(a))], &[]),
+            (&[("a.lua", None)], &["main.lua:2 module 'a' not found"]),
+            (&[("a.lua", Some(a))], &[]),
+        ],
+    );
+    let main = "local tq=require('typeql')
+require('rep')
+local ns=tq.namespace('n')
+ns.X=tq.dimension()
+return ns.X
+";
+    let rep = "local tq = require('typeql')\nreturn true\n";
+    assert_steps(
+        "main",
+        &[
+            (&[("main.lua", Some(main)), ("rep.lua", Some(rep))], &[]),
+            (&[("rep.lua", Some("error('boom')\n"))], &["rep.lua:1 boom"]),
+            (&[("rep.lua", None)], &["main.lua:2 module 'rep' not found"]),
+            (&[("rep.lua", Some(rep))], &[]),
+        ],
+    );
+}
+
+/// A `from` on a union of bases (review 8, step 2.3) follows its target view
+/// by Name: a metric published on the union by another module changes the
+/// view without re-executing the `from` module, and the warm build equals a
+/// cold one, whole.
+#[test]
+fn a_union_from_follows_a_changed_view_like_a_cold_build() {
+    let main = "require('schema')\nrequire('label')\nreturn require('recovery')\n";
+    let schema = "local tq=require('typeql')
+local deals=tq.namespace('deals')
+tq.use(deals)
+deals.User=tq.dimension()
+deals.Bot=tq.dimension()
+local User,Bot=deals.User,deals.Bot
+User:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
+Bot:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
+local dwh=tq.namespace('dwh')
+local u=User:materialized_as{database='dwh',table='USERS'}
+u.USER_ID=u.id
+dwh.USERS=u
+local b=Bot:materialized_as{database='dwh',table='BOTS'}
+b.BOT_ID=b.id
+dwh.BOTS=b
+deals.Actor=tq.one_of{User,Bot}
+local Actor=deals.Actor
+local t=Actor:materialized_as{database='dwh',table='ACTORS'}
+t.KIND=Actor:case{{Actor:is(User),'u'},{Actor:is(Bot),'b'}}
+t.ID=Actor:case{{Actor:is(User),User.id},{Actor:is(Bot),Bot.id}}
+dwh.ACTORS=t
+return true
+";
+    let recovery = "local tq=require('typeql')
+local deals=tq.use('deals')
+local dwh=tq.namespace('dwh')
+deals.User:from{dwh.USERS}
+deals.Bot:from{dwh.BOTS}
+deals.Actor:from{dwh.ACTORS}
+return deals.Actor
+";
+    let unlabelled = "return true\n";
+    let labelled = "local tq=require('typeql')
+local deals=tq.namespace('deals')
+local Actor=deals.Actor
+Actor:with_namespace(deals).label=Actor:case{{Actor:is(deals.User),'user'},{Actor:is(deals.Bot),'bot'}}
+return true
+";
+    assert_steps(
+        "main",
+        &[
+            (
+                &[
+                    ("main.lua", Some(main)),
+                    ("schema.lua", Some(schema)),
+                    ("label.lua", Some(unlabelled)),
+                    ("recovery.lua", Some(recovery)),
+                ],
+                &[],
+            ),
+            (&[("label.lua", Some(labelled))], &[]),
+            (&[("label.lua", Some(unlabelled))], &[]),
+        ],
+    );
+}
+
+/// A module that fails after its declarations were flushed (by a
+/// `require`): a publication of an earlier module on its dimension, read
+/// without `tq.use`, inherits the module's cause and reports nothing of its
+/// own (no `no namespace export A.X`).
+#[test]
+fn a_reader_of_a_failed_module_reports_only_the_cause() {
+    let a = "local tq=require('typeql')
+local A=tq.namespace('A')
+A.X=tq.dimension()
+A.X:with_namespace(A):declare('v',tq.Number)
+require('c')
+return true
+";
+    let failing = a.replace("return true\n", "error('boom')\n");
+    let b = "local tq=require('typeql')
+local Y=tq.namespace('A').X:with_namespace(tq.namespace('B'))
+Y.k=1
+return true
+";
+    let main = "local tq=require('typeql')
+require('b')
+require('a')
+return tq.namespace('A').X
+";
+    assert_steps(
+        "main",
+        &[
+            (
+                &[
+                    ("main.lua", Some(main)),
+                    ("a.lua", Some(a)),
+                    ("b.lua", Some(b)),
+                    ("c.lua", Some("return true\n")),
+                ],
+                &[],
+            ),
+            (&[("a.lua", Some(&failing))], &["a.lua:6 boom"]),
+            (&[("a.lua", Some(a))], &[]),
         ],
     );
 }

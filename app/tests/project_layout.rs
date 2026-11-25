@@ -70,14 +70,11 @@ local Item=inventory.Item:with_namespace(inventory)
 Item:declare('id',tq.String,{inverse=true})
 Item:declare('label',tq.String)
 local items=Item:materialized_as{database='inventory',table='items'}
-local decoder=tq.file_namespace('decode')
-Item:from(items,function(read)
-  local raw=read:with_namespace(items.columns)
-  local out=read:with_namespace(decoder)
-  out.id=raw.id
-  out.label=raw.label
-  return out
-end,{identity='id'})
+items.id=items.id
+items.label=items.label
+local tables=tq.namespace('inventory_tables')
+tables.ITEMS=items
+Item:from{tables.ITEMS}
 require('consumer')
 return Item
 "#,

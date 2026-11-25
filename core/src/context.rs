@@ -38,6 +38,8 @@ impl CoreContext {
                     return Err("nested semantic command".into());
                 }
                 self.store.reset_request();
+                crate::semantic_plan::values::forget_resolved_sources();
+                crate::module_graph::forget_sdk_types();
                 self.failure.borrow_mut().take();
                 self.store.start_command()?;
                 self.command.set(true);

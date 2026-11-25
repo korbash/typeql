@@ -15738,7 +15738,22 @@
       "hover",
       6,
       6,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 11,
+            "line": 6
+          },
+          "start": {
+            "character": 6,
+            "line": 6
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -16169,7 +16184,22 @@
       "hover",
       7,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 5,
+            "line": 7
+          },
+          "start": {
+            "character": 0,
+            "line": 7
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -16430,7 +16460,22 @@
       "hover",
       7,
       22,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 27,
+            "line": 7
+          },
+          "start": {
+            "character": 22,
+            "line": 7
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -16703,7 +16748,22 @@
       "hover",
       7,
       43,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 48,
+            "line": 7
+          },
+          "start": {
+            "character": 43,
+            "line": 7
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -17007,7 +17067,22 @@
       "hover",
       8,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 5,
+            "line": 8
+          },
+          "start": {
+            "character": 0,
+            "line": 8
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -17613,7 +17688,22 @@
       "hover",
       8,
       40,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 45,
+            "line": 8
+          },
+          "start": {
+            "character": 40,
+            "line": 8
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -17886,7 +17976,22 @@
       "hover",
       8,
       61,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 66,
+            "line": 8
+          },
+          "start": {
+            "character": 61,
+            "line": 8
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -18335,7 +18440,26 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -18345,7 +18469,14 @@
       5,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -18355,7 +18486,14 @@
       6,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -18365,7 +18503,14 @@
       7,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -18375,7 +18520,14 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -18385,7 +18537,14 @@
       9,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -18393,7 +18552,22 @@
       "hover",
       9,
       10,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 9
+          },
+          "start": {
+            "character": 10,
+            "line": 9
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -18841,7 +19015,22 @@
       "hover",
       11,
       6,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 11,
+            "line": 11
+          },
+          "start": {
+            "character": 6,
+            "line": 11
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -19272,7 +19461,22 @@
       "hover",
       12,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 5,
+            "line": 12
+          },
+          "start": {
+            "character": 0,
+            "line": 12
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -19493,7 +19697,22 @@
       "hover",
       12,
       22,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 27,
+            "line": 12
+          },
+          "start": {
+            "character": 22,
+            "line": 12
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -20323,7 +20542,22 @@
       "hover",
       12,
       72,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 77,
+            "line": 12
+          },
+          "start": {
+            "character": 72,
+            "line": 12
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -20639,7 +20873,26 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -20649,7 +20902,14 @@
       5,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -20659,7 +20919,14 @@
       6,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -20669,7 +20936,14 @@
       7,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -20679,7 +20953,14 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -20689,7 +20970,14 @@
       9,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -20697,14 +20985,44 @@
       "hover",
       13,
       10,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 13
+          },
+          "start": {
+            "character": 10,
+            "line": 13
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
       "hover",
       15,
       6,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 10,
+            "line": 15
+          },
+          "start": {
+            "character": 6,
+            "line": 15
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -21135,7 +21453,22 @@
       "hover",
       16,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 4,
+            "line": 16
+          },
+          "start": {
+            "character": 0,
+            "line": 16
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -21396,7 +21729,22 @@
       "hover",
       16,
       21,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 25,
+            "line": 16
+          },
+          "start": {
+            "character": 21,
+            "line": 16
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -21669,14 +22017,44 @@
       "hover",
       17,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 4,
+            "line": 17
+          },
+          "start": {
+            "character": 0,
+            "line": 17
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
       "hover",
       17,
       5,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**method:** `with_inverse(...)`\n\n**Capability:** `typeql.tables`\n\n**Result:** `table`\n\n**Arguments:** 1"
+        },
+        "range": {
+          "end": {
+            "character": 17,
+            "line": 17
+          },
+          "start": {
+            "character": 5,
+            "line": 17
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -21685,7 +22063,14 @@
       5,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21695,7 +22080,14 @@
       6,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21705,7 +22097,14 @@
       7,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21715,7 +22114,14 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21725,7 +22131,14 @@
       9,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21735,7 +22148,14 @@
       10,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21745,7 +22165,14 @@
       11,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21755,7 +22182,14 @@
       12,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21765,7 +22199,14 @@
       13,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21775,7 +22216,14 @@
       14,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21785,7 +22233,14 @@
       15,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21795,7 +22250,14 @@
       16,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -21805,7 +22267,14 @@
       17,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Table function",
+            "kind": 2,
+            "label": "with_inverse",
+            "sortText": "3_with_inverse"
+          }
+        ]
       }
     ],
     [
@@ -22026,7 +22495,26 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -22036,7 +22524,14 @@
       5,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [
@@ -22046,7 +22541,14 @@
       6,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [
@@ -22056,7 +22558,14 @@
       7,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [
@@ -22066,7 +22575,14 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [
@@ -22074,7 +22590,22 @@
       "hover",
       18,
       9,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 18
+          },
+          "start": {
+            "character": 9,
+            "line": 18
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -22626,7 +23157,22 @@
       "hover",
       19,
       100,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`dwh.USERS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L10)\n\n**Columns**\n`user_id`, `name`, `email`, `registered`, `kind`, `confirmed`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 105,
+            "line": 19
+          },
+          "start": {
+            "character": 100,
+            "line": 19
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -22635,7 +23181,26 @@
       100,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -22645,7 +23210,14 @@
       101,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -22655,7 +23227,14 @@
       102,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -22665,7 +23244,14 @@
       103,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -22675,7 +23261,14 @@
       104,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -22685,7 +23278,14 @@
       105,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -23238,7 +23838,22 @@
       "hover",
       20,
       63,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`dwh.DEALS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L14)\n\n**Columns**\n`deal_id`, `buyer_id`, `amount`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 68,
+            "line": 20
+          },
+          "start": {
+            "character": 63,
+            "line": 20
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -23247,7 +23862,26 @@
       63,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -23257,7 +23891,14 @@
       64,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -23267,7 +23908,14 @@
       65,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -23277,7 +23925,14 @@
       66,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -23287,7 +23942,14 @@
       67,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -23297,86 +23959,14 @@
       68,
       {
         "isIncomplete": false,
-        "items": []
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "hover",
-      20,
-      69,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `dwh`"
-        }
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "hover",
-      20,
-      73,
-      null
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "completion",
-      20,
-      73,
-      {
-        "isIncomplete": false,
-        "items": []
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "completion",
-      20,
-      74,
-      {
-        "isIncomplete": false,
-        "items": []
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "completion",
-      20,
-      75,
-      {
-        "isIncomplete": false,
-        "items": []
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "completion",
-      20,
-      76,
-      {
-        "isIncomplete": false,
-        "items": []
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "completion",
-      20,
-      77,
-      {
-        "isIncomplete": false,
-        "items": []
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "completion",
-      20,
-      78,
-      {
-        "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          }
+        ]
       }
     ],
     [
@@ -23929,7 +24519,22 @@
       "hover",
       21,
       45,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`dwh.BOTS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L19)\n\n**Columns**\n`user_id`, `kind`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 49,
+            "line": 21
+          },
+          "start": {
+            "character": 45,
+            "line": 21
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/storage.lua",
@@ -23938,7 +24543,26 @@
       45,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "DEALS",
+            "sortText": "1_DEALS"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "USERS",
+            "sortText": "1_USERS"
+          }
+        ]
       }
     ],
     [
@@ -23948,7 +24572,14 @@
       46,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [
@@ -23958,7 +24589,14 @@
       47,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [
@@ -23968,7 +24606,14 @@
       48,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [
@@ -23978,7 +24623,14 @@
       49,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "BOTS",
+            "sortText": "1_BOTS"
+          }
+        ]
       }
     ],
     [

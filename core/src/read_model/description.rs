@@ -17,6 +17,42 @@ pub enum ExpressionView {
         members: Vec<NamespaceMember>,
     },
     Function(FunctionView),
+    Table(TableView),
+}
+
+/// A physical table: its rows are facts of `rows`, and `t.name` reads the
+/// metric `name` of that set; columns are not readable through `t`.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct TableView {
+    pub name: String,
+    /// `database.table`, or `catalog` for a finite catalog.
+    pub storage: String,
+    /// `namespace.NAME` of a published table.
+    pub binding: Option<String>,
+    pub definition: Option<DeclarationLocation>,
+    /// Physical column names of a published table, in declaration order.
+    pub columns: Vec<String>,
+    pub rows: SymbolicView,
+    pub methods: Vec<MethodDescription>,
+}
+
+impl TableView {
+    /// The methods called as `t:name(...)` (reverse-sources.md «Таблица»).
+    pub fn methods() -> Vec<MethodDescription> {
+        vec![MethodDescription {
+            name: "with_inverse".into(),
+            kind: MethodKind::Function,
+            capability: "typeql.tables".into(),
+            capabilities: Vec::new(),
+            binding: None,
+            description: None,
+            signature: Some(MethodSignature {
+                result: "table".into(),
+                min_arguments: 1,
+                max_arguments: Some(1),
+            }),
+        }]
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -53,6 +89,7 @@ pub enum NamespaceMemberKind {
     Dimension,
     Function,
     Expression,
+    Table,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

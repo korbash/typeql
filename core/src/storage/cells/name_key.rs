@@ -127,6 +127,11 @@ pub enum NameKey {
         name: Option<String>,
     },
     Project(ProjectName),
+    /// Selector of the objects and includes of a namespace without its metrics:
+    /// a read of one metric name loads only that family besides them.
+    NamespaceObjects {
+        namespace: NameNamespace,
+    },
 }
 
 impl NameKey {
@@ -219,6 +224,12 @@ impl NameKey {
 
     pub(super) fn namespace_prefix(namespace: &NameNamespace) -> Vec<u8> {
         namespace.storage_prefix()
+    }
+
+    pub(super) fn object_prefix(namespace: &NameNamespace) -> Vec<u8> {
+        let mut key = namespace.storage_prefix();
+        key.push(0);
+        key
     }
 
     pub(super) fn metric_prefix(namespace: &NameNamespace, name: &str) -> Vec<u8> {
@@ -318,6 +329,7 @@ impl std::fmt::Display for NameKey {
             | Self::MetricFamily { namespace, name } => write!(f, "{namespace}.{name}"),
             Self::Include { namespace, .. } => write!(f, "include into namespace {namespace}"),
             Self::NamespaceMembers { namespace } => write!(f, "namespace {namespace}"),
+            Self::NamespaceObjects { namespace } => write!(f, "objects of namespace {namespace}"),
             Self::FileScope(path) => write!(f, "tq.use scope of {path}"),
             Self::QualifiedScope => write!(f, "qualified namespace view"),
             Self::Diagnostic { module, .. } => write!(f, "diagnostic of module {module}"),

@@ -30,6 +30,7 @@ impl Graph {
         &self,
         entries: Vec<crate::lua_boundary::BuiltinDeclaration>,
     ) -> Result<()> {
+        super::cell_build::forget_sdk_types();
         self.load_builtins()?;
         let mut cached = self.builtins.borrow_mut();
         let metadata = cached.as_mut().unwrap();
@@ -64,6 +65,8 @@ impl Graph {
             metadata.types.insert(name.into(), dtype);
             metadata.entries.insert(name.into(), entry);
         }
+        // Type cells built above may have cached a partial set.
+        super::cell_build::forget_sdk_types();
         Ok(())
     }
     pub(super) fn builtin_type(&self, name: &str) -> Result<crate::semantic_plan::Type> {

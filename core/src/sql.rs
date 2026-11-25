@@ -195,11 +195,31 @@ fn scalar_display_text(value: &str, kinds: &[StorageKind]) -> Result<String> {
     sql.push_str(&format!(" ELSE TO_VARCHAR({value}) END"));
     Ok(sql)
 }
+/// Indents every line of `sql` that starts outside a quoted literal or
+/// identifier; text inside `'...'` and `"..."` (newlines, tabs, `\r`) is kept
+/// byte for byte.
 fn indent(sql: &str) -> String {
-    sql.lines()
-        .map(|v| format!("  {v}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let sql = sql.strip_suffix('\n').unwrap_or(sql);
+    let mut result = String::with_capacity(sql.len() + 2);
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    result.push_str("  ");
+    for c in sql.chars() {
+        match quote {
+            Some('\'') if escaped => escaped = false,
+            Some('\'') if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '\n' => {
+                result.push_str("\n  ");
+                continue;
+            }
+            None => {}
+        }
+        result.push(c);
+    }
+    result
 }
 
 fn variant_carrier(kind: Option<StorageKind>, value: String) -> String {
@@ -261,6 +281,17 @@ struct Compiler {
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
     fact_shapes: HashMap<Id, Option<KeyShape>>,
     unit_plan: Option<Id>,
+    /// Columns requested from each read and result population: one
+    /// compilation collects them; the next selects their union, so a table
+    /// is read once per query however many lookups and aggregates use it.
+    requested: HashMap<String, BTreeSet<String>>,
+    widened: HashMap<String, BTreeSet<String>>,
+    /// Aggregate lookups of the input graph with one source, one key and one
+    /// parent: the first compilation finds them, the next computes them in
+    /// one GROUP BY joined once.
+    original: Id,
+    relation_groups: BTreeMap<String, Vec<Id>>,
+    shared_relations: HashMap<Id, Vec<Id>>,
 }
 impl Compiler {
     fn new(graph: Graph) -> Self {
@@ -282,6 +313,11 @@ impl Compiler {
             fact_dependencies: HashMap::new(),
             fact_shapes: HashMap::new(),
             unit_plan: None,
+            requested: HashMap::new(),
+            widened: HashMap::new(),
+            original: 0,
+            relation_groups: BTreeMap::new(),
+            shared_relations: HashMap::new(),
         }
     }
     fn source_plan(&mut self, source: &Source) -> Option<Id> {
@@ -415,7 +451,13 @@ impl Compiler {
                 .is_none_or(|column| column.nullable),
             ExpressionKind::Literal { value } => value.is_null(),
             ExpressionKind::Unit {} => false,
-            ExpressionKind::Call { name, .. } => name != KEY && name != "tuple",
+            // A fact key is null exactly when its carrier is (`CASE WHEN
+            // carrier IS NOT NULL THEN ARRAY_CONSTRUCT(...) END`).
+            ExpressionKind::Call { name, arguments } if name == KEY => match arguments.get(1) {
+                Some(&carrier) => self.may_be_null(carrier)?,
+                None => false,
+            },
+            ExpressionKind::Call { name, .. } => name != "tuple",
             _ => true,
         })
     }
@@ -530,12 +572,39 @@ impl Compiler {
         }
         Ok(None)
     }
+    /// Whether every use of `id` among `nodes` projects a component of its
+    /// value: the typed fact key next to a fact-valued column is then unused.
+    fn projected_only(&self, id: Id, nodes: &[Id], roots: &[Id]) -> Result<bool> {
+        if roots.contains(&id) {
+            return Ok(false);
+        }
+        let mut used = false;
+        for &node in nodes {
+            if !self.children(node)?.contains(&id) {
+                continue;
+            }
+            used = true;
+            let projection = matches!(
+                &self.expr(node)?.kind,
+                ExpressionKind::Call { name, arguments }
+                    if arguments.first() == Some(&id)
+                        && !name.contains("_keyed_")
+                        && (name.starts_with("tuple_left_")
+                            || name.starts_with("tuple_right_")
+                            || name.starts_with("tuple_element_"))
+            );
+            if !projection {
+                return Ok(false);
+            }
+        }
+        Ok(used)
+    }
     fn required(&mut self, expressions: &[Id], plan: Id) -> Result<BTreeSet<String>> {
         let mut names = BTreeSet::new();
         for expression in expressions {
             let mut nodes = Vec::new();
             self.walk(*expression, &mut nodes)?;
-            for id in nodes {
+            for id in nodes.clone() {
                 match self.expr(id)?.kind {
                     ExpressionKind::Field {
                         plan: field_plan,
@@ -569,13 +638,16 @@ impl Compiler {
                                 identity
                             }
                             _ => {
-                                if let Some(key) = self.plans.get(&plan).and_then(|plan| {
+                                let key = self.plans.get(&plan).and_then(|plan| {
                                     plan.schema
                                         .iter()
                                         .find(|c| c.name == name)
                                         .and_then(|column| column.fact_key_column.clone())
-                                }) {
-                                    names.insert(key);
+                                });
+                                if let Some(key) = key {
+                                    if !self.projected_only(id, &nodes, expressions)? {
+                                        names.insert(key);
+                                    }
                                 }
                                 name
                             }
@@ -834,7 +906,11 @@ impl Compiler {
                     } else {
                         sql_type(kind)?
                     };
-                    format!("({value} IN (SELECT CAST(value AS {target}) FROM TABLE(FLATTEN(INPUT => PARSE_JSON({})))))",values[0])
+                    let set = format!(
+                        "SELECT DISTINCT CAST(value AS {target}) AS \"__value\"\nFROM TABLE(FLATTEN(INPUT => PARSE_JSON({})))",
+                        values[0]
+                    );
+                    self.member_join(value, &set, r)
                 } else {
                     format!("({value} IN ({}))", values.join(", "))
                 }
@@ -863,16 +939,19 @@ impl Compiler {
                         tags.join(", ")
                     ));
                 }
+                // Facts of one base compare their identities untagged.
+                let (value, candidate) = self.untagged(value, candidate)?;
                 let entries = vec![Entry {
                     name: "__value".into(),
                     expression: candidate,
                 }];
                 let sql = self.compile_entries(entries, source.clone())?;
                 let candidates = self.cte(&sql, Some("candidates"));
-                format!(
-                    "({} IN (SELECT \"__value\" FROM {candidates}))",
-                    self.render(value, r)?
-                )
+                let set = format!(
+                    "SELECT DISTINCT \"__value\"\nFROM {candidates}\nWHERE \"__value\" IS NOT NULL"
+                );
+                let value = self.render(value, r)?;
+                self.member_join(value, &set, r)
             }
             Expression {
                 meta,
@@ -1034,6 +1113,15 @@ impl Compiler {
             return Err("expected a scalar SQL call".into());
         };
         let name = name.as_str();
+        if name == crate::semantic_plan::membership::FACT_TAG {
+            let [value] = operands[..] else {
+                return Err("fact_tag expects one value".into());
+            };
+            let key = self
+                .fact_key(value)?
+                .ok_or("fact_tag expects a fact-valued value")?;
+            return Ok(format!("CAST(GET({}, 0) AS VARCHAR)", self.render(key, r)?));
+        }
         let args = self.render_list(operands.clone(), r)?;
         let arg = |i: usize| {
             args.get(i).ok_or_else(|| {
@@ -1199,6 +1287,21 @@ impl Compiler {
         } else {
             None
         };
+        // The identity of a fact tagged with the plan's base is the fact's
+        // own value: no join reads it back.
+        if *field_name == identity {
+            if let (Some(typed), Some(FactDomain::Nominal(base))) = (typed, &plan.fact_domain) {
+                if let ExpressionKind::Call { name, arguments } = self.expr(typed)?.kind {
+                    if name == KEY && arguments.get(1) == Some(parent) {
+                        let tag = self.expr(arguments[0])?.kind;
+                        if matches!(tag, ExpressionKind::Literal { value } if value == base.key()?.into())
+                        {
+                            return self.render(*parent, r);
+                        }
+                    }
+                }
+            }
+        }
         let rendered = self.render(typed.unwrap_or(*parent), r)?;
         let (identity, fields) = if typed.is_some() {
             (FACT.to_string(), BTreeSet::new())
@@ -1228,15 +1331,287 @@ impl Compiler {
             Err("invalid semantic join".into())
         }
     }
+    /// Membership of `value` in the distinct values of `set`: a LEFT JOIN to
+    /// the set's CTE instead of an `IN (SELECT ...)` subquery. A null value
+    /// gives null, as `IN` does.
+    fn member_join(&mut self, value: String, set: &str, r: &mut Renderer) -> String {
+        let set = self.cte(set, Some("members"));
+        let key = format!("member:{set}:{value}");
+        let alias = if let Some(alias) = r.join_by_key.get(&key) {
+            alias.clone()
+        } else {
+            let alias = format!("member_{}", r.joins.len() + 1);
+            r.join_by_key.insert(key, alias.clone());
+            r.joins.push(Join::Sql(format!(
+                "LEFT JOIN {set} AS {} ON {value} = {}.\"__value\"",
+                quote(&alias),
+                quote(&alias)
+            )));
+            alias
+        };
+        format!(
+            "CASE WHEN {value} IS NULL THEN NULL ELSE ({}.\"__value\" IS NOT NULL) END",
+            quote(&alias)
+        )
+    }
+    /// Two fact keys with one literal tag are equal exactly when their
+    /// values are: a join compares the values, not tagged arrays.
+    fn untagged(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
+        let tagged = |c: &mut Self, id: Id| -> Result<Option<(crate::datum::Datum, Id)>> {
+            let ExpressionKind::Call { name, arguments } = c.expr(id)?.kind else {
+                return Ok(None);
+            };
+            let [tag, value] = arguments[..] else {
+                return Ok(None);
+            };
+            if name != KEY {
+                return Ok(None);
+            }
+            Ok(match c.expr(tag)?.kind {
+                ExpressionKind::Literal { value: tag } => Some((tag, value)),
+                _ => None,
+            })
+        };
+        Ok(match (tagged(self, left)?, tagged(self, right)?) {
+            (Some((a, left)), Some((b, right))) if a == b => (left, right),
+            _ => (left, right),
+        })
+    }
+    /// A group key that is a reference recovered by the lookup of its key in
+    /// the key's own table (`id⁻¹(BUYER_ID)` where the key is the identity):
+    /// grouped by the stored key itself, a lookup joined by that identity
+    /// drops a dangling or null key exactly as the lookup would. Returns the
+    /// stored key as a new column of the population.
+    fn raw_group_key(&mut self, key: Id) -> Result<Option<Id>> {
+        let ExpressionKind::Field { plan, name } = self.expr(key)?.kind else {
+            return Ok(None);
+        };
+        let Some(column) = self.plan(plan)?.schema.into_iter().find(|c| c.name == name) else {
+            return Ok(None);
+        };
+        let Some(expression) = column.expression else {
+            return Ok(None);
+        };
+        let ExpressionKind::MetricRelation {
+            parent,
+            key: lookup_key,
+            value,
+            value_source,
+        } = self.expr(expression)?.kind
+        else {
+            return Ok(None);
+        };
+        let Source::Plan { id: inverse } = *value_source else {
+            return Ok(None);
+        };
+        let inverse = self.plan(inverse)?;
+        let (Some(identity), Some(lookup_key), Some(value)) = (
+            inverse.identity.clone(),
+            self.field_of(lookup_key, inverse.id)?,
+            self.field_of(value, inverse.id)?,
+        ) else {
+            return Ok(None);
+        };
+        if value != FACT && value != identity {
+            return Ok(None);
+        }
+        let expression_of = |name: &str| {
+            inverse
+                .schema
+                .iter()
+                .find(|c| c.name == name)
+                .and_then(|c| c.expression)
+        };
+        match (expression_of(&lookup_key), expression_of(&identity)) {
+            (Some(a), Some(b)) if self.key(a)? == self.key(b)? => {}
+            _ => return Ok(None),
+        }
+        let raw = format!("{name}__stored_key");
+        let target = self
+            .plans
+            .get_mut(&plan)
+            .ok_or("missing grouped population")?;
+        if !target.schema.iter().any(|c| c.name == raw) {
+            target.schema.push(Column {
+                name: raw.clone(),
+                kind: column.kind,
+                nullable: true,
+                expression: Some(parent),
+                type_key: column.type_key.clone(),
+                ..Default::default()
+            });
+        }
+        Ok(Some(self.graph.expressions.add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Field { plan, name: raw },
+        })?))
+    }
+    fn field_of(&self, id: Id, plan: Id) -> Result<Option<String>> {
+        Ok(match self.expr(id)?.kind {
+            ExpressionKind::Field { plan: owner, name } if owner == plan => Some(name),
+            _ => None,
+        })
+    }
+    /// `id` with every use of `from` replaced by `to`, sources included.
+    fn substitute(&mut self, id: Id, from: Id, to: Id, memo: &mut HashMap<Id, Id>) -> Result<Id> {
+        if id == from {
+            return Ok(to);
+        }
+        if let Some(done) = memo.get(&id) {
+            return Ok(*done);
+        }
+        let expression = self.expr(id)?;
+        let mut children = Vec::new();
+        let mut sources = Vec::new();
+        expression.visit_refs(
+            &mut |child: &Id| {
+                children.push(*child);
+                Ok(())
+            },
+            &mut |_| Ok(()),
+            &mut |source: &Box<Source>| {
+                sources.push(source.as_ref().clone());
+                Ok(())
+            },
+        )?;
+        let mut mapped = HashMap::new();
+        for child in children {
+            if child != 0 {
+                let new = self.substitute(child, from, to, memo)?;
+                mapped.insert(child, new);
+            }
+        }
+        let mut new_sources = Vec::new();
+        for source in sources {
+            new_sources.push(self.substitute_source(&source, from, to, memo)?);
+        }
+        let changed = mapped.iter().any(|(a, b)| a != b) || new_sources.iter().any(|(_, c)| *c);
+        let result = if changed {
+            let mut sources = new_sources.into_iter();
+            let node = expression.try_map_refs(
+                &mut |child: Id| Ok(mapped.get(&child).copied().unwrap_or(child)),
+                &mut Ok,
+                &mut |old: Box<Source>| {
+                    Ok(sources
+                        .next()
+                        .map(|(source, _)| Box::new(source))
+                        .unwrap_or(old))
+                },
+            )?;
+            self.graph.expressions.add(node)?
+        } else {
+            id
+        };
+        memo.insert(id, result);
+        Ok(result)
+    }
+    fn substitute_source(
+        &mut self,
+        source: &Source,
+        from: Id,
+        to: Id,
+        memo: &mut HashMap<Id, Id>,
+    ) -> Result<(Source, bool)> {
+        Ok(match source {
+            Source::Plan { .. } | Source::Unit => (source.clone(), false),
+            Source::Group {
+                input,
+                group_key,
+                dimension_filter,
+                key,
+            } => {
+                let (input, changed_input) = self.substitute_source(input, from, to, memo)?;
+                let group = group_key
+                    .map(|id| self.substitute(id, from, to, memo))
+                    .transpose()?;
+                let filter = dimension_filter
+                    .map(|id| self.substitute(id, from, to, memo))
+                    .transpose()?;
+                let changed = changed_input || group != *group_key || filter != *dimension_filter;
+                (
+                    Source::Group {
+                        input: Box::new(input),
+                        group_key: group,
+                        dimension_filter: filter,
+                        key: key.clone(),
+                    },
+                    changed,
+                )
+            }
+            Source::Filter {
+                input,
+                dimension_filter,
+                key,
+            } => {
+                let (input, changed_input) = self.substitute_source(input, from, to, memo)?;
+                let filter = self.substitute(*dimension_filter, from, to, memo)?;
+                (
+                    Source::Filter {
+                        input: Box::new(input),
+                        dimension_filter: filter,
+                        key: key.clone(),
+                    },
+                    changed_input || filter != *dimension_filter,
+                )
+            }
+        })
+    }
+    /// A source compared by the structure of its keys and filters.
+    fn source_signature(&mut self, source: &Source) -> Result<String> {
+        Ok(match source {
+            Source::Plan { id } => format!("plan {id}"),
+            Source::Unit => "unit".into(),
+            Source::Group {
+                input,
+                group_key,
+                dimension_filter,
+                ..
+            } => format!(
+                "group({}, {:?}, {:?})",
+                self.source_signature(input)?,
+                group_key.map(|id| self.key(id)).transpose()?,
+                dimension_filter.map(|id| self.key(id)).transpose()?
+            ),
+            Source::Filter {
+                input,
+                dimension_filter,
+                ..
+            } => format!(
+                "filter({}, {})",
+                self.source_signature(input)?,
+                self.key(*dimension_filter)?
+            ),
+        })
+    }
+    /// The join parent and the CTE key of a metric relation.
+    fn relation_keys(&mut self, e: &Expression) -> Result<(Id, Id)> {
+        let ExpressionKind::MetricRelation {
+            parent,
+            key,
+            value_source,
+            ..
+        } = &e.kind
+        else {
+            return Err("expected a computed metric relation".into());
+        };
+        let (parent, key_expression) = if e.meta.asof.is_some() {
+            (*parent, *key)
+        } else if value_source.grouping().and_then(Source::group_key) == Some(*key) {
+            self.grouping_keys(*parent, *key)?
+        } else {
+            self.fact_keys(*parent, *key)?
+        };
+        self.untagged(parent, key_expression)
+    }
     fn metric_relation(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<String> {
         let Expression {
             meta,
             kind:
                 ExpressionKind::MetricRelation {
-                    parent,
-                    key,
                     value,
                     value_source,
+                    key: group_key,
+                    ..
                 },
         } = e
         else {
@@ -1244,68 +1619,141 @@ impl Compiler {
         };
         let asof = meta.asof;
         let source = value_source.as_ref();
-        let (parent, key_expression) = if asof.is_some() {
-            (*parent, *key)
-        } else if source.grouping().and_then(Source::group_key) == Some(*key) {
-            self.grouping_keys(*parent, *key)?
-        } else {
-            self.fact_keys(*parent, *key)?
-        };
+        let (parent, key_expression) = self.relation_keys(e)?;
         let parent = self.render(parent, r)?;
         let key = format!("{parent}->{}", self.key(id)?);
-        let alias = if let Some(alias) = r.join_by_key.get(&key) {
-            alias.clone()
-        } else {
-            let name = meta
-                .name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .unwrap_or("metric");
-            let alias = format!("{}_{}", label(name), r.joins.len() + 1);
-            r.join_by_key.insert(key, alias.clone());
-            let entries = vec![
-                Entry {
-                    name: "__key".into(),
-                    expression: key_expression,
-                },
-                Entry {
-                    name: "__value".into(),
-                    expression: *value,
-                },
-            ];
-            let plan = self
-                .source_plan(&source)
-                .ok_or("computed metric relation has no source plan")?;
-            let aggregates = self.aggregates(entries.iter().map(|entry| entry.expression))?;
-            let window = matches!(
-                self.expr(*value)?,
-                Expression {
-                    kind: ExpressionKind::Window { .. },
-                    ..
-                }
-            );
-            let mut sql = if window || aggregates.is_empty() {
-                self.compile_entries(entries, source.clone())?
-            } else {
-                self.aggregate_stages(entries, plan, aggregates, Some(source))?
-            };
-            if asof.is_some() {
-                sql=format!("SELECT \"__key\", \"__value\", LEAD(\"__key\") OVER (ORDER BY \"__key\") AS \"__next\", ROW_NUMBER() OVER (ORDER BY \"__key\") AS \"__position\"\nFROM {}\nWHERE \"__key\" IS NOT NULL AND \"__value\" IS NOT NULL",self.cte(&sql,Some("asof_values")));
+        let window = matches!(
+            self.expr(*value)?,
+            Expression {
+                kind: ExpressionKind::Window { .. },
+                ..
             }
-            let target = format!("{}.", quote(&alias));
-            let condition = if asof.is_none() {
-                format!("{parent} = {target}\"__key\"")
-            } else {
-                format!("{parent} IS NOT NULL AND ({parent} >= {target}\"__key\"{}) AND ({parent} < {target}\"__next\" OR {target}\"__next\" IS NULL)",if asof == Some(crate::formula::AsofFallback::Next){format!(" OR {target}\"__position\" = 1")}else{String::new()})
-            };
-            r.joins.push(Join::Sql(format!(
-                "LEFT JOIN {} AS {} ON {condition}",
-                self.cte(&sql, Some(name)),
-                quote(&alias)
-            )));
-            alias
+        );
+        let aggregated = !self.aggregates([*value])?.is_empty();
+        // Aggregates over one source by one key share one GROUP BY.
+        // Windows over one source by one key share one stage too.
+        let signature = self.source_signature(source)?;
+        let group = format!(
+            "{parent}|{signature}|{}|{window}",
+            self.key(key_expression)?
+        );
+        if asof.is_none() && (window || aggregated) && id < self.original {
+            let members = self.relation_groups.entry(group.clone()).or_default();
+            if !members.contains(&id) {
+                members.push(id);
+            }
+        }
+        if let Some(alias) = r.join_by_key.get(&key) {
+            let column = r
+                .join_by_key
+                .get(&format!("{key}#column"))
+                .cloned()
+                .unwrap_or_else(|| "__value".into());
+            return Ok(format!("{}.{}", quote(alias), quote(&column)));
+        }
+        let name = meta
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("metric");
+        let alias = format!("{}_{}", label(name), r.joins.len() + 1);
+        let mut entries = vec![Entry {
+            name: "__key".into(),
+            expression: key_expression,
+        }];
+        let mut column = "__value".to_string();
+        let shared = match (asof, window, self.shared_relations.get(&id).cloned()) {
+            (None, _, Some(members)) => members,
+            _ => vec![id],
         };
-        Ok(format!("{}.\"__value\"", quote(&alias)))
+        for member in shared {
+            let expression = self.expr(member)?;
+            let ExpressionKind::MetricRelation {
+                value: member_value,
+                value_source: member_source,
+                ..
+            } = &expression.kind
+            else {
+                continue;
+            };
+            if member != id {
+                let member_window = matches!(
+                    self.expr(*member_value)?.kind,
+                    ExpressionKind::Window { .. }
+                );
+                if self.source_signature(member_source)? != signature || member_window != window {
+                    continue;
+                }
+                let (member_parent, member_key) = self.relation_keys(&expression)?;
+                if self.render(member_parent, r)? != parent
+                    || self.key(member_key)? != self.key(key_expression)?
+                {
+                    continue;
+                }
+            }
+            let name = if entries.len() == 1 {
+                "__value".to_string()
+            } else {
+                format!("__value_{}", entries.len())
+            };
+            if member == id {
+                column = name.clone();
+            }
+            let member_key = format!("{parent}->{}", self.key(member)?);
+            r.join_by_key.insert(member_key.clone(), alias.clone());
+            r.join_by_key
+                .insert(format!("{member_key}#column"), name.clone());
+            entries.push(Entry {
+                name,
+                expression: *member_value,
+            });
+        }
+        r.join_by_key.insert(key.clone(), alias.clone());
+        r.join_by_key
+            .insert(format!("{key}#column"), column.clone());
+        // Aggregates by a reference whose lookup only checks the stored key
+        // group by that key; the join by the identity drops dangling keys.
+        let mut source = source.clone();
+        if asof.is_none()
+            && !window
+            && aggregated
+            && self.key(entries[0].expression)? == self.key(*group_key)?
+        {
+            if let Some(raw) = self.raw_group_key(entries[0].expression)? {
+                let from = entries[0].expression;
+                let mut memo = HashMap::new();
+                for entry in entries.iter_mut().skip(1) {
+                    entry.expression = self.substitute(entry.expression, from, raw, &mut memo)?;
+                }
+                entries[0].expression = raw;
+                source = self.substitute_source(&source, from, raw, &mut memo)?.0;
+            }
+        }
+        let source = &source;
+        let plan = self
+            .source_plan(source)
+            .ok_or("computed metric relation has no source plan")?;
+        let aggregates = self.aggregates(entries.iter().map(|entry| entry.expression))?;
+        let mut sql = if window || aggregates.is_empty() {
+            self.compile_entries(entries, source.clone())?
+        } else {
+            self.aggregate_stages(entries, plan, aggregates, Some(source))?
+        };
+        if asof.is_some() {
+            sql=format!("SELECT \"__key\", \"__value\", LEAD(\"__key\") OVER (ORDER BY \"__key\") AS \"__next\", ROW_NUMBER() OVER (ORDER BY \"__key\") AS \"__position\"\nFROM {}\nWHERE \"__key\" IS NOT NULL AND \"__value\" IS NOT NULL",self.cte(&sql,Some("asof_values")));
+        }
+        let target = format!("{}.", quote(&alias));
+        let condition = if asof.is_none() {
+            format!("{parent} = {target}\"__key\"")
+        } else {
+            format!("{parent} IS NOT NULL AND ({parent} >= {target}\"__key\"{}) AND ({parent} < {target}\"__next\" OR {target}\"__next\" IS NULL)",if asof == Some(crate::formula::AsofFallback::Next){format!(" OR {target}\"__position\" = 1")}else{String::new()})
+        };
+        r.joins.push(Join::Sql(format!(
+            "LEFT JOIN {} AS {} ON {condition}",
+            self.cte(&sql, Some(name)),
+            quote(&alias)
+        )));
+        Ok(format!("{}.{}", quote(&alias), quote(&column)))
     }
     fn top(&mut self, e: &Expression, r: &mut Renderer, project_key: bool) -> Result<String> {
         let ExpressionKind::Top {
@@ -1416,6 +1864,26 @@ pub struct CompiledQuery {
     pub parameters: Vec<Parameter>,
 }
 
+/// `read_<12 hex>` of a stable hash of the physical table name.
+fn table_alias(table: &str) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(table.as_bytes());
+    let hex = digest
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("read_{hex}")
+}
+
+impl Relation {
+    fn plan_reads_identity(&self, selected: &[Column]) -> bool {
+        selected
+            .iter()
+            .any(|c| c.name == crate::model::READ_IDENTITY && c.physical.is_none())
+    }
+}
+
 fn physical_read_label(plan: &Relation) -> Result<String> {
     let Some(FactDomain::PhysicalRead(binding)) = plan.fact_domain.as_ref() else {
         return Err(crate::CoreError::Internal(
@@ -1426,7 +1894,20 @@ fn physical_read_label(plan: &Relation) -> Result<String> {
 }
 
 pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
+    let original = graph.expressions.next_id();
+    let mut first = Compiler::new(graph.clone());
+    first.original = original;
+    first.compile_entries(first.graph.entries.clone(), first.graph.source.clone())?;
     let mut compiler = Compiler::new(graph);
+    compiler.original = original;
+    compiler.widened = first.requested;
+    for members in first.relation_groups.into_values() {
+        if members.len() > 1 {
+            for member in &members {
+                compiler.shared_relations.insert(*member, members.clone());
+            }
+        }
+    }
     let sql = compiler.compile_entries(
         compiler.graph.entries.clone(),
         compiler.graph.source.clone(),
@@ -1456,6 +1937,25 @@ impl Compiler {
             Plan::Values { .. } if read => None,
             _ => required,
         };
+        // Two parts of one physical table share its read.
+        let widen = match &p.plan {
+            Plan::Table { table } => Some(format!("table:{table}\0{:?}", p.row_key)),
+            Plan::Result { .. } => Some(format!("plan:{id}")),
+            _ => None,
+        };
+        let required = match (required, widen) {
+            (Some(mut required), Some(widen)) => {
+                self.requested
+                    .entry(widen.clone())
+                    .or_default()
+                    .extend(required.iter().cloned());
+                if let Some(wider) = self.widened.get(&widen) {
+                    required.extend(wider.iter().cloned());
+                }
+                Some(required)
+            }
+            (required, _) => required,
+        };
         let selected: Vec<_> = p
             .schema
             .iter()
@@ -1479,7 +1979,7 @@ impl Compiler {
             .into());
         }
         let local = if matches!(p.plan, Plan::Result { .. }) {
-            self.branch_local(&p, &selected, None)?
+            self.branch_local(&p, &selected, &[])?
         } else {
             None
         };
@@ -1586,7 +2086,13 @@ impl Compiler {
                     rows.join("\nUNION ALL\n")
                 }
                 Plan::Table { table } => {
-                    let alias = label(&p.name);
+                    // Named by the physical table: parts of one table read
+                    // it under one name.
+                    let alias = if p.plan_reads_identity(&selected) {
+                        label(&p.name)
+                    } else {
+                        table_alias(table)
+                    };
                     // The row key alone identifies a row (semantics §5.4): no
                     // row number over the stored columns is synthesized.
                     let key = p
@@ -1698,14 +2204,12 @@ impl Compiler {
         };
         self.compiling.remove(&cache);
         self.plan_sql.insert(cache, sql.clone());
-        self.sql_names.insert(
-            sql.clone(),
-            if p.name.is_empty() {
-                p.plan.name().into()
-            } else {
-                p.name
-            },
-        );
+        let name = match &p.plan {
+            Plan::Table { table } if !p.plan_reads_identity(&selected) => table_alias(table),
+            _ if p.name.is_empty() => p.plan.name().into(),
+            _ => p.name,
+        };
+        self.sql_names.insert(sql.clone(), name);
         Ok(sql)
     }
     fn group_key(&self, id: Id) -> Result<Option<Id>> {

@@ -107,7 +107,7 @@ impl Graph {
                 import.views.clear();
             }
         }
-        crate::scope::visible_names(&scope, None, |namespace| {
+        crate::scope::visible_names(&scope, None, |namespace, _| {
             let mut members = Vec::new();
             let mut includes = Vec::new();
             let range = crate::storage::CellNameKey::NamespaceMembers {

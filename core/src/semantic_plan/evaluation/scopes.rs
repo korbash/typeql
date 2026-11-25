@@ -30,9 +30,10 @@ impl Evaluator {
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Selection> {
         let mut includes = std::collections::BTreeSet::new();
-        let (_, mut checked) = crate::scope::visible_names(scope, None, |namespace| {
+        let (_, mut checked) = crate::scope::visible_names(scope, None, |namespace, _| {
             let mut views = Vec::new();
-            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceMembers {
+            // Only includes are read here; metrics need not be loaded.
+            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceObjects {
                 namespace: namespace.clone(),
             })? {
                 if matches!(key, CellNameKey::Include { .. }) {

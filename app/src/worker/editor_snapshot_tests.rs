@@ -425,6 +425,154 @@ fn capture(root: &Path, files: &[&str]) -> Value {
     json!({"positions":positions,"requests":requests,"diagnostics":diagnostics,"request_errors":errors})
 }
 
+/// The canonical response of `operation` at the `offset`-th character after
+/// `needle` on the first line of `path` containing `line`.
+fn response_at(
+    model: &Value,
+    root: &Path,
+    path: &str,
+    operation: &str,
+    (line, needle, offset): (&str, &str, usize),
+) -> Value {
+    let source = fs::read_to_string(root.join(path)).unwrap();
+    let (number, text) = source
+        .split('\n')
+        .enumerate()
+        .find(|(_, text)| text.contains(line))
+        .unwrap_or_else(|| panic!("{path} has no line with {line:?}"));
+    let character = text.find(line).unwrap() + line.find(needle).unwrap() + offset;
+    let at = model["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|at| {
+            at["path"] == path
+                && at["position"]["line"] == number
+                && at["position"]["character"] == character
+        })
+        .unwrap_or_else(|| panic!("{path}:{number}:{character} was not captured"));
+    match at[operation].as_u64() {
+        Some(index) => model["requests"][index as usize]["response"]["result"].clone(),
+        None => Value::Null,
+    }
+}
+/// Tables: `t.name` reads the metric of the stored set, `t.` and `ns.` complete
+/// and `t:with_inverse` is described (semantics §5.3). Exact responses, also
+/// where the minimums above count only nonempty ones.
+fn assert_table_positions(name: &str, model: &Value, root: &Path) {
+    let places: &[(&str, &str, (&str, &str, usize))] = match name {
+        "reverse" => &[
+            ("hover", "old.amount", ("old.UNITS=old.amount", "amount", 0)),
+            (
+                "hover",
+                "current.id.native_id",
+                ("current.EVENT_UUID=current.id.native_id", "native_id", 0),
+            ),
+            ("hover", "local old", ("local old=", "old", 0)),
+            ("completion", "old.", ("old.UNITS=old.amount", "amount", 0)),
+            ("completion", "dwh.", ("Event:from{dwh.OLD", "OLD", 0)),
+            ("hover", "dwh.OLD", ("Event:from{dwh.OLD", "OLD", 0)),
+        ],
+        "dimensions" => &[
+            (
+                "hover",
+                "bots:with_inverse",
+                ("bots:with_inverse", "with_inverse", 0),
+            ),
+            (
+                "completion",
+                "bots:",
+                ("bots:with_inverse", "with_inverse", 0),
+            ),
+        ],
+        _ => return,
+    };
+    let (path, expected) = match name {
+        "reverse" => ("examples/reverse_sources.lua", REVERSE_TABLES),
+        _ => ("examples/dimensions/storage.lua", DIMENSIONS_TABLES),
+    };
+    let actual = places
+        .iter()
+        .map(|(operation, label, place)| {
+            let result = response_at(model, root, path, operation, *place);
+            let shown = if *operation == "hover" {
+                result["contents"]["value"].clone()
+            } else {
+                json!(result["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["label"].clone())
+                    .collect::<Vec<_>>())
+            };
+            json!([operation, label, shown])
+        })
+        .collect::<Vec<_>>();
+    let expected: Value = serde_json::from_str(expected).unwrap();
+    assert!(
+        Value::Array(actual.clone()) == expected,
+        "{name}: table positions differ; actual:\n{}",
+        serde_json::to_string_pretty(&actual).unwrap()
+    );
+}
+const REVERSE_TABLES: &str = r#"[
+ [
+  "hover",
+  "old.amount",
+  "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`old.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+ ],
+ [
+  "hover",
+  "current.id.native_id",
+  "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+ ],
+ [
+  "hover",
+  "local old",
+  "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+ ],
+ [
+  "completion",
+  "old.",
+  [
+   "amount",
+   "comment",
+   "enabled",
+   "id",
+   "native_id",
+   "source",
+   "time"
+  ]
+ ],
+ [
+  "completion",
+  "dwh.",
+  [
+   "CURRENT",
+   "OLD"
+  ]
+ ],
+ [
+  "hover",
+  "dwh.OLD",
+  "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.dwh.OLD`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)\n\n**Columns**\n`LEGACY_ID`, `RECORDED_AT`, `UNITS`, `NOTE`, `ENABLED`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+ ]
+]"#;
+const DIMENSIONS_TABLES: &str = r#"[
+ [
+  "hover",
+  "bots:with_inverse",
+  "**method:** `with_inverse(...)`\n\n**Capability:** `typeql.tables`\n\n**Result:** `table`\n\n**Arguments:** 1"
+ ],
+ [
+  "completion",
+  "bots:",
+  [
+   "with_inverse"
+  ]
+ ]
+]"#;
+
 #[test]
 #[ignore = "full-position release editor gate"]
 fn public_examples_editor_snapshot_equivalence() {
@@ -551,6 +699,9 @@ fn public_examples_editor_snapshot_equivalence() {
             }
         }
         canonical_snapshot(&mut model, &crate::platform::normalized(&root));
+        if std::env::var_os("TYPEQL_EDITOR_FILE").is_none() {
+            assert_table_positions(name, &model, &root);
+        }
         editor_semantics(&mut model);
         write_snapshot(&output.join(format!("{name}.json")), &mut model);
         snapshot.insert(name.into(), model);

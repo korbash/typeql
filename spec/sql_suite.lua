@@ -184,9 +184,10 @@ local function robux()
     purchase('giftcard', 'g1', 'u1', '2026-01-02T10:00:00Z', 6, 'done'),
     purchase('giftcard', 'g2', null, '2025-12-31T00:00:00Z', 1, null),
   }
-  local recent, gamepass = {}, {}
+  local recent, gamepass, range = {}, {}, {}
   for _, row in ipairs(all) do
     if row.time >= '2026-01-02' then recent[#recent + 1] = row end
+    if row.time >= '2026-01-02' and row.time < '2026-01-05' then range[#range + 1] = row end
     if row.identity_source == 'gamepass' then gamepass[#gamepass + 1] = row end
   end
   local function ranked(source, id, rank, user_rank, status_rank, share)
@@ -238,7 +239,20 @@ local function robux()
     },
     queries={
       {selector='sql.robux.queries.recent', view='sql.robux.output', expected=recent, shape=shape(6000, 4)},
-      {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape=shape(6000, 0)},
+      -- Parts whose source literal contradicts the filter are not read; the
+      -- two withdrawal parts share one read of their table.
+      {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape={
+        metrics={bytes=1777, variant_joins=0, fact_joins=0, union_alls=0},
+        counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=0,
+          ['FROM "fixture"."gift_cards"']=0, ['_fact_key']=0, ["= 'gamepass'"]=0},
+      }},
+      -- Every conjunct of a filter chain reaches each part's rows.
+      {selector='sql.robux.queries.range', view='sql.robux.output', expected=range, shape={
+        metrics={bytes=4986, variant_joins=0, fact_joins=0, union_alls=3},
+        counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=1,
+          ['FROM "fixture"."gift_cards"']=1, ['_fact_key']=0,
+          [filter]=4, ["< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=4},
+      }},
       {selector='sql.robux.queries.count', view='sql.robux.count', expected={{value=#all}}, shape=shape(4000, 0)},
       -- Windows rank the whole population in their own stages; the filter
       -- only moves into the branches of the displayed rows.
@@ -458,5 +472,6 @@ return {
     robux=robux(),
     inverse_keys=inverse_keys(),
     row_keys=row_keys(),
+    shapes=require('spec.sql_shapes_fixtures'),
   },
 }

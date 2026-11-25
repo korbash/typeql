@@ -14,6 +14,7 @@ require('three_sources')
 require('robux')
 require('inverse_keys')
 require('row_keys')
+require('shapes')
 
 for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local namespace = 'sql.reverse_' .. mode

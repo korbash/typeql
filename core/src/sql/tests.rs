@@ -248,3 +248,12 @@ fn a_recovered_image_fact_is_its_typed_key_like_the_computed_image() {
         }
     );
 }
+
+#[test]
+fn indentation_keeps_quoted_literals_byte_for_byte() {
+    let sql = "SELECT\n  'ab\ncd' AS \"x\ny\",\n  'a\tb\r\nc' AS v,\n  'it''s\\\\\n' AS w\nFROM t";
+    assert_eq!(
+        indent(sql),
+        "  SELECT\n    'ab\ncd' AS \"x\ny\",\n    'a\tb\r\nc' AS v,\n    'it''s\\\\\n' AS w\n  FROM t"
+    );
+}

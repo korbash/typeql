@@ -789,7 +789,10 @@ mod metric_retarget_tests {
     };
 
     #[test]
-    fn occupied_metric_key_waits_on_the_existing_names_users_index() {
+    /// A domain change moving a publication onto a key another module holds
+    /// orders the two by module name, like a cold build of both; the other
+    /// waits at its parked address and takes the key once it is free.
+    fn occupied_metric_key_is_ordered_like_a_cold_build() {
         let store = Store::memory().unwrap();
         let domain_cell = |dtype: &Type| {
             let formula = Formula {
@@ -880,19 +883,24 @@ mod metric_retarget_tests {
         assert!(store
             .cell_retarget_candidate(&previous, "consumer", &original, &replacement)
             .unwrap());
+        let parked = NameKey::Project(ProjectName::Parked {
+            module: "provider".into(),
+            key: Box::new(target.clone()),
+        });
         assert_eq!(
             store.cell_get_name(&target).unwrap().unwrap().cell,
-            occupied
-        );
-        assert_eq!(
-            store.cell_get_name(&previous).unwrap().unwrap().cell,
             replacement
+        );
+        assert!(store.cell_get_name(&previous).unwrap().is_none());
+        assert_eq!(
+            store.cell_get_name(&parked).unwrap().unwrap().cell,
+            occupied
         );
         assert_eq!(
             store.name_users(&target).unwrap(),
             vec![User::Name {
-                key: previous.clone(),
-                declared_by: "consumer".into()
+                key: parked.clone(),
+                declared_by: "provider".into()
             }]
         );
 
@@ -910,10 +918,10 @@ mod metric_retarget_tests {
 
         assert_eq!(
             store.cell_get_name(&target).unwrap().unwrap().cell,
-            replacement
+            occupied
         );
-        assert!(store.cell_get_name(&previous).unwrap().is_none());
+        assert!(store.cell_get_name(&parked).unwrap().is_none());
         assert!(store.name_users(&target).unwrap().is_empty());
-        assert_eq!(store.cell_refcount(&replacement).unwrap(), 1);
+        assert_eq!(store.cell_refcount(&occupied).unwrap(), 1);
     }
 }

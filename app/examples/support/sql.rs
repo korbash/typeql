@@ -723,6 +723,14 @@ pub fn check(group: &Json, dates: bool) -> usize {
             continue;
         }
         let compiled = q["sql"].as_str().expect("missing fixture SQL");
+        // Generated SQL joins CTEs; it has no subqueries in conditions.
+        for subquery in ["IN (SELECT", "EXISTS ("] {
+            assert!(
+                !compiled.contains(subquery),
+                "{}: generated SQL contains {subquery:?}\n{compiled}",
+                q["name"]
+            );
+        }
         if q["shape"].is_object() {
             check_shape(q, compiled);
             if q.get("expected").is_none() && q.get("expected_error").is_none() {
@@ -803,7 +811,7 @@ mod tests {
     #[test]
     fn parameter_values_keep_sql_null_and_quote_semantics() {
         let group = json!({"tables":[],"bindings":{"threshold":10,"selected":["x","y"]},"queries":[{"name":"bindings","parameters":[{"name":"threshold","value_type":"Number","role":"value"},{"name":"selected","encoding":"json_array","role":"set"}],
-            "sql":"SELECT 'a''b', :threshold / 4, NULL IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:selected)))), 'x' IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:selected))))",
+            "sql":"WITH \"r\" AS (SELECT 1 AS \"one\"), \"s\" AS (SELECT DISTINCT VALUE AS \"__value\" FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:selected)))) SELECT 'a''b', :threshold / 4, CASE WHEN NULL IS NULL THEN NULL ELSE (\"n\".\"__value\" IS NOT NULL) END, CASE WHEN 'x' IS NULL THEN NULL ELSE (\"m\".\"__value\" IS NOT NULL) END FROM \"r\" LEFT JOIN \"s\" AS \"n\" ON NULL = \"n\".\"__value\" LEFT JOIN \"s\" AS \"m\" ON 'x' = \"m\".\"__value\"",
             "expected":[["a'b",2.5,null,true]]}]});
         assert_eq!(check(&group, false), 1);
     }
@@ -811,7 +819,7 @@ mod tests {
     fn bindings_support_arbitrary_names_typed_sets_and_empty_sets() {
         let group = json!({"tables":[],"bindings":{"factor":3,"enabled":false,"text":"O'Reilly","at":"2026-03-04T12:00:00Z","ids":[2,4],"none":[]},
             "queries":[{"name":"union","parameters":[{"name":"factor","value_type":"Number"},{"name":"enabled","value_type":"Boolean"},{"name":"text","value_type":"String"},{"name":"at","value_type":"DateTime"},{"name":"ids","encoding":"json_array"},{"name":"none","encoding":"json_array"}],
-            "sql":"SELECT :factor * 2, :enabled, :text, :at, 2 IN (SELECT CAST(value AS DOUBLE) FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:ids)))), 2 IN (SELECT VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:none))))",
+            "sql":"WITH \"r\" AS (SELECT 1 AS \"one\"), \"i\" AS (SELECT DISTINCT CAST(value AS DOUBLE) AS \"__value\" FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:ids)))), \"e\" AS (SELECT DISTINCT VALUE AS \"__value\" FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:none)))) SELECT :factor * 2, :enabled, :text, :at, (\"a\".\"__value\" IS NOT NULL), (\"b\".\"__value\" IS NOT NULL) FROM \"r\" LEFT JOIN \"i\" AS \"a\" ON 2 = \"a\".\"__value\" LEFT JOIN \"e\" AS \"b\" ON 2 = \"b\".\"__value\"",
             "expected":[[6,false,"O'Reilly","2026-03-04T12:00:00Z",true,false]]}]});
         assert_eq!(check(&group, false), 1);
     }

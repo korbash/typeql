@@ -340,6 +340,7 @@ impl Evaluator {
             source,
             dynamic,
             parameter: false,
+            whole: false,
         };
         let output = kernel::apply(
             kernel::Input {

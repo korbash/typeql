@@ -833,6 +833,9 @@ fn resolve_modules(store: &Store, reference: &mut Reference) -> Result<bool, Cor
         Reference::Unary { operand }
         | Reference::Member {
             receiver: operand, ..
+        }
+        | Reference::Table {
+            domain: operand, ..
         } => resolve_modules(store, operand),
         Reference::Binary {
             operands: [left, right],
@@ -857,6 +860,76 @@ fn resolve_modules(store: &Store, reference: &mut Reference) -> Result<bool, Cor
             Ok(true)
         }
     }
+}
+
+/// A table published in a namespace (architecture §3.10 `tables`).
+pub(crate) struct PublishedTable {
+    key: String,
+    representation: crate::storage::bindings::Representation,
+}
+
+impl PublishedTable {
+    pub(crate) fn domain(&self, store: &Store) -> Result<crate::storage::CellId, CoreError> {
+        Ok(self.representation.domain.cell(store)?)
+    }
+    fn header(&self, store: &Store) -> Result<metrics::TableHeader, CoreError> {
+        use crate::storage::bindings::Storage;
+        let storage = match &self.representation.storage {
+            Storage::Table {
+                database, table, ..
+            } => format!("{database}.{table}"),
+            Storage::Finite { .. } => "catalog".into(),
+        };
+        let mut columns =
+            crate::storage::bindings::columns(store, &self.representation.selection.cell(store)?)?
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>();
+        columns.extend(self.representation.unused.iter().cloned());
+        let definition = store
+            .cell_get_name(&Key::Project(ProjectName::Binding(self.key.clone())))?
+            .and_then(|binding| binding.metadata.definition().cloned());
+        Ok(metrics::TableHeader {
+            name: self.representation.name.clone(),
+            storage,
+            binding: Some(self.representation.name.clone()),
+            definition,
+            columns,
+        })
+    }
+}
+
+/// Current tables and catalogs published in `namespace`, by name.
+pub(crate) fn published_tables(
+    store: &Store,
+    namespace: &str,
+) -> Result<Vec<(String, PublishedTable)>, CoreError> {
+    use crate::storage::bindings::{BindingKind, Contract};
+    let prefix = format!("{namespace}.");
+    let mut tables = Vec::new();
+    for kind in [BindingKind::Table, BindingKind::Catalog] {
+        for (key, binding) in store.published_bindings(kind)? {
+            let Contract::Representation(representation) = binding.contract else {
+                continue;
+            };
+            let Some(name) = representation
+                .name
+                .strip_prefix(&prefix)
+                .filter(|name| !name.contains('.'))
+            else {
+                continue;
+            };
+            tables.push((
+                name.to_owned(),
+                PublishedTable {
+                    key,
+                    representation,
+                },
+            ));
+        }
+    }
+    tables.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(tables)
 }
 
 fn namespace_address(
@@ -919,6 +992,34 @@ fn read_expression(
                 name: expression.clone(),
                 r#type: form,
             }));
+        }
+        // `t.NAME = formula` prepares a column: columns are not metrics and
+        // are never read through `t`.
+        Some(Reference::Member { receiver, .. })
+            if declaration.is_some() && matches!(**receiver, Reference::Table { .. }) =>
+        {
+            return Ok(None);
+        }
+        Some(Reference::Table {
+            domain,
+            database,
+            table,
+        }) => {
+            return metrics::read_table(
+                store,
+                engine,
+                &types,
+                metrics::TableRows::Reference(domain),
+                path,
+                metrics::TableHeader {
+                    name: expression.clone(),
+                    storage: format!("{database}.{table}"),
+                    binding: None,
+                    definition: None,
+                    columns: Vec::new(),
+                },
+            )
+            .map(Some);
         }
         Some(Reference::LuaGlobal(name)) => {
             return Ok(Some(ExpressionView::Function(FunctionView {
@@ -1029,6 +1130,15 @@ fn read_expression(
                     type_label,
                 });
             }
+            if !sdk {
+                for (name, _) in published_tables(store, &address)? {
+                    entries.push(NamespaceMember {
+                        name,
+                        kind: NamespaceMemberKind::Table,
+                        type_label: Some("table".into()),
+                    });
+                }
+            }
             return Ok(Some(ExpressionView::Namespace {
                 name: if sdk { "typeql".into() } else { address },
                 members: entries,
@@ -1053,6 +1163,35 @@ fn read_expression(
                     }),
                 })));
             }
+        }
+        // A published table is an object of the namespace; its name is not a
+        // set or a metric.
+        if let Some((_, table)) = published_tables(store, &address)?
+            .into_iter()
+            .find(|(table, _)| table == name)
+        {
+            let domain = table.domain(store)?;
+            if !rest.is_empty() {
+                return metrics::read_chain(
+                    store,
+                    engine,
+                    &types,
+                    &domain,
+                    rest,
+                    path,
+                    namespace.as_deref(),
+                )
+                .map(Some);
+            }
+            return metrics::read_table(
+                store,
+                engine,
+                &types,
+                metrics::TableRows::Cell(domain),
+                path,
+                table.header(store)?,
+            )
+            .map(Some);
         }
         let Some(candidate) = store.cell_get_name(&Key::object(&address, name))? else {
             return Ok(None);

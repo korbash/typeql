@@ -42,7 +42,7 @@ ns.User:with_namespace(ns:only{'email'}):from{tables.PEOPLE}
 return true
 "#;
 
-/// A second recovery of User over a table that stores no User.
+/// A second `from` of User, over a table of another set.
 const REJECTED: &str = r#"
 local tq=require('typeql')
 require('demo.storage')
@@ -58,15 +58,16 @@ require('demo.storage')
 local ns=tq.namespace('recovery_schema')
 local tables=tq.namespace('recovery_tables')
 local order=ns.Order:with_namespace(ns)
-order:from{tables.ORDERS,tables.PEOPLE}
+order:from{tables.ORDERS}
 return order:with_namespace(ns:only{'id','buyer'})
 "#;
 
 const ENTRY: &str = "require('demo.c'); require('demo.r3'); return require('demo.a')";
 const NO_RECOVERY: &str = "return true";
-const UNSELECTED: &str = "User: ни одна выбранная таблица не хранит User";
-const AMBIGUOUS: &str =
-    "User.email: несколько from восстанавливают это свойство; оставьте один from для множества";
+const OTHER_SET: &str =
+    "User: from перечисляет только таблицы User и его частей; recovery_tables.ORDERS хранит Order";
+const NOT_RECOVERED: &str = "Order.buyer: from у User не восстанавливает User.email";
+const SECOND: &str = "User: у множества несколько from; перечислите все его таблицы в одном from";
 
 fn model(entry: &str, c: &str, r3: &str) -> Model {
     Model::new(&[
@@ -121,14 +122,14 @@ fn query(model: &Model) -> Value {
 
 #[test]
 fn inverse_recovery_retries_unchanged_consumer_after_provider_is_repaired() {
-    // The provider selects a table that stores no User.
+    // The provider selects a table of another set.
     let invalid = RECOVERY.replace("from{tables.PEOPLE}", "from{tables.ORDERS}");
     let model = model(ENTRY, &invalid, NO_RECOVERY);
     let initial = model.rebuild();
-    // Rule 4 reads the key from the selected table itself: the lookup does
-    // not depend on the provider's `from`.
-    assert_eq!(errors(&initial), [UNSELECTED]);
-    assert!(published_lookup(&initial));
+    // Rule 4 reads the key through the `from` of User (reverse-sources.md
+    // «Восстановление»): the lookup fails with its provider.
+    assert_eq!(errors(&initial), [NOT_RECOVERED, OTHER_SET]);
+    assert!(!published_lookup(&initial));
     let repaired = model.save("demo/c.lua", RECOVERY);
     // The entry point requires the repaired module and executes again (§4.3).
     assert_eq!(repaired["attempt"]["modules_executed"], 2, "{repaired}");
@@ -148,34 +149,34 @@ fn inverse_recovery_reports_removed_provider_during_rebuild() {
     // The entry point executes again and requires the storage module from the
     // lookup module, which now loads it first (§4.3).
     assert_eq!(removed["attempt"]["modules_executed"], 4, "{removed}");
-    assert_eq!(errors(&removed), Vec::<&str>::new());
-    assert!(published_lookup(&removed));
+    assert_eq!(errors(&removed), ["Order.buyer: у User нет from"]);
+    assert!(!published_lookup(&removed));
 }
 
 #[test]
-fn inverse_recovery_excludes_invalid_candidate_regardless_of_rebuild_history() {
+fn two_from_of_the_referenced_set_are_reported_regardless_of_rebuild_history() {
+    let expected = [
+        "Order.buyer: у User несколько from",
+        SECOND,
+        "User: у множества несколько from; перечислите все его таблицы в одном from\nUser: from перечисляет только таблицы User и его частей; recovery_tables.FOREIGN хранит Unrelated",
+    ];
     let together = model(ENTRY, RECOVERY, REJECTED);
-    assert_eq!(errors(&together.rebuild()), [UNSELECTED]);
+    assert_eq!(errors(&together.rebuild()), expected);
     let separate = model(
         "require('demo.c'); require('demo.r3'); return true",
         RECOVERY,
         REJECTED,
     );
-    assert_eq!(errors(&separate.rebuild()), [UNSELECTED]);
+    assert_eq!(errors(&separate.rebuild()), [SECOND, expected[2]]);
     let staged = separate.save("demo/model.lua", ENTRY);
-    assert_eq!(errors(&staged), [UNSELECTED]);
-    let together = query(&together);
-    let separate = query(&separate);
-    assert_eq!(together["sql"], separate["sql"]);
-    assert_eq!(together["parameters"], separate["parameters"]);
+    assert_eq!(errors(&staged), expected);
 }
 
 #[test]
-fn a_second_recovery_whose_own_lookup_lacks_a_provider_is_still_ambiguous() {
-    // The archive recovery also promises the twin, whose key table FOREIGN is
-    // not selected. It is a second `from` for User.email: the ambiguity is a
-    // declaration error, whatever the validity of its other fields and the
-    // module order.
+fn a_second_recovery_reports_both_the_second_from_and_its_own_cause() {
+    // The archive recovery also promises the twin, whose set Unrelated has
+    // no `from`. It is a second `from` for User: both causes are reported,
+    // whatever the module order.
     let invalid = REJECTED.replace(
         "ns:only{'email'}):from{tables.FOREIGN}",
         "ns:only{'email','twin'}):from{tables.ARCHIVE}",
@@ -190,11 +191,15 @@ fn a_second_recovery_whose_own_lookup_lacks_a_provider_is_still_ambiguous() {
         let report = model.rebuild();
         assert_eq!(
             errors(&report),
-            [AMBIGUOUS, AMBIGUOUS],
+            [
+                "Order.buyer: у User несколько from",
+                SECOND,
+                "User: у множества несколько from; перечислите все его таблицы в одном from\nUser.twin: у Unrelated нет from",
+            ],
             "{}",
             report["errors"]
         );
-        assert!(published_lookup(&report));
+        assert!(!published_lookup(&report));
     }
 }
 
@@ -264,7 +269,7 @@ local tq=require('typeql')
 require('demo.storage')
 local schema=tq.namespace('mutual')
 local tables=tq.namespace('mutual_tables')
-schema.A:with_namespace(schema):from{tables.A,tables.B,tables.FIRM}
+schema.A:with_namespace(schema):from{tables.A}
 return true
 "#;
     let b_uses_a = r#"
@@ -272,7 +277,7 @@ local tq=require('typeql')
 require('demo.storage')
 local schema=tq.namespace('mutual')
 local tables=tq.namespace('mutual_tables')
-schema.B:with_namespace(schema):from{tables.B,tables.A}
+schema.B:with_namespace(schema):from{tables.B}
 return true
 "#;
     let entry = r#"
@@ -289,14 +294,15 @@ return true
         ("demo/b_uses_a.lua", b_uses_a),
     ]);
     let report = model.rebuild();
-    // The Firm id has two recoveries: that ambiguity is firm. References read
-    // their keys from the selected tables (rule 4), so A and B are recovered
-    // and the cause is reported once.
+    // Firm has two `from`: each is reported, and so is the reference to
+    // Firm, which has no single `from`. A and B refer to each other through
+    // directly stored keys and are recovered.
     assert_eq!(
         errors(&report),
         [
-            "Firm.id: несколько from восстанавливают это свойство; оставьте один from для множества",
-            "Firm.id: несколько from восстанавливают это свойство; оставьте один from для множества",
+            "A.z_firm: у Firm несколько from",
+            "Firm: у множества несколько from; перечислите все его таблицы в одном from",
+            "Firm: у множества несколько from; перечислите все его таблицы в одном from",
         ],
         "{}",
         report["errors"]

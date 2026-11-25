@@ -85,6 +85,31 @@ pub(crate) enum StaticType {
     Composition(Vec<(String, StaticType)>),
     Error,
 }
+/// Largest result type, in nodes written out as a tree.
+pub(crate) const MAX_TYPE_NODES: usize = 1 << 16;
+impl StaticType {
+    fn tree_size(&self, limit: usize) -> usize {
+        let mut memo = std::collections::HashMap::new();
+        let mut types = Vec::new();
+        fn collect<'a>(dtype: &'a StaticType, types: &mut Vec<&'a Type>) {
+            match dtype {
+                StaticType::Metric(metric) => types.extend([&metric.domain, &metric.result]),
+                StaticType::Set(dtype) | StaticType::Literal(dtype) => types.push(dtype),
+                StaticType::Composition(members) => {
+                    for (_, member) in members {
+                        collect(member, types);
+                    }
+                }
+                _ => {}
+            }
+        }
+        collect(self, &mut types);
+        types.into_iter().fold(0usize, |size, dtype| {
+            size.saturating_add(dtype.tree_size(limit, &mut memo))
+                .min(limit.saturating_add(1))
+        })
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Completed {
     pub(crate) value: Value,
@@ -98,6 +123,20 @@ pub struct Completed {
 impl Completed {
     pub(crate) fn new(value: Value, r#type: StaticType) -> Result<Self> {
         use sha2::{Digest, Sha256};
+        // A result type is stored and hashed as a tree. A formula whose type
+        // repeats a shared part, such as `tq.tuple(x, x)` in a loop, would grow
+        // it exponentially: such a result is an error instead (review 8, 4.5).
+        let (value, r#type) = if r#type.tree_size(MAX_TYPE_NODES) > MAX_TYPE_NODES {
+            (
+                Value::Error(crate::error::SemanticError::new(
+                    crate::error::SemanticErrorKind::General,
+                    format!("the result type has more than {MAX_TYPE_NODES} nodes"),
+                )),
+                StaticType::Error,
+            )
+        } else {
+            (value, r#type)
+        };
         let type_hash = format!(
             "{:x}",
             Sha256::digest(crate::storage::canonical_key(&r#type)?)
@@ -286,6 +325,18 @@ impl Value {
         }
     }
 }
+thread_local! {
+    /// Resolved source of each input cell. A source follows its input chain to
+    /// the root, so without this every link of a long chain walks the whole
+    /// chain again (review 8, 4.5). Results of a CellId never change; the
+    /// cache is dropped at each semantic command.
+    static RESOLVED: std::cell::RefCell<std::collections::HashMap<CellId, Source>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+const RESOLVED_LIMIT: usize = 1 << 16;
+pub(crate) fn forget_resolved_sources() {
+    RESOLVED.with(|cache| cache.borrow_mut().clear());
+}
 /// Source input resolution walks immutable cells only. It may inspect transitive
 /// inputs, but that expansion never becomes the caller's saved result or edges.
 pub(crate) fn resolve_source(
@@ -308,6 +359,9 @@ pub(crate) fn resolve_source(
                 {
                     return Err("source reference outside formula inputs".into());
                 }
+                if let Some(resolved) = RESOLVED.with(|cache| cache.borrow().get(id).cloned()) {
+                    return Ok(resolved);
+                }
                 if !active.insert(id.clone()) {
                     return Err("cycle in immutable source inputs".into());
                 }
@@ -327,6 +381,13 @@ pub(crate) fn resolve_source(
                 };
                 let resolved = walk(&source, &input_formula, fetch, active)?;
                 active.remove(id);
+                RESOLVED.with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    if cache.len() >= RESOLVED_LIMIT {
+                        cache.clear();
+                    }
+                    cache.insert(*id, resolved.clone());
+                });
                 Ok(resolved)
             }
             Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(source.clone()),

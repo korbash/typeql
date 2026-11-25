@@ -106,12 +106,26 @@ impl Evaluator {
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<(BTreeSet<(CellNameKey, String)>, BTreeSet<CellNameKey>)> {
-        crate::scope::visible_names(scope, wanted, |namespace| {
+        crate::scope::visible_names(scope, wanted, |namespace, originals| {
             let mut members = Vec::new();
             let mut includes = Vec::new();
-            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceMembers {
-                namespace: namespace.clone(),
-            })? {
+            // A read of one name loads the objects and includes of the
+            // namespace and only the metric families it can select.
+            let mut bindings = match originals {
+                None => name(&CellNameKey::NamespaceMembers {
+                    namespace: namespace.clone(),
+                })?,
+                Some(_) => name(&CellNameKey::NamespaceObjects {
+                    namespace: namespace.clone(),
+                })?,
+            };
+            for original in originals.into_iter().flatten() {
+                bindings.extend(name(&CellNameKey::MetricFamily {
+                    namespace: namespace.clone(),
+                    name: original.clone(),
+                })?);
+            }
+            for NameBinding { key, cell, .. } in bindings {
                 if matches!(key, CellNameKey::Include { .. }) {
                     if let Value::Scope(scope) = fetch(&cell)?.1.value {
                         includes.extend(scope.imports);

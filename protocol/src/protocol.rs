@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 /// A saved immutable Cell selected through one exact public Name.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -101,25 +101,35 @@ pub fn read_message(input: &mut impl BufRead) -> Result<Option<Value>, String> {
     read_frame(input)
 }
 /// One JSON-RPC frame from a peer that may send malformed messages.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum Incoming {
-    Message(Value),
-    /// The frame ended where expected, but its length or JSON body is
+    /// The parsed message and its exact text, which keeps a request id that
+    /// a JSON value cannot hold exactly.
+    Message(Value, Box<serde_json::value::RawValue>),
+    /// The frame ended where expected, but its header, length or JSON body is
     /// invalid. The stream remains synchronized and the server answers with
     /// a JSON-RPC parse error.
     Malformed(String),
 }
 /// Reads the next frame. `Err` is a transport failure after which framing
-/// cannot continue (end of input inside a frame, oversized frame, I/O error).
+/// cannot continue (end of input inside a frame, oversized body, I/O error).
 pub fn read_incoming(input: &mut impl BufRead) -> Result<Option<Incoming>, String> {
-    let length = match read_header(input)? {
-        None => return Ok(None),
-        Some(Ok(length)) => length,
-        Some(Err(failure)) => return Ok(Some(Incoming::Malformed(failure))),
+    let Some(header) = read_header(input)? else {
+        return Ok(None);
     };
-    let body = read_body(input, length)?;
-    Ok(Some(match serde_json::from_slice(&body) {
-        Ok(message) => Incoming::Message(message),
+    let body = match header.length {
+        Some(length) => read_body(input, length)?,
+        None => Vec::new(),
+    };
+    if let Some(failure) = header.failure {
+        return Ok(Some(Incoming::Malformed(failure)));
+    }
+    let parsed = serde_json::from_slice::<Value>(&body).and_then(|message| {
+        let text = String::from_utf8(body).map_err(serde::de::Error::custom)?;
+        Ok((message, serde_json::value::RawValue::from_string(text)?))
+    });
+    Ok(Some(match parsed {
+        Ok((message, raw)) => Incoming::Message(message, raw),
         Err(failure) => Incoming::Malformed(failure.to_string()),
     }))
 }
@@ -134,21 +144,58 @@ pub fn read_frame_with<T>(
     input: &mut impl BufRead,
     decode: impl FnOnce(&[u8]) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    let Some(length) = read_header(input)? else {
+    let Some(header) = read_header(input)? else {
         return Ok(None);
     };
-    decode(&read_body(input, length?)?).map(Some)
+    let body = match header.length {
+        Some(length) => read_body(input, length)?,
+        None => Vec::new(),
+    };
+    if let Some(failure) = header.failure {
+        return Err(failure);
+    }
+    decode(&body).map(Some)
 }
-/// Reads a complete header block. The inner error is a header that ended
-/// normally but has no valid Content-Length; no body byte was consumed.
-fn read_header(input: &mut impl BufRead) -> Result<Option<Result<usize, String>>, String> {
+/// A complete header block. With a `failure` the frame is malformed; its body
+/// of a valid `length` is still consumed so the next frame is read.
+struct Header {
+    length: Option<usize>,
+    failure: Option<String>,
+}
+/// Reads one header line of at most `limit` bytes into `line`; a longer line
+/// is consumed to its end without being kept. Returns the bytes consumed.
+fn read_header_line(
+    input: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> Result<(usize, bool), String> {
+    let mut count = 0;
+    let mut oversized = false;
+    loop {
+        let available = input.fill_buf().map_err(|failure| failure.to_string())?;
+        if available.is_empty() {
+            return Ok((count, oversized));
+        }
+        let (used, done) = match available.iter().position(|&byte| byte == b'\n') {
+            Some(end) => (end + 1, true),
+            None => (available.len(), false),
+        };
+        let keep = used.min(limit.saturating_sub(line.len()));
+        line.extend_from_slice(&available[..keep]);
+        oversized |= keep < used;
+        input.consume(used);
+        count += used;
+        if done {
+            return Ok((count, oversized));
+        }
+    }
+}
+fn read_header(input: &mut impl BufRead) -> Result<Option<Header>, String> {
     let mut content_length: Option<Result<usize, String>> = None;
     let mut header_bytes = 0;
     loop {
-        let mut line = String::new();
-        let count = std::io::Read::take(&mut *input, (MAX_HEADER_BYTES + 1 - header_bytes) as u64)
-            .read_line(&mut line)
-            .map_err(|failure| failure.to_string())?;
+        let mut line = Vec::new();
+        let (count, oversized) = read_header_line(input, &mut line, MAX_HEADER_BYTES)?;
         if count == 0 {
             return if header_bytes == 0 {
                 Ok(None)
@@ -157,12 +204,16 @@ fn read_header(input: &mut impl BufRead) -> Result<Option<Result<usize, String>>
             };
         }
         header_bytes += count;
-        if header_bytes > MAX_HEADER_BYTES {
-            return Err("message header too large".into());
+        if !line.ends_with(b"\n") && !oversized {
+            return Err("truncated message header".into());
         }
-        if line == "\r\n" || line == "\n" {
+        if line == b"\r\n" || line == b"\n" {
             break;
         }
+        if oversized {
+            continue;
+        }
+        let line = String::from_utf8_lossy(&line);
         if let Some((_, value)) = line
             .split_once(':')
             .filter(|(name, _)| name.eq_ignore_ascii_case("Content-Length"))
@@ -177,18 +228,49 @@ fn read_header(input: &mut impl BufRead) -> Result<Option<Result<usize, String>>
             });
         }
     }
-    Ok(Some(content_length.unwrap_or_else(|| {
-        Err("missing Content-Length header".to_string())
-    })))
+    let length = content_length
+        .clone()
+        .and_then(Result::ok)
+        .filter(|_| header_bytes > MAX_HEADER_BYTES);
+    if header_bytes > MAX_HEADER_BYTES {
+        return Ok(Some(Header {
+            length,
+            failure: Some(format!(
+                "message header exceeds the limit of {MAX_HEADER_BYTES} bytes"
+            )),
+        }));
+    }
+    Ok(Some(match content_length {
+        Some(Ok(length)) => Header {
+            length: Some(length),
+            failure: None,
+        },
+        Some(Err(failure)) => Header {
+            length: None,
+            failure: Some(failure),
+        },
+        None => Header {
+            length: None,
+            failure: Some("missing Content-Length header".into()),
+        },
+    }))
 }
 fn read_body(input: &mut impl BufRead, length: usize) -> Result<Vec<u8>, String> {
     if length > MAX_MESSAGE_BYTES {
-        return Err("message body too large".into());
+        return Err(format!(
+            "message body of {length} bytes exceeds the limit of {MAX_MESSAGE_BYTES} bytes"
+        ));
     }
-    let mut body = vec![0; length];
-    input
-        .read_exact(&mut body)
+    let mut body = Vec::with_capacity(length);
+    std::io::Read::take(&mut *input, length as u64)
+        .read_to_end(&mut body)
         .map_err(|failure| failure.to_string())?;
+    if body.len() < length {
+        return Err(format!(
+            "message body ended after {} of {length} bytes",
+            body.len()
+        ));
+    }
     Ok(body)
 }
 

@@ -62,6 +62,7 @@ M.execute_code=native.execute_code
 M.diagnostic_text=native.diagnostic_text
 -- Each module execution has its own Lua instruction budget (semantics §3.3).
 M.budget_enter=native.budget_enter
+M.max_formula_depth=native.max_formula_depth
 M.budget_leave=native.budget_leave
 M.project_chunk=native.project_chunk
 M.method_construction=native.method_construction

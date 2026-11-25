@@ -209,7 +209,7 @@ const NOT_APPLICABLE: &str = "metric email is not applicable to receiver domain"
 
 #[test]
 fn recovery_over_a_source_that_became_invalid_reports_the_same_cause_warm_and_cold() {
-    let (initial, warm, cold) = broken_source_reports(false, "tables.ORDERS,tables.PEOPLE");
+    let (initial, warm, cold) = broken_source_reports(false, "tables.ORDERS");
     assert_eq!(initial, Vec::<String>::new());
     assert_eq!(cold, [format!("demo/storage.lua:8: {NOT_APPLICABLE}")]);
     assert_eq!(warm, cold);
@@ -217,14 +217,12 @@ fn recovery_over_a_source_that_became_invalid_reports_the_same_cause_warm_and_co
 
 #[test]
 fn lookup_over_an_invalid_candidate_keeps_the_same_report_warm_and_cold() {
-    let (initial, warm, cold) =
-        broken_source_reports(true, "tables.ORDERS,tables.PEOPLE,tables.ARCHIVE");
-    let ambiguous =
-        "User.email: несколько from восстанавливают это свойство; оставьте один from для множества";
+    let (initial, warm, cold) = broken_source_reports(true, "tables.ORDERS");
+    let ambiguous = "User: у множества несколько from; перечислите все его таблицы в одном from";
     assert_eq!(
         initial,
         [
-            "demo/a.lua:7: Order.buyer: несколько физических реализаций User.email среди выбранных источников (rs_tables.ARCHIVE, rs_tables.PEOPLE)".to_owned(),
+            "demo/a.lua:7: Order.buyer: у User несколько from".to_owned(),
             format!("demo/r_archive.lua:6: {ambiguous}"),
             format!("demo/r_people.lua:6: {ambiguous}"),
         ]
@@ -258,7 +256,7 @@ local orders = probe.Order:materialized_as{database = "fixture", table = "orders
 orders.id = Order.id
 orders.party_id = Order.party:with_namespace(probe).id
 fixture.ORDERS = orders
-Order:from{fixture.ORDERS, fixture.PARTIES}
+Order:from{fixture.ORDERS}
 local view = probe.Order:with_namespace(tq.namespace("view"))
 view.id = Order.id
 view.party = Order.party
@@ -328,13 +326,10 @@ probe.Order = tq.dimension()
 }
 
 #[test]
-fn a_reference_needs_its_key_table_among_the_selected_sources() {
+fn a_reference_needs_a_from_of_its_set() {
     assert_eq!(
-        party_order_errors(&PARTY_ORDERS.replace(
-            "Order:from{fixture.ORDERS, fixture.PARTIES}",
-            "Order:from{fixture.ORDERS}"
-        )),
-        ["demo/model.lua:21: Order.party: нет физической реализации Party.id среди выбранных источников"]
+        party_order_errors(&PARTY_ORDERS.replace("Party:from{fixture.PARTIES}\n", "")),
+        ["demo/model.lua:20: Order.party: у Party нет from"]
     );
 }
 
@@ -381,79 +376,24 @@ fn two_party_implementations(parties_fields: &[&str], coded_fields: &[&str]) -> 
                 only(coded_fields)
             ),
         )
-        .replace(
-            "Order:from{fixture.ORDERS, fixture.PARTIES}",
-            "Order:from{fixture.ORDERS, fixture.PARTIES, fixture.CODED}",
-        )
 }
 
 #[test]
-fn two_from_recovering_the_label_are_ambiguous() {
-    let ambiguous = "Party.label: несколько from восстанавливают это свойство; оставьте один from для множества";
-    assert_eq!(
-        party_order_errors(&two_party_implementations(
-            &["id", "label"],
-            &["code", "label"]
-        )),
-        [
-            format!("demo/model.lua:13: {ambiguous}"),
-            format!("demo/model.lua:18: {ambiguous}"),
-        ]
-    );
-}
-
-#[test]
-fn a_property_recovered_by_another_identity_shares_its_key_with_two_from() {
-    // The label is stored only with the code and the order finds its party by
-    // id: linking the two identities needs a table with both, which makes two
-    // `from` promise the code.
-    let ambiguous =
-        "Party.code: несколько from восстанавливают это свойство; оставьте один from для множества";
-    assert_eq!(
-        party_order_errors(&two_party_implementations(
-            &["id", "code"],
-            &["code", "label"]
-        )),
-        [
-            format!("demo/model.lua:13: {ambiguous}"),
-            format!("demo/model.lua:18: {ambiguous}"),
-        ]
-    );
-}
-
-#[test]
-fn reference_read_uses_the_single_implementation_of_its_metric() {
-    // Without the label read, the displayed reference and its id use the only
-    // implementation of id.
-    let source = two_party_implementations(&["id"], &["code", "label"]).replace(
-        "view.party_label = Order.party:with_namespace(probe).label\n",
-        "view.party_id = Order.party:with_namespace(probe).id\n",
-    );
-    let model = Model::new(&[("demo/model.lua", &source)]);
-    let check = model.command(&["check"]);
-    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
-    assert_eq!(report["errors"], json!([]));
-    let query = model.rpc(
-        "typeql/explorer",
-        json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
-    );
-    assert_eq!(
-        sql_execution::check(
-            &json!({
-                "tables": [
-                    {"database":"fixture","name":"parties","fields":[{"name":"id","kind":"string"}],
-                     "rows":[{"id":"p1"},{"id":"p2"}]},
-                    {"database":"fixture","name":"coded_parties","fields":[{"name":"code","kind":"string"},{"name":"label","kind":"string"}],
-                     "rows":[{"code":"C1","label":"First"}]},
-                    {"database":"fixture","name":"orders","fields":[{"name":"id","kind":"string"},{"name":"party_id","kind":"string"}],
-                     "rows":[{"id":"o1","party_id":"p1"},{"id":"o2","party_id":"missing"}]}
-                ],
-                "queries":[{"name":"reference of two implementations","sql":query["sql"],"parameters":query["parameters"],
-                            "expected":[{"id":"o1","party":"p1","party_id":"p1"},
-                                        {"id":"o2","party":null,"party_id":null}]}]
-            }),
-            false
-        ),
-        1
-    );
+fn two_from_of_the_referenced_set_are_reported_with_the_reference() {
+    // A set has one `from`, whatever their views; the reference to it has
+    // no single `from` to read its key through.
+    let second = "Party: у множества несколько from; перечислите все его таблицы в одном from";
+    for (parties, coded) in [
+        (&["id", "label"][..], &["code", "label"][..]),
+        (&["id", "code"][..], &["code", "label"][..]),
+    ] {
+        assert_eq!(
+            party_order_errors(&two_party_implementations(parties, coded)),
+            [
+                format!("demo/model.lua:13: {second}"),
+                format!("demo/model.lua:18: {second}"),
+                "demo/model.lua:27: Order.party: у Party несколько from".to_owned(),
+            ]
+        );
+    }
 }

@@ -135,7 +135,7 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
             "branch conditions cannot select root rows: {sql}"
         );
         assert!(
-            sql.contains("WHERE \"read_fixture_5a1e\".\"fixture_id\" IS NOT NULL\n"),
+            sql.contains("WHERE \"read_5b48aeccb071\".\"fixture_id\" IS NOT NULL\n"),
             "{sql}"
         );
         assert_ne!(sql, compile("two.items"));

@@ -1,8 +1,11 @@
 //! Snowflake execution limits: the project's `typeql.json` `execution` section,
 //! overridden by the SNOWFLAKE_* variables of the environment files and process.
 use super::{ApiError, ApiResult};
-use serde_json::{json, Map, Value};
-use std::{collections::HashMap, time::Duration};
+use serde_json::{json, value::RawValue, Map, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Duration,
+};
 
 /// Largest statement timeout Snowflake accepts (seven days).
 pub const SNOWFLAKE_MAX_TIMEOUT: u64 = 604_800;
@@ -107,20 +110,30 @@ fn decimal(value: &str) -> Option<u64> {
 impl ExecutionLimits {
     /// `project` is the `execution` section of typeql.json as written; every
     /// value in it is checked even when an environment variable overrides it.
+    /// A present value must be valid in every source; only absence selects
+    /// the next source.
     pub fn resolve(
-        project: Option<&Value>,
+        project: Option<&RawValue>,
         environment: &HashMap<String, (String, &'static str)>,
     ) -> ApiResult<Self> {
-        let section = match project {
-            None => None,
-            Some(Value::Object(section)) => Some(section),
-            Some(_) => {
-                return Err(ApiError::new(
-                    500,
-                    "Некорректная настройка execution (typeql.json): ожидается объект",
-                ))
-            }
-        };
+        let section = project
+            .map(|section| {
+                section
+                    .get()
+                    .starts_with('{')
+                    .then(|| {
+                        serde_json::from_str::<BTreeMap<String, &RawValue>>(section.get()).ok()
+                    })
+                    .flatten()
+                    .ok_or_else(|| {
+                        ApiError::new(
+                            500,
+                            "Некорректная настройка execution (typeql.json): ожидается объект",
+                        )
+                    })
+            })
+            .transpose()?;
+        let section = section.as_ref();
         if let Some(field) = section
             .into_iter()
             .flat_map(|section| section.keys())
@@ -139,19 +152,18 @@ impl ExecutionLimits {
             let configured = section
                 .and_then(|section| section.get(key.name))
                 .map(|value| {
-                    value
-                        .as_u64()
+                    // A number no JSON value holds (1e400) is invalid like any other.
+                    serde_json::from_str::<Value>(value.get())
+                        .ok()
+                        .and_then(|value| value.as_u64())
                         .filter(|n| (key.min..=key.max).contains(n))
                         .ok_or_else(|| {
                             invalid(&format!("execution.{}", key.name), "typeql.json", key)
                         })
                 })
                 .transpose()?;
-            let overridden = environment
-                .get(key.env)
-                .filter(|(value, _)| !value.trim().is_empty());
-            let limit = if let Some((value, source)) = overridden {
-                let value = decimal(value.trim())
+            let limit = if let Some((value, source)) = environment.get(key.env) {
+                let value = decimal(value)
                     .filter(|n| (key.min..=key.max).contains(n))
                     .ok_or_else(|| invalid(key.env, source, key))?;
                 Limit {
@@ -321,13 +333,71 @@ mod tests {
         assert_eq!(limits.max_rows, limit(70, ".env.local"));
         assert_eq!(limits.attempts, limit(4, "web/.env"));
         let limits = project
-            .settings(&[("SNOWFLAKE_MAX_ROWS", "80"), ("SNOWFLAKE_ATTEMPTS", " ")])
+            .settings(&[("SNOWFLAKE_MAX_ROWS", "80")])
             .unwrap()
             .execution;
         assert_eq!(limits.max_rows, limit(80, "environment"));
-        // An empty value leaves the limit to typeql.json.
-        assert_eq!(limits.attempts, limit(2, "typeql.json"));
-        assert_eq!(limits.values(), [300, 400, 20, 2, 80]);
+        assert_eq!(limits.attempts, limit(4, "web/.env"));
+        assert_eq!(limits.values(), [300, 400, 20, 4, 80]);
+    }
+
+    #[test]
+    fn every_present_value_follows_one_rule_and_the_error_names_the_key() {
+        let rows = |label: &str| {
+            format!("Некорректная настройка {label}: ожидается целое число от 1 до 100000")
+        };
+        let section = "Некорректная настройка execution (typeql.json): ожидается объект";
+        // A present value is checked in typeql.json, an environment file and
+        // the process alike: absence alone selects the next source.
+        for (descriptor, expected) in [
+            (r#"{"execution": null}"#, section.to_owned()),
+            (r#"{"execution": "50"}"#, section.to_owned()),
+            (
+                r#"{"execution": {"max_rows": null}}"#,
+                rows("execution.max_rows (typeql.json)"),
+            ),
+            (
+                r#"{"execution": {"max_rows": 1e400}}"#,
+                rows("execution.max_rows (typeql.json)"),
+            ),
+            (
+                r#"{"execution": {"max_rows": -1e400}}"#,
+                rows("execution.max_rows (typeql.json)"),
+            ),
+            (
+                r#"{"execution": {"max_rows": 5e1}}"#,
+                rows("execution.max_rows (typeql.json)"),
+            ),
+        ] {
+            let project = Project::new(json!({}));
+            fs::write(project.0.join("typeql.json"), descriptor).unwrap();
+            assert_eq!(
+                project.settings(&[]).err().map(|error| error.message),
+                Some(expected),
+                "{descriptor}"
+            );
+        }
+        let project = Project::new(json!({"execution": {"max_rows": 50}}));
+        for value in ["", " ", " 50", "50 ", "\t50", "+50", "050", "5e1", "50.0"] {
+            assert_eq!(
+                project
+                    .settings(&[("SNOWFLAKE_MAX_ROWS", value)])
+                    .err()
+                    .map(|error| error.message),
+                Some(rows("SNOWFLAKE_MAX_ROWS (environment)")),
+                "{value:?}"
+            );
+        }
+        fs::write(project.0.join(".env.local"), "SNOWFLAKE_MAX_ROWS=\n").unwrap();
+        assert_eq!(
+            project.settings(&[]).err().map(|error| error.message),
+            Some(rows("SNOWFLAKE_MAX_ROWS (.env.local)"))
+        );
+        fs::write(project.0.join(".env.local"), "SNOWFLAKE_MAX_ROWS=60\n").unwrap();
+        assert_eq!(
+            project.settings(&[]).unwrap().execution.max_rows,
+            limit(60, ".env.local")
+        );
     }
 
     #[test]

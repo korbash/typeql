@@ -118,7 +118,10 @@ mod tests {
 pub(crate) fn visible_names(
     scope: &FileScope,
     wanted: Option<&str>,
-    mut load: impl FnMut(&NameNamespace) -> Result<(Vec<CellNameKey>, Vec<Import>), crate::CoreError>,
+    mut load: impl FnMut(
+        &NameNamespace,
+        Option<&BTreeSet<String>>,
+    ) -> Result<(Vec<CellNameKey>, Vec<Import>), crate::CoreError>,
 ) -> Result<
     (
         BTreeSet<(crate::storage::CellNameKey, String)>,
@@ -133,6 +136,7 @@ pub(crate) fn visible_names(
         active: &mut BTreeSet<NameNamespace>,
         load: &mut impl FnMut(
             &NameNamespace,
+            Option<&BTreeSet<String>>,
         ) -> Result<(Vec<CellNameKey>, Vec<Import>), crate::CoreError>,
         names: &mut BTreeSet<(CellNameKey, String)>,
         checked: &mut BTreeSet<CellNameKey>,
@@ -143,22 +147,26 @@ pub(crate) fn visible_names(
         if !active.insert(import.namespace.clone()) {
             return Ok(());
         }
-        let (members, includes) = load(&import.namespace)?;
         let views = import
             .views
             .iter()
             .chain(outer)
             .cloned()
             .collect::<Vec<_>>();
-        let mut members = members.into_iter().collect::<BTreeSet<_>>();
-        if let Some(wanted) = wanted {
-            // Invert each view and retain absent leaf subscriptions.
-            let originals = views
+        // Invert each view: a read of one name loads only the members that can
+        // appear under it, not the whole namespace (review 8, 4.5).
+        let originals = wanted.map(|wanted| {
+            views
                 .iter()
                 .rev()
                 .fold(BTreeSet::from([wanted.to_owned()]), |names, view| {
                     names.iter().flat_map(|name| view.originals(name)).collect()
-                });
+                })
+        });
+        let (members, includes) = load(&import.namespace, originals.as_ref())?;
+        let mut members = members.into_iter().collect::<BTreeSet<_>>();
+        if let Some(originals) = originals {
+            // Retain absent leaf subscriptions.
             members.retain(|key| {
                 key.member()
                     .is_some_and(|(_, name)| originals.contains(name))

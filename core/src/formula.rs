@@ -653,6 +653,10 @@ impl Expressions {
     pub fn get(&self, id: usize) -> Option<&Expression> {
         self.nodes.get(&id)
     }
+    /// The id the next added expression gets.
+    pub(crate) fn next_id(&self) -> usize {
+        self.next
+    }
     pub fn add(&mut self, node: Expression) -> Result<usize, crate::CoreError> {
         node.validate()?;
         let id = self.next;

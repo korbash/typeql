@@ -9,6 +9,26 @@ fn owner(name: &Name) -> &str {
     name.metadata.owner()
 }
 
+/// Names of one physical binding. Table bindings are keyed by the published
+/// object, so two modules publishing one table share these keys.
+fn binding_member(key: &NameKey) -> bool {
+    matches!(
+        key,
+        NameKey::Project(ProjectName::Binding(_) | ProjectName::BindingInput { .. })
+    )
+}
+
+/// The saved contract of a binding parked by `module`.
+fn parked_contract(key: &NameKey) -> Option<String> {
+    match key {
+        NameKey::Project(ProjectName::Parked { module, key }) => match key.as_ref() {
+            NameKey::Project(ProjectName::Binding(binding)) => Some(format!("{binding}@{module}")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub(in crate::storage) struct Draft {
     pub(in crate::storage) depth: usize,
@@ -17,9 +37,37 @@ pub(in crate::storage) struct Draft {
     modules_replaced: std::collections::HashSet<String>,
     factories_replaced: std::collections::HashSet<String>,
     names: BTreeMap<NameKey, Option<Name>>,
+    /// `names` by ordered prefix, so a prefix query reads only its range of
+    /// the draft instead of every name staged by the build (review 8, 4.5).
+    by_prefix: BTreeMap<Vec<u8>, BTreeSet<NameKey>>,
     bindings: BTreeMap<String, PhysicalBinding>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
+}
+
+impl Draft {
+    fn stage(&mut self, key: NameKey, value: Option<Name>) {
+        self.by_prefix
+            .entry(key.ordered_prefix())
+            .or_default()
+            .insert(key.clone());
+        self.names.insert(key, value);
+    }
+
+    /// Staged names whose ordered prefix starts with `prefix`.
+    fn staged_with_prefix<'a>(
+        &'a self,
+        prefix: &'a [u8],
+    ) -> impl Iterator<Item = (&'a NameKey, &'a Option<Name>)> + 'a {
+        self.by_prefix
+            .range::<[u8], _>((
+                std::ops::Bound::Included(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(move |(ordered, _)| ordered.starts_with(prefix))
+            .flat_map(|(_, keys)| keys.iter())
+            .map(|key| (key, &self.names[key]))
+    }
 }
 
 impl Store {
@@ -62,7 +110,7 @@ impl Store {
         }
         // Another module's publication of the same key is ordered by the
         // names table (`cell_put_name`), independently of execution order.
-        if key.public_export()
+        if (key.public_export() || binding_member(key))
             && self
                 .saved_name_context()
                 .is_some_and(|(module, _)| owner(&candidate) != module)
@@ -271,11 +319,35 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn cell_invalidate_syntax_names(
+    /// A module whose Lua failed during this execution. Its names other
+    /// than publications (physical contracts, memoized call outputs, scopes)
+    /// retire at once; the publications it already flushed stay for
+    /// `record_failed_execution`, which binds them to the failure, so their
+    /// readers inherit the cause instead of reporting missing names. A failed
+    /// factory call retires its publications.
+    pub(crate) fn saved_execution_failure(&self, module: &str, factory: bool) -> Result<()> {
+        if factory {
+            return self.saved_name_failure(module, true);
+        }
+        for key in self.cell_module_export_keys(module)? {
+            if !key.public_export() && !matches!(key, NameKey::Diagnostic { .. }) {
+                self.remove_owned_name(&key, module, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Names of a module that did not complete. `executed`: its Lua ran
+    /// and failed, and its published declarations take the failure `root`
+    /// (a cold build runs it as well). Otherwise a syntax error kept it from
+    /// running: a cold build never executes it and has none of its names
+    /// (architecture §6.5).
+    pub(crate) fn cell_invalidate_failed_names(
         &self,
         module: &str,
         path: &str,
         root: &CellId,
+        executed: bool,
     ) -> Result<()> {
         let mut keys = self.cell_module_export_keys(module)?;
         keys.extend(self.source_export_names(path)?);
@@ -283,25 +355,31 @@ impl Store {
             if matches!(key, NameKey::Diagnostic { .. }) {
                 continue;
             }
-            if key.call_output()
+            let Some(mut candidate) = self.cell_get_name(&key)? else {
+                continue;
+            };
+            let owned = owner(&candidate) == module;
+            // Readers of a publication of an executed module inherit its
+            // failure; other names of the module retire with it.
+            if owned && !(executed && key.public_export()) {
+                self.remove_owned_name(&key, module, None)?;
+            } else if key.call_output()
                 || matches!(
                     key,
                     NameKey::Project(ProjectName::Binding(_) | ProjectName::Recovery { .. })
                 )
             {
                 self.remove_owned_name(&key, module, None)?;
-            } else if let Some(mut candidate) = self.cell_get_name(&key)? {
-                if owner(&candidate) == module
-                    || candidate
-                        .metadata
-                        .definition()
-                        .is_some_and(|location| location.path == path)
-                {
-                    candidate.cell = *root;
-                    candidate.source = None;
-                    candidate.metadata.blocked_metric_key = None;
-                    self.set_name(&key, Some(candidate))?;
-                }
+            } else if owned
+                || candidate
+                    .metadata
+                    .definition()
+                    .is_some_and(|location| location.path == path)
+            {
+                candidate.cell = *root;
+                candidate.source = None;
+                candidate.metadata.blocked_metric_key = None;
+                self.set_name(&key, Some(candidate))?;
             }
         }
         Ok(())
@@ -467,11 +545,22 @@ impl Store {
     }
 
     fn store_draft_name(&self, draft: &Draft, key: &NameKey) -> Result<()> {
-        let value = draft.names.get(key).and_then(Option::as_ref);
+        // A saved Name does not depend on which modules executed in the run.
+        let saved = draft.names.get(key).and_then(Option::as_ref).map(|value| {
+            let mut value = value.clone();
+            value.metadata.forget_declaration_ref();
+            value
+        });
+        let value = saved.as_ref();
         self.store_name(key, value)?;
         if let (Some(_), NameKey::Project(ProjectName::Binding(key))) = (value, key) {
             if let Some(binding) = draft.bindings.get(key) {
                 self.physical_put(key, binding)?;
+            }
+        }
+        if let (Some(_), Some(key)) = (value, parked_contract(key)) {
+            if let Some(binding) = draft.bindings.get(&key) {
+                self.physical_put(&key, binding)?;
             }
         }
         Ok(())
@@ -501,18 +590,51 @@ impl Store {
             ),
         };
         self.cell_put_name(&address, &name)?;
+        if !self
+            .cell_get_name(&address)?
+            .is_some_and(|holder| holder.cell == root && owner(&holder) == owner(&name))
+        {
+            // Parked behind another module's table: that module's object
+            // reports the duplicate; the contract waits with the parked Name.
+            let parked = Self::parked_key(&address, owner(&name));
+            let key = parked_contract(&parked).expect("a parked binding");
+            return self.stage_contract(&parked, &key, binding);
+        }
         self.cell_publish_error(
             &root,
             &name.metadata,
             DiagnosticSubject::Name(address.clone()),
         )?;
         if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
-            draft.names.insert(address.clone(), Some(name));
-            draft.changes.insert(address);
+            draft.stage(address.clone(), Some(name));
+        }
+        self.stage_contract(&address, key, binding)
+    }
+
+    /// Save `binding` under `key` with the Name at `address`.
+    fn stage_contract(&self, address: &NameKey, key: &str, binding: PhysicalBinding) -> Result<()> {
+        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            draft.changes.insert(address.clone());
             draft.bindings.insert(key.into(), binding);
             return Ok(());
         }
         self.physical_put(key, &binding)
+    }
+
+    /// The contract waiting with a parked binding Name.
+    fn parked_binding(&self, parked: &NameKey) -> Result<Option<PhysicalBinding>> {
+        let Some(key) = parked_contract(parked) else {
+            return Ok(None);
+        };
+        if let Some(binding) = self
+            .name_draft
+            .borrow()
+            .as_ref()
+            .and_then(|draft| draft.bindings.get(&key))
+        {
+            return Ok(Some(binding.clone()));
+        }
+        self.physical_binding(&key)
     }
 
     pub(in crate::storage) fn draft_physical_binding(
@@ -644,6 +766,17 @@ impl Store {
                         self.cell_check_export(key, value.metadata.declaration_ref())?;
                     }
                 }
+            } else if binding_member(key)
+                && owner(&previous) != owner(&value)
+                && !self.cell_declaration_retiring(owner(&previous), key)
+            {
+                // A table published under one object key by two modules: its
+                // binding follows the holder of that key (the first module in
+                // name order); the other waits without a second diagnostic.
+                if owner(&value) > owner(&previous) {
+                    return self.cell_park(key, &value, None, false);
+                }
+                self.cell_park(key, &previous, None, false)?;
             }
         }
         self.capture_name(key, &value);
@@ -679,9 +812,66 @@ impl Store {
         })
     }
 
+    /// A Name that several modules declare, such as a namespace: the first
+    /// module in name order holds the key and the others wait at their
+    /// parked addresses without a diagnostic, so the holder does not depend
+    /// on which modules executed (architecture §3.4, §6.3).
+    pub(crate) fn cell_put_shared_name(&self, key: &NameKey, value: &Name) -> Result<()> {
+        if let Some(previous) = self.cell_get_name(key)? {
+            if owner(&previous) != owner(value)
+                && !self.cell_declaration_retiring(owner(&previous), key)
+            {
+                if owner(value) > owner(&previous) {
+                    return self.cell_park(key, value, None, false);
+                }
+                self.cell_park(key, &previous, None, false)?;
+            }
+        }
+        self.cell_put_name(key, value)
+    }
+
+    /// The candidate of `module` for `key`: the one it holds, or the one it
+    /// parked behind another module's publication.
+    pub(crate) fn cell_own_candidate(&self, key: &NameKey, module: &str) -> Result<Option<Name>> {
+        if let Some(holder) = self
+            .cell_get_name(key)?
+            .filter(|holder| owner(holder) == module)
+        {
+            return Ok(Some(holder));
+        }
+        Ok(self
+            .cell_get_name(&Self::parked_key(key, module))?
+            .map(|mut waiting| {
+                waiting.metadata.blocked_metric_key = None;
+                waiting
+            }))
+    }
+
     /// Keep `value` at its parked address, subscribed to `key`, and report
     /// it as a duplicate of the holder's publication.
     fn cell_park_publication(&self, key: &NameKey, value: &Name, holder: &Name) -> Result<()> {
+        self.cell_park(key, value, Some(holder), false)
+    }
+
+    /// A publication of the holder's module on another receiver whose domain
+    /// is proved equal: parked and reported like a duplicate of another module.
+    pub(crate) fn cell_park_duplicate(
+        &self,
+        key: &NameKey,
+        value: &Name,
+        holder: &Name,
+    ) -> Result<()> {
+        // Like a rejected publication, the duplicate also names its own site.
+        self.cell_park(key, value, Some(holder), true)
+    }
+
+    fn cell_park(
+        &self,
+        key: &NameKey,
+        value: &Name,
+        holder: Option<&Name>,
+        own_site: bool,
+    ) -> Result<()> {
         let module = owner(value).to_owned();
         let parked = Self::parked_key(key, &module);
         if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
@@ -702,7 +892,7 @@ impl Store {
         waiting.metadata.blocked_metric_key = Some(key.clone());
         self.capture_name(&parked, &waiting);
         self.set_name(&parked, Some(waiting))?;
-        let Some(location) = value.metadata.definition().cloned() else {
+        let (Some(holder), Some(location)) = (holder, value.metadata.definition().cloned()) else {
             return Ok(());
         };
         let message = format!("duplicate export {key}");
@@ -717,8 +907,11 @@ impl Store {
                 crate::semantic_plan::values::StaticType::Error,
             )?,
         )?;
-        let mut site = DiagnosticSite::from(location);
+        let mut site = DiagnosticSite::from(location.clone());
         site.related = holder.metadata.related(None).into_iter().collect();
+        if own_site {
+            site.related.push(location.clone().into());
+        }
         let subject = DiagnosticSubject::Name(parked);
         let metadata =
             NameMetadata::diagnostic_name(value.metadata.owner_origin(), site, subject.clone());
@@ -758,8 +951,17 @@ impl Store {
         }
         let mut value = candidate.clone();
         value.metadata.blocked_metric_key = None;
+        let contract = self.parked_binding(parked)?;
         self.cell_delete_name(parked)?;
         self.cell_put_name(key, &value)?;
+        if let (Some(contract), NameKey::Project(ProjectName::Binding(binding))) =
+            (contract, key.as_ref())
+        {
+            if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+                draft.stage((**key).clone(), Some(value.clone()));
+            }
+            self.stage_contract(key, binding, contract)?;
+        }
         let mut moved = self.cell_remove_parked_diagnostics(parked)?;
         moved.extend([parked.clone(), (**key).clone()]);
         Ok(Some(moved))
@@ -772,13 +974,18 @@ impl Store {
         origin: NameOwner,
     ) -> Result<()> {
         let key = NameKey::Project(ProjectName::Composition(domain));
-        if let Some(mut previous) = self.cell_get_name(&key)? {
+        if let Some(mut previous) = self
+            .cell_get_name(&key)?
+            .filter(|previous| owner(previous) == origin.declared_by)
+        {
             let old = previous.cell;
             previous.cell = cell;
             self.cell_retarget_candidate(&key, owner(&previous), &old, &cell)?;
             self.cell_put_name(&key, &previous)
         } else {
-            self.cell_put_name(
+            // Modules declaring one dimension share its composition; the
+            // holder does not depend on which of them executed.
+            self.cell_put_shared_name(
                 &key,
                 &Name {
                     cell,
@@ -808,8 +1015,11 @@ impl Store {
                     if let NameKey::Project(ProjectName::Binding(binding)) = key {
                         draft.bindings.remove(binding);
                     }
+                    if let Some(binding) = parked_contract(key) {
+                        draft.bindings.remove(&binding);
+                    }
                 }
-                draft.names.insert(key.clone(), value);
+                draft.stage(key.clone(), value);
                 return Ok(());
             }
         }
@@ -817,6 +1027,10 @@ impl Store {
     }
 
     pub(super) fn cell_current_domain_key(&self, key: &NameKey, cell: &CellId) -> Result<NameKey> {
+        // A parked publication is addressed by the key its domain gives now.
+        if let NameKey::Project(ProjectName::Parked { key: exact, .. }) = key {
+            return self.cell_current_domain_key(exact, cell);
+        }
         if !matches!(
             key,
             NameKey::Metric {
@@ -862,17 +1076,34 @@ impl Store {
             return Ok(false);
         };
         candidate.cell = *new;
-        let target = self.cell_current_domain_key(key, new)?;
+        // A parked publication follows the domain of its own cell.
+        let (parked, exact) = match key {
+            NameKey::Project(ProjectName::Parked { key: exact, .. }) => (true, (**exact).clone()),
+            _ => (false, key.clone()),
+        };
+        let target = self.cell_current_domain_key(&exact, new)?;
         candidate.metadata.blocked_metric_key = None;
+        if parked && target == exact {
+            candidate.metadata.blocked_metric_key = Some(exact);
+            self.set_name(key, Some(candidate))?;
+            return Ok(true);
+        }
         if target != *key {
-            if self.cell_get_name(&target)?.is_none() {
-                self.cell_put_name(&target, &candidate)?;
-                self.cell_delete_name(key)?;
-                return Ok(true);
+            if parked {
+                self.cell_remove_parked_diagnostics(key)?;
             }
-            // Keep the rejected declaration reachable at its original address.
-            // The ordinary users index wakes it when the exact target is freed.
-            candidate.metadata.blocked_metric_key = Some(target);
+            self.cell_delete_name(key)?;
+            match self.cell_get_name(&target)? {
+                None => self.cell_put_name(&target, &candidate)?,
+                // Equal domains of one module: wait at the parked address,
+                // like a cold build that publishes both (`cell_park_duplicate`).
+                Some(holder) if owner(&holder) == owner(&candidate) => {
+                    self.cell_park_duplicate(&target, &candidate, &holder)?
+                }
+                // Another module's publication is ordered by the names table.
+                Some(_) => self.cell_put_name(&target, &candidate)?,
+            }
+            return Ok(true);
         }
         self.set_name(key, Some(candidate))?;
         Ok(true)
@@ -907,6 +1138,9 @@ impl Store {
             if value.is_none() {
                 self.physical_remove(name)?;
             }
+        }
+        if let (None, Some(name)) = (value, parked_contract(key)) {
+            self.physical_remove(&name)?;
         }
         if key.public_export() {
             if let Some(old) =
@@ -1302,13 +1536,22 @@ impl Store {
         // A published name keeps its own diagnostic for an error of its own
         // formula; a name on a domain failed in the same file does not.
         let mut reported = BTreeMap::<_, BTreeSet<_>>::new();
+        // A failed module reports its own cause; readers of its publications
+        // in any file inherit it without a diagnostic of their own.
+        let mut failures = BTreeSet::new();
         for (_, binding) in &names {
             if let Some(site) = binding.metadata.diagnostic() {
                 reported
                     .entry(site.location.path.clone())
                     .or_default()
                     .insert(binding.cell);
+                if site.code == Some(DiagnosticCode::ModuleFailure) {
+                    failures.insert(binding.cell);
+                }
             }
+        }
+        for cells in reported.values_mut() {
+            cells.extend(failures.iter().copied());
         }
         let mut shown = Vec::new();
         // Unnamed lookups shown in each file.
@@ -1482,6 +1725,9 @@ impl Store {
                 self.cell_metric_family(namespace, name)?
             }
             NameKey::NamespaceMembers { namespace } => self.cell_namespace_members(namespace)?,
+            NameKey::NamespaceObjects { namespace } => {
+                self.cell_name_prefix(&NameKey::object_prefix(namespace))?
+            }
             _ => self
                 .cell_get_name(key)?
                 .map(|value| (key.clone(), value))
@@ -1570,13 +1816,11 @@ impl Store {
             Ok(names)
         })?;
         if let Some(draft) = self.name_draft.borrow().as_ref() {
-            for (key, value) in &draft.names {
-                if key.ordered_prefix().starts_with(prefix) {
-                    if let Some(value) = value {
-                        names.insert(key.clone(), value.clone());
-                    } else {
-                        names.remove(key);
-                    }
+            for (key, value) in draft.staged_with_prefix(prefix) {
+                if let Some(value) = value {
+                    names.insert(key.clone(), value.clone());
+                } else {
+                    names.remove(key);
                 }
             }
         }

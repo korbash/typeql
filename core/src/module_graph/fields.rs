@@ -241,16 +241,26 @@ impl Graph {
                 name: name.clone(),
                 domain: domain_key,
             };
+            let mut waiting = None;
             if let Err(error) =
                 crate::context::with(|c| c.store.cell_check_metric_declaration(&key))
             {
-                if let Some(previous) =
-                    crate::context::with(|c| c.store.cell_get_name(&key.name_key()))?
-                {
-                    related.extend(previous.metadata.related(None));
-                    related.push(location.clone().into());
+                let previous = crate::context::with(|c| c.store.cell_get_name(&key.name_key()))?;
+                // Another receiver of this module whose domain is proved equal
+                // to the holder's: the publication waits at its parked address
+                // and follows its own domain, as when a warm rebuild makes two
+                // domains equal (architecture §3.4).
+                match previous {
+                    Some(holder) if self.parks_behind(&holder, &location, domain)? => {
+                        waiting = Some(holder);
+                    }
+                    Some(previous) => {
+                        related.extend(previous.metadata.related(None));
+                        related.push(location.clone().into());
+                        return Err(error);
+                    }
+                    None => return Err(error),
                 }
-                return Err(error);
             }
             let cell = complete_at_subject(
                 build(self, &key, domain)?,
@@ -276,14 +286,15 @@ impl Graph {
                         },
                     },
                 );
-                c.store.cell_put_name(
-                    &key.name_key(),
-                    &CellName {
-                        source: None,
-                        cell: cell.clone(),
-                        metadata,
-                    },
-                )
+                let value = CellName {
+                    source: None,
+                    cell: cell.clone(),
+                    metadata,
+                };
+                match &waiting {
+                    Some(holder) => c.store.cell_park_duplicate(&key.name_key(), &value, holder),
+                    None => c.store.cell_put_name(&key.name_key(), &value),
+                }
             })?;
             self.validate_family_at(&location, &key.namespace, Some(&name))?;
             Ok(AddressValue::Published {
@@ -373,6 +384,30 @@ impl Graph {
                     Ok((key, cell.clone()))
                 })
                 .collect()
+        })
+    }
+}
+
+impl Graph {
+    /// A duplicate key of this module published on another receiver: the
+    /// domains are only proved equal, so the publication is kept parked.
+    fn parks_behind(
+        &self,
+        holder: &CellName,
+        location: &DeclarationLocation,
+        domain: CellId,
+    ) -> Result<bool> {
+        crate::context::with(|c| {
+            if holder.metadata.owner() != c.store.name_owner(Some(location))?.declared_by {
+                return Ok(false);
+            }
+            let Some(formula) = c.store.cell_formula(&holder.cell)? else {
+                return Ok(false);
+            };
+            Ok(
+                crate::semantic_plan::domains::Domain::declaration_cell(&formula)
+                    .is_some_and(|receiver| receiver != domain),
+            )
         })
     }
 }

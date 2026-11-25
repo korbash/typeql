@@ -33,7 +33,7 @@ local sensors = fixture.table(schema.Sensor, Sensor, tables, 'Sensors', {table='
   {'score', 'stored_score'},
   {'ingestion', tq.unused},
 })
-Sensor:from{sensors, sites}
+Sensor:from{sensors}
 
 local Reading = schema.Reading:with_namespace(schema)
 Reading:declare('row_key', tq.Number, {inverse=true})
@@ -43,7 +43,7 @@ Reading:declare('value', tq.Number)
 Reading:declare('timestamp', tq.Time)
 Reading:from{fixture.table(schema.Reading, Reading, tables, 'Readings', {table='readings'}, {
   {'row_key'}, {'id'}, {'sensor', Reading.sensor:with_namespace(schema).id}, {'value'}, {'at', 'timestamp'},
-}), sensors}
+})}
 
 local Empty = schema.Empty:with_namespace(schema)
 Empty:declare('id', tq.String, {inverse=true})

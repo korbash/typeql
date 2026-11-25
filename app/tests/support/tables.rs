@@ -102,7 +102,7 @@ fn deals(storage_extra: &str, after: &str, sources: &str) -> Model {
 
 #[test]
 fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
-    let model = deals("", "", "dwh.DEALS, dwh.USERS");
+    let model = deals("", "", "dwh.DEALS");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
@@ -143,26 +143,34 @@ fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
     assert_eq!(
         table["recoveries"],
         json!([{"target":"Deal","identity":"id",
-            "sources":{"dwh.DEALS":"dwh.DEALS","dwh.USERS":"dwh.USERS"},
+            "sources":{"dwh.DEALS":"dwh.DEALS"},
             "fields":[
                 {"field":"amount","rule":"direct read","source":"dwh.DEALS",
                  "columns":["AMOUNT"],"row_key":["DEAL_ID"],"premises":[]},
                 {"field":"buyer","rule":"reference","source":"dwh.DEALS",
                  "columns":["BUYER_ID"],"row_key":["DEAL_ID"],
                  "premises":["User.id: inverse = true",
-                    "единственная реализация User.id среди выбранных источников"]},
+                    "User.id восстанавливает from у User"]},
                 {"field":"id","rule":"direct read","source":"dwh.DEALS",
                  "columns":["DEAL_ID"],"row_key":["DEAL_ID"],"premises":[]}]}])
     );
 }
 
 #[test]
-fn without_the_users_table_the_buyer_names_the_missing_user_id() {
-    let model = deals("", "", "dwh.DEALS");
-    assert_errors(
-        &model.rebuild(),
-        &["Deal.buyer: нет физической реализации User.id среди выбранных источников"],
-    );
+fn without_a_from_of_users_the_buyer_names_the_missing_from() {
+    let recovery = DEALS_RECOVERY
+        .replace("users.User:from{dwh.USERS}\n", "")
+        .replace("SOURCES", "dwh.DEALS");
+    let model = Model::new(&[
+        ("demo/model.lua", ENTRY),
+        ("demo/schema.lua", DEALS_SCHEMA),
+        (
+            "demo/storage.lua",
+            &DEALS_STORAGE.replace("EXTRA", "").replace("AFTER", ""),
+        ),
+        ("demo/recovery.lua", &recovery),
+    ]);
+    assert_errors(&model.rebuild(), &["Deal.buyer: у User нет from"]);
 }
 
 #[test]
@@ -198,25 +206,24 @@ fn a_view_narrows_the_promise_of_from() {
 
 #[test]
 fn declare_on_a_table_is_an_error() {
-    let model = deals("t:declare('flag',tq.Bool)", "", "dwh.DEALS, dwh.USERS");
+    let model = deals("t:declare('flag',tq.Bool)", "", "dwh.DEALS");
     assert_errors(
         &model.rebuild(),
         &["declare на таблице недопустим: базовые свойства объявляются в схеме, колонка задаётся формулой t.NAME = ..."],
     );
 }
 
+/// `t.name` reads a metric of the stored set, never a column (semantics
+/// §5.3); an unused column is unreadable through `rows` of `t:with_inverse`.
 #[test]
-fn reading_an_unused_column_is_an_error() {
-    let model = deals("local flag=t.RAW_FLAG", "", "dwh.DEALS, dwh.USERS");
-    assert_errors(
-        &model.rebuild(),
-        &["колонка RAW_FLAG помечена tq.unused и не читается"],
-    );
+fn reading_a_name_through_the_table_reads_a_metric() {
+    let model = deals("local flag=t.RAW_FLAG", "", "dwh.DEALS");
+    assert_errors(&model.rebuild(), &["no metric RAW_FLAG"]);
 }
 
 #[test]
 fn a_column_cannot_be_written_to_a_published_table() {
-    let model = deals("", "t.EXTRA=t.amount", "dwh.DEALS, dwh.USERS");
+    let model = deals("", "t.EXTRA=t.amount", "dwh.DEALS");
     assert_errors(
         &model.rebuild(),
         &["таблица dwh.DEALS уже опубликована; колонку EXTRA добавить нельзя"],
@@ -228,7 +235,7 @@ fn an_unpublished_table_cannot_be_selected_in_from() {
     let model = deals(
         "local hidden=deals.Deal:materialized_as{database='dwh',table='HIDDEN'}\nhidden.DEAL_ID=hidden.id\ndeals.Deal:from{hidden}",
         "",
-        "dwh.DEALS, dwh.USERS",
+        "dwh.DEALS",
     );
     assert_errors(
         &model.rebuild(),
@@ -241,8 +248,10 @@ fn from_accepts_neither_a_builder_nor_options() {
     let expected =
         "from принимает только список опубликованных таблиц; builder и опции не поддерживаются";
     for call in [
-        "deals.Deal:from({dwh.DEALS, dwh.USERS}, function(rows) return rows end)",
-        "deals.Deal:from({dwh.DEALS, dwh.USERS}, {identity='id'})",
+        "deals.Deal:from({dwh.DEALS}, function(rows) return rows end)",
+        "deals.Deal:from({dwh.DEALS}, {identity='id'})",
+        "deals.Deal:from{dwh.DEALS, identity='id'}",
+        "deals.Deal:from(function(rows) return rows end)",
     ] {
         let model = Model::new(&[
             ("demo/model.lua", ENTRY),
@@ -298,19 +307,19 @@ fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
 }
 
 #[test]
-fn two_from_for_one_set_and_property_are_ambiguous() {
+fn two_from_for_one_set_are_an_error_at_each() {
     let model = deals(
         "",
         "",
-        "dwh.DEALS, dwh.USERS}\ndeals.Deal:with_namespace(deals:only{'id','amount'}):from{dwh.DEALS",
+        "dwh.DEALS}\ndeals.Deal:with_namespace(deals:only{'id','amount'}):from{dwh.DEALS",
     );
     let report = model.rebuild();
     let messages = messages(&report["errors"]).collect::<Vec<_>>();
     assert_eq!(
         messages,
         [
-            "Deal.amount: несколько from восстанавливают это свойство; оставьте один from для множества",
-            "Deal.amount: несколько from восстанавливают это свойство; оставьте один from для множества",
+            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
+            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
         ],
         "{report}"
     );
@@ -427,7 +436,7 @@ DISCRIMINATOR
 dwh.ORDERS=orders
 ns.User:from{dwh.USERS}
 ns.Bot:from{dwh.BOTS}
-ns.Order:from{dwh.ORDERS, dwh.USERS, dwh.BOTS}
+ns.Order:from{dwh.ORDERS}
 local shown=tq.file_namespace('shown')
 local view=ns.Order:with_namespace(shown)
 view.id=ns.Order.id
@@ -470,7 +479,7 @@ fn a_union_reference_with_overlapping_ids_needs_a_branch_discriminator_column() 
 
 #[test]
 fn renaming_a_column_changes_sql_but_no_logical_cell_without_rerunning_from() {
-    let model = deals("", "", "dwh.DEALS, dwh.USERS");
+    let model = deals("", "", "dwh.DEALS");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let logical = |model: &Model| {
@@ -505,7 +514,7 @@ fn materialized_as_on_a_qualified_receiver_is_an_error() {
     let model = deals(
         "local view=deals.Deal:with_namespace(deals):materialized_as{database='dwh',table='VIEW'}",
         "",
-        "dwh.DEALS, dwh.USERS",
+        "dwh.DEALS",
     );
     assert_errors(
         &model.rebuild(),
@@ -596,7 +605,7 @@ fn from_executed_before_the_table_module_derives_once_the_table_appears() {
             ),
             (
                 "demo/recovery.lua",
-                &DEALS_RECOVERY.replace("SOURCES", "dwh.DEALS, dwh.USERS"),
+                &DEALS_RECOVERY.replace("SOURCES", "dwh.DEALS"),
             ),
         ])
     };
@@ -619,7 +628,7 @@ fn from_executed_before_the_table_module_derives_once_the_table_appears() {
     assert_eq!(compile(&late), cold);
     let recovery = format!(
         "-- edited\n{}",
-        DEALS_RECOVERY.replace("SOURCES", "dwh.DEALS, dwh.USERS")
+        DEALS_RECOVERY.replace("SOURCES", "dwh.DEALS")
     );
     let report = late.save("demo/recovery.lua", &recovery);
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -628,13 +637,13 @@ fn from_executed_before_the_table_module_derives_once_the_table_appears() {
 
 #[test]
 fn a_table_that_is_never_published_is_reported_after_the_build() {
-    let model = deals("", "", "dwh.DEALS, dwh.USERS, dwh.NOPE");
+    let model = deals("", "", "dwh.DEALS, dwh.NOPE");
     assert_errors(&model.rebuild(), &["таблица dwh.NOPE не опубликована"]);
 }
 
 #[test]
 fn a_failed_column_is_reported_once() {
-    let model = deals("t.BAD=t.missing", "", "dwh.DEALS, dwh.USERS");
+    let model = deals("t.BAD=t.missing", "", "dwh.DEALS");
     let report = model.rebuild();
     assert_errors(&report, &["no metric missing"]);
 }
@@ -693,30 +702,29 @@ fn people_result(sql: &str, expected: Value) -> usize {
     sql_execution::check(&fixture, false)
 }
 
-/// Rule 4 counts the selected tables that store the key, whether or not
-/// they are sources of a `from` of the key's set.
+/// Rule 4 reads the key through the `from` of the referenced set; a table
+/// of another set in `from`, even one storing the key, is an error.
 #[test]
-fn rule_four_counts_the_selected_tables_that_store_the_key() {
-    let ambiguous = people_model(
-        "ns.Person|nil",
-        "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS,dwh.PEOPLE,dwh.ARCHIVE}",
-    );
-    assert_errors(
-        &ambiguous.rebuild(),
-        &["Order.buyer: несколько физических реализаций Person.uid среди выбранных источников (dwh.ARCHIVE, dwh.PEOPLE)"],
-    );
-    // The archive has no `from` of its own; it still implements the key.
-    let archive = people_model(
+fn rule_four_reads_the_key_through_the_from_of_its_set() {
+    let other = people_model(
         "ns.Person|nil",
         "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS,dwh.ARCHIVE}",
     );
-    assert_eq!(archive.rebuild()["errors"], json!([]));
-    // The display of a person is its earliest declared injective metric
-    // (`uid`), whatever the names.
+    assert_errors(
+        &other.rebuild(),
+        &["Order: from перечисляет только таблицы Order и его частей; dwh.ARCHIVE хранит Person"],
+    );
+    let model = people_model(
+        "ns.Person|nil",
+        "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS}",
+    );
+    assert_eq!(model.rebuild()["errors"], json!([]));
+    // The archived person "c" is not in the `from` of Person. A person is
+    // shown by its identity, chosen among `id` and `uid` by their cells only.
     assert_eq!(
         people_result(
-            &compile(&archive),
-            json!([{"id":10,"buyer":null},{"id":11,"buyer":null},{"id":12,"buyer":"c"}])
+            &compile(&model),
+            json!([{"id":10,"buyer":1},{"id":11,"buyer":2},{"id":12,"buyer":null}])
         ),
         1
     );
@@ -729,19 +737,19 @@ fn rule_four_counts_the_selected_tables_that_store_the_key() {
 fn a_subset_and_a_non_null_reference_are_recovered_through_the_key() {
     let member = people_model(
         "ns.Member|nil",
-        "ns.Member:from{dwh.MEMBERS}\nns.Order:from{dwh.ORDERS,dwh.PEOPLE,dwh.MEMBERS}",
+        "ns.Member:from{dwh.MEMBERS}\nns.Order:from{dwh.ORDERS}",
     );
     assert_eq!(member.rebuild()["errors"], json!([]));
     assert_eq!(
         people_result(
             &compile(&member),
-            json!([{"id":10,"buyer":null},{"id":11,"buyer":"b"},{"id":12,"buyer":null}])
+            json!([{"id":10,"buyer":null},{"id":11,"buyer":2},{"id":12,"buyer":null}])
         ),
         1
     );
     let required = people_model(
         "ns.Person",
-        "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS,dwh.PEOPLE}",
+        "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS}",
     );
     assert_eq!(required.rebuild()["errors"], json!([]));
 }
@@ -794,7 +802,7 @@ local c=ns.Currency:materialized_as{database='main',table='currencies'}; c.ID=c.
 local t=ns.B:materialized_as{database='main',table='b'}
 t.ID=t.id; t.AMOUNT=t.price.amount; t.CURRENCY=t.price.currency.id; dwh.B=t
 ns.Currency:from{dwh.C}
-ns.B:from{dwh.B,dwh.C}
+ns.B:from{dwh.B}
 local shown=tq.file_namespace('shown')
 local view=ns.B:with_namespace(shown)
 view.amount=ns.B.price.amount

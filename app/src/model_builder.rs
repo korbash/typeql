@@ -555,7 +555,9 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             let attempt = status.completed + 1;
             let generation = status.generation;
             status.running = Some((attempt, generation));
-            let interrupt = Arc::new(AtomicBool::new(false));
+            // The same flag interrupts Lua and the semantic work in Rust.
+            let interrupt = host.interrupt();
+            interrupt.store(false, Ordering::Release);
             status.active_operation = Some(interrupt.clone());
             worker.set_cancellation(interrupt);
             attempt
@@ -634,6 +636,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
         let mut status = shared.status.lock().unwrap();
         status.running = None;
         status.active_operation = None;
+        host.interrupt().store(false, Ordering::Release);
         status.completed = attempt;
         if did_build && completion.is_ok() {
             status.builds += 1;

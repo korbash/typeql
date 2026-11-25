@@ -1,0 +1,1040 @@
+//! `from` of a set (reverse-sources.md «Восстановление», «Несколько таблиц
+//! одного множества»): a reference is recovered through the `from` of the
+//! referenced set, `from` lists only tables of its own set or its parts,
+//! a set has one `from`, and several tables of one set join by identity.
+use super::*;
+
+fn compile(model: &Model) -> String {
+    let packet = json!({"selector":{"path":model.0.join("demo/model.lua")}});
+    let query = model.rpc(
+        "typeql/explorer",
+        json!({"args":["--compile",packet.to_string()]}),
+    );
+    query["sql"].as_str().expect("SQL document").to_owned()
+}
+
+/// Deals and users in one file; `FROM` is replaced by the `from` calls.
+const DEALS: &str = r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.User=tq.dimension()
+s.Deal=tq.dimension()
+local User,Deal=s.User,s.Deal
+local user=User:with_namespace(s)
+user:declare('id',tq.Integer,{inverse=true})
+user:declare('uid',tq.String,{inverse=true})
+user:declare('country',tq.String|nil)
+local deal=Deal:with_namespace(s)
+deal:declare('id',tq.Integer,{inverse=true})
+deal:declare('amount',tq.Number)
+deal:declare('buyer',User|nil)
+local dwh=tq.namespace('dwh')
+local u=User:materialized_as{database='dwh',table='USERS'}
+u.USER_ID=u.id
+u.UID=u.uid
+u.COUNTRY=u.country
+dwh.USERS=u
+local t=Deal:materialized_as{database='dwh',table='DEALS'}
+t.DEAL_ID=t.id
+t.AMOUNT=t.amount
+t.BUYER_ID=t.buyer.id
+dwh.DEALS=t
+FROM
+local shown=tq.file_namespace('shown')
+local view=Deal:with_namespace(shown)
+view.amount=Deal.amount
+view.country=Deal.buyer.country
+return Deal:with_namespace(shown)
+"#;
+
+fn deals(from: &str) -> Model {
+    Model::new(&[("demo/model.lua", &DEALS.replace("FROM", from))])
+}
+
+#[test]
+fn a_reference_is_recovered_through_the_from_of_its_set() {
+    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}");
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let fixture = json!({"tables":[
+        {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"UID","kind":"string"},{"name":"COUNTRY","kind":"string"}],
+         "rows":[{"USER_ID":7,"UID":"u7","COUNTRY":"ru"}]},
+        {"database":"dwh","name":"DEALS","fields":[{"name":"DEAL_ID","kind":"number"},
+         {"name":"AMOUNT","kind":"number"},{"name":"BUYER_ID","kind":"number"}],
+         "rows":[{"DEAL_ID":1,"AMOUNT":10,"BUYER_ID":7},{"DEAL_ID":2,"AMOUNT":5,"BUYER_ID":99}]}],
+        "queries":[{"name":"deals","sql":compile(&model),"parameters":[],"expected":[
+            {"amount":10,"country":"ru"},{"amount":5,"country":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn a_reference_to_a_set_without_from_is_an_error() {
+    let model = deals("Deal:from{dwh.DEALS}");
+    assert_errors(&model.rebuild(), &["Deal.buyer: у User нет from"]);
+}
+
+#[test]
+fn the_from_of_the_referenced_set_must_recover_the_stored_key() {
+    let model =
+        deals("User:with_namespace(s:only{'uid','country'}):from{dwh.USERS}\nDeal:from{dwh.DEALS}");
+    assert_errors(
+        &model.rebuild(),
+        &["Deal.buyer: from у User не восстанавливает User.id"],
+    );
+}
+
+#[test]
+fn a_table_of_another_set_in_from_is_an_error() {
+    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS, dwh.USERS}");
+    assert_errors(
+        &model.rebuild(),
+        &["Deal: from перечисляет только таблицы Deal и его частей; dwh.USERS хранит User"],
+    );
+}
+
+#[test]
+fn a_set_has_one_from() {
+    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}\nDeal:with_namespace(s:only{'id','amount'}):from{dwh.DEALS}");
+    assert_errors(
+        &model.rebuild(),
+        &[
+            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
+            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
+        ],
+    );
+    // The same `from` twice in one file.
+    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}\nDeal:from{dwh.DEALS}");
+    assert_errors(
+        &model.rebuild(),
+        &["Deal: у множества несколько from; перечислите все его таблицы в одном from"],
+    );
+}
+
+/// `Deal.buyer` and `User.last_deal` refer to each other; both keys are
+/// stored directly, so the `from` of each set needs only the other's key.
+#[test]
+fn mutual_references_with_directly_stored_keys_build() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.User=tq.dimension()
+s.Deal=tq.dimension()
+local User,Deal=s.User,s.Deal
+User:with_namespace(s):declare('id',tq.Integer,{inverse=true})
+User:with_namespace(s):declare('last_deal',Deal|nil)
+Deal:with_namespace(s):declare('id',tq.Integer,{inverse=true})
+Deal:with_namespace(s):declare('buyer',User|nil)
+local dwh=tq.namespace('dwh')
+local u=User:materialized_as{database='dwh',table='USERS'}
+u.USER_ID=u.id
+u.LAST_DEAL_ID=u.last_deal.id
+dwh.USERS=u
+local t=Deal:materialized_as{database='dwh',table='DEALS'}
+t.DEAL_ID=t.id
+t.BUYER_ID=t.buyer.id
+dwh.DEALS=t
+User:from{dwh.USERS}
+Deal:from{dwh.DEALS}
+local shown=tq.file_namespace('shown')
+local view=User:with_namespace(shown)
+view.id=User.id
+view.last_buyer=User.last_deal.buyer.id
+return User:with_namespace(shown)
+"#,
+    )]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let fixture = json!({"tables":[
+        {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"LAST_DEAL_ID","kind":"number"}],
+         "rows":[{"USER_ID":1,"LAST_DEAL_ID":10},{"USER_ID":2,"LAST_DEAL_ID":null}]},
+        {"database":"dwh","name":"DEALS","fields":[{"name":"DEAL_ID","kind":"number"},
+         {"name":"BUYER_ID","kind":"number"}],
+         "rows":[{"DEAL_ID":10,"BUYER_ID":2}]}],
+        "queries":[{"name":"users","sql":compile(&model),"parameters":[],"expected":[
+            {"id":1,"last_buyer":2},{"id":2,"last_buyer":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+/// The key of `A` is its reference to `B` and the key of `B` is its
+/// reference to `A`: each `from` needs the other's key through itself. The
+/// check terminates and lists the links.
+#[test]
+fn a_cycle_of_keys_through_references_is_an_error_listing_its_links() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.A=tq.dimension()
+s.B=tq.dimension()
+local A,B=s.A,s.B
+A:with_namespace(s):declare('b',B,{inverse=true})
+B:with_namespace(s):declare('a',A,{inverse=true})
+local dwh=tq.namespace('dwh')
+local ta=A:materialized_as{database='dwh',table='TA'}
+ta.BA=ta.b.a
+dwh.TA=ta
+local tb=B:materialized_as{database='dwh',table='TB'}
+tb.AB=tb.a.b
+dwh.TB=tb
+A:from{dwh.TA}
+B:from{dwh.TB}
+return true
+"#,
+    )]);
+    assert_errors(
+        &model.rebuild(),
+        &[
+            "A.b: цикл по ключам: B.a → A.b → B.a",
+            "B.a: цикл по ключам: A.b → B.a → A.b",
+        ],
+    );
+}
+
+/// Purchases are assembled from two parts; a refund refers to a purchase
+/// through the `from` of `Purchase`.
+#[test]
+fn a_reference_to_a_set_assembled_from_parts_uses_its_from() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.Purchase=tq.dimension()
+s.Refund=tq.dimension()
+local Purchase,Refund=s.Purchase,s.Refund
+local purchase=Purchase:with_namespace(s)
+purchase:declare('id',tq.String,{inverse=true})
+purchase:declare('method',tq.value(tq.String,'card')|tq.value(tq.String,'cash'))
+Refund:with_namespace(s):declare('id',tq.String,{inverse=true})
+Refund:with_namespace(s):declare('purchase',Purchase|nil)
+local dwh=tq.namespace('dwh')
+local c=Purchase:filter(Purchase.method:eq('card')):materialized_as{database='dwh',table='CARD'}
+c.ID=c.id
+dwh.CARD=c
+local h=Purchase:filter(Purchase.method:eq('cash')):materialized_as{database='dwh',table='CASH'}
+h.ID=h.id
+dwh.CASH=h
+local r=Refund:materialized_as{database='dwh',table='REFUNDS'}
+r.ID=r.id
+r.PURCHASE_ID=r.purchase.id
+dwh.REFUNDS=r
+Purchase:from{dwh.CARD, dwh.CASH}
+Refund:from{dwh.REFUNDS}
+local shown=tq.file_namespace('shown')
+local view=Refund:with_namespace(shown)
+view.id=Refund.id
+view.method=Refund.purchase.method
+return Refund:with_namespace(shown)
+"#,
+    )]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let fixture = json!({"tables":[
+        {"database":"dwh","name":"CARD","fields":[{"name":"ID","kind":"string"}],"rows":[{"ID":"p1"}]},
+        {"database":"dwh","name":"CASH","fields":[{"name":"ID","kind":"string"}],"rows":[{"ID":"p2"}]},
+        {"database":"dwh","name":"REFUNDS","fields":[{"name":"ID","kind":"string"},
+         {"name":"PURCHASE_ID","kind":"string"}],
+         "rows":[{"ID":"r1","PURCHASE_ID":"p2"},{"ID":"r2","PURCHASE_ID":"p1"},
+                 {"ID":"r3","PURCHASE_ID":"p9"}]}],
+        "queries":[{"name":"refunds","sql":compile(&model),"parameters":[],"expected":[
+            {"id":"r1","method":"cash"},{"id":"r2","method":"card"},{"id":"r3","method":null}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+/// Users stored in USERS, PROFILES (both of every user) and EMAILS (only
+/// users with an email). `TABLES` adds columns, `FROM` is the list.
+const USERS: &str = r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.User=tq.dimension()
+local User=s.User
+local user=User:with_namespace(s)
+user:declare('id',tq.Integer,{inverse=true})
+user:declare('country',tq.String|nil)
+user:declare('birthday',tq.String|nil)
+user:declare('email',tq.String|nil)
+user:declare('verified',tq.Bool|nil)
+local dwh=tq.namespace('dwh')
+local u=User:materialized_as{database='dwh',table='USERS'}
+u.USER_ID=u.id
+u.COUNTRY=u.country
+dwh.USERS=u
+local p=User:materialized_as{database='dwh',table='PROFILES'}
+p.USER_ID=p.id
+p.BIRTHDAY=p.birthday
+@PROFILES@
+dwh.PROFILES=p
+local e=User:filter(User.email:is_not(nil)):materialized_as{database='dwh',table='EMAILS'}
+e.USER_ID=e.id
+e.EMAIL=e.email
+@EMAILS@
+dwh.EMAILS=e
+local x=User:materialized_as{database='dwh',table='EXTRA'}
+x.USER_ID=x.id
+x.VERIFIED=x.verified
+dwh.EXTRA=x
+@FROM@
+return User:with_namespace(s)
+"#;
+
+fn users(profiles: &str, emails: &str, from: &str) -> Model {
+    Model::new(&[(
+        "demo/model.lua",
+        &USERS
+            .replace("@PROFILES@", profiles)
+            .replace("@EMAILS@", emails)
+            .replace("@FROM@", from),
+    )])
+}
+
+fn users_fixture(sql: &str, expected: Value) -> Value {
+    json!({"tables":[
+        {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"COUNTRY","kind":"string"}],
+         "rows":[{"USER_ID":1,"COUNTRY":"ru"},{"USER_ID":2,"COUNTRY":"us"}]},
+        {"database":"dwh","name":"PROFILES","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"BIRTHDAY","kind":"string"}],
+         "rows":[{"USER_ID":2,"BIRTHDAY":"0229"},{"USER_ID":1,"BIRTHDAY":"0101"}]},
+        {"database":"dwh","name":"EMAILS","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"EMAIL","kind":"string"}],
+         "rows":[{"USER_ID":2,"EMAIL":"b@x"},{"USER_ID":3,"EMAIL":null}]},
+        {"database":"dwh","name":"EXTRA","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"VERIFIED","kind":"boolean"}],
+         "rows":[{"USER_ID":1,"VERIFIED":true},{"USER_ID":2,"VERIFIED":false}]}],
+        "queries":[{"name":"users","sql":sql,"parameters":[],"expected":expected}]})
+}
+
+/// Tables of the whole set join by identity; a table of a filtered part
+/// joins on the left and its property is null outside the part.
+#[test]
+fn several_tables_of_one_set_join_by_identity() {
+    let model = users(
+        "",
+        "",
+        "User:from{dwh.USERS, dwh.PROFILES, dwh.EMAILS, dwh.EXTRA}",
+    );
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let fixture = users_fixture(
+        &compile(&model),
+        json!([
+            {"id":1,"country":"ru","birthday":"0101","email":null,"verified":true},
+            {"id":2,"country":"us","birthday":"0229","email":"b@x","verified":false}]),
+    );
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn a_property_stored_in_two_tables_of_a_set_is_an_error() {
+    let model = users(
+        "p.COUNTRY=p.country",
+        "",
+        "User:with_namespace(s:only{'id','country','birthday'}):from{dwh.USERS, dwh.PROFILES}",
+    );
+    assert_errors(
+        &model.rebuild(),
+        &["User.country: свойство хранится в нескольких таблицах (dwh.PROFILES, dwh.USERS); оставьте его в одной"],
+    );
+}
+
+#[test]
+fn a_property_of_a_part_must_follow_from_its_filter_outside_the_part() {
+    let model = users(
+        "",
+        "e.VERIFIED=e.verified",
+        "User:with_namespace(s:only{'id','email','verified'}):from{dwh.USERS, dwh.EMAILS}",
+    );
+    assert_errors(
+        &model.rebuild(),
+        &["User.verified: таблица dwh.EMAILS хранит только факты User, где email:is_not(nil); для остальных фактов значение не следует из фильтра"],
+    );
+}
+
+/// Review 8, step 1.1: a chain of filters of the stored set, and a chain of
+/// `rows:filter` in `t:with_inverse`, are the conjunction of all filters.
+#[test]
+fn a_chain_of_filters_is_one_conjunctive_row_condition() {
+    const P: &str = r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+tq.set_default_namespace(s)
+local function L(v) return tq.value(tq.String,v) end
+s.P=tq.dimension()
+local P=s.P
+P:declare('id',tq.Integer,{inverse=true})
+P:declare('m',L('a')|L('b'))
+P:declare('amount',tq.Number)
+local dwh=tq.namespace('dwh')
+TABLE
+return SHOWN
+"#;
+    let rows = json!([{"ID":1,"AMOUNT":5,"M":"a"},{"ID":2,"AMOUNT":-1,"M":"a"},
+        {"ID":3,"AMOUNT":7,"M":"b"}]);
+    let fixture = |sql: &str| {
+        json!({"tables":[{"database":"db","name":"A","fields":[{"name":"ID","kind":"number"},
+            {"name":"AMOUNT","kind":"number"},{"name":"M","kind":"string"}],"rows":rows}],
+            "queries":[{"name":"chain","sql":sql,"parameters":[],
+                "expected":[{"id":1,"m":"a","amount":5}]}]})
+    };
+    let stored_set = Model::new(&[(
+        "demo/model.lua",
+        &P.replace(
+            "TABLE",
+            "s.Pos=P:filter(P.m:eq('a')):filter(P.amount:gt(0))\nlocal a=s.Pos:materialized_as{database='db',table='A'}\na.ID=a.id a.AMOUNT=a.amount a.M=a.m dwh.A=a\ns.Pos:from{dwh.A}",
+        )
+        .replace("SHOWN", "s.Pos"),
+    )]);
+    let report = stored_set.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(
+        sql_execution::check(&fixture(&compile(&stored_set)), false),
+        1
+    );
+    let inverse = Model::new(&[(
+        "demo/model.lua",
+        &P.replace(
+            "TABLE",
+            "local a=P:materialized_as{database='db',table='A'}\na.ID=a.id a.AMOUNT=a.amount a.M=a.m\na:with_inverse(function(rows) return rows:filter(rows.M:eq('a')):filter(rows.AMOUNT:gt(0)) end)\ndwh.A=a\nP:from{dwh.A}",
+        )
+        .replace("SHOWN", "P"),
+    )]);
+    let report = inverse.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(sql_execution::check(&fixture(&compile(&inverse)), false), 1);
+}
+
+/// Review 8, step 3.5: `t:with_inverse` records its conditions on the table;
+/// it builds no logical `D:filter` cell. Its errors name the cause.
+#[test]
+fn a_table_inverse_creates_no_logical_cell_and_names_its_misuse() {
+    let model = |inverse: &str| {
+        Model::new(&[(
+            "demo/model.lua",
+            &format!(
+                r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.P=tq.dimension()
+local P=s.P
+P:with_namespace(s):declare('id',tq.Integer,{{inverse=true}})
+P:with_namespace(s):declare('m',tq.Integer|nil)
+local dwh=tq.namespace('dwh')
+local w=P:materialized_as{{database='db',table='W'}}
+w.ID=w.id
+w.M=w.m
+{inverse}
+dwh.W=w
+P:from{{dwh.W}}
+return true
+"#
+            ),
+        )])
+    };
+    let plain = model("").rebuild();
+    let filtered =
+        model("w:with_inverse(function(rows) return rows:filter(rows.M:is(1,2)) end)").rebuild();
+    assert_eq!(filtered["errors"], json!([]), "{filtered}");
+    // The condition `rows.M:is(1,2)`, its literals and the table cell are new;
+    // no logical `P:filter(...)` cell is built.
+    assert_eq!(
+        plain["attempt"]["new_cells"].as_u64().unwrap() + 3,
+        filtered["attempt"]["new_cells"].as_u64().unwrap(),
+        "{plain} {filtered}"
+    );
+    for (inverse, cause) in [
+        (
+            "w:with_inverse(function(rows) return rows end)",
+            "t:with_inverse вернула rows без условия: без посторонних строк обратная для таблицы не нужна, иначе верните rows:filter(...)",
+        ),
+        (
+            "w:with_inverse(function(rows) return nil end)",
+            "t:with_inverse должна вернуть rows:filter(...)",
+        ),
+        (
+            "w:with_inverse(function(rows) return rows:filter(rows.M:is(1)) end)\nw:with_inverse(function(rows) return rows:filter(rows.M:is(2)) end)",
+            "t:with_inverse задаётся для таблицы один раз; несколько условий записываются цепочкой rows:filter(a):filter(b)",
+        ),
+    ] {
+        assert_errors(&model(inverse).rebuild(), &[cause]);
+    }
+}
+
+/// Review 8, step 1.2: a part proves a literal partition only as a filter
+/// of the target itself.
+#[test]
+fn a_part_of_a_subset_does_not_partition_the_target() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local ev=tq.namespace('ev')
+tq.use(ev)
+ev.Event=tq.dimension()
+local E=ev.Event:with_namespace(ev)
+E:declare('id',tq.Integer,{inverse=true})
+E:declare('flag',tq.Bool)
+E:declare('kind',tq.String)
+local dwh=tq.namespace('dwh')
+local Sub=ev.Event:filter(ev.Event.kind:eq('x'))
+local a=Sub:filter(Sub.flag:eq(true)):materialized_as{database='dwh',table='A'}
+a.ID=a.id
+a.KIND=a.kind
+dwh.A=a
+local b=ev.Event:filter(ev.Event.flag:eq(false)):materialized_as{database='dwh',table='B'}
+b.ID=b.id
+b.KIND=b.kind
+dwh.B=b
+ev.Event:from{dwh.A, dwh.B}
+return true
+"#,
+    )]);
+    assert_errors(
+        &model.rebuild(),
+        &["Event: не доказано, что части dwh.A и dwh.B не пересекаются"],
+    );
+}
+
+const BUYERS: &str = r#"
+local tq=require('typeql')
+local d=tq.namespace('d')
+tq.use(d)
+d.User=tq.dimension(); d.Bot=tq.dimension(); d.Admin=tq.dimension(); d.Deal=tq.dimension()
+d.User:with_namespace(d):declare('uid',tq.Integer,{inverse=true})
+d.Bot:with_namespace(d):declare('bid',tq.Integer,{inverse=true})
+d.Admin:with_namespace(d):declare('aid',tq.Integer,{inverse=true})
+local deal=d.Deal:with_namespace(d)
+deal:declare('id',tq.Integer,{inverse=true})
+deal:declare('buyer',BUYER)
+local dwh=tq.namespace('dwh')
+local u=d.User:materialized_as{database='dwh',table='USERS'}; u.ID=u.uid; dwh.USERS=u
+local b=d.Bot:materialized_as{database='dwh',table='BOTS'}; b.ID=b.bid; dwh.BOTS=b
+local a=d.Admin:materialized_as{database='dwh',table='ADMINS'}; a.ID=a.aid; dwh.ADMINS=a
+d.User:from{dwh.USERS}
+d.Bot:from{dwh.BOTS}
+d.Admin:from{dwh.ADMINS}
+local t=d.Deal:materialized_as{database='dwh',table='DEALS'}
+local buyer=d.Deal.buyer
+t.DEAL_ID=t.id
+COLUMNS
+dwh.DEALS=t
+d.Deal:from{dwh.DEALS}
+local shown=tq.file_namespace('shown')
+local view=d.Deal:with_namespace(shown)
+view.id=d.Deal.id
+view.user=d.Deal.buyer:is(d.User)
+view.bot=d.Deal.buyer:is(d.Bot)
+return d.Deal:with_namespace(shown)
+"#;
+
+fn buyers(buyer: &str, columns: &str) -> Model {
+    Model::new(&[(
+        "demo/model.lua",
+        &BUYERS.replace("BUYER", buyer).replace("COLUMNS", columns),
+    )])
+}
+
+/// Review 8, steps 1.3, 1.4 and 2.6: rule 6 compares literals by value,
+/// names a base its branches miss and counts `default` as a branch.
+#[test]
+fn rule_six_compares_literals_by_value_covers_every_base_and_counts_default() {
+    let key = "t.BUYER_ID=d.Deal:case{{buyer:is(d.User),buyer.uid},{buyer:is(d.Bot),buyer.bid}}";
+    assert_errors(
+        &buyers(
+            "d.User|d.Bot",
+            &format!("{key}\nt.KIND=d.Deal:case{{{{buyer:is(d.User),1}},{{buyer:is(d.Bot),1.0}}}}"),
+        )
+        .rebuild(),
+        &["Deal.buyer: Bot | User имеют пересекающиеся ID; нужна колонка-различитель ветви или ключ, уникальный на объединении"],
+    );
+    assert_errors(
+        &buyers(
+            "d.User|d.Bot|d.Admin",
+            &format!("{key}\nt.KIND=d.Deal:case{{{{buyer:is(d.User),'user'}},{{buyer:is(d.Bot),'bot'}}}}"),
+        )
+        .rebuild(),
+        &["Deal.buyer: ветви case не покрывают Admin; добавьте ветвь для каждой базы объединения"],
+    );
+    let model = buyers(
+        "d.User|d.Bot",
+        &format!("{key}\nt.KIND=d.Deal:case{{{{buyer:is(d.User),'user'}},default='bot'}}"),
+    );
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let fixture = json!({"tables":[
+        {"database":"dwh","name":"USERS","fields":[{"name":"ID","kind":"number"}],"rows":[{"ID":42}]},
+        {"database":"dwh","name":"BOTS","fields":[{"name":"ID","kind":"number"}],"rows":[{"ID":42}]},
+        {"database":"dwh","name":"DEALS","fields":[{"name":"DEAL_ID","kind":"number"},
+         {"name":"BUYER_ID","kind":"number"},{"name":"KIND","kind":"string"}],
+         "rows":[{"DEAL_ID":1,"BUYER_ID":42,"KIND":"user"},{"DEAL_ID":2,"BUYER_ID":42,"KIND":"bot"}]}],
+        "queries":[{"name":"default branch","sql":compile(&model),"parameters":[],"expected":[
+            {"id":1,"user":true,"bot":false},{"id":2,"user":false,"bot":true}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+/// Review 8, step 1.3: parts split by `1` and `1.0` overlap.
+#[test]
+fn rule_seven_compares_part_literals_by_value() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.P=tq.dimension()
+local P=s.P
+P:with_namespace(s):declare('id',tq.Integer,{inverse=true})
+P:with_namespace(s):declare('n',tq.Number)
+local dwh=tq.namespace('dwh')
+local a=P:filter(P.n:eq(1)):materialized_as{database='db',table='A'}; a.ID=a.id; dwh.A=a
+local b=P:filter(P.n:eq(1.0)):materialized_as{database='db',table='B'}; b.ID=b.id; dwh.B=b
+P:from{dwh.A, dwh.B}
+return true
+"#,
+    )]);
+    assert_errors(
+        &model.rebuild(),
+        &["P: не доказано, что части dwh.A и dwh.B не пересекаются"],
+    );
+}
+
+/// Review 8, step 2.5: rule 4 tries every column storing a composition of
+/// the reference, whatever their order.
+#[test]
+fn rule_four_does_not_depend_on_the_column_order() {
+    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}");
+    let swapped = Model::new(&[(
+        "demo/model.lua",
+        &DEALS
+            .replace("FROM", "User:from{dwh.USERS}\nDeal:from{dwh.DEALS}")
+            .replace(
+                "t.BUYER_ID=t.buyer.id",
+                "t.A_COUNTRY=t.buyer.country\nt.BUYER_ID=t.buyer.id",
+            ),
+    )]);
+    for model in [model, swapped] {
+        let report = model.rebuild();
+        assert_eq!(report["errors"], json!([]), "{report}");
+    }
+}
+
+/// Review 8, step 2.4: the target of a single table is a filter by a
+/// literal; the filtered metric is read from the filter.
+#[test]
+fn a_single_filtered_table_reads_its_literal_from_the_filter() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.W=tq.dimension()
+local W=s.W
+W:with_namespace(s):declare('id',tq.Integer,{inverse=true})
+W:with_namespace(s):declare('k',tq.String)
+s.Part=W:filter(W.k:eq('x'))
+local dwh=tq.namespace('dwh')
+local t=s.Part:materialized_as{database='db',table='W'}
+t.ID=t.id
+dwh.T=t
+s.Part:from{dwh.T}
+return s.Part
+"#,
+    )]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let fixture = json!({"tables":[{"database":"db","name":"W","fields":[{"name":"ID","kind":"number"}],
+        "rows":[{"ID":1}]}],
+        "queries":[{"name":"part","sql":compile(&model),"parameters":[],"expected":[{"id":1,"k":"x"}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+/// Review 8, step 1.8: `t.name` reads the metric of the stored set, never a
+/// column of the table with that name.
+#[test]
+fn a_column_never_shadows_the_metric_read_through_the_table() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.Deal=tq.dimension()
+local Deal=s.Deal
+Deal:with_namespace(s):declare('id',tq.Integer,{inverse=true})
+Deal:with_namespace(s):declare('amount',tq.Number)
+Deal:with_namespace(s):declare('qty',tq.Integer)
+local dwh=tq.namespace('dwh')
+local t=Deal:materialized_as{database='dwh',table='DEALS'}
+t.ID=t.id
+t.amount=t.qty
+t.AMT=t.amount
+dwh.DEALS=t
+Deal:from{dwh.DEALS}
+return Deal
+"#,
+    )]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let fixture = json!({"tables":[{"database":"dwh","name":"DEALS","fields":[{"name":"ID","kind":"number"},
+        {"name":"amount","kind":"number"},{"name":"AMT","kind":"number"}],
+        "rows":[{"ID":1,"amount":3,"AMT":9.5}]}],
+        "queries":[{"name":"columns","sql":compile(&model),"parameters":[],
+            "expected":[{"id":1,"amount":9.5,"qty":3}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+/// Review 8, step 1.9: catalog literals are static; a repeated value of an
+/// `inverse = true` metric is an error.
+#[test]
+fn a_catalog_repeating_an_inverse_value_is_an_error() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local kinds=tq.namespace('kinds')
+tq.use(kinds)
+kinds.Kind=tq.dimension()
+local K=kinds.Kind:with_namespace(kinds)
+K:declare('id',tq.String,{inverse=true})
+K:declare('title',tq.String)
+local dwh=tq.namespace('dwh')
+local c=tq.catalog{schema=kinds.Kind,rows={{ID='w',TITLE='a'},{ID='w',TITLE='b'}}}
+c.ID=c.id c.TITLE=c.title
+dwh.KINDS=c
+kinds.Kind:from{dwh.KINDS}
+return true
+"#,
+    )]);
+    assert_errors(
+        &model.rebuild(),
+        &["значение \"w\" колонки ID повторяется в записях каталога, а Kind.id объявлена inverse = true"],
+    );
+}
+
+/// Review 8, step 3.2: the identity among several injective metrics depends
+/// only on cells; reordering their declarations keeps it warm and cold.
+#[test]
+fn the_identity_does_not_depend_on_the_declaration_order() {
+    const USERS: &str = r#"
+local tq=require('typeql')
+local deals=tq.namespace('deals')
+tq.use(deals)
+deals.User=tq.dimension()
+local user=deals.User:with_namespace(deals)
+FIRST
+SECOND
+local dwh=tq.namespace('dwh')
+local u=deals.User:materialized_as{database='dwh',table='USERS'}
+u.A=u.id
+u.B=u.uid
+dwh.USERS=u
+deals.User:from{dwh.USERS}
+return true
+"#;
+    let uid = "user:declare('uid',tq.String,{inverse=true})";
+    let id = "user:declare('id',tq.Integer,{inverse=true})";
+    let identity = |model: &Model| {
+        let output = model.command(&["schema"]);
+        let tables: Value = serde_json::from_slice(&output.stdout).unwrap();
+        tables[0]["recoveries"][0]["identity"].clone()
+    };
+    let first = USERS.replace("FIRST", uid).replace("SECOND", id);
+    let second = USERS.replace("FIRST", id).replace("SECOND", uid);
+    let warm = Model::new(&[("demo/model.lua", &first)]);
+    assert_eq!(warm.rebuild()["errors"], json!([]));
+    let before = identity(&warm);
+    assert!(before == "id" || before == "uid", "{before}");
+    assert_eq!(warm.save("demo/model.lua", &second)["errors"], json!([]));
+    let cold = Model::new(&[("demo/model.lua", &second)]);
+    assert_eq!(cold.rebuild()["errors"], json!([]));
+    assert_eq!(identity(&warm), before);
+    assert_eq!(identity(&cold), before);
+}
+
+/// Review 8, step 6.1: the bound on unfolded values is named.
+#[test]
+fn the_bound_on_unfolded_values_is_named() {
+    let chain = (0..300).map(|_| "+1").collect::<String>();
+    let model = Model::new(&[(
+        "demo/model.lua",
+        &format!(
+            r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.Deal=tq.dimension()
+local Deal=s.Deal
+Deal:with_namespace(s):declare('id',tq.Integer,{{inverse=true}})
+Deal:with_namespace(s):declare('amount',tq.Number)
+local dwh=tq.namespace('dwh')
+local t=Deal:materialized_as{{database='dwh',table='DEALS'}}
+t.ID=t.id
+t.X=t.amount{chain}
+dwh.DEALS=t
+Deal:from{{dwh.DEALS}}
+return true
+"#
+        ),
+    )]);
+    assert_errors(
+        &model.rebuild(),
+        &["Deal.amount: колонки таблицы определяют больше 256 значений, вывод остановлен на этом пределе; сократите формулы колонок или задайте :with_inverse"],
+    );
+}
+
+/// Review 8, step 6.3: a column storing a property shifted by a parameter
+/// does not recover it: a parameter is not a literal of rule 5.
+#[test]
+fn a_column_shifted_by_a_parameter_needs_an_explicit_inverse() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.Sensor=tq.dimension()
+local Sensor=s.Sensor
+Sensor:with_namespace(s):declare('id',tq.String,{inverse=true})
+Sensor:with_namespace(s):declare('stored_score',tq.Number|nil)
+local offset=tq.Number:parameter('score_offset','Offset for the stored sensor score')
+local dwh=tq.namespace('dwh')
+local t=Sensor:materialized_as{database='dwh',table='SENSORS'}
+t.ID=t.id
+t.SCORE=t.stored_score+offset
+dwh.SENSORS=t
+Sensor:from{dwh.SENSORS}
+return true
+"#,
+    )]);
+    assert_errors(
+        &model.rebuild(),
+        &["Sensor.stored_score: колонка SCORE хранит stored_score + parameter(); у сложения нет обратной, задайте :with_inverse"],
+    );
+}
+
+/// Review 8, step 6.1: misuses of `expr:with_inverse` name their cause.
+#[test]
+fn a_misused_formula_inverse_names_its_cause() {
+    let model = |column: &str| {
+        Model::new(&[(
+            "demo/model.lua",
+            &format!(
+                r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.Deal=tq.dimension()
+local Deal=s.Deal
+Deal:with_namespace(s):declare('id',tq.Integer,{{inverse=true}})
+Deal:with_namespace(s):declare('amount',tq.Number)
+local dwh=tq.namespace('dwh')
+local t=Deal:materialized_as{{database='dwh',table='DEALS'}}
+t.ID=t.id
+t.X={column}
+dwh.DEALS=t
+Deal:from{{dwh.DEALS}}
+return true
+"#
+            ),
+        )])
+    };
+    for (column, cause) in [
+        (
+            "(t.amount/100):with_inverse(function(v) return nil end)",
+            "expr:with_inverse: функция вернула nil; она должна вернуть выражение для входа формулы",
+        ),
+        (
+            "(t.amount/100):with_inverse(5)",
+            "expr:with_inverse ожидает одну функцию function(v) return ... end",
+        ),
+        (
+            "(t.amount/100):with_inverse(function(v) return v*100 end):with_inverse(function(v) return v*100 end)",
+            "with_inverse уже задан для этой формулы; у формулы одна обратная",
+        ),
+    ] {
+        assert_errors(&model(column).rebuild(), &[cause]);
+    }
+}
+
+/// Review 8, step 2.2: a table of a cube recovers the cube; its roles and
+/// level are read from the columns that store them, as the row key does.
+#[test]
+fn a_cube_table_recovers_the_cube() {
+    let model = Model::new(&[
+        ("demo/model.lua", CUBE_PROJECT),
+        ("demo/report.lua", CUBE_REPORT),
+    ]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let sql = compile(&model);
+    assert!(sql.contains("FROM \"db\".\"CUBE\""), "{sql}");
+    assert!(!sql.contains("\"DEALS\""), "{sql}");
+    let fixture = json!({"tables":[{"database":"db","name":"CUBE","fields":[
+        {"name":"LEVEL","kind":"string"},{"name":"COUNTRY","kind":"string"},
+        {"name":"REVENUE","kind":"number"}],
+        "rows":[{"LEVEL":"country","COUNTRY":"DE","REVENUE":7},
+                {"LEVEL":"country","COUNTRY":"FR","REVENUE":3}]}],
+        "queries":[{"name":"cube","sql":sql,"parameters":[],"expected":[
+            {"country":"DE","level":"country","revenue":7},
+            {"country":"FR","level":"country","revenue":3}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+const CUBE_PROJECT: &str = r#"local tq = require('typeql')
+local s = tq.namespace('s')
+tq.use(s)
+s.Deal = tq.dimension()
+local Deal = s.Deal
+local d = Deal:with_namespace(s)
+d:declare('id', tq.Integer, {inverse=true})
+d:declare('country', tq.String | nil)
+d:declare('amount', tq.Number)
+local dwh = tq.namespace('dwh')
+local t = Deal:materialized_as{database='db', table='DEALS'}
+t.ID = t.id
+t.COUNTRY = t.country
+t.AMOUNT = t.amount
+dwh.DEALS = t
+Deal:from{dwh.DEALS}
+local report = require('demo.report')
+local r = tq.namespace('r')
+tq.set_default_namespace(r)
+local cube = report(Deal, s, function(x) return {country=x.country} end, {'country'}, {{}, {'country'}},
+  {revenue=function(input, key) return input.amount:sum{by=key} end})
+r.Cube = cube
+tq.use(r)
+local c = r.Cube:materialized_as{database='db', table='CUBE'}
+c.LEVEL = c.level
+c.COUNTRY = c.country
+c.REVENUE = c.revenue
+dwh.CUBE = c
+r.Cube:from{dwh.CUBE}
+return r.Cube
+"#;
+
+const CUBE_REPORT: &str = r#"-- The fixtures choose their own axes and levels using ordinary Lua data.
+local tq = require('typeql')
+
+return function(source, namespace, keys, roles, levels, measures)
+  local function view(rows)
+    if namespace then return rows:with_namespace(namespace) end
+    return rows
+  end
+  for _, role in ipairs(roles) do
+    source = source:filter(keys(view(source))[role]:is_not())
+  end
+  local observations = view(source)
+  local branches = {}
+  for _, level in ipairs(levels) do
+    local included = {}
+    for _, role in ipairs(level) do included[role] = true end
+    local function key_at(input)
+      local values = input ~= nil and keys(view(input))
+      local components = {level = table.concat(level, ',')}
+      for _, role in ipairs(roles) do
+        if included[role] then
+          components[role] = values[role]
+        else
+          components[role] = tq.unit
+        end
+      end
+      return tq.tuple(components)
+    end
+    local key
+    if #level == 0 then
+      -- Each key component is constant on the singleton Unit population.
+      key = key_at()
+    else
+      key = key_at(observations)
+    end
+    local rows = key:image()
+    for name, measure in pairs(measures) do
+      if #level == 0 then
+        rows[name] = measure(observations, nil):at(tq.unit)
+      else
+        rows[name] = measure(observations, key, key_at)
+      end
+    end
+    branches[#branches+1] = rows
+  end
+  local rows = tq.one_of(branches)
+  local function project(name)
+    local cases = {}
+    for i, branch in ipairs(branches) do cases[i] = {rows:is(branch), branch[name]} end
+    rows[name] = rows:case(cases)
+  end
+  for _, role in ipairs(roles) do project(role) end
+  project('level')
+  for name in pairs(measures) do project(name) end
+  return rows
+end
+"#;
+
+/// Review 8, step 2.3: a table of a union of bases with overlapping IDs
+/// recovers its facts through the branch keys `(KIND, ID)` it stores, the
+/// same columns its row key is inferred from; each branch is read through
+/// the `from` of its base.
+#[test]
+fn a_table_of_a_union_of_bases_recovers_its_facts_through_the_branch_keys() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq=require('typeql')
+local deals=tq.namespace('deals')
+tq.use(deals)
+deals.User=tq.dimension()
+deals.Bot=tq.dimension()
+local User,Bot=deals.User,deals.Bot
+User:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
+Bot:with_namespace(deals):declare('id',tq.Integer,{inverse=true})
+local dwh=tq.namespace('dwh')
+local u=User:materialized_as{database='dwh',table='USERS'}
+u.USER_ID=u.id
+dwh.USERS=u
+local b=Bot:materialized_as{database='dwh',table='BOTS'}
+b.BOT_ID=b.id
+dwh.BOTS=b
+deals.Actor=tq.one_of{User,Bot}
+local Actor=deals.Actor
+local out=Actor:materialized_as{database='dwh',table='ACTORS'}
+out.KIND=Actor:case{{Actor:is(User),'u'},{Actor:is(Bot),'b'}}
+out.ID=Actor:case{{Actor:is(User),User.id},{Actor:is(Bot),Bot.id}}
+dwh.ACTORS=out
+User:from{dwh.USERS}
+Bot:from{dwh.BOTS}
+Actor:from{dwh.ACTORS}
+local shown=tq.file_namespace('shown')
+local view=Actor:with_namespace(shown)
+view.user=Actor:is(User)
+view.number=Actor:case{{Actor:is(User),User.id},{Actor:is(Bot),Bot.id}}
+return Actor:with_namespace(shown)
+"#,
+    )]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let sql = compile(&model);
+    assert!(sql.contains("\"dwh\".\"ACTORS\""), "{sql}");
+    let fixture = json!({"tables":[
+        {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"}],
+         "rows":[{"USER_ID":42},{"USER_ID":5}]},
+        {"database":"dwh","name":"BOTS","fields":[{"name":"BOT_ID","kind":"number"}],
+         "rows":[{"BOT_ID":42}]},
+        {"database":"dwh","name":"ACTORS","fields":[{"name":"KIND","kind":"string"},
+         {"name":"ID","kind":"number"}],
+         "rows":[{"KIND":"u","ID":42},{"KIND":"b","ID":42}]}],
+        "queries":[{"name":"actors","sql":sql,"parameters":[],"expected":[
+            {"user":true,"number":42},{"user":false,"number":42}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
+}

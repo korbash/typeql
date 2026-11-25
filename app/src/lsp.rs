@@ -8,7 +8,7 @@ use crate::{
     worker::Worker,
     workspace::Workspace,
 };
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, Write},
@@ -23,25 +23,92 @@ enum Job {
     Request(Request),
 }
 struct Request {
-    id: Value,
+    id: RequestId,
     method: String,
     params: Value,
     cancel: Arc<AtomicBool>,
 }
 type Pending = Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>;
-fn response(id: Value, result: Value) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"result":result})
+/// A request id exactly as the client wrote it: a number that a JSON value
+/// cannot hold (`123456789012345678901234567890`) is echoed digit for digit.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(transparent)]
+struct RequestId(Box<RawValue>);
+impl RequestId {
+    fn null() -> Self {
+        Self(RawValue::from_string("null".into()).unwrap())
+    }
+    /// The identity of an outstanding request.
+    fn key(&self) -> String {
+        self.0.get().to_owned()
+    }
 }
-fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.into()}})
+/// The exact text of the last `name` member of a JSON object, the member a
+/// parsed `Value` keeps.
+fn raw_member<'a>(object: &'a RawValue, name: &str) -> Option<&'a RawValue> {
+    struct Member<'n>(&'n str);
+    impl<'de> serde::de::Visitor<'de> for Member<'_> {
+        type Value = Option<&'de RawValue>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a JSON object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if key == self.0 {
+                    found = Some(map.next_value::<&'de RawValue>()?);
+                } else {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+    serde::Deserializer::deserialize_map(
+        &mut serde_json::Deserializer::from_str(object.get()),
+        Member(name),
+    )
+    .ok()
+    .flatten()
+}
+#[derive(serde::Serialize)]
+struct Reply {
+    jsonrpc: &'static str,
+    id: RequestId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Value>,
+}
+fn response(id: RequestId, result: Value) -> Reply {
+    Reply {
+        jsonrpc: "2.0",
+        id,
+        result: Some(result),
+        error: None,
+    }
+}
+fn error(id: RequestId, code: i64, message: impl Into<String>) -> Reply {
+    Reply {
+        jsonrpc: "2.0",
+        id,
+        result: None,
+        error: Some(json!({"code":code,"message":message.into()})),
+    }
 }
 /// JSON-RPC 2.0 request envelope: the method and the id of a request (None
 /// for a notification). `Err` carries the Invalid Request reply, or None for a
 /// client response, which needs no reply.
-fn envelope(message: &Value) -> Result<(&str, Option<Value>), Option<Value>> {
+fn envelope<'m>(
+    message: &'m Value,
+    raw: &RawValue,
+) -> Result<(&'m str, Option<RequestId>), Option<Reply>> {
     let Some(object) = message.as_object() else {
         return Err(Some(error(
-            Value::Null,
+            RequestId::null(),
             -32600,
             "Invalid Request: expected an object",
         )));
@@ -49,18 +116,25 @@ fn envelope(message: &Value) -> Result<(&str, Option<Value>), Option<Value>> {
     let id = object.get("id");
     if id.is_some_and(|id| !(id.is_string() || id.is_number() || id.is_null())) {
         return Err(Some(error(
-            Value::Null,
+            RequestId::null(),
             -32600,
             "Invalid Request: id must be a string, a number or null",
         )));
     }
+    let id = id.map(|_| {
+        RequestId(
+            raw_member(raw, "id")
+                .expect("a parsed member has its text")
+                .to_owned(),
+        )
+    });
     match object.get("method") {
-        Some(Value::String(method)) => Ok((method, id.cloned())),
+        Some(Value::String(method)) => Ok((method, id)),
         None if id.is_some() && (object.contains_key("result") || object.contains_key("error")) => {
             Err(None)
         }
         _ => Err(Some(error(
-            id.cloned().unwrap_or(Value::Null),
+            id.unwrap_or_else(RequestId::null),
             -32600,
             "Invalid Request: method must be a string",
         ))),
@@ -68,29 +142,41 @@ fn envelope(message: &Value) -> Result<(&str, Option<Value>), Option<Value>> {
 }
 /// LSP has no batches. Each request of a JSON-RPC batch is rejected in one
 /// batch reply; notifications and client responses get no entry.
-fn batch_reply(batch: &[Value]) -> Option<Value> {
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum BatchReply {
+    Empty(Reply),
+    Requests(Vec<Reply>),
+}
+fn batch_reply(batch: &[Value], raw: &RawValue) -> Option<BatchReply> {
     if batch.is_empty() {
-        return Some(error(Value::Null, -32600, "Invalid Request: empty batch"));
+        return Some(BatchReply::Empty(error(
+            RequestId::null(),
+            -32600,
+            "Invalid Request: empty batch",
+        )));
     }
+    let texts: Vec<&RawValue> = serde_json::from_str(raw.get()).ok()?;
     let replies = batch
         .iter()
-        .filter_map(|message| match envelope(message) {
+        .zip(texts)
+        .filter_map(|(message, raw)| match envelope(message, raw) {
             Ok((_, Some(id))) => Some(error(id, -32600, "Batch requests are not supported")),
             Ok((_, None)) => None,
             Err(reply) => reply,
         })
         .collect::<Vec<_>>();
-    (!replies.is_empty()).then_some(Value::Array(replies))
+    (!replies.is_empty()).then_some(BatchReply::Requests(replies))
 }
-fn request_error(id: Value, failure: RequestFailure) -> Value {
+fn request_error(id: RequestId, failure: RequestFailure) -> Reply {
     let code = match failure.reason {
         FailureReason::Cancelled => -32800,
         FailureReason::InvalidParameters => -32602,
         _ => -32603,
     };
     let mut reply = error(id, code, failure.message);
-    if let Some(data) = failure.data {
-        reply["error"]["data"] = json!(data);
+    if let (Some(data), Some(error)) = (failure.data, reply.error.as_mut()) {
+        error["data"] = json!(data);
     }
     reply
 }
@@ -100,7 +186,7 @@ fn finish_request(
     job: Request,
     result: Result<Value, RequestFailure>,
 ) -> Result<(), String> {
-    let key = job.id.to_string();
+    let key = job.id.key();
     let mut active = pending.lock().unwrap();
     if job.cancel.load(Ordering::Acquire)
         || !active
@@ -115,7 +201,7 @@ fn finish_request(
         Ok(value) => response(job.id, value),
         Err(failure) => request_error(job.id, failure),
     };
-    protocol::write_message(&mut *output.lock().unwrap(), &reply)
+    protocol::write_frame(&mut *output.lock().unwrap(), &reply)
 }
 fn record_notification_failure(root: &Path, method: &str, failure: RequestFailure) {
     crate::journal::event(
@@ -291,7 +377,7 @@ fn serve_inner<W: Write + Send + 'static>(
                     *job_model.lock().unwrap() = Some(runtime.clone());
                     worker.attach(runtime.clone());
                     #[cfg(test)]
-                    if panic_job.as_ref() == Some(&job.id) {
+                    if panic_job.as_ref().map(Value::to_string) == Some(job.id.key()) {
                         panic!("injected LSP job panic");
                     }
                     match job.method.as_str() {
@@ -389,32 +475,56 @@ fn serve_inner<W: Write + Send + 'static>(
         pending: pending.clone(),
     };
     let mut shutdown = false;
-    while let Some(incoming) = protocol::read_incoming(input)? {
-        let message = match incoming {
-            protocol::Incoming::Message(Value::Array(batch)) => {
-                if let Some(reply) = batch_reply(&batch) {
-                    protocol::write_message(&mut *output.lock().unwrap(), &reply)?;
+    let mut initialized = false;
+    loop {
+        let incoming = match protocol::read_incoming(input) {
+            Ok(Some(incoming)) => incoming,
+            Ok(None) => break,
+            // The frame cannot be skipped: answer and close the connection.
+            Err(failure) => {
+                let _ = protocol::write_frame(
+                    &mut *output.lock().unwrap(),
+                    &error(RequestId::null(), -32700, format!("Parse error: {failure}")),
+                );
+                break;
+            }
+        };
+        let (message, raw) = match incoming {
+            protocol::Incoming::Message(Value::Array(batch), raw) => {
+                if let Some(reply) = batch_reply(&batch, &raw) {
+                    protocol::write_frame(&mut *output.lock().unwrap(), &reply)?;
                 }
                 continue;
             }
-            protocol::Incoming::Message(message) => message,
+            protocol::Incoming::Message(message, raw) => (message, raw),
             protocol::Incoming::Malformed(failure) => {
-                protocol::write_message(
+                protocol::write_frame(
                     &mut *output.lock().unwrap(),
-                    &error(Value::Null, -32700, format!("Parse error: {failure}")),
+                    &error(RequestId::null(), -32700, format!("Parse error: {failure}")),
                 )?;
                 continue;
             }
         };
-        let (method, id) = match envelope(&message) {
+        let (method, id) = match envelope(&message, &raw) {
             Ok(envelope) => envelope,
             Err(reply) => {
                 if let Some(reply) = reply {
-                    protocol::write_message(&mut *output.lock().unwrap(), &reply)?;
+                    protocol::write_frame(&mut *output.lock().unwrap(), &reply)?;
                 }
                 continue;
             }
         };
+        // LSP: before initialize a request gets -32002 and a notification
+        // other than exit is dropped.
+        if !initialized && !matches!(method, "initialize" | "exit") {
+            if let Some(id) = id {
+                protocol::write_frame(
+                    &mut *output.lock().unwrap(),
+                    &error(id, -32002, "Server not initialized"),
+                )?;
+            }
+            continue;
+        }
         let params = message
             .get("params")
             .cloned()
@@ -422,7 +532,7 @@ fn serve_inner<W: Write + Send + 'static>(
             .unwrap_or_else(|| json!({}));
         if !params.is_object() {
             if let Some(id) = id {
-                protocol::write_message(
+                protocol::write_frame(
                     &mut *output.lock().unwrap(),
                     &error(id, -32602, "Expected object parameters"),
                 )?;
@@ -438,6 +548,7 @@ fn serve_inner<W: Write + Send + 'static>(
         let mut reply = None;
         match method {
             "initialize" => {
+                initialized = true;
                 if let Some(id) = id {
                     reply = Some(response(
                         id,
@@ -450,12 +561,18 @@ fn serve_inner<W: Write + Send + 'static>(
             | "textDocument/didChange"
             | "textDocument/didClose" => {}
             "$/cancelRequest" => {
-                if let Some(cancel) = pending.lock().unwrap().remove(&params["id"].to_string()) {
+                let cancelled = raw_member(&raw, "params")
+                    .and_then(|params| raw_member(params, "id"))
+                    .map(|id| RequestId(id.to_owned()));
+                if let Some((id, cancel)) = cancelled.and_then(|id| {
+                    let cancel = pending.lock().unwrap().remove(&id.key())?;
+                    Some((id, cancel))
+                }) {
                     cancel.store(true, Ordering::Release);
                     if let Some(model) = model.lock().unwrap().as_ref() {
                         model.interrupt();
                     }
-                    reply = Some(error(params["id"].clone(), -32800, "Request cancelled"));
+                    reply = Some(error(id, -32800, "Request cancelled"));
                 }
             }
             "shutdown" => {
@@ -514,7 +631,7 @@ fn serve_inner<W: Write + Send + 'static>(
                     {
                         reply = Some(error(id, -32602, "Unknown command"));
                     } else {
-                        let key = id.to_string();
+                        let key = id.key();
                         let cancel = Arc::new(AtomicBool::new(false));
                         let mut active = pending.lock().unwrap();
                         if active.contains_key(&key) {
@@ -549,7 +666,7 @@ fn serve_inner<W: Write + Send + 'static>(
             }
         }
         if let Some(reply) = reply {
-            protocol::write_message(&mut *output.lock().unwrap(), &reply)?;
+            protocol::write_frame(&mut *output.lock().unwrap(), &reply)?;
         }
     }
     Ok(if shutdown { 0 } else { 1 })
@@ -572,6 +689,15 @@ fn panicking_lsp_job_replies_once_and_the_next_job_runs() {
         let mut messages = BufReader::new(server.try_clone().unwrap());
         serve_inner(root, &mut messages, server, Some(json!(1))).unwrap()
     });
+    protocol::write_message(
+        &mut client,
+        &json!({"jsonrpc":"2.0","id":0,"method":"initialize"}),
+    )
+    .unwrap();
+    assert_eq!(
+        protocol::read_message(&mut replies).unwrap().unwrap()["id"],
+        0
+    );
     for id in [1, 2] {
         protocol::write_message(
             &mut client,
@@ -615,9 +741,9 @@ fn saved_notification_and_report_preserve_order_without_blocking_lsp_reader() {
     let uri = crate::platform::file_uri(&path);
     let first = fixture.model.with_status_lock(|| {
         for message in [
+            json!({"jsonrpc":"2.0","method":"initialize","id":2}),
             json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}),
             json!({"jsonrpc":"2.0","method":"typeql/rebuildReport","id":1}),
-            json!({"jsonrpc":"2.0","method":"initialize","id":2}),
         ] {
             protocol::write_message(&mut client, &message).unwrap();
         }
@@ -651,6 +777,15 @@ fn malformed_json_rpc_gets_spec_replies_and_the_server_continues() {
         let mut messages = BufReader::new(server.try_clone().unwrap());
         serve_inner(root, &mut messages, server, None).unwrap()
     });
+    protocol::write_message(
+        &mut client,
+        &json!({"jsonrpc":"2.0","id":0,"method":"initialize"}),
+    )
+    .unwrap();
+    assert_eq!(
+        protocol::read_message(&mut replies).unwrap().unwrap()["id"],
+        0
+    );
     let truncated = br#"{"jsonrpc":"2.0","id":99,"method":"#;
     let mut frames = format!("Content-Length: {}\r\n\r\n", truncated.len()).into_bytes();
     frames.extend_from_slice(truncated);
@@ -695,4 +830,145 @@ fn malformed_json_rpc_gets_spec_replies_and_the_server_continues() {
     }
     let _ = client.shutdown(std::net::Shutdown::Write);
     assert_eq!(serving.join().unwrap(), 0);
+}
+
+#[cfg(all(test, unix))]
+fn raw_reply(replies: &mut impl BufRead) -> Option<String> {
+    protocol::read_frame_with(replies, |body| {
+        String::from_utf8(body.to_vec()).map_err(|error| error.to_string())
+    })
+    .unwrap()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn requests_before_initialize_get_32002_and_ids_are_echoed_exactly() {
+    use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
+
+    let fixture = crate::model_builder::tests::Fixture::new();
+    let (mut client, server) = UnixStream::pair().unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let mut replies = BufReader::new(client.try_clone().unwrap());
+    let root = fixture.root.clone();
+    let serving = std::thread::spawn(move || {
+        let mut messages = BufReader::new(server.try_clone().unwrap());
+        serve_inner(root, &mut messages, server, None).unwrap()
+    });
+    let path = fixture.root.join("watched.txt");
+    std::fs::write(&path, "saved").unwrap();
+    let uri = crate::platform::file_uri(&path);
+    let frame = |body: &str| format!("Content-Length: {}\r\n\r\n{body}", body.len());
+    let mut frames = String::new();
+    for body in [
+        // Notifications before initialize are dropped; requests get -32002.
+        json!({"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":uri}}}).to_string(),
+        r#"{"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":123456789012345678901234567890,"method":"shutdown"}"#.into(),
+        r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}"#.into(),
+        r#"{"jsonrpc":"2.0","id":123456789012345678901234567890,"method":"foo/bar"}"#.into(),
+        r#"{"jsonrpc":"2.0","id":-1.50e+3,"method":"foo/bar"}"#.into(),
+        r#"{"jsonrpc":"2.0","id":"x","id":18446744073709551616,"method":"foo/bar"}"#.into(),
+        r#"[{"jsonrpc":"2.0","id":98765432109876543210,"method":"foo/bar"}]"#.into(),
+        r#"{"jsonrpc":"2.0","id":123456789012345678901234567890,"method":"shutdown"}"#.into(),
+    ] {
+        frames += &frame(&body);
+    }
+    client.write_all(frames.as_bytes()).unwrap();
+    let mut actual = Vec::new();
+    for _ in 0..8 {
+        actual.push(raw_reply(&mut replies).unwrap());
+    }
+    let initialize = actual.remove(2);
+    assert!(
+        initialize.starts_with(r#"{"jsonrpc":"2.0","id":7,"result":{"capabilities":"#),
+        "{initialize}"
+    );
+    assert_eq!(
+        actual,
+        [
+            r#"{"jsonrpc":"2.0","id":5,"error":{"code":-32002,"message":"Server not initialized"}}"#,
+            r#"{"jsonrpc":"2.0","id":123456789012345678901234567890,"error":{"code":-32002,"message":"Server not initialized"}}"#,
+            r#"{"jsonrpc":"2.0","id":123456789012345678901234567890,"error":{"code":-32601,"message":"method not found: foo/bar"}}"#,
+            r#"{"jsonrpc":"2.0","id":-1.50e+3,"error":{"code":-32601,"message":"method not found: foo/bar"}}"#,
+            r#"{"jsonrpc":"2.0","id":18446744073709551616,"error":{"code":-32601,"message":"method not found: foo/bar"}}"#,
+            r#"[{"jsonrpc":"2.0","id":98765432109876543210,"error":{"code":-32600,"message":"Batch requests are not supported"}}]"#,
+            r#"{"jsonrpc":"2.0","id":123456789012345678901234567890,"result":null}"#,
+        ]
+    );
+    let _ = client.shutdown(std::net::Shutdown::Write);
+    assert_eq!(serving.join().unwrap(), 0);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn oversized_frames_get_a_parse_error_before_the_connection_closes() {
+    use std::{io::BufReader, os::unix::net::UnixStream, time::Duration};
+
+    let fixture = crate::model_builder::tests::Fixture::new();
+    let serve = |input: Vec<u8>| {
+        let (client, server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let root = fixture.root.clone();
+        let serving = std::thread::spawn(move || {
+            let mut messages = BufReader::new(server.try_clone().unwrap());
+            serve_inner(root, &mut messages, server, None)
+        });
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize"}).to_string();
+        let mut frames =
+            format!("Content-Length: {}\r\n\r\n{initialize}", initialize.len()).into_bytes();
+        frames.extend(input);
+        let writer = {
+            let mut client = client.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let _ = client.write_all(&frames);
+                let _ = client.shutdown(std::net::Shutdown::Write);
+            })
+        };
+        let mut replies = BufReader::new(client);
+        let mut actual = Vec::new();
+        while let Some(reply) = raw_reply(&mut replies) {
+            actual.push(reply);
+        }
+        writer.join().unwrap();
+        actual.remove(0);
+        (actual, serving.join().unwrap())
+    };
+    let shutdown = br#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#;
+    let mut body = b"Content-Length: 4294967296\r\n\r\n{}".to_vec();
+    body.extend(format!("Content-Length: {}\r\n\r\n", shutdown.len()).as_bytes());
+    body.extend(shutdown);
+    assert_eq!(
+        serve(body),
+        (
+            vec![r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: message body of 4294967296 bytes exceeds the limit of 16777216 bytes"}}"#.to_owned()],
+            Ok(1)
+        )
+    );
+    // A header is skipped up to its end, so the following frame is read.
+    let mut header = b"X-".to_vec();
+    header.extend(std::iter::repeat_n(b'a', 10_000_000));
+    header.extend(b": b\r\nContent-Length: 2\r\n\r\n{}");
+    header.extend(format!("Content-Length: {}\r\n\r\n", shutdown.len()).as_bytes());
+    header.extend(shutdown);
+    assert_eq!(
+        serve(header),
+        (
+            vec![
+                r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: message header exceeds the limit of 8192 bytes"}}"#.to_owned(),
+                r#"{"jsonrpc":"2.0","id":2,"result":null}"#.to_owned(),
+            ],
+            Ok(0)
+        )
+    );
+    assert_eq!(
+        serve(b"Content-Length: 100\r\n\r\n{\"id\":".to_vec()),
+        (
+            vec![r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error: message body ended after 6 of 100 bytes"}}"#.to_owned()],
+            Ok(1)
+        )
+    );
 }

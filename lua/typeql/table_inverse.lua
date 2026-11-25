@@ -2,10 +2,36 @@
 -- «Части и посторонние строки»): a trusted condition on the rows of a physical
 -- table whose rows include ones outside its stored set. `rows.NAME` reads the
 -- formula of a column; `tq.unused` columns are inaccessible. Lua only records
--- the symbolic result; Rust checks it and rewrites it over the stored columns.
+-- the conditions of the returned chain; the table sends them with its other
+-- columns and Rust rewrites them over the stored columns. No logical set is
+-- built from them (architecture §3.10).
 local M={}
 local function declarations() return require('typeql.runtime.declarations') end
 function M.install(Table)
+  local chains=setmetatable({}, {__mode='k'})
+  local function rows_of(table_value,state,conditions)
+    local rows=setmetatable({},{
+      __index=function(_,name)
+        if name=='filter' then
+          return function(_,condition,...)
+            if select('#',...)>0 then
+              return declarations().invalid('rows:filter ожидает одно условие')
+            end
+            local next={}
+            for i,known in ipairs(conditions) do next[i]=known end
+            next[#next+1]=condition
+            return rows_of(table_value,state,next)
+          end
+        end
+        if type(name)=='string' and state.by_name[name] then return Table.column(table_value,name) end
+        return declarations().invalid('rows.'..tostring(name)..': у таблицы нет колонки '..tostring(name))
+      end,
+      __newindex=function() error('rows are read-only',2) end,
+      __metatable=false,
+    })
+    chains[rows]=conditions
+    return rows
+  end
   Table.methods.with_inverse=function(table_value,inverse,...)
     local state=Table.state(table_value)
     if state.published then
@@ -15,21 +41,17 @@ function M.install(Table)
       return declarations().invalid('t:with_inverse ожидает одну функцию function(rows) return rows:filter(...) end')
     end
     if state.row_inverse~=nil then
-      return declarations().invalid('with_inverse уже задан для этой таблицы')
+      return declarations().invalid('t:with_inverse задаётся для таблицы один раз; несколько условий записываются цепочкой rows:filter(a):filter(b)')
     end
-    local rows=setmetatable({},{
-      __index=function(_,name)
-        if name=='filter' then
-          return function(_,condition) return state.domain:filter(condition) end
-        end
-        if type(name)=='string' and state.by_name[name] then return Table.column(table_value,name) end
-        return declarations().invalid('rows.'..tostring(name)..': у таблицы нет колонки '..tostring(name))
-      end,
-      __newindex=function() error('rows are read-only',2) end,
-      __metatable=false,
-    })
-    local result=inverse(rows)
-    state.row_inverse=result==nil and declarations().invalid('t:with_inverse должна вернуть rows:filter(...)') or result
+    local result=inverse(rows_of(table_value,state,{}))
+    local conditions=chains[result]
+    if conditions==nil then
+      state.row_inverse=declarations().invalid('t:with_inverse должна вернуть rows:filter(...)')
+    elseif #conditions==0 then
+      state.row_inverse=declarations().invalid('t:with_inverse вернула rows без условия: без посторонних строк обратная для таблицы не нужна, иначе верните rows:filter(...)')
+    else
+      state.row_inverse=conditions
+    end
     return table_value
   end
 end

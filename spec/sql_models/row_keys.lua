@@ -1,7 +1,7 @@
 -- Row keys inferred from stored expressions (semantics §5.4), in the table
 -- form of docs/reverse-sources.md: DEALS is keyed by DEAL_ID, the stored
 -- injective Deal.id; BUYER_ID stores User.id(Deal.buyer) and is decoded
--- through User.id⁻¹ from the selected USERS table; DAILY over the published
+-- through User.id⁻¹ from the from of User (USERS); DAILY over the published
 -- (day, country) image is keyed by its stored projections. ENTRIES has an
 -- explicit composite key with a null component. SQL identifies a read row only
 -- by its key columns: no ROW_NUMBER() over all columns, unused columns unread.
@@ -42,7 +42,7 @@ t.RAW_FLAG = tq.unused
 dwh.DEALS = t
 
 schema.User:from{dwh.USERS}
-schema.Deal:from{dwh.DEALS, dwh.USERS}
+schema.Deal:from{dwh.DEALS}
 
 -- Daily revenue by (day, country): the key is the stored projections of the
 -- grouping key, without an artificial id.

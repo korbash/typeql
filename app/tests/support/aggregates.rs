@@ -140,16 +140,20 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // Pair is explicitly exported, so its name participates in domain rekeying.
     // The cold build loads one fewer SDK module after removing dimensions/schema
     // and one more since tables are table.lua and table_inverse.lua.
-    counters(&first, 3, 92, 656, 0);
-    counters(&changed, 2, 30, 382, 29);
-    counters(&changed_key, 2, 40, 515, 36);
-    counters(&failed, 2, 30, 417, 30);
-    counters(&repaired, 2, 31, 417, 30);
+    // The consumer also declares `core` (tq.namespace): its parked namespace
+    // entry is one Name and one names.users row. A re-executed provider no
+    // longer rewrites Names whose only change was the run-local declaration
+    // node (review 8, H).
+    counters(&first, 3, 92, 659, 0);
+    counters(&changed, 2, 30, 377, 29);
+    counters(&changed_key, 2, 40, 510, 36);
+    counters(&failed, 2, 30, 412, 30);
+    counters(&repaired, 2, 31, 412, 30);
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
-            "cells.formulas":91,"cells.refcount":91,"cells.results":91,"cells.users":179,
-            "files":35,"meta":2,"modules":3,"names":72,"names.users":53,
+            "cells.formulas":91,"cells.refcount":91,"cells.results":91,"cells.users":180,
+            "files":35,"meta":2,"modules":3,"names":73,"names.users":54,
             "regions":18,"regions.by_file":18,"scopes":3
         })
     );
@@ -157,19 +161,19 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
         changed["attempt"]["write_tables"],
         json!({
             "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":134,
-            "files":1,"meta":2,"modules":2,"names":23,"names.users":46
+            "files":1,"meta":2,"modules":2,"names":18,"names.users":46
         })
     );
     assert_eq!(
         changed_key["attempt"]["write_tables"],
         json!({
             "cells.formulas":72,"cells.refcount":74,"cells.results":72,"cells.users":166,
-            "files":1,"meta":2,"modules":3,"names":36,"names.users":53,"regions":18,"regions.by_file":18
+            "files":1,"meta":2,"modules":3,"names":31,"names.users":53,"regions":18,"regions.by_file":18
         })
     );
     let repair_tables = json!({
         "cells.formulas":60,"cells.refcount":63,"cells.results":60,"cells.users":145,
-        "files":1,"meta":2,"modules":2,"names":29,"names.users":52,"regions":2,"regions.by_file":1
+        "files":1,"meta":2,"modules":2,"names":24,"names.users":52,"regions":2,"regions.by_file":1
     });
     assert_eq!(failed["attempt"]["write_tables"], repair_tables);
     assert_eq!(repaired["attempt"]["write_tables"], repair_tables);

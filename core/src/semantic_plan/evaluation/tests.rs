@@ -1,6 +1,7 @@
 mod aggregate;
 mod application;
 mod case;
+mod case_sharing;
 mod dates;
 mod dimension_product;
 mod membership;
@@ -114,6 +115,29 @@ fn name_rows(
             .iter()
             .filter(|(key, _)| key.member().is_some_and(|(scope, _)| scope == namespace))
             .flat_map(|(key, cells)| cells.iter().map(|cell| (key.clone(), *cell)))
+            .collect()
+    } else if let CellNameKey::NamespaceObjects { namespace } = key {
+        bindings
+            .iter()
+            .filter(|(key, _)| {
+                key.domain().is_none() && key.member().is_some_and(|(scope, _)| scope == namespace)
+            })
+            .flat_map(|(key, cells)| cells.iter().map(|cell| (key.clone(), *cell)))
+            .collect()
+    } else if let CellNameKey::MetricFamily { namespace, name } = key {
+        bindings
+            .iter()
+            .filter(|(key, _)| {
+                key.domain().is_some() && key.member() == Some((namespace, name.as_str()))
+            })
+            .flat_map(|(key, cells)| cells.iter().map(|cell| (key.clone(), *cell)))
+            .chain(
+                bindings
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .map(|cell| (key.clone(), *cell)),
+            )
             .collect()
     } else {
         bindings

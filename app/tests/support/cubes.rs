@@ -12,18 +12,16 @@ Deal:declare('buyer',schema.User|nil)
 Deal:declare('seller',schema.User|nil)
 Deal:declare('amount',tq.Number|nil)
 local tables=tq.namespace('trading_tables')
-local selected={}
+local count=0
 local function bind(target, table_name, fields, references)
   local view=target:with_namespace(schema)
   local stored=target:materialized_as{database='main',table=table_name}
   for _,name in ipairs(fields) do stored[name]=view[name] end
   for _,name in ipairs(references or {}) do stored[name]=view[name]:with_namespace(schema).id end
-  local published='T'..(#selected+1)
+  count=count+1
+  local published='T'..count
   tables[published]=stored
-  selected[#selected+1]=tables[published]
-  local sources={}
-  for index,source in ipairs(selected) do sources[index]=source end
-  view:from(sources)
+  view:from{tables[published]}
 end
 bind(schema.User,'users',{'id','label'})
 bind(schema.Deal,'deals',{'id','amount'},{'buyer','seller'})

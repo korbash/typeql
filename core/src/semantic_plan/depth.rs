@@ -3,7 +3,7 @@
 //! ordinary diagnostic instead of exhausting a stack or a quadratic walk.
 
 /// Longest input chain a cell result may end.
-pub(crate) const MAX_FORMULA_DEPTH: usize = 1024;
+pub const MAX_FORMULA_DEPTH: usize = 1024;
 
 pub(crate) fn depth_error() -> crate::error::SemanticError {
     crate::error::SemanticError::new(

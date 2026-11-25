@@ -1,12 +1,16 @@
 //! Active file-scope/namespace acceptance against the matching executable.
 #[path = "support/dimension_case.rs"]
 mod dimension_case;
+#[path = "support/from_sets.rs"]
+mod from_sets;
 #[path = "support/inverse_rules.rs"]
 mod inverse_rules;
 #[path = "support/module_diagnostics.rs"]
 mod module_diagnostics;
 #[path = "support/physical_bindings.rs"]
 mod physical_bindings;
+#[path = "support/recovered_values.rs"]
+mod recovered_values;
 #[path = "support/recovery_derivation.rs"]
 mod recovery_derivation;
 #[path = "support/recovery_rebuild.rs"]
@@ -1648,7 +1652,7 @@ local source=Item:materialized_as{database='storage',table='items'}
 source.id=source.id;source.owner=source.owner.id
 dwh.ITEMS=source
 ns.User:with_namespace(ns:only{'id'}):from{dwh.USERS}
-Item:from{dwh.ITEMS,dwh.USERS}
+Item:from{dwh.ITEMS}
 return Item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -1835,7 +1839,7 @@ fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() 
 #[test]
 fn h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback() {
     const TWO_FROM: &str =
-        "Item.amount: несколько from восстанавливают это свойство; оставьте один from для множества";
+        "Item: у множества несколько from; перечислите все его таблицы в одном from";
     let second = "local second=Item:materialized_as{database='main',table='other_items'}\nsecond.id=second.id;second.amount=second.amount\ndwh.OTHER=second\n";
     for (from, expected) in [
         (
@@ -1844,7 +1848,7 @@ fn h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback() {
         ),
         (
             "Item:from{dwh.ITEMS,dwh.OTHER}",
-            vec!["Item: несколько выбранных таблиц хранят Item (dwh.ITEMS, dwh.OTHER)"],
+            vec!["Item.amount: свойство хранится в нескольких таблицах (dwh.ITEMS, dwh.OTHER); оставьте его в одной"],
         ),
     ] {
         let source = format!("{BINDING_SCHEMA}dwh.ITEMS=source\n{second}{from}\nreturn Item");
@@ -1926,7 +1930,7 @@ orders.id=orders.id
 orders.fk=orders.buyer.uid
 dwh.ORDERS=orders
 ns.Person:from{dwh.PEOPLE}
-ns.Order:from{dwh.ORDERS,dwh.PEOPLE}
+ns.Order:from{dwh.ORDERS}
 return Order:filter(true):with_namespace(ns:only{'id','buyer'})
 "#;
 
@@ -2006,29 +2010,25 @@ fn inverse_reader_error(source: &str, expected: &str, bindings: usize) {
 }
 
 #[test]
-fn h_inverse_reader_rejects_an_unselected_source() {
-    // Three tables and the Person recovery are published; the failed Order
-    // recovery is not.
+fn h_inverse_reader_rejects_a_set_without_from() {
+    // Three tables are published; the failed Order recovery is not.
     inverse_reader_error(
-        &late_people_recovery().replace(
-            "ns.Order:from{dwh.ORDERS,dwh.PEOPLE}",
-            "ns.Order:from{dwh.ORDERS}",
-        ),
-        "Order.buyer: нет физической реализации Person.uid среди выбранных источников",
-        4,
+        &late_people_recovery().replace("ns.Person:from{dwh.PEOPLE}\n", ""),
+        "Order.buyer: у Person нет from",
+        3,
     );
 }
 
 #[test]
-fn h_inverse_reader_rejects_two_implementations_without_selection() {
-    // Rule 4 needs exactly one selected table storing Person.uid
-    // (reverse-sources.md «Правила вывода»).
+fn h_inverse_reader_rejects_tables_of_another_set() {
+    // Rule 4 reads Person.uid through the `from` of Person
+    // (reverse-sources.md «Восстановление»); its tables are not listed again.
     inverse_reader_error(
         &INVERSE_READER.replace(
-            "ns.Order:from{dwh.ORDERS,dwh.PEOPLE}",
+            "ns.Order:from{dwh.ORDERS}",
             "ns.Order:from{dwh.ORDERS,dwh.PEOPLE,dwh.ARCHIVE}",
         ),
-        "Order.buyer: несколько физических реализаций Person.uid среди выбранных источников (dwh.ARCHIVE, dwh.PEOPLE)",
+        "Order: from перечисляет только таблицы Order и его частей; dwh.ARCHIVE хранит Person",
         4,
     );
 }
@@ -2068,7 +2068,7 @@ fn h_inverse_reader_can_use_its_own_anchored_key() {
                 "tables":[{"database":"main","name":"people","fields":[{"name":"id","kind":"number"},{"name":"uid","kind":"string"}],
                            "rows":[{"id":1,"uid":"p1"},{"id":2,"uid":"P1"},{"id":3,"uid":"P3"}]}],
                 "queries":[{"name":"same dimension inverse", "sql":sql,"parameters":query["parameters"],
-                            "expected":[{"id":1,"uid":"p1","manager":1},{"id":2,"uid":"P1","manager":1},{"id":3,"uid":"P3","manager":null}]}]
+                            "expected":[{"id":1,"uid":"p1","manager":"p1"},{"id":2,"uid":"P1","manager":"p1"},{"id":3,"uid":"P3","manager":null}]}]
             }),
             false
         ),
@@ -2214,8 +2214,12 @@ return Item"#
             "demo/model.lua",
             &source.replace("return Item", "decode();return Item"),
         );
+        let _ = key;
         assert!(
-            has_error(&report, &format!("duplicate export binding {key}")),
+            has_error(
+                &report,
+                "Item: у множества несколько from; перечислите все его таблицы в одном from"
+            ),
             "{}",
             report["errors"]
         );
@@ -2787,7 +2791,10 @@ return Item
 "#
     );
     let report = Model::new(&[("demo/model.lua", &invalid)]).rebuild();
-    assert_errors(&report, &["Item: ни одна выбранная таблица не хранит Item"]);
+    assert_errors(
+        &report,
+        &["Item: from перечисляет только таблицы Item и его частей; dwh.SUMMARY хранит Unit"],
+    );
 }
 
 #[test]
@@ -2862,10 +2869,10 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
             // Two relation joins and two rule-4 lookups of the stored keys.
             assert_eq!(sql.matches("LEFT JOIN").count(), 4, "{sql}");
         } else if name == "pullback" {
-            // Two metric joins and two lookups of the stored sensor key; the
-            // sensors table is read only for that lookup (rule 4: a dangling
-            // key gives null).
-            assert_eq!(sql.matches("LEFT JOIN").count(), 4, "{sql}");
+            // Two metric joins and one lookup of the stored sensor key through
+            // the `from` of Sensor, shared by both metrics; the sensors table
+            // is read only for that lookup (rule 4: a dangling key gives null).
+            assert_eq!(sql.matches("LEFT JOIN").count(), 3, "{sql}");
             assert!(sql.contains("GROUP BY"), "{sql}");
             assert_eq!(sql.matches(r#""fixture"."sensors""#).count(), 1, "{sql}");
         }

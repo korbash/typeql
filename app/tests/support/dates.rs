@@ -140,11 +140,13 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
         latest["result"]["type_hash"],
         old_latest["result"]["type_hash"]
     );
+    // The consumer also declares `core` (tq.namespace): its parked
+    // namespace entry adds one Name, one names.users and one cells.users row.
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
-            "cells.formulas": 89, "cells.refcount": 89, "cells.results": 89, "cells.users": 175,
-            "files": 35, "meta": 2, "modules": 3, "names": 67, "names.users": 57,
+            "cells.formulas": 89, "cells.refcount": 89, "cells.results": 89, "cells.users": 176,
+            "files": 35, "meta": 2, "modules": 3, "names": 68, "names.users": 58,
             "regions": 16, "regions.by_file": 16, "scopes": 3
         })
     );
@@ -152,10 +154,12 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     // a unit/error edit replaces epoch plus epoch_day (two). Exact writes include
     // their Cell/Name ownership edges and current presentation metadata.
     // The cold build no longer loads the separate dimensions/schema Lua module.
-    counters(&first, 3, 89, 641, 0);
-    counters(&body, 2, 21, 258, 21);
-    counters(&unit, 2, 7, 103, 7);
-    counters(&failed, 2, 7, 109, 7);
-    counters(&repaired, 2, 7, 109, 7);
-    counters(&typed, 2, 24, 312, 23);
+    // Parked `core` of the consumer: +3 rows; re-executed declarations no
+    // longer rewrite Names for a new run-local node (review 8, H).
+    counters(&first, 3, 89, 644, 0);
+    counters(&body, 2, 21, 251, 21);
+    counters(&unit, 2, 7, 96, 7);
+    counters(&failed, 2, 7, 102, 7);
+    counters(&repaired, 2, 7, 102, 7);
+    counters(&typed, 2, 24, 306, 23);
 }

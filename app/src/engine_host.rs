@@ -101,6 +101,8 @@ pub struct Host {
     saved_files: Option<typeql_core::SavedFiles>,
     /// Parses caused by this model, on the engine thread and its helpers.
     parse_work: typeql_protocol::lua::ParseWork,
+    /// Set to interrupt the semantic work of the running rebuild in Rust.
+    interrupt: Arc<std::sync::atomic::AtomicBool>,
 }
 struct Lifetime {
     sender: channel::UnboundedSender<Message>,
@@ -123,6 +125,10 @@ impl Host {
     pub(crate) fn parse_work(&self) -> &typeql_protocol::lua::ParseWork {
         &self.parse_work
     }
+    /// The flag that interrupts semantic evaluation on the engine thread.
+    pub(crate) fn interrupt(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.interrupt.clone()
+    }
     pub fn start(workspace: Workspace) -> Result<Self, String> {
         Ok(Self::remote(crate::workspace_owner::Client::connect(
             &workspace,
@@ -137,6 +143,7 @@ impl Host {
             remote: Some(client),
             saved_files: None,
             parse_work: Default::default(),
+            interrupt: Default::default(),
         }
     }
     pub(crate) fn start_owned(workspace: Workspace) -> Result<Self, String> {
@@ -150,11 +157,14 @@ impl Host {
         let (initialized, ready) = mpsc::channel();
         let parse_work = typeql_protocol::lua::ParseWork::default();
         let engine_parse_work = parse_work.clone();
+        let interrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let engine_interrupt = interrupt.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-engine".into())
             .stack_size(typeql_core::ENGINE_STACK_BYTES)
             .spawn(move || {
                 let _parse_work = engine_parse_work.enter();
+                typeql_core::interrupt::install(engine_interrupt);
                 let result = crate::saved::catch_request_panic("Semantic engine", || {
                     run_actor(
                         workspace,
@@ -195,6 +205,7 @@ impl Host {
             remote: None,
             saved_files: Some(saved_files),
             parse_work,
+            interrupt,
         })
     }
     pub(crate) fn published(&self) -> Result<typeql_core::PublishedModel, String> {

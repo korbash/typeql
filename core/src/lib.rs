@@ -30,6 +30,9 @@ pub const ENGINE_HASH: &str = concat!(env!("TYPEQL_SEMANTIC_HASH"), ":", env!("C
 pub use formula::{Expression, ExpressionKind, Operator};
 pub use operations::builtin_method_construction;
 pub mod datum;
+pub mod interrupt;
+/// Longest input chain of a formula; Lua stops a module that builds a deeper one.
+pub use semantic_plan::depth::MAX_FORMULA_DEPTH;
 pub mod lua_boundary;
 use std::collections::BTreeMap;
 /// Inputs owned by an embedding process. No process-global environment changes
@@ -344,7 +347,7 @@ impl Engine {
         })
     }
     pub fn saved_name_failure(&self, module: &str, factory: bool) -> Result<(), CoreError> {
-        self.0.store.saved_name_failure(module, factory)
+        self.0.store.saved_execution_failure(module, factory)
     }
     pub fn saved_names_end(&self) {
         self.0.store.saved_names_end();

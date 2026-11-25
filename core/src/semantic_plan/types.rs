@@ -126,6 +126,57 @@ impl DisplayScalar {
 }
 
 impl Type {
+    /// Nodes of this type written out as a tree, counting at most `limit`.
+    /// Shared subtrees are visited once, so the count costs time linear in the
+    /// shared graph even when the tree is exponentially larger.
+    pub(crate) fn tree_size(
+        &self,
+        limit: usize,
+        memo: &mut std::collections::HashMap<*const Node<Type>, usize>,
+    ) -> usize {
+        match self {
+            Type::Absent | Type::Base(_) => 1,
+            Type::OpaqueSubset { parent, .. } => parent.tree_size(limit, memo).saturating_add(1),
+            Type::Set(node) => {
+                let address = std::rc::Rc::as_ptr(node);
+                if let Some(size) = memo.get(&address) {
+                    return *size;
+                }
+                let mut size: usize = 1;
+                let mut add = |child: &Type, size: &mut usize| {
+                    if *size <= limit {
+                        *size = size.saturating_add(child.tree_size(limit, memo));
+                    }
+                };
+                match node.as_ref() {
+                    Node::Empty | Node::Any => {}
+                    Node::Union { parts } | Node::Intersection { parts } => {
+                        for part in parts {
+                            add(part, &mut size);
+                        }
+                    }
+                    Node::Product {
+                        left,
+                        right,
+                        fields,
+                    } => {
+                        add(left, &mut size);
+                        add(right, &mut size);
+                        for field in fields {
+                            add(&field.dtype, &mut size);
+                        }
+                    }
+                    Node::Literal { primitive, .. } => add(primitive, &mut size),
+                    Node::Refinement { parent, .. } | Node::Negate { parent } => {
+                        add(parent, &mut size)
+                    }
+                }
+                let size = size.min(limit.saturating_add(1));
+                memo.insert(address, size);
+                size
+            }
+        }
+    }
     pub(crate) fn storage_kind(&self) -> Result<crate::storage_kind::StorageKind> {
         use crate::storage_kind::StorageKind as Kind;
         match self {

@@ -17,6 +17,8 @@ local function emit_member(member)
   end
 end
 local function remember(value,ref) symbols[value]=ref end
+-- Longest chain of symbolic records ending at each reference (see chain).
+local chain_depths={}
 local generation=N.reference_generation()
 local nominals
 local view_ordinals={}
@@ -28,7 +30,7 @@ function M.begin_request()
   members=setmetatable({}, {__mode='k'})
   local current=N.reference_generation()
   if current~=generation then
-    generation=current;symbols=setmetatable({}, {__mode='k'});revisions=setmetatable({}, {__mode='k'})
+    generation=current;symbols=setmetatable({}, {__mode='k'});revisions=setmetatable({}, {__mode='k'});chain_depths={}
   end
 end
 local token=N.node_reference
@@ -157,6 +159,17 @@ local function table_column(column)
   return {name=column.name,unused=column.unused or nil,
     value=not column.unused and argument(value) or nil,location=column.location}
 end
+-- The conditions of t:with_inverse, innermost first, or its diagnostic.
+local function row_inverse(conditions)
+  if conditions==nil then return nil end
+  local out=J.array()
+  if require('typeql.util').is_plain(conditions) then
+    for i,condition in ipairs(conditions) do out[i]=argument(condition) end
+  else
+    out[1]=argument(conditions)
+  end
+  return out
+end
 -- Publishing a local table sends it once, with every column (atomic in Rust).
 local function export_table(namespace,ns,name,value,where,destination)
   local T=require('typeql.table')
@@ -179,7 +192,7 @@ local function export_table(namespace,ns,name,value,where,destination)
     table={domain=require('typeql.dimensions.core').is(state.domain) and M.reference(state.domain) or nil,
       storage=state.storage~=nil and argument(state.storage) or nil,
       catalog=state.catalog~=nil and argument(state.catalog) or nil,
-      columns=columns,row_inverse=state.row_inverse~=nil and argument(state.row_inverse) or nil,
+      columns=columns,row_inverse=row_inverse(state.row_inverse),
       published=previous or nil,scope=file_scope_context()}}
   return valid_name and not previous
 end
@@ -268,9 +281,38 @@ end
 function M.file_scope(path,imports)
   append{kind='file_scope',path=path,scope={imports=imports}}
 end
+-- Longest chain of symbolic records ending at each reference. A chain beyond
+-- the formula depth limit stops the module where it is built, before Rust
+-- stores the cells of a chain it would reject (review 8, 4.5).
+local maximum_depth=N.max_formula_depth
+local function input_depth(value,visited)
+  local kind=type(value)
+  if kind=="string" then
+    return chain_depths[value] or chain_depths[value:match("^(.*):%a+$") or ""] or 0
+  end
+  if kind~="table" or visited[value] then return 0 end
+  visited[value]=true
+  local deepest=0
+  for key,child in pairs(value) do
+    if key~="location" and key~="scope" then
+      local depth=input_depth(child,visited)
+      if depth>deepest then deepest=depth end
+    end
+  end
+  return deepest
+end
+local function chain(fields)
+  local depth=input_depth(fields,{})+1
+  if maximum_depth and depth>maximum_depth then
+    local where=fields.location or location()
+    error(where.path..":"..where.line..": formula nesting depth exceeds "..maximum_depth,0)
+  end
+  chain_depths[fields.ref]=depth
+end
 local function node(kind,fields,dimension_label,on_call)
   local ref=token()
   fields.kind=kind;fields.ref=ref;fields.location=fields.location or location()
+  chain(fields)
   local value
   if dimension_label then
     local D=require('typeql.dimensions.core')
@@ -394,15 +436,16 @@ end
 function M.from(target,site,tables,...)
   local T=require('typeql.table')
   local fail=function(message) M.invalid(message,site.location);return target end
-  if select('#',...)>0 then
-    return fail('from принимает только список опубликованных таблиц; builder и опции не поддерживаются')
-  end
-  if not require('typeql.util').is_plain(tables) or T.state(tables) or #tables==0 then
+  local builder='from принимает только список опубликованных таблиц; builder и опции не поддерживаются'
+  if select('#',...)>0 or type(tables)=='function' then return fail(builder) end
+  if not require('typeql.util').is_plain(tables) or T.state(tables) then
     return fail('from ожидает непустой список опубликованных таблиц')
   end
+  if #tables==0 then return fail('from ожидает непустой список опубликованных таблиц') end
   local count=0
   for _ in pairs(tables) do count=count+1 end
-  if count~=#tables then return fail('from ожидает непустой список опубликованных таблиц') end
+  -- Keys besides the list positions are options.
+  if count~=#tables then return fail(builder) end
   local references=J.array()
   for i=1,#tables do
     local value=tables[i]
@@ -424,9 +467,14 @@ end
 -- input expression. Both are ordinary calls; Rust checks and keeps them.
 function M.with_inverse(value,site,dimension,inverse,extra)
   if dimension then return M.invalid('with_inverse expects a metric formula; use t:with_inverse on a table',site.location) end
-  if type(inverse)~='function' or extra>0 then return M.invalid('with_inverse expects one function',site.location) end
+  if type(inverse)~='function' or extra>0 then
+    return M.invalid('expr:with_inverse ожидает одну функцию function(v) return ... end',site.location)
+  end
   local parameter=node('call',{callee=M.reference(value),method='inverse_value',arguments=J.array(),location=site.location})
   local body=inverse(parameter)
+  if body==nil then
+    return M.invalid('expr:with_inverse: функция вернула nil; она должна вернуть выражение для входа формулы',site.location)
+  end
   return node('call',{callee=M.reference(value),method='with_inverse',arguments=J.array{argument(body)},location=site.location})
 end
 function M.tuple(...)
@@ -459,6 +507,7 @@ end
 local function defer(receiver,record,invoke)
   record.ref=token()
   record.location=record.location or location()
+  chain(record)
   local value=require('typeql.dimensions.core').symbol_expression()
   local member={receiver=receiver,record=record,invoke=invoke}
   remember(value,record.ref)
@@ -471,6 +520,11 @@ function M.invalid_read(receiver,method,message)
   return defer(receiver,{kind='sdk',name='invalid',message=message},method)
 end
 function M.member(receiver,name,namespace)
+  -- A symbolic read is never nil, so `ipairs(Dimension)` would never end.
+  if type(name)=='number' then
+    local where=location()
+    error(where.path..':'..where.line..': TypeQL objects cannot be indexed by a number; read a metric as x.name',0)
+  end
   if not M.text(name) then return M.invalid('metric name must be a string') end
   local D=require('typeql.dimensions.core')
   local context=file_scope_context()

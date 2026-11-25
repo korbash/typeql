@@ -8933,7 +8933,22 @@
       "hover",
       21,
       6,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 9,
+            "line": 21
+          },
+          "start": {
+            "character": 6,
+            "line": 21
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10099,7 +10114,22 @@
       "hover",
       22,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 22
+          },
+          "start": {
+            "character": 0,
+            "line": 22
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10115,7 +10145,78 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10213,14 +10314,44 @@
       "hover",
       22,
       14,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 17,
+            "line": 22
+          },
+          "start": {
+            "character": 14,
+            "line": 22
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       22,
       18,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nDeclared at [`old.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 22
+          },
+          "start": {
+            "character": 18,
+            "line": 22
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10229,7 +10360,78 @@
       18,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10239,7 +10441,18 @@
       19,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          }
+        ]
       }
     ],
     [
@@ -10249,7 +10462,18 @@
       20,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          }
+        ]
       }
     ],
     [
@@ -10257,7 +10481,22 @@
       "hover",
       22,
       21,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 30,
+            "line": 22
+          },
+          "start": {
+            "character": 21,
+            "line": 22
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10364,7 +10603,22 @@
       "hover",
       23,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 23
+          },
+          "start": {
+            "character": 0,
+            "line": 23
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10380,7 +10634,78 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10498,14 +10823,44 @@
       "hover",
       23,
       16,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 23
+          },
+          "start": {
+            "character": 16,
+            "line": 23
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       23,
       20,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`old.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 23
+          },
+          "start": {
+            "character": 20,
+            "line": 23
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10514,7 +10869,78 @@
       20,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10524,7 +10950,18 @@
       21,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10534,7 +10971,18 @@
       22,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10544,7 +10992,18 @@
       23,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10554,7 +11013,18 @@
       24,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10562,7 +11032,22 @@
       "hover",
       24,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 24
+          },
+          "start": {
+            "character": 0,
+            "line": 24
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10578,7 +11063,78 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10636,14 +11192,44 @@
       "hover",
       24,
       10,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 24
+          },
+          "start": {
+            "character": 10,
+            "line": 24
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       24,
       14,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`old.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 24
+          },
+          "start": {
+            "character": 14,
+            "line": 24
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10652,7 +11238,78 @@
       14,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10662,7 +11319,18 @@
       15,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -10672,7 +11340,18 @@
       16,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -10682,7 +11361,18 @@
       17,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -10692,7 +11382,18 @@
       18,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -10702,7 +11403,18 @@
       19,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -10712,7 +11424,18 @@
       20,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -10720,7 +11443,22 @@
       "hover",
       25,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 25
+          },
+          "start": {
+            "character": 0,
+            "line": 25
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10736,7 +11474,78 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10784,14 +11593,44 @@
       "hover",
       25,
       9,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 12,
+            "line": 25
+          },
+          "start": {
+            "character": 9,
+            "line": 25
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       25,
       13,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`old.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 25
+          },
+          "start": {
+            "character": 13,
+            "line": 25
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10800,7 +11639,78 @@
       13,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10810,7 +11720,18 @@
       14,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -10820,7 +11741,18 @@
       15,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -10830,7 +11762,18 @@
       16,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -10840,7 +11783,18 @@
       17,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -10850,7 +11804,18 @@
       18,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -10860,7 +11825,18 @@
       19,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -10870,7 +11846,18 @@
       20,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -10878,7 +11865,22 @@
       "hover",
       26,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 3,
+            "line": 26
+          },
+          "start": {
+            "character": 0,
+            "line": 26
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10894,7 +11896,78 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10972,14 +12045,44 @@
       "hover",
       26,
       12,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 26
+          },
+          "start": {
+            "character": 12,
+            "line": 26
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       26,
       16,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`old.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 26
+          },
+          "start": {
+            "character": 16,
+            "line": 26
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -10988,7 +12091,78 @@
       16,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -10998,7 +12172,18 @@
       17,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -11008,7 +12193,18 @@
       18,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -11018,7 +12214,18 @@
       19,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -11028,7 +12235,18 @@
       20,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -11038,7 +12256,18 @@
       21,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -11048,7 +12277,18 @@
       22,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -11058,7 +12298,18 @@
       23,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -11087,7 +12338,20 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -11097,7 +12361,14 @@
       5,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -11107,7 +12378,14 @@
       6,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -11117,7 +12395,14 @@
       7,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -11125,14 +12410,44 @@
       "hover",
       27,
       8,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 11,
+            "line": 27
+          },
+          "start": {
+            "character": 8,
+            "line": 27
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       28,
       6,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 13,
+            "line": 28
+          },
+          "start": {
+            "character": 6,
+            "line": 28
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12298,7 +13613,22 @@
       "hover",
       29,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 29
+          },
+          "start": {
+            "character": 0,
+            "line": 29
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12314,7 +13644,78 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12422,14 +13823,44 @@
       "hover",
       29,
       19,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 26,
+            "line": 29
+          },
+          "start": {
+            "character": 19,
+            "line": 29
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       29,
       27,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nDeclared at [`current.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 29,
+            "line": 29
+          },
+          "start": {
+            "character": 27,
+            "line": 29
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12438,7 +13869,78 @@
       27,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12448,7 +13950,18 @@
       28,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          }
+        ]
       }
     ],
     [
@@ -12458,7 +13971,18 @@
       29,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          }
+        ]
       }
     ],
     [
@@ -12466,7 +13990,22 @@
       "hover",
       29,
       30,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 39,
+            "line": 29
+          },
+          "start": {
+            "character": 30,
+            "line": 29
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12573,7 +14112,22 @@
       "hover",
       30,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 30
+          },
+          "start": {
+            "character": 0,
+            "line": 30
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12589,7 +14143,78 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12697,14 +14322,44 @@
       "hover",
       30,
       19,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 26,
+            "line": 30
+          },
+          "start": {
+            "character": 19,
+            "line": 30
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       30,
       27,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`current.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 31,
+            "line": 30
+          },
+          "start": {
+            "character": 27,
+            "line": 30
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12713,7 +14368,78 @@
       27,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12723,7 +14449,18 @@
       28,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12733,7 +14470,18 @@
       29,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12743,7 +14491,18 @@
       30,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12753,7 +14512,18 @@
       31,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12761,7 +14531,22 @@
       "hover",
       31,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 31
+          },
+          "start": {
+            "character": 0,
+            "line": 31
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12777,7 +14562,78 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12835,14 +14691,44 @@
       "hover",
       31,
       14,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 21,
+            "line": 31
+          },
+          "start": {
+            "character": 14,
+            "line": 31
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       31,
       22,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`current.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 28,
+            "line": 31
+          },
+          "start": {
+            "character": 22,
+            "line": 31
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12851,7 +14737,78 @@
       22,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12861,7 +14818,18 @@
       23,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -12871,7 +14839,18 @@
       24,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -12881,7 +14860,18 @@
       25,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -12891,7 +14881,18 @@
       26,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -12901,7 +14902,18 @@
       27,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -12911,7 +14923,18 @@
       28,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
       }
     ],
     [
@@ -12919,7 +14942,22 @@
       "hover",
       32,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 32
+          },
+          "start": {
+            "character": 0,
+            "line": 32
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12935,7 +14973,78 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -12983,14 +15092,44 @@
       "hover",
       32,
       13,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 20,
+            "line": 32
+          },
+          "start": {
+            "character": 13,
+            "line": 32
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       32,
       21,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `Null | String`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Null | String`\n\nDeclared at [`current.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 28,
+            "line": 32
+          },
+          "start": {
+            "character": 21,
+            "line": 32
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -12999,7 +15138,78 @@
       21,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -13009,7 +15219,18 @@
       22,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -13019,7 +15240,18 @@
       23,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -13029,7 +15261,18 @@
       24,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -13039,7 +15282,18 @@
       25,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -13049,7 +15303,18 @@
       26,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -13059,7 +15324,18 @@
       27,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -13069,7 +15345,18 @@
       28,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          }
+        ]
       }
     ],
     [
@@ -13077,7 +15364,22 @@
       "hover",
       33,
       0,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 7,
+            "line": 33
+          },
+          "start": {
+            "character": 0,
+            "line": 33
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -13093,7 +15395,78 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -13171,14 +15544,44 @@
       "hover",
       33,
       16,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 33
+          },
+          "start": {
+            "character": 16,
+            "line": 33
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
       "hover",
       33,
       24,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `Bool | Null`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `Bool | Null`\n\nDeclared at [`current.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 31,
+            "line": 33
+          },
+          "start": {
+            "character": 24,
+            "line": 33
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -13187,7 +15590,78 @@
       24,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Number · full · reverse_sources.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L14)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Null | String · full · reverse_sources.comment",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L15)"
+            },
+            "kind": 5,
+            "label": "comment",
+            "sortText": "1_comment"
+          },
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          },
+          {
+            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · reverse_sources.native_id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L18)"
+            },
+            "kind": 5,
+            "label": "native_id",
+            "sortText": "1_native_id"
+          },
+          {
+            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
+            },
+            "kind": 5,
+            "label": "source",
+            "sortText": "1_source"
+          },
+          {
+            "detail": "Time · full · reverse_sources.time",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L13)"
+            },
+            "kind": 5,
+            "label": "time",
+            "sortText": "1_time"
+          }
+        ]
       }
     ],
     [
@@ -13197,7 +15671,18 @@
       25,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -13207,7 +15692,18 @@
       26,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -13217,7 +15713,18 @@
       27,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -13227,7 +15734,18 @@
       28,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -13237,7 +15755,18 @@
       29,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -13247,7 +15776,18 @@
       30,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -13257,7 +15797,18 @@
       31,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Bool | Null · full · reverse_sources.enabled",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`reverse_sources.enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L16)"
+            },
+            "kind": 5,
+            "label": "enabled",
+            "sortText": "1_enabled"
+          }
+        ]
       }
     ],
     [
@@ -13286,7 +15837,20 @@
       4,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -13296,7 +15860,14 @@
       5,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13306,7 +15877,14 @@
       6,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13316,7 +15894,14 @@
       7,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13326,7 +15911,14 @@
       8,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13336,7 +15928,14 @@
       9,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13346,7 +15945,14 @@
       10,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13356,7 +15962,14 @@
       11,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13364,7 +15977,22 @@
       "hover",
       34,
       12,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 34
+          },
+          "start": {
+            "character": 12,
+            "line": 34
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -13620,7 +16248,22 @@
       "hover",
       37,
       15,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.dwh.OLD`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)\n\n**Columns**\n`LEGACY_ID`, `RECORDED_AT`, `UNITS`, `NOTE`, `ENABLED`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 37
+          },
+          "start": {
+            "character": 15,
+            "line": 37
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -13629,7 +16272,20 @@
       15,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -13639,7 +16295,14 @@
       16,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -13649,7 +16312,14 @@
       17,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -13659,7 +16329,14 @@
       18,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -13679,7 +16356,22 @@
       "hover",
       37,
       23,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.dwh.CURRENT`](file://$SDK_ROOT/examples/reverse_sources.lua#L35)\n\n**Columns**\n`EVENT_UUID`, `CREATED_AT`, `UNITS`, `NOTE`, `ENABLED`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 30,
+            "line": 37
+          },
+          "start": {
+            "character": 23,
+            "line": 37
+          }
+        }
+      }
     ],
     [
       "examples/reverse_sources.lua",
@@ -13688,7 +16380,20 @@
       23,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          },
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "OLD",
+            "sortText": "1_OLD"
+          }
+        ]
       }
     ],
     [
@@ -13698,7 +16403,14 @@
       24,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13708,7 +16420,14 @@
       25,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13718,7 +16437,14 @@
       26,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13728,7 +16454,14 @@
       27,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13738,7 +16471,14 @@
       28,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13748,7 +16488,14 @@
       29,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [
@@ -13758,7 +16505,14 @@
       30,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "CURRENT",
+            "sortText": "1_CURRENT"
+          }
+        ]
       }
     ],
     [

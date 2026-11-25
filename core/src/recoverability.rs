@@ -505,13 +505,41 @@ pub(crate) fn implementation(
                     operation: Operation::Unary(Operator::Subtract),
                     inputs: vec![CellInput::Cell(value)],
                 })?,
-                Undo::Binary { operator, operands } => build.complete(CellFormula {
-                    operation: Operation::Binary {
-                        operator: *operator,
-                        operands: operands.clone(),
-                    },
-                    inputs: vec![CellInput::Cell(value)],
-                })?,
+                Undo::Binary {
+                    operator,
+                    operands,
+                    integer,
+                } => {
+                    let input = build.complete(CellFormula {
+                        operation: Operation::Binary {
+                            operator: *operator,
+                            operands: operands.clone(),
+                        },
+                        inputs: vec![CellInput::Cell(value)],
+                    })?;
+                    if !integer {
+                        return Ok(input);
+                    }
+                    // An `Integer` input keeps its type: a value whose
+                    // inverse is not integral lies outside the image and
+                    // gives null (rule 5).
+                    let floor = call(build, Method::Floor, vec![], vec![input])?;
+                    let integral = call(
+                        build,
+                        Method::Eq,
+                        vec![Argument::Input(1)],
+                        vec![input, floor],
+                    )?;
+                    let null = build.literal(&Datum::Null)?;
+                    let read = build.read();
+                    build.complete(CellFormula {
+                        operation: Operation::Case,
+                        inputs: [read, integral, floor, null]
+                            .into_iter()
+                            .map(CellInput::Cell)
+                            .collect(),
+                    })?
+                }
             }
         }
         Recipe::Inverse { value, inverse } => {
@@ -764,7 +792,7 @@ pub(crate) fn case_branches(term: &Term, fetch: &mut Fetch) -> Result<Option<Vec
         let (Term::Literal(literal), Term::Member { value: fact, set }) = (value, condition) else {
             return Ok(None);
         };
-        if literal.is_null() || literals.contains(literal) {
+        if literal.is_null() || literals.iter().any(|known| same_literal(known, literal)) {
             return Ok(None);
         }
         if *tested.get_or_insert(fact) != fact {
@@ -773,7 +801,14 @@ pub(crate) fn case_branches(term: &Term, fetch: &mut Fetch) -> Result<Option<Vec
         literals.push(literal.clone());
         sets.push(*set);
     }
-    if branches.is_empty() || **default != Term::Literal(Datum::Null) || !disjoint(&sets, fetch)? {
+    // The default is one more branch: its literal must differ from theirs.
+    let default_distinct = match default.as_ref() {
+        Term::Literal(value) => {
+            value.is_null() || !literals.iter().any(|known| same_literal(known, value))
+        }
+        _ => false,
+    };
+    if branches.is_empty() || !default_distinct || !disjoint(&sets, fetch)? {
         return Ok(None);
     }
     Ok(Some(
@@ -806,6 +841,30 @@ pub(crate) fn discriminated(term: &Term, fetch: &mut Fetch) -> Result<Vec<(Term,
             _ => None,
         })
         .collect())
+}
+
+/// Literals compare by value (rules 6 and 7): `1` and `1.0` are equal.
+pub(crate) fn same_literal(a: &Datum, b: &Datum) -> bool {
+    fn integer(value: &Datum) -> Option<i128> {
+        match value {
+            Datum::Integer(value) => Some(*value as i128),
+            Datum::Unsigned(value) => Some(*value as i128),
+            Datum::Number(value)
+                if value.fract() == 0.0 && value.abs() < 1.7e38 && value.is_finite() =>
+            {
+                Some(*value as i128)
+            }
+            _ => None,
+        }
+    }
+    match (a, b) {
+        (Datum::Number(a), Datum::Number(b)) => a == b,
+        (
+            Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_),
+            Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_),
+        ) => integer(a).is_some() && integer(a) == integer(b),
+        _ => a == b,
+    }
 }
 
 /// A short name of an operation for diagnostics.
@@ -851,6 +910,10 @@ impl Deriver<'_, '_> {
         if let Some(inverse) = explicit_inverse(&formula, self.fetch)? {
             let forward = term(&inverse.forward, self.fetch)?;
             return Ok(format!("{}: with_inverse", self.render(&forward)?));
+        }
+        if arithmetic_inverse(&formula, self.fetch)?.is_some() {
+            let step = term(premise, self.fetch)?;
+            return Ok(format!("{}: rule 5", self.render(&step)?));
         }
         Ok(format!("{}: inverse = true", (self.names)(premise)?))
     }
@@ -1003,6 +1066,13 @@ impl Deriver<'_, '_> {
 
     /// No rule: the column and the operation where invertibility stops.
     fn missing(&mut self, subject: &str, target: &Term, values: &[Unfolded]) -> Result<Derivation> {
+        // The unfolding stopped at its bound: the property may be one of the
+        // values left out.
+        if values.len() >= UNFOLD_LIMIT {
+            return Ok(Err(format!(
+                "{subject}: колонки таблицы определяют больше {UNFOLD_LIMIT} значений, вывод остановлен на этом пределе; сократите формулы колонок или задайте :with_inverse"
+            )));
+        }
         let Some(blocked) = values
             .iter()
             .rev()
@@ -1217,10 +1287,21 @@ impl Deriver<'_, '_> {
         let mut per_branch = None;
         for value in values {
             match &value.term {
+                // Every stored K(ref) is a candidate: one whose K is proven
+                // injective wins, whatever the column order.
                 Term::Apply {
                     selected, receiver, ..
-                } if **receiver == *target && stored.is_none() => {
-                    stored = Some((value.clone(), *selected));
+                } if **receiver == *target => {
+                    let better = match &stored {
+                        None => true,
+                        Some((_, known)) => {
+                            let known = *known;
+                            self.proof(&known)?.is_none() && self.proof(selected)?.is_some()
+                        }
+                    };
+                    if better {
+                        stored = Some((value.clone(), *selected));
+                    }
                 }
                 Term::Case {
                     branches, default, ..
@@ -1235,6 +1316,13 @@ impl Deriver<'_, '_> {
                                 },
                             ) if **fact == *target && **receiver == *target => {
                                 Some((*set, *selected))
+                            }
+                            // The fact itself, a union of bases: the key of
+                            // each branch is read on that branch.
+                            (Term::Member { value: fact, set }, Term::Leaf(key))
+                                if **fact == *target =>
+                            {
+                                Some((*set, *key))
                             }
                             _ => None,
                         })
@@ -1293,9 +1381,8 @@ impl Deriver<'_, '_> {
                     let mut premises = value.premises.clone();
                     premises.extend(self.premises(&proof)?);
                     let name = (self.names)(&key)?;
-                    premises.push(format!(
-                        "единственная реализация {name} среди выбранных источников"
-                    ));
+                    let set = name.rsplit_once('.').map_or(name.as_str(), |(set, _)| set);
+                    premises.push(format!("{name} восстанавливает from у {set}"));
                     return Ok(Some(Ok((
                         Recipe::Reference {
                             value: Box::new(value.recipe),
@@ -1320,6 +1407,28 @@ impl Deriver<'_, '_> {
             (None, Some(found)) => found,
             (None, None) => return Ok(None),
         };
+        // The branches cover every base of the union; an uncovered base is
+        // named (rule 6).
+        let mut uncovered = Vec::new();
+        for base in &bases {
+            let mut covered = false;
+            for (set, _) in &cases {
+                if let crate::semantic_plan::values::StaticType::Set(branch) =
+                    (self.fetch)(set)?.1.r#type
+                {
+                    covered |= base.subtype(&branch)?;
+                }
+            }
+            if !covered {
+                uncovered.push(base.presentation()?);
+            }
+        }
+        if !uncovered.is_empty() && cases.len() > 1 {
+            return Ok(Some(Err(format!(
+                "{subject}: ветви case не покрывают {}; добавьте ветвь для каждой базы объединения",
+                uncovered.join(", ")
+            ))));
+        }
         let mut branches = Vec::new();
         let mut premises = value.premises.clone();
         let mut undiscriminated = 0;
@@ -1588,7 +1697,12 @@ pub(crate) fn literal_part(domain: &CellId, fetch: &mut Fetch) -> Result<Option<
             _ => None,
         };
         match value {
-            Some(value) if !value.is_null() && !literals.contains(&value) => literals.push(value),
+            Some(value)
+                if !value.is_null()
+                    && !literals.iter().any(|known| same_literal(known, &value)) =>
+            {
+                literals.push(value)
+            }
             _ => return Ok(None),
         }
     }

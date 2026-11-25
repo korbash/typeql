@@ -624,6 +624,40 @@ pub(crate) fn saved_namespace_reference(
                             },
                         });
                     }
+                    if method == "materialized_as" {
+                        // `D:materialized_as{database=..., table=...}` is a local
+                        // table; `t.name` reads the metric `name` of `D`.
+                        let arguments = expr.child_by_field_name("arguments")?;
+                        let options = if arguments.kind() == "table_constructor" {
+                            arguments
+                        } else {
+                            match named_children(arguments).as_slice() {
+                                [options] if options.kind() == "table_constructor" => *options,
+                                _ => return None,
+                            }
+                        };
+                        let mut storage = std::collections::BTreeMap::new();
+                        for field in named_children(options) {
+                            if let (Some(name), Some(value)) = (
+                                field.child_by_field_name("name"),
+                                field.child_by_field_name("value"),
+                            ) {
+                                storage.insert(text(&wrapped, name), text(&wrapped, value));
+                            }
+                        }
+                        let literal = |key: &str| clean_string(storage.get(key)?);
+                        return Some(Reference::Table {
+                            domain: Box::new(walk(
+                                source,
+                                tree,
+                                &text(&wrapped, receiver),
+                                bindings,
+                                depth + 1,
+                            )?),
+                            database: literal("database")?,
+                            table: literal("table")?,
+                        });
+                    }
                     let arguments = named_children(expr.child_by_field_name("arguments")?)
                         .into_iter()
                         .map(|arg| walk(source, tree, &text(&wrapped, arg), bindings, depth + 1))

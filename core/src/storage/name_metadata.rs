@@ -258,8 +258,6 @@ pub(super) struct ReportedNameMetadata<'a> {
     scope: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    declaration_ref: Option<&'a str>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     import_locations: &'a [ImportLocation],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -308,14 +306,10 @@ impl NameMetadata {
             NameProvenance::ImplementationInput => Some("implementation-input"),
             _ => None,
         };
-        let (reference, export) = match provenance {
-            NameProvenance::Declaration {
-                reference,
-                exported_at,
-                ..
-            } => (Some(reference.as_str()), exported_at.as_ref()),
-            NameProvenance::Export { publication, .. } => (None, Some(&publication.definition)),
-            _ => (None, None),
+        let export = match provenance {
+            NameProvenance::Declaration { exported_at, .. } => exported_at.as_ref(),
+            NameProvenance::Export { publication, .. } => Some(&publication.definition),
+            _ => None,
         };
         ReportedNameMetadata {
             declared_by: self.owner(),
@@ -331,7 +325,6 @@ impl NameMetadata {
                 .diagnostic_subject()
                 .and_then(DiagnosticSubject::member)
                 .map(|(_, name)| name),
-            declaration_ref: reference,
             import_locations: self.imports(),
             export_definition: export,
             kind,
@@ -364,10 +357,32 @@ impl NameMetadata {
         self.origin.phase == DeclarationPhase::Factory
     }
 
+    /// The transport node of the declaration in the current execution. It
+    /// only matches a later statement of the same run and is never saved.
     pub(crate) fn declaration_ref(&self) -> Option<&str> {
         match &self.provenance {
-            NameProvenance::Declaration { reference, .. } => Some(reference),
+            NameProvenance::Declaration { reference, .. } if !reference.is_empty() => {
+                Some(reference)
+            }
             _ => None,
+        }
+    }
+
+    /// Saved Names do not depend on which modules executed in one run:
+    /// the run-local node address is dropped.
+    pub(crate) fn forget_declaration_ref(&mut self) {
+        let mut provenance = &mut self.provenance;
+        loop {
+            match provenance {
+                NameProvenance::Declaration { reference, .. } => {
+                    reference.clear();
+                    return;
+                }
+                NameProvenance::CallResult {
+                    declaration: Some(declaration),
+                } => provenance = declaration,
+                _ => return,
+            }
         }
     }
 

@@ -224,9 +224,23 @@ impl Compiler {
                         value_source,
                     },
             } => {
+                let original = value;
                 let Some(value) = self.fact_key(value)? else {
                     return Ok(None);
                 };
+                // A value tagged after the lookup: the value and its fact key
+                // share one join.
+                if let ExpressionKind::Call { name, arguments } = self.expr(value)?.kind {
+                    if name == KEY && arguments.get(1) == Some(&original) {
+                        return Ok(Some(self.graph.expressions.add(Expression {
+                            meta: Default::default(),
+                            kind: ExpressionKind::Call {
+                                name,
+                                arguments: vec![arguments[0], id],
+                            },
+                        })?));
+                    }
+                }
                 Expression {
                     meta,
                     kind: ExpressionKind::MetricRelation {

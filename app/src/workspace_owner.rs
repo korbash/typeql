@@ -15,8 +15,10 @@ use std::{
 };
 
 use crate::local_transport::{self, Listener, Stream};
+/// Time a stopping owner waits for its running work before it exits anyway.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Process variables a launching client passes to the owner it starts.
-const FORWARDED_ENVIRONMENT: [&str; 39] = [
+const FORWARDED_ENVIRONMENT: [&str; 40] = [
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -38,6 +40,7 @@ const FORWARDED_ENVIRONMENT: [&str; 39] = [
     "TYPEQL_LSP_RESTRICT",
     "TYPEQL_LSP_TRUST_PROJECT",
     "TYPEQL_LSP_MEMORY_LIMIT_BYTES",
+    "TYPEQL_LUA_TIME_BUDGET_SECONDS",
     "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
     "TYPEQL_STORAGE_TRACE",
     "TYPEQL_WORKER_TIMEOUT_SECONDS",
@@ -514,6 +517,17 @@ pub fn run(workspace: Workspace) -> Result<i32, String> {
     }
     if service.stop.load(std::sync::atomic::Ordering::Acquire) {
         journal.reason("explicit stop request");
+        // Stopping always works: running work is interrupted below; if it does
+        // not end in time, the process leaves without it.
+        let (metadata, address) = (metadata.clone(), address.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(STOP_GRACE);
+            eprintln!("typeql: owner work did not stop in {STOP_GRACE:?}; exiting");
+            let _ = fs::remove_file(metadata);
+            #[cfg(unix)]
+            let _ = fs::remove_file(address);
+            std::process::exit(0);
+        });
     }
     for stream in service.connections.lock().unwrap().values() {
         let _ = stream.shutdown(Shutdown::Both);
@@ -767,7 +781,11 @@ pub fn stop(workspace: &Workspace) -> Result<(), String> {
         &stream,
         &json!({"token":info["token"],"method":"stop","root":crate::platform::normalized(&workspace.root)}),
     )?;
-    result(read(&stream)?)?;
+    // An owner that already stops no longer answers; it releases its lock
+    // within its grace period.
+    if let Ok(reply) = read(&stream) {
+        result(reply)?;
+    }
     let deadline = Instant::now() + Duration::from_secs(15);
     while lock.try_lock().is_err() {
         if Instant::now() >= deadline {

@@ -70,15 +70,37 @@ struct Membership {
     dynamic: Vec<Source>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 struct BranchBounds {
     receiver: CellId,
     types: BTreeMap<CellId, Type>,
     populations: BTreeMap<CellId, PopulationBounds>,
     reachable: bool,
+    /// Key of the enclosing assumptions when this case reads another
+    /// receiver: they hold on a different fact and are not merged.
+    enclosing: Option<String>,
 }
 
-#[derive(Clone, Default)]
+/// Branch narrowing of one evaluation. A result under a set of assumptions
+/// depends only on the cell and those assumptions, so a DAG of shared inputs
+/// is walked once per assumption set rather than once per path (review 8, 4.1).
+#[derive(Default)]
+pub(super) struct BranchMemo {
+    narrowed: std::collections::HashMap<(String, CellId), (CellFormula, Completed, bool)>,
+    /// Assumptions under which a case cell is re-evaluated: its own branches
+    /// add to them instead of starting from none.
+    ambient: Option<(Vec<CellInput>, BranchBounds)>,
+    /// Case cells being re-evaluated under branch assumptions, outermost first.
+    nested: usize,
+}
+
+/// Case cells a branch narrowing re-types inside one another. A case cell
+/// deeper than this keeps its stored, wider type (sound: it holds on every
+/// fact). Re-typing every nested case under every branch assumption made a
+/// chain of N cases cost N² (review 8, 4.1).
+const NESTED_CASES: usize = 1;
+
+#[derive(Clone, Default, serde::Serialize)]
 struct PopulationBounds {
     // Each bound is a union that contains this expression's possible facts.
     included: Vec<Vec<Source>>,
@@ -98,7 +120,28 @@ impl BranchBounds {
                 },
             )]),
             reachable,
+            enclosing: None,
         }
+    }
+
+    /// The assumptions of a case on `receiver` evaluated inside `ambient`.
+    fn inside(ambient: &Self, receiver: CellId, source: Source, reachable: bool) -> Result<Self> {
+        if ambient.receiver != receiver {
+            let mut bounds = Self::new(receiver, source, reachable);
+            bounds.enclosing = Some(ambient.key()?);
+            return Ok(bounds);
+        }
+        let mut bounds = ambient.clone();
+        bounds.reachable &= reachable;
+        Ok(bounds)
+    }
+
+    fn key(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(crate::storage::canonical_key(self)?)
+        ))
     }
 
     fn assume(&mut self, test: &Membership, matched: bool) -> Result<()> {
@@ -301,34 +344,61 @@ impl Evaluator {
         &mut self,
         id: &CellId,
         bounds: &BranchBounds,
-        memo: &mut BTreeMap<CellId, (CellFormula, Completed, bool)>,
+        key: &str,
         fetch: &mut Fetch<'_>,
     ) -> Result<bool> {
-        if let Some((_, _, changed)) = memo.get(id) {
+        if let Some((_, _, changed)) = self.branches.narrowed.get(&(key.to_owned(), *id)) {
             return Ok(*changed);
         }
         let (formula, mut value) = fetch(id)?;
+        let unnarrowed = value.type_hash.clone();
         let mut changed = false;
-        if let Value::Metric(plan) = &value.value {
-            plan.expression.visit_inputs(&mut |input| {
+        let case = matches!(formula.operation, Operation::Case);
+        let opaque = case && self.branches.nested >= NESTED_CASES;
+        if let (Value::Metric(plan), false) = (&value.value, opaque) {
+            // Inputs of a case cell are one nesting level deeper.
+            self.branches.nested += usize::from(case);
+            let walked = plan.expression.visit_inputs(&mut |input| {
                 if current_fact_input(&formula, input) {
-                    changed |= self.branch_cell(input, bounds, memo, fetch)?;
+                    changed |= self.branch_cell(input, bounds, key, fetch)?;
                 }
                 Ok(())
-            })?;
+            });
+            self.branches.nested -= usize::from(case);
+            walked?;
         }
         if changed {
-            let mut scoped = |input: &CellId| {
-                if current_fact_input(&formula, input) {
-                    if let Some((formula, value, _)) = memo.get(input) {
-                        return Ok((formula.clone(), value.clone()));
-                    }
-                }
-                fetch(input)
+            let narrowed = formula
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    CellInput::Cell(input) if current_fact_input(&formula, input) => self
+                        .branches
+                        .narrowed
+                        .get(&(key.to_owned(), *input))
+                        .map(|(formula, value, _)| (*input, (formula.clone(), value.clone()))),
+                    _ => None,
+                })
+                .collect::<BTreeMap<_, _>>();
+            let mut scoped = |input: &CellId| match narrowed.get(input) {
+                Some(found) => Ok(found.clone()),
+                None => fetch(input),
             };
             let inferred = match self.covered_branch_application(&formula, bounds, &mut scoped)? {
                 Some(value) => value,
-                None => self.evaluate(&formula, scoped)?,
+                None => {
+                    // A case cell evaluated here adds its branches to these
+                    // assumptions.
+                    let previous = self
+                        .branches
+                        .ambient
+                        .replace((formula.inputs.clone(), bounds.clone()));
+                    self.branches.nested += usize::from(case);
+                    let inferred = self.evaluate(&formula, scoped);
+                    self.branches.nested -= usize::from(case);
+                    self.branches.ambient = previous;
+                    inferred?
+                }
             };
             self.restrict_cell_result(&mut value, value_type(&inferred)?.clone())?;
         }
@@ -339,9 +409,14 @@ impl Evaluator {
         }
         if changed {
             value = Completed::new(value.value, value.r#type)?;
+            // A narrowing that proves nothing new is no change: readers of this
+            // cell keep their results instead of being evaluated again.
+            changed = value.type_hash != unnarrowed;
         }
         changed |= bounds.has_population_fact(id);
-        memo.insert(*id, (formula, value, changed));
+        self.branches
+            .narrowed
+            .insert((key.to_owned(), *id), (formula, value, changed));
         Ok(changed)
     }
 
@@ -450,15 +525,17 @@ impl Evaluator {
         if matches!(value.value.r#type, StaticType::Literal(_)) {
             return Ok((Expr::Input(value.cell), value_type(&value.value)?.clone()));
         }
-        let mut memo = BTreeMap::new();
         let unconstrained = bounds.types.is_empty()
             && bounds.populations.len() == 1
             && !bounds.has_population_fact(&receiver.cell);
+        let narrowed;
         let refined = if unconstrained {
             &value.value
         } else {
-            self.branch_cell(&value.cell, bounds, &mut memo, fetch)?;
-            &memo[&value.cell].1
+            let key = bounds.key()?;
+            self.branch_cell(&value.cell, bounds, &key, fetch)?;
+            narrowed = self.branches.narrowed[&(key, value.cell)].1.clone();
+            &narrowed
         };
         let (Value::Metric(plan), StaticType::Metric(dtype)) = (&refined.value, &refined.r#type)
         else {
@@ -519,7 +596,17 @@ impl Evaluator {
         // Unreachable values are still checked on the whole receiver, but
         // contribute neither a type nor an expression to the result.
         let unrestricted = BranchBounds::new(receiver.cell, source.clone(), true);
-        let mut remaining = BranchBounds::new(receiver.cell, source, !domain.is_empty()?);
+        // Re-evaluated inside a branch, the case starts from that branch's
+        // assumptions, so equal assumption sets share narrowed results.
+        let ambient = match self.branches.ambient.take() {
+            Some((inputs, bounds)) if inputs == formula.inputs => Some(bounds),
+            _ => None,
+        };
+        let reachable = !domain.is_empty()?;
+        let mut remaining = match &ambient {
+            Some(ambient) => BranchBounds::inside(ambient, receiver.cell, source, reachable)?,
+            None => BranchBounds::new(receiver.cell, source, reachable),
+        };
         let mut returns = Type::empty();
         let mut branches = Vec::new();
         for pair in inputs[1..inputs.len() - 1].chunks_exact(2) {

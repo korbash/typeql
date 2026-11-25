@@ -119,6 +119,7 @@ pub(crate) fn render(
     };
     let definition = match doc {
         ExpressionView::Function(view) => view.declaration.as_ref().map(|entry| &entry.definition),
+        ExpressionView::Table(view) => view.definition.as_ref(),
         _ => symbolic.and_then(|view| view.declaration.as_ref()?.definition.as_ref()),
     };
     if let EditorPresentation::Hover {
@@ -126,13 +127,19 @@ pub(crate) fn render(
         method: true,
     } = presentation
     {
-        let view = symbolic?;
         let name = identifier.name.as_str();
-        let entry = view
-            .functions
-            .iter()
-            .chain(&view.common_functions)
-            .find(|entry| entry.name == name && entry.kind == MethodKind::Function)?;
+        let entry = match doc {
+            ExpressionView::Table(table) => {
+                table.methods.iter().find(|entry| entry.name == name)?
+            }
+            _ => {
+                let view = symbolic?;
+                view.functions
+                    .iter()
+                    .chain(&view.common_functions)
+                    .find(|entry| entry.name == name && entry.kind == MethodKind::Function)?
+            }
+        };
         let arguments = match &entry.signature {
             Some(signature) if signature.max_arguments == Some(0) => "()",
             Some(_) => "(...)",
@@ -181,12 +188,25 @@ pub(crate) fn render(
                         NamespaceMemberKind::Dimension => 7,
                         NamespaceMemberKind::Function => 3,
                         NamespaceMemberKind::Expression => 9,
+                        NamespaceMemberKind::Table => 22,
                     };
                     let name = &entry.name;
                     items.push(json!({"label":name,"kind":kind,"detail":entry.type_label,"sortText":format!("1_{name}")}));
                 }
             }
-            ExpressionView::Metric(view) | ExpressionView::Dimension(view) => {
+            ExpressionView::Table(table) if *method_access => {
+                for entry in table
+                    .methods
+                    .iter()
+                    .filter(|entry| entry.name.starts_with(prefix))
+                {
+                    let name = &entry.name;
+                    items.push(json!({"label":name,"kind":2,"detail":"Table function","sortText":format!("3_{name}")}));
+                }
+            }
+            ExpressionView::Metric(view)
+            | ExpressionView::Dimension(view)
+            | ExpressionView::Table(typeql_core::read_model::TableView { rows: view, .. }) => {
                 if !method_access {
                     for entry in view
                         .metrics
@@ -250,6 +270,55 @@ pub(crate) fn render(
         return Some(json!({"isIncomplete":false,"items":items}));
     }
     let (name, mut text) = match doc {
+        ExpressionView::Table(table) => {
+            let mut text = format!(
+                "**table:** `{}`\n\n**Rows:** {}",
+                table.storage,
+                reference(
+                    &table.rows.r#type.name,
+                    table.rows.r#type.definition.as_ref()
+                )
+            );
+            if let Some(binding) = &table.binding {
+                text += &format!(
+                    "\n\n**Binding:** {}",
+                    reference(binding, table.definition.as_ref())
+                );
+            }
+            if !table.columns.is_empty() {
+                let columns = table
+                    .columns
+                    .iter()
+                    .map(|column| format!("`{column}`"))
+                    .collect::<Vec<_>>();
+                text += &format!("\n\n**Columns**\n{}", columns.join(", "));
+            }
+            text += "\n\n`t.name` reads the metric `name` of the rows.";
+            if !table.rows.metrics.is_empty() {
+                text += "\n\n**Metrics**";
+                for entry in &table.rows.metrics {
+                    text += &format!(
+                        "\n- {}: {} — {} · {}",
+                        reference(&entry.name, entry.definition.as_ref()),
+                        reference(&entry.type_label, None),
+                        entry.applicability.name(),
+                        binding_label(&entry.binding)
+                    );
+                }
+            }
+            let methods = table
+                .methods
+                .iter()
+                .map(|entry| format!("`{}()`", entry.name))
+                .collect::<Vec<_>>();
+            text += &format!("\n\n**Functions**\n{}", methods.join(", "));
+            let EditorPresentation::Hover { identifier, .. } = presentation else {
+                return None;
+            };
+            return Some(
+                json!({"contents":{"kind":"markdown","value":text},"range":identifier.range}),
+            );
+        }
         ExpressionView::Namespace { name, .. } => {
             return Some(
                 json!({"contents":{"kind":"markdown","value":format!("**namespace:** `{name}`")}}),

@@ -106,7 +106,7 @@ fn underlying(metric: CellId, fetch: &mut Fetch) -> Result<(CellId, CellFormula)
 /// branch images with `case`: when every arm is the same projection of its
 /// branch, the default is null, the role is never null and neither is the
 /// result, every fact gets its own role value.
-fn projection(
+pub(crate) fn projection(
     domain: &Type,
     metric: &CellId,
     null: &Type,

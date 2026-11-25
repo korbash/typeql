@@ -432,14 +432,127 @@ impl Compiler {
         })?))
     }
 
+    /// The constant value of `id` when it depends only on literals: a
+    /// projection of a tuple built with a literal role, a comparison of
+    /// literals and boolean logic over them. A branch whose pushed filter is
+    /// constant needs no condition or no rows at all.
+    fn constant(&mut self, id: Id, depth: usize) -> Result<Option<crate::datum::Datum>> {
+        use crate::datum::Datum;
+        if depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
+            return Ok(None);
+        }
+        let boolean = |value: Option<Datum>| match value {
+            Some(Datum::Boolean(value)) => Some(Some(value)),
+            Some(Datum::Null) => Some(None),
+            _ => None,
+        };
+        Ok(match self.expr(id)?.kind {
+            ExpressionKind::Literal { value } => Some(value),
+            ExpressionKind::Call { name, arguments } => {
+                let index = if name.starts_with("tuple_left_") {
+                    Some(0)
+                } else if name.starts_with("tuple_right_") {
+                    Some(1)
+                } else if name.starts_with("tuple_element_") {
+                    match arguments.get(1) {
+                        Some(&index) => match self.constant(index, depth + 1)? {
+                            Some(value) => value.as_f64().map(|index| index as usize),
+                            None => None,
+                        },
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                let tuple = match (index, arguments.first()) {
+                    (Some(index), Some(&tuple)) => match self.expr(tuple)?.kind {
+                        ExpressionKind::Call { name, arguments } if name == "tuple" => {
+                            arguments.get(index).copied()
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                match tuple {
+                    // A string or boolean role keeps its literal through the
+                    // cast of the projection.
+                    Some(role) => match self.constant(role, depth + 1)? {
+                        Some(value @ (Datum::String(_) | Datum::Boolean(_) | Datum::Null)) => {
+                            Some(value)
+                        }
+                        _ => None,
+                    },
+                    None => None,
+                }
+            }
+            ExpressionKind::Compare {
+                operator: operator @ (Operator::Equal | Operator::NotEqual),
+                left,
+                right,
+            } => {
+                let (Some(left), Some(right)) = (
+                    self.constant(left, depth + 1)?,
+                    self.constant(right, depth + 1)?,
+                ) else {
+                    return Ok(None);
+                };
+                if left.is_null() || right.is_null() {
+                    return Ok(Some(Datum::Null));
+                }
+                let (Some(left), Some(right)) = (LiteralKey::of(&left), LiteralKey::of(&right))
+                else {
+                    return Ok(None);
+                };
+                Some(Datum::Boolean(
+                    (left == right) == (operator == Operator::Equal),
+                ))
+            }
+            ExpressionKind::Coalesce { arguments } => {
+                let mut result = None;
+                for argument in arguments {
+                    match self.constant(argument, depth + 1)? {
+                        Some(Datum::Null) => continue,
+                        value => {
+                            result = value;
+                            break;
+                        }
+                    }
+                }
+                result
+            }
+            ExpressionKind::Boolean {
+                operator: operator @ (Operator::And | Operator::Or),
+                left,
+                right,
+            } => {
+                let left = boolean(self.constant(left, depth + 1)?);
+                let right = boolean(self.constant(right, depth + 1)?);
+                let and = operator == Operator::And;
+                match (left, right) {
+                    // `false AND x` and `true OR x` do not depend on `x`.
+                    (Some(Some(value)), _) | (_, Some(Some(value))) if value != and => {
+                        Some(Datum::Boolean(value))
+                    }
+                    (Some(left), Some(right)) => Some(match (left, right) {
+                        (Some(_), Some(_)) => Datum::Boolean(and),
+                        _ => Datum::Null,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+    }
+
     /// SQL of a result population over a disjoint union, evaluated per
-    /// branch and concatenated. `filter` is a predicate over the result
-    /// columns moved into every branch. `None` keeps the general plan.
+    /// branch and concatenated. `filters` are predicates over the result
+    /// columns moved into every branch; a branch whose filter is a constant
+    /// false or null is dropped. `None` keeps the general plan.
     pub(super) fn branch_local(
         &mut self,
         result: &Relation,
         selected: &[Column],
-        filter: Option<Id>,
+        filters: &[Id],
     ) -> Result<Option<String>> {
         let Plan::Result {
             result_source: Source::Plan { id: union },
@@ -496,22 +609,70 @@ impl Compiler {
                     predicates.push(identity);
                 }
             }
-            let pushed = match filter {
-                Some(filter) => match self.branch_value(filter, &scope, &mut memo)? {
-                    Some(filter) => Some(filter),
-                    None => return Ok(None),
+            let mut pushed = Vec::new();
+            let mut empty = false;
+            // Each conjunct of each filter is decided on its own.
+            let mut conjuncts = Vec::new();
+            for filter in filters {
+                let Some(filter) = self.branch_value(*filter, &scope, &mut memo)? else {
+                    return Ok(None);
+                };
+                let mut pending = vec![filter];
+                while let Some(term) = pending.pop() {
+                    match self.expr(term)?.kind {
+                        ExpressionKind::Boolean {
+                            operator: Operator::And,
+                            left,
+                            right,
+                        } => pending.extend([right, left]),
+                        // An outer filter of a chain may repeat the inner one.
+                        _ => {
+                            if !conjuncts
+                                .iter()
+                                .any(|known| self.key(*known).ok() == self.key(term).ok())
+                            {
+                                conjuncts.push(term)
+                            }
+                        }
+                    }
+                }
+            }
+            for filter in conjuncts {
+                match self.constant(filter, 0)? {
+                    Some(crate::datum::Datum::Boolean(true)) => {}
+                    Some(crate::datum::Datum::Boolean(false) | crate::datum::Datum::Null) => {
+                        empty = true
+                    }
+                    _ => pushed.push(filter),
+                }
+            }
+            resolved.push((input, values, predicates, pushed, empty));
+        }
+        // A filter that holds in no branch keeps one branch with no rows: the
+        // result keeps its columns and types.
+        if resolved.iter().all(|branch| branch.4) {
+            resolved.truncate(1);
+            let never = self.graph.expressions.add(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Literal {
+                    value: false.into(),
                 },
-                None => None,
-            };
-            resolved.push((input, values, predicates, pushed));
+            })?;
+            if let Some(branch) = resolved.first_mut() {
+                branch.3 = vec![never];
+                branch.4 = false;
+            }
         }
         // Only a fully resolved union registers SQL views.
         let mut parts = Vec::new();
-        for (input, values, predicates, pushed) in resolved {
+        for (input, values, predicates, pushed, empty) in resolved {
+            if empty {
+                continue;
+            }
             let mut expressions = values.clone();
             expressions.extend(&input.conditions);
             expressions.extend(&predicates);
-            expressions.extend(pushed);
+            expressions.extend(&pushed);
             let wanted = self.required(&expressions, input.input)?;
             let sql = self.compile_plan(input.input, Some(wanted))?;
             let alias = self.alias(input.input, "b");
@@ -535,7 +696,7 @@ impl Compiler {
                     self.render(identity, &mut renderer)?
                 ));
             }
-            if let Some(pushed) = pushed {
+            for pushed in pushed {
                 conditions.push(self.render(pushed, &mut renderer)?);
             }
             let tail = if conditions.is_empty() {
@@ -555,15 +716,23 @@ impl Compiler {
         entries: &[Entry],
         source: &Source,
     ) -> Result<Option<String>> {
-        let Source::Filter {
-            input,
+        // A chain of filters moves conjunct by conjunct.
+        let mut filters = Vec::new();
+        let mut input = source;
+        while let Source::Filter {
+            input: inner,
             dimension_filter,
             ..
-        } = source
-        else {
+        } = input
+        {
+            filters.push(*dimension_filter);
+            input = inner;
+        }
+        if filters.is_empty() {
             return Ok(None);
-        };
-        let Source::Plan { id } = input.as_ref() else {
+        }
+        filters.reverse();
+        let Source::Plan { id } = input else {
             return Ok(None);
         };
         let blocked = |node: &ExpressionKind| {
@@ -579,7 +748,7 @@ impl Compiler {
         for value in entries
             .iter()
             .map(|entry| entry.expression)
-            .chain([*dimension_filter])
+            .chain(filters.iter().copied())
         {
             if self.contains(value, blocked)? {
                 return Ok(None);
@@ -600,7 +769,7 @@ impl Compiler {
             .filter(|column| wanted.contains(&column.name))
             .cloned()
             .collect::<Vec<_>>();
-        let Some(sql) = self.branch_local(&result, &selected, Some(*dimension_filter))? else {
+        let Some(sql) = self.branch_local(&result, &selected, &filters)? else {
             return Ok(None);
         };
         let alias = self.alias(*id, "q");

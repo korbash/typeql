@@ -18,6 +18,6 @@ bots.user_id=user.id;bots.kind=user.kind
 bots:with_inverse(function(rows) return rows:filter(rows.kind:eq('bot')) end)
 dwh.BOTS=bots
 User:with_namespace(core:only{'id','name','email','registration_date','kind','confirmed'}):from{dwh.USERS}
-Deal:with_namespace(core:only{'id','buyer','amount'}):from{dwh.DEALS,dwh.USERS}
+Deal:with_namespace(core:only{'id','buyer','amount'}):from{dwh.DEALS}
 Bot:with_namespace(core:only{'id'}):from{dwh.BOTS}
 return true

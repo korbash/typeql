@@ -73,6 +73,9 @@ local queries = tq.namespace('sql.robux.queries')
 local since = tq.value(tq.Time, '2026-01-02T00:00:00Z')
 queries.recent = Purchase:filter(purchase.time:gte(since))
 queries.gamepass = Purchase:filter(purchase.source:eq('gamepass'))
+-- Every conjunct of a filter chain reaches the reads of every part.
+queries.range = Purchase:filter(purchase.time:gte(since))
+  :filter(purchase.time:lt(tq.value(tq.Time, '2026-01-05T00:00:00Z')))
 -- A filter over a window of all purchases stays above the window.
 queries.top3 = Purchase:filter(purchase.total:row_number{order_by=purchase.total}:lte(3))
 queries.count = tq.Unit

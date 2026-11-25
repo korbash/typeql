@@ -53,6 +53,29 @@ impl View<'_> {
                 });
             }
         }
+        // A table joined by identity is read by the identity of the fact of
+        // the population (reverse-sources.md «Несколько таблиц одного
+        // множества»).
+        if let Some(&population) = self.nominal_plans.get(&format!("joined:{plan}")) {
+            let identity = self.plans[population - 1]
+                .identity
+                .clone()
+                .ok_or("joined population has no identity")?;
+            let parent = self.allocate(crate::formula::Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Field {
+                    plan: population,
+                    name: identity,
+                },
+            })?;
+            return self.allocate(crate::formula::Expression {
+                meta: crate::formula::Metadata {
+                    target_plan: Some(plan),
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Property { parent, name },
+            });
+        }
         self.allocate(crate::formula::Expression {
             meta: Default::default(),
             kind: ExpressionKind::Field { plan, name },
@@ -88,10 +111,16 @@ impl View<'_> {
         &mut self,
         name: String,
         declared: &CellId,
+        decoded: &CellId,
         expression: usize,
         schema: &mut Vec<model::Column>,
     ) -> Result<()> {
         let mut column = self.physical_column(name.clone(), declared, Some(expression), None)?;
+        // A lookup by a stored key gives null for a null or dangling key even
+        // where the promised property is nonnull: SQL guards on the value.
+        if let Value::Metric(plan) = self.load(decoded)?.1.value {
+            column.nullable |= plan.properties.nullable;
+        }
         let (_, value) = self.load(declared)?;
         let StaticType::Metric(dtype) = value.r#type else {
             return Err("decoded column must be a metric".into());
@@ -200,7 +229,7 @@ impl View<'_> {
     }
 
     fn decoded_source(&mut self, recovery: &Recovery) -> Result<model::Source> {
-        let id = recovery.decoded.cell(self.physical)?;
+        let id = recovery.population.cell(self.physical)?;
         let (formula, decoded) = self.load(&id)?;
         let Value::Set {
             source: Some(source),
@@ -257,10 +286,17 @@ impl View<'_> {
                     let key = view.cell(&selected.metric.decoded)?;
                     let identity = view.cell(&selected.identity.decoded)?;
                     let mut schema = Vec::new();
-                    view.decoded_columns(KEY.into(), &selected.metric.declared, key, &mut schema)?;
+                    view.decoded_columns(
+                        KEY.into(),
+                        &selected.metric.declared,
+                        &selected.metric.decoded,
+                        key,
+                        &mut schema,
+                    )?;
                     view.decoded_columns(
                         IDENTITY.into(),
                         &selected.identity.declared,
+                        &selected.identity.decoded,
                         identity,
                         &mut schema,
                     )?;
@@ -314,11 +350,20 @@ impl View<'_> {
         }
         let store = self.physical;
         let mut candidates = Vec::new();
+        // A table of the set joined by identity implements only the
+        // properties it stores (reverse-sources.md «Несколько таблиц
+        // одного множества»); the population is never read from it.
+        let mut joins = BTreeSet::new();
         for (key, binding) in store.published_bindings(BindingKind::Recovery)? {
             if let Contract::Recovery(recovery) = binding.contract {
                 let (target_formula, target) = self.load(&recovery.target.cell(store)?)?;
                 if let Some(source) = set_source(target.value) {
                     if self.source_key(&source, &target_formula)? == cache {
+                        for (index, join) in recovery.joins.iter().enumerate() {
+                            let join_key = format!("{key}:join:{index}");
+                            joins.insert(join_key.clone());
+                            candidates.push((join_key, join.clone()));
+                        }
                         candidates.push((key, recovery));
                     }
                 }
@@ -350,6 +395,9 @@ impl View<'_> {
             }
             candidates = implementing;
         }
+        if candidates.len() > 1 {
+            candidates.retain(|(key, _)| !joins.contains(key));
+        }
         if let (Some(id), true) = (cached, candidates.is_empty()) {
             return Ok(Some(model::Source::relation(id)));
         }
@@ -376,9 +424,22 @@ impl View<'_> {
         if let Some(id) = self.nominal_plans.get(&implementation) {
             return Ok(Some(model::Source::relation(*id)));
         }
+        // The population is read before a table joined to it.
+        let population_plan = match joins.contains(&key) {
+            true => self
+                .physical_population(population, formula)?
+                .and_then(|source| source.plan()),
+            false => None,
+        };
         // A fact-valued target is identified by the value of its key, as the
         // computed population is: no separate fact domain tags its keys.
-        let fact_domain = if recovery.is_fact_value() {
+        // The fact of a union of bases is its recovered reference: it keeps
+        // the fact key of its base, as a fact value does.
+        let target_cell = recovery.target.cell(store)?;
+        let union_fact = columns(store, &recovery.target_selection.cell(store)?)?
+            .iter()
+            .any(|(name, cell)| *name == recovery.identity && *cell == target_cell);
+        let fact_domain = if recovery.is_fact_value() || union_fact {
             None
         } else {
             Some(self.recovered_fact_domain(population, formula, cache.clone())?)
@@ -400,17 +461,26 @@ impl View<'_> {
                 let mut identity = None;
                 let mut values = BTreeMap::new();
                 for (name, cell) in target {
-                    let result = view.cell(
-                        decoded
-                            .get(&name)
-                            .ok_or("recovery is missing a promised property")?,
-                    )?;
-                    let column = format!("metric_{cell}");
+                    let source = decoded
+                        .get(&name)
+                        .ok_or("recovery is missing a promised property")?;
+                    let result = view.cell(source)?;
+                    // The fact of a union of bases is its own identity: the
+                    // reference recovered through the branch keys.
+                    let declared = match view.load(&cell)?.1.value {
+                        Value::Set { .. } => *source,
+                        _ => cell,
+                    };
+                    let result = view.within_promised(&declared, source, result)?;
+                    let column = match declared == cell {
+                        true => format!("metric_{cell}"),
+                        false => FACT_VALUE.to_owned(),
+                    };
                     if name == recovery.identity {
                         identity = Some(column.clone());
                     }
                     values.insert(name, result);
-                    view.decoded_columns(column.clone(), &cell, result, &mut schema)?;
+                    view.decoded_columns(column.clone(), &declared, source, result, &mut schema)?;
                     projections.push((cell, column));
                 }
                 if recovery.is_fact_value() {
@@ -454,13 +524,140 @@ impl View<'_> {
                 .or_insert((id, column));
         }
         self.nominal_plans.insert(implementation, id);
-        self.nominal_plans.entry(cache).or_insert(id);
+        match population_plan {
+            Some(population) => {
+                self.nominal_plans
+                    .insert(format!("joined:{id}"), population);
+            }
+            None => {
+                self.nominal_plans.entry(cache).or_insert(id);
+            }
+        }
         self.active_bindings.remove(&key);
         Ok(Some(model::Source::relation(id)))
     }
 }
 
 const FACT_VALUE: &str = crate::model::FACT_VALUE_IDENTITY;
+
+impl View<'_> {
+    /// A reference into a filtered subset is recovered through the lookup of
+    /// its wider base; the lookup carries the subset's condition and a fact
+    /// outside the subset gives null (semantics §5.4.1, rule 4).
+    fn within_promised(
+        &mut self,
+        declared: &CellId,
+        decoded: &CellId,
+        value: usize,
+    ) -> Result<usize> {
+        let null = Type::builtin(super::super::identity::BuiltinKind::Null);
+        // Only a reference recovered by a key lookup: the lookup reads the
+        // whole base of the subset.
+        let (decoded_formula, _) = self.load(decoded)?;
+        if !matches!(
+            decoded_formula.operation,
+            Operation::Call {
+                method: crate::storage::cell_operation::Method::Inverse,
+                ..
+            }
+        ) {
+            return Ok(value);
+        }
+        let (formula, _) = self.load(declared)?;
+        // The declared result type: the subset itself or its union with Null.
+        let Operation::SourceField { .. } = formula.operation else {
+            return Ok(value);
+        };
+        let Some(CellInput::Cell(mut set)) = formula.inputs.get(1).cloned() else {
+            return Ok(value);
+        };
+        let mut depth = 0;
+        let source = loop {
+            depth += 1;
+            let (set_formula, completed) = self.load(&set)?;
+            if let Value::Set {
+                source: Some(source @ Source::Filter { .. }),
+                ..
+            } = completed.value
+            {
+                break Some((set_formula, source));
+            }
+            let parts = set_formula
+                .inputs
+                .iter()
+                .filter_map(|input| match input {
+                    CellInput::Cell(cell) => Some(*cell),
+                    CellInput::Name(_) => None,
+                })
+                .collect::<Vec<_>>();
+            let mut next = None;
+            for part in parts {
+                if let StaticType::Set(dtype) = self.load(&part)?.1.r#type {
+                    if !dtype.subtype(&null)? {
+                        next = Some(part);
+                    }
+                }
+            }
+            match next {
+                Some(part) if depth < 8 => set = part,
+                _ => break None,
+            }
+        };
+        let Some((set_formula, source)) = source else {
+            return Ok(value);
+        };
+        // The subset is lowered through the recovery of its base, outside the
+        // referring set's own tables.
+        let scope = self.decoder_scope.take();
+        let lowered = self.source(&set, &set_formula, &source);
+        self.decoder_scope = scope;
+        let lowered = lowered?;
+        let plan = lowered
+            .plan()
+            .ok_or("a referenced subset has no population")?;
+        let candidate = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Field {
+                plan,
+                name: model::FACT_IDENTITY.into(),
+            },
+        })?;
+        let member = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::InQuery {
+                value,
+                candidate,
+                candidate_source: Box::new(lowered),
+            },
+        })?;
+        let otherwise = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Literal {
+                value: false.into(),
+            },
+        })?;
+        let when = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Coalesce {
+                arguments: vec![member, otherwise],
+            },
+        })?;
+        let none = self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Null {},
+        })?;
+        self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Case {
+                branches: vec![crate::formula::Branch {
+                    when,
+                    then_value: value,
+                }],
+                default: none,
+            },
+        })
+    }
+}
 
 impl View<'_> {
     /// The value of a recovered fact of an image or a by-key result: its key,

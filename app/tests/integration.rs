@@ -1,4 +1,5 @@
 mod build_cache;
+mod build_limits;
 mod cli;
 mod declarations_api;
 mod dependency_lock;
@@ -29,3 +30,5 @@ mod executions;
 mod lsp_binary;
 #[path = "support/saved_lsp.rs"]
 mod saved_lsp;
+#[path = "support/temp_project.rs"]
+mod temp_project;

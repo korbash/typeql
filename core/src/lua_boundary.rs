@@ -425,8 +425,10 @@ pub(crate) struct TableDeclaration {
     /// `tq.catalog { schema, rows }`.
     pub(crate) catalog: Option<LuaArgument>,
     pub(crate) columns: Vec<TableColumn>,
-    /// The condition on rows given by `t:with_inverse(...)`.
-    pub(crate) row_inverse: Option<LuaArgument>,
+    /// The conditions on rows given by `t:with_inverse(...)`: the chain
+    /// `rows:filter(a):filter(b)`, innermost first.
+    #[serde(default)]
+    pub(crate) row_inverse: Vec<LuaArgument>,
     /// The qualified name of an earlier publication of the same table.
     pub(crate) published: Option<String>,
     #[serde(default)]

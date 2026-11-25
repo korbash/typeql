@@ -245,9 +245,12 @@ impl Evaluator {
             (Value::Set { plan, source }, StaticType::Set(dtype)) => {
                 let key = dtype.clone();
                 let kind = key.storage_kind()?;
+                let mut whole = false;
                 let dynamic = if let Some(source) = source {
                     let resolved =
                         super::super::values::resolve_source(source, &target.formula, &mut *fetch)?;
+                    whole = !matches!(plan, SetPlan::Defined(_))
+                        && matches!(&resolved, Source::Nominal { domain } if *domain == key);
                     matches!(plan, SetPlan::Defined(_)) || resolved.dynamic_population(true)
                 } else {
                     false
@@ -259,6 +262,7 @@ impl Evaluator {
                     source: Source::Input(target.cell.clone()),
                     dynamic,
                     parameter: false,
+                    whole,
                 });
                 (key, population)
             }
@@ -277,6 +281,7 @@ impl Evaluator {
                             source: Source::Unit,
                             dynamic: true,
                             parameter: true,
+                            whole: false,
                         }),
                     ));
                 }
@@ -314,6 +319,7 @@ impl Evaluator {
                         },
                         dynamic: true,
                         parameter: false,
+                        whole: false,
                     }),
                 )
             }

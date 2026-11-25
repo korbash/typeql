@@ -68,7 +68,7 @@ impl Domain {
         Self::resolve(upper, source, formula, fetch).map(Some)
     }
 
-    fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
+    pub(crate) fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
         match (&formula.operation, formula.inputs.first()) {
             (
                 Operation::Formula { .. }

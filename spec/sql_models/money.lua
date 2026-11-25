@@ -32,10 +32,10 @@ A:from{fixture.table(input.A, A, tables, 'MoneyA', {}, {
   {'id'}, {'amount', A.price.amount}, {'currency', currency_id(A.price.currency)},
   {'nested_amount', A.nested.price.amount}, {'nested_currency', currency_id(A.nested.price.currency)},
   {'flag', A.nested.enabled},
-}), currencies}
+})}
 B:from{fixture.table(input.B, B, tables, 'MoneyB', {}, {
   {'id'}, {'amount', B.price.amount}, {'currency', currency_id(B.price.currency)}, {'only_b'},
-}), currencies}
+})}
 
 query('scalar', A, {amount=A.price.amount,currency=A.price.currency})
 query('nested', A, {amount=A.nested.price.amount,currency=A.nested.price.currency,flag=A.nested.enabled})

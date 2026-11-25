@@ -1,3 +1,4 @@
+use crate::temp_project::TempProject;
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
@@ -33,9 +34,7 @@ fn doctor(root: &Path, process: &[(&str, &str)]) -> (i32, Value) {
 #[test]
 fn doctor_prints_each_effective_execution_limit_with_its_source() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let root =
-        std::env::temp_dir().join(format!("typeql-execution-doctor-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&root).unwrap();
+    let root = TempProject::new("typeql-execution-doctor");
     fs::write(
         root.join("typeql.json"),
         json!({"library": sdk, "execution": {"statement_timeout_seconds": 300, "wait_timeout_seconds": 400}})
@@ -68,15 +67,13 @@ fn doctor_prints_each_effective_execution_limit_with_its_source() {
         execution,
         json!({"error": "Некорректная настройка SNOWFLAKE_ATTEMPTS (environment): ожидается целое число от 1 до 10"})
     );
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn configuration_errors_name_key_and_source_and_affect_only_execution() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let root =
-        std::env::temp_dir().join(format!("typeql-execution-shape-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(&root).unwrap();
+    // Each `check` starts a workspace owner; the guard stops it.
+    let root = TempProject::new("typeql-execution-shape");
     fs::write(
         root.join("model.lua"),
         "local tq=require('typeql');tq.namespace('shape');return true",
@@ -109,6 +106,7 @@ fn configuration_errors_name_key_and_source_and_affect_only_execution() {
         (r#"{"max_rows":2000.0}"#, rows),
         (r#"{"max_rows":1e3}"#, rows),
         (r#"{"max_rows":18446744073709551616}"#, rows),
+        (r#"{"max_rows":1e400}"#, rows),
         // A typeql.json error is reported even when the environment overrides the key.
         (r#"{"attempts":0}"#, "Некорректная настройка execution.attempts (typeql.json): ожидается целое число от 1 до 10"),
         (
@@ -116,6 +114,7 @@ fn configuration_errors_name_key_and_source_and_affect_only_execution() {
             "Неизвестная настройка execution.retries (typeql.json): допустимы statement_timeout_seconds, wait_timeout_seconds, request_timeout_seconds, attempts, max_rows",
         ),
         (r#"[120]"#, "Некорректная настройка execution (typeql.json): ожидается объект"),
+        ("null", "Некорректная настройка execution (typeql.json): ожидается объект"),
         (
             r#"{"max_rows":10,"max_rows":20}"#,
             "Повторная настройка execution.max_rows (typeql.json)",
@@ -139,6 +138,7 @@ fn configuration_errors_name_key_and_source_and_affect_only_execution() {
     let invalid_rows = "Некорректная настройка SNOWFLAKE_MAX_ROWS (.env.local): ожидается целое число от 1 до 100000";
     for (content, expected) in [
         (&b"SNOWFLAKE_MAX_ROWS=+50\n"[..], invalid_rows),
+        (b"SNOWFLAKE_MAX_ROWS=\n", invalid_rows),
         (b"SNOWFLAKE_MAX_ROWS=00050\n", invalid_rows),
         (
             b"SNOWFLAKE_MAX_ROWS=\"12\n",
@@ -171,5 +171,4 @@ fn configuration_errors_name_key_and_source_and_affect_only_execution() {
             json!({"error": "Не удалось прочитать .env.local: это каталог, а не файл"})
         )
     );
-    fs::remove_dir_all(root).unwrap();
 }

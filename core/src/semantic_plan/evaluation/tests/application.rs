@@ -132,14 +132,27 @@ fn assert_exact_fact_join(sql: &str, dtype: &Type, identity_column: &str) {
         panic!("expected one nominal fact carrier")
     };
     let key = base.key().unwrap();
-    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
-    let join = sql.lines().find(|line| line.contains("LEFT JOIN")).unwrap();
+    // A population check is a join to its members, not a fact join.
+    let fact_join = |line: &&str| line.contains("LEFT JOIN") && !line.contains("_members\" AS ");
+    assert_eq!(sql.lines().filter(fact_join).count(), 1, "{sql}");
+    let join = sql.lines().find(fact_join).unwrap();
     let (_, predicate) = join.split_once(" ON ").unwrap();
     let (receiver, target) = predicate.rsplit_once(" = ").unwrap();
-    assert!(
-        receiver.contains(&format!("ARRAY_CONSTRUCT('{key}', ")),
-        "{sql}"
-    );
+    // A metric keyed by facts of the same base compares the identities
+    // themselves: both tags are equal, so the tagged arrays are not built.
+    if identity_column == "__key" {
+        assert!(!receiver.contains("ARRAY_CONSTRUCT"), "{sql}");
+        assert!(
+            sql.lines()
+                .any(|line| line.ends_with("AS \"__key\",") && !line.contains("ARRAY_CONSTRUCT")),
+            "{sql}"
+        );
+    } else {
+        assert!(
+            receiver.contains(&format!("ARRAY_CONSTRUCT('{key}', ")),
+            "{sql}"
+        );
+    }
     assert_eq!(
         target.rsplit_once('.').unwrap().1,
         format!("\"{identity_column}\"")
@@ -501,7 +514,8 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     assert!(
         sql.contains("CASE WHEN")
             && sql.contains("> 0")
-            && sql.contains("IN (")
+            && sql.contains("_members\" AS \"member_")
+            && !sql.contains("IN (SELECT")
             && sql.contains("LEFT JOIN"),
         "{sql}"
     );
@@ -651,7 +665,8 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     assert!(
         sql.contains("WHERE")
             && sql.contains("> 0")
-            && sql.contains(" IN (")
+            && sql.contains("_members\" AS \"member_")
+            && !sql.contains("IN (SELECT")
             && sql.contains("LEFT JOIN"),
         "{sql}"
     );

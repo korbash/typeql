@@ -47,7 +47,7 @@ local orders = fixture.table(schema.Order, Order, tables, 'Orders', {table='deco
   {'base', schema.Order:case{{buyer:is(User), 'user'}, {buyer:is(Bot), 'bot'}}},
   {'actor_id', buyer:with_namespace(schema).key},
 })
-Order:from{orders, people, bots}
+Order:from{orders}
 
 local Buyers = Order.buyer:image{'buyer'}
 query('buyers', Buyers, {label=Buyers.buyer}, true)

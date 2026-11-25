@@ -40,9 +40,10 @@ mt=require('typeql.dimensions.set').install_operators({
     local state=tables[self]
     local method=M.methods[name]
     if method then return function(receiver,...) return method(receiver,...) end end
-    if type(name)=='string' and state.by_name[name] then return M.column(self,name) end
     if state.failed then return state.failed end
-    -- t.name reads a metric of the stored dimension in the calling file scope.
+    -- t.name always reads a metric of the stored dimension in the calling
+    -- file scope (semantics §5.3); Rust resolves the name. A column is
+    -- never read through t, even under the name of a metric.
     return D().member(state.domain,name)
   end,
   __newindex=function(self,name,value)

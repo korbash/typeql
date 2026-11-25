@@ -113,10 +113,19 @@ impl Workspace {
     }
     /// The `execution` section of the resolved project's `typeql.json`.
     /// Errors inside the section are left to the limits resolution, except a
-    /// repeated key, which the parsed value no longer shows.
-    pub fn execution(&self) -> Result<Option<serde_json::Value>, String> {
+    /// repeated key, which the parsed value no longer shows. The section is
+    /// its exact JSON text.
+    pub fn execution(&self) -> Result<Option<Box<serde_json::value::RawValue>>, String> {
         let path = self.root.join("typeql.json");
-        let execution = descriptor(&path)?.execution;
+        let execution = descriptor(&path)?
+            .execution
+            .map(|section| {
+                let serde_json::Value::String(text) = section else {
+                    return Err("descriptor execution is not its JSON text".to_owned());
+                };
+                serde_json::value::RawValue::from_string(text).map_err(|e| e.to_string())
+            })
+            .transpose()?;
         if execution.is_some() {
             let source = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             if let Some(key) = contract::first_duplicate_key(&String::from_utf8_lossy(&source)) {

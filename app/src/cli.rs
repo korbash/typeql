@@ -305,7 +305,7 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             .and_then(|project| {
                 let environment =
                     crate::web::settings::environment(&w.root, std::env::vars().collect())?;
-                crate::web::execution::ExecutionLimits::resolve(project.as_ref(), &environment)
+                crate::web::execution::ExecutionLimits::resolve(project.as_deref(), &environment)
             });
         let (execution, code) = match execution {
             Ok(limits) => (limits.doctor(), 0),

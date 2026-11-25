@@ -3,7 +3,7 @@ use std::{fs, path::Path, process::Command};
 #[test]
 fn ready_explorer_reopens_without_replaying_model_and_preserves_its_description() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let dir = std::env::temp_dir().join(format!("typeql ready explorer {}", uuid::Uuid::new_v4()));
+    let dir = crate::temp_project::TempProject::new("typeql ready explorer");
     fs::create_dir_all(dir.join("lua/demo")).unwrap();
     fs::write(
         dir.join("typeql.json"),
@@ -64,7 +64,6 @@ return Rows
     assert_eq!(first, read(&["preview", "core.Rows", "--inspect"]));
     assert_eq!(crate::executions::module_executions(&dir, "demo.model"), 1);
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
-    fs::remove_dir_all(dir).unwrap();
 }
 // Removed separate query-list entity: saved entrypoint SQL and owner failures
 // execute in declarations_api::h_cli_sql and target_acceptance::C4.
@@ -152,7 +151,9 @@ fn deep_formula_check(depth: usize) -> (std::path::PathBuf, serde_json::Value) {
     (dir, report)
 }
 fn nesting_error(dir: &Path) -> serde_json::Value {
+    // The module stops where the chain passes the limit (review 8, 4.5).
     json!([{
+        "code": "module_failure",
         "line": 8,
         "message": "formula nesting depth exceeds 1024",
         "path": dir.join("model.lua"),

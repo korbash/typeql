@@ -515,14 +515,17 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
         "ns.Subject=B;B:with_namespace(tq.namespace('out')).value=2",
     );
     let collision = model.save("demo/provider.lua", &collision_source);
-    crate::diagnostic_messages::assert_errors(
-        &collision,
-        &[
-            "duplicate export out.value",
-            "duplicate export out.value",
-            "ambiguous metric value",
-        ],
-    );
+    // The later publication waits behind the holder, exactly as in a fresh
+    // build of the same files (review 8, H).
+    let cold = Model::new(&[
+        ("demo/model.lua", entry),
+        ("demo/provider.lua", &collision_source),
+        ("demo/consumer.lua", consumer),
+        ("demo/reader.lua", reader),
+    ])
+    .rebuild();
+    crate::diagnostic_messages::assert_errors(&cold, &["duplicate export out.value"]);
+    crate::diagnostic_messages::assert_errors(&collision, &["duplicate export out.value"]);
     let fixed = model.save("demo/provider.lua", &provider);
     assert_eq!(fixed["errors"], json!([]), "{}", fixed["errors"]);
     assert_eq!(
@@ -875,14 +878,17 @@ return true
 
     let collision_source = provider.replace("core.Subject = core.Other", "core.Subject = Email");
     let collision = model.save("demo/provider.lua", &collision_source);
-    crate::diagnostic_messages::assert_errors(
-        &collision,
-        &[
-            "duplicate export slots.value",
-            "duplicate export slots.value",
-            "ambiguous metric value",
-        ],
-    );
+    // The later publication waits behind the holder, exactly as in a fresh
+    // build of the same files (review 8, H).
+    let cold = Model::new(&[
+        ("demo/model.lua", entry),
+        ("demo/provider.lua", &collision_source),
+        ("demo/consumer.lua", consumer),
+        ("demo/reader.lua", reader),
+    ])
+    .rebuild();
+    crate::diagnostic_messages::assert_errors(&cold, &["duplicate export slots.value"]);
+    crate::diagnostic_messages::assert_errors(&collision, &["duplicate export slots.value"]);
     let freed_source = collision_source.replace("Email:with_namespace(slots).value = 1\n", "");
     let freed = model.save("demo/provider.lua", &freed_source);
     assert_eq!(freed["errors"], json!([]), "{}", freed["errors"]);

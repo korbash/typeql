@@ -136,7 +136,7 @@ impl Settings {
                 "Некорректный SNOWFLAKE_ACCOUNT: ожидается идентификатор аккаунта без URL",
             ));
         }
-        let execution = ExecutionLimits::resolve(project.as_ref(), &env)?;
+        let execution = ExecutionLimits::resolve(project.as_deref(), &env)?;
         let previews = get("TYPEQL_PREVIEW_DIR");
         Ok(Self {
             preview_dir: resolve(

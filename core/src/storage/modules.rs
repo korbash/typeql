@@ -555,7 +555,7 @@ impl Store {
             return Ok(());
         };
         let mut row = self.module_definition(name)?.unwrap_or_default();
-        self.cell_invalidate_syntax_names(name, path, error)?;
+        self.cell_invalidate_failed_names(name, path, error, true)?;
         row.name = name.into();
         row.path = path.into();
         row.code = code_version(self, path, &mut HashSet::new())?;
@@ -792,7 +792,7 @@ impl Store {
             )?;
         }
         let root = self.syntax_error_cell(&cause)?;
-        self.cell_invalidate_syntax_names(name, path, &root)?;
+        self.cell_invalidate_failed_names(name, path, &root, false)?;
         row.name = name.into();
         row.path = path.into();
         row.code = code_version(self, path, &mut HashSet::new())?;

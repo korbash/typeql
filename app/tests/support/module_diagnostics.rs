@@ -172,7 +172,7 @@ local orders = shop.Order:materialized_as{database = 'fixture', table = 'orders'
 orders.ID = Order.id
 orders.ITEM_ID = Order.item:with_namespace(shop).id
 tables.ORDERS = orders
-Order:from{tables.ORDERS, tables.ITEMS}
+Order:from{tables.ORDERS}
 return Order
 "#;
 

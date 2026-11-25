@@ -5756,6 +5756,13 @@ AMOUNT хранит amount / 100; у деления нет обратной, з�
 
 ### T3b: app/tests/support (кроме tables.rs и inverse_rules.rs) на таблицы с колонками и `from` со списком
 
+> Устарело (ревью 8, исполнитель R): таблица ключа больше не добавляется в
+> `from` ссылающегося множества — ссылка читает `from` своего множества, а
+> таблица другого множества в списке является ошибкой. Ссылки на
+> `tables::without_the_users_table_the_buyer_names_the_missing_user_id` ниже
+> ведут к `tables::without_a_from_of_users_the_buyer_names_the_missing_from`.
+> См. раздел «Ревью 8, исполнитель R».
+
 Общее правило переноса: служебный namespace колонок, `materialized_as` на
 квалифицированном получателе, `from(source, builder, {identity})` и таблицы
 через `return` заменены на `D:materialized_as{...}` с формулами колонок, публикацию
@@ -6022,3 +6029,242 @@ AMOUNT хранит amount / 100; у деления нет обратной, з�
   компонента (`trusted_subtype`). `spec/sql_models/money.lua`: `B.price` снова
   `{amount=Number, currency=Currency}` без обхода; 6 проверок money прежние.
   Тест `tables::a_non_null_reference_inside_a_tuple_is_recovered_through_its_key`.
+
+## Ревью 8, исполнитель D (редактор, LSP, настройки выполнения)
+
+- `app/src/web/execution.rs` `environment_files_and_process_override_typeql_json_in_order`:
+  убран случай `SNOWFLAKE_ATTEMPTS=" "` с ожиданием «пустое значение оставляет
+  typeql.json». Правило едино для всех источников: отсутствие выбирает следующий
+  источник, любое присутствующее значение (пустое, с пробелами, со знаком,
+  `null`, `1e400`) — ошибка с именем ключа и источника. Новый тест
+  `every_present_value_follows_one_rule_and_the_error_names_the_key`;
+  `app/tests/execution_doctor.rs` дополнен случаями `1e400`, `"execution": null`
+  и пустым значением в `.env.local`.
+- `app/src/lsp.rs`: тесты `panicking_lsp_job_replies_once_and_the_next_job_runs`,
+  `saved_notification_and_report_preserve_order_without_blocking_lsp_reader`,
+  `malformed_json_rpc_gets_spec_replies_and_the_server_continues` сначала
+  отправляют `initialize`: запрос до него получает -32002, уведомление
+  отбрасывается. Новые тесты `requests_before_initialize_get_32002_and_ids_are_echoed_exactly`
+  и `oversized_frames_get_a_parse_error_before_the_connection_closes`.
+- `app/src/worker/editor_snapshot_tests.rs`: кроме минимумов непустых ответов
+  снимок проверяет точное содержимое позиций таблиц (`old.amount`,
+  `current.id.native_id`, `local old`, дополнение после `old.` и `dwh.`, hover
+  `dwh.OLD`, hover и дополнение `bots:with_inverse`). Эталоны
+  `spec/golden/editor/{reverse,dimensions,builtins}.json` сняты заново
+  (меняются только позиции таблиц; `project` и `schema` таблиц не содержат).
+
+## Ревью 8, исполнитель R (восстановление и `from`)
+
+Новая запись `from` (reverse-sources.md «Восстановление», «Несколько таблиц
+одного множества»): ссылка восстанавливается через `from` множества, на
+которое она идёт; в `from` только таблицы самого множества и его частей; у
+множества один `from`; несколько таблиц одного множества соединяются по
+идентичности. Тесты, закреплявшие прежнюю запись, переписаны:
+
+- `app/tests/support/tables.rs`:
+  `without_the_users_table_the_buyer_names_the_missing_user_id` →
+  `without_a_from_of_users_the_buyer_names_the_missing_from` («Deal.buyer: у
+  User нет from»); `two_from_for_one_set_and_property_are_ambiguous` →
+  `two_from_for_one_set_are_an_error_at_each`;
+  `rule_four_counts_the_selected_tables_that_store_the_key` →
+  `rule_four_reads_the_key_through_the_from_of_its_set` (таблица другого
+  множества в `from` — ошибка; архив без собственного `from` больше не
+  реализует ключ). Во всех тестах файла `from` перечисляет только таблицы
+  своего множества; посылка ссылки в объяснении — «User.id восстанавливает
+  from у User» вместо «единственная реализация … среди выбранных источников».
+  `from_accepts_neither_a_builder_nor_options` дополнен формами
+  `from{dwh.DEALS, identity='id'}` и `from(function ...)`.
+- `app/tests/support/recovery_rebuild.rs`: поиск по ключу зависит от `from`
+  поставщика. `inverse_recovery_retries_unchanged_consumer_after_provider_is_repaired`
+  и `inverse_recovery_reports_removed_provider_during_rebuild` ожидают ошибку
+  ссылки, пока поставщик неверен или удалён;
+  `inverse_recovery_excludes_invalid_candidate_regardless_of_rebuild_history` →
+  `two_from_of_the_referenced_set_are_reported_regardless_of_rebuild_history`;
+  `a_second_recovery_whose_own_lookup_lacks_a_provider_is_still_ambiguous` →
+  `a_second_recovery_reports_both_the_second_from_and_its_own_cause` (обе
+  причины в одном сообщении); тест «firm» ожидает второй `from` у Firm и ошибку
+  ссылки `A.z_firm: у Firm несколько from`.
+- `app/tests/support/physical_bindings.rs`:
+  `a_reference_needs_its_key_table_among_the_selected_sources` →
+  `a_reference_needs_a_from_of_its_set`; три теста двух `from` с разными view
+  (`two_from_recovering_the_label_are_ambiguous`,
+  `a_property_recovered_by_another_identity_shares_its_key_with_two_from`,
+  `reference_read_uses_the_single_implementation_of_its_metric`) заменены одним
+  `two_from_of_the_referenced_set_are_reported_with_the_reference`: второй
+  `from` — ошибка при любом view, вертикальное хранение свойств теперь
+  проверяет `from_sets::several_tables_of_one_set_join_by_identity`.
+- `app/tests/declarations_api.rs`:
+  `h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback`
+  ожидает «у множества несколько from» и «свойство хранится в нескольких
+  таблицах»; `h_inverse_reader_rejects_an_unselected_source` →
+  `h_inverse_reader_rejects_a_set_without_from`;
+  `h_inverse_reader_rejects_two_implementations_without_selection` →
+  `h_inverse_reader_rejects_tables_of_another_set`.
+- `from` других тестов (`aggregate_rows`, `module_diagnostics`, `top`,
+  `inverse_rules`, `declarations_api`) больше не перечисляет таблицы множеств,
+  на которые идут ссылки.
+
+- Идентичность среди нескольких инъективных метрик выбирается по наименьшей
+  ячейке (шаг 3.2), а не по месту объявления: показ ссылки в
+  `tables::{rule_four_reads…, a_subset_and_a_non_null_reference…}` стал `id`
+  (было `uid`), в `declarations_api::h_inverse_reader_can_use_its_own_anchored_key`
+  — `uid` (было `id`). `tables::reading_an_unused_column_is_an_error` →
+  `reading_a_name_through_the_table_reads_a_metric`: `t.NAME` читает метрику
+  (шаг 1.8), недоступность колонки `tq.unused` проверяет
+  `inverse_rules::a_table_inverse_cannot_read_an_unused_column`.
+
+- Шаг 2.3: `from` над объединением баз (`Actor = one_of{User, Bot}`, колонки
+  `KIND`/`ID`) восстанавливает факт объединения ссылкой через ключи ветвей
+  (правила 4 и 6); имена, неоднозначные на объединении (`id` у User и Bot), не
+  обещаются; выбор view хранится целиком, поэтому изменение view доходит до
+  восстановления по Name. Тесты
+  `from_sets::a_table_of_a_union_of_bases_recovers_its_facts_through_the_branch_keys`,
+  `warm_cold::a_union_from_follows_a_changed_view_like_a_cold_build`.
+
+Новые тесты: `app/tests/support/from_sets.rs` (шаги 7.1, 7.2, 1.1–1.4, 1.8,
+1.9, 2.4–2.6, 3.2, 3.5, 6.1, 6.3).
+
+## Ревью 8, исполнитель H (состояние пересборки, гигиена тестов)
+
+- `app/tests/warm_cold.rs`: каждый шаг сравнивает с холодной сборкой не только
+  ошибки, но и `cells`, `names` отчёта, полный вывод `typeql sql` и
+  `typeql schema` (статус, stdout, stderr). Корень проекта пишется `ROOT`;
+  хеши места в ключах диагностики (`<cell>:<site>`) и хеши функций мемо
+  вызова (`"call"`) содержат абсолютный путь и нормализуются.
+  Холодная сборка идёт в свежем каталоге со своим файлом хранилища.
+- `equal_domains_from_a_changed_dimension_are_one_duplicate_check` сравнивает
+  всё: вторая публикация того же модуля на другом получателе с доказанно равной
+  областью ждёт на парковочном адресе (с диагностикой дубликата) и в холодной,
+  и в тёплой сборке и следует своей области.
+- Новые тесты: `moving_table_publications_between_modules_matches_a_cold_build`
+  (3.1), `namespace_entries_follow_their_declarations_not_the_executed_modules`
+  и `a_syntax_error_leaves_the_names_of_a_cold_build` (3.3),
+  `swapping_declarations_keeps_the_identity_of_a_cold_build` (3.2, исправляет R),
+  `a_deleted_and_restored_module_matches_a_cold_build` (последовательности
+  `del` и `vD` ревью 7).
+- `execution_doctor.rs`, `cli.rs::ready_explorer_…` и `warm_cold.rs` создают
+  каталоги через `support/temp_project.rs` (`TempProject`): `Drop`
+  останавливает владельца, в том числе при падении теста.
+
+## Ревью 8, исполнитель Q (SQL и обратные)
+
+- `core/src/semantic_plan/evaluation/tests/case.rs::ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filtering_rows`:
+  псевдоним чтения таблицы теперь задаётся физической таблицей
+  (`read_<12 hex sha256("one.items")>`), а не ключом привязки: две части
+  одной таблицы читают её одним CTE. Ожидаемый текст `WHERE` обновлён.
+- `core/src/semantic_plan/evaluation/tests/application.rs::assert_exact_fact_join`:
+  соединение с метрикой по ключу-факту одной базы сравнивает сами
+  идентичности, а не `ARRAY_CONSTRUCT('base:…', id)` (шаг 5.3). Для
+  `__key` проверка требует сравнения без `ARRAY_CONSTRUCT`; соединения по
+  `__typeql_fact_identity` проверяются как прежде.
+- `spec/sql_suite.lua`, группа `robux`: запрос `gamepass` читает одну часть
+  (ветви с противоречащим литералом выброшены, шаг 5.2): ожидание
+  `union_alls=3` заменено на точные числа чтений и байт; добавлен запрос
+  `range` (цепочка фильтров, шаг 5.1).
+- Новые тесты: `core/src/sql/tests.rs::indentation_keeps_quoted_literals_byte_for_byte`
+  (1.7); `app/tests/support/recovered_values.rs` (2.1, 6.3: Integer `* c`,
+  `* 0`, дробное смещение, объяснение ключа строки с шагом правила 5, null не
+  из поиска по ключу в свойстве и в компоненте кортежа); SQL-манифест
+  `spec/sql_shapes_fixtures.lua` над `spec/sql_models/shapes.lua`
+  (группа `shapes` в `spec/sql_suite.lua`: 1.5, 1.6, 1.7, 2.1, 5.1–5.3).
+
+## Ревью 8, F: примеры, фикстуры и манифесты на `from` целевого множества
+
+Шаг 7.1 (docs/reverse-sources.md «Восстановление»): ссылка восстанавливается
+через `from` множества, на которое она указывает; в списке `from` только
+таблицы самого множества или его частей. Старая запись, где таблица цели
+повторялась в `from` ссылающегося множества, теперь даёт ошибку
+`X: from перечисляет только таблицы X и его частей; T хранит Y`. Сценарии,
+строки и значения сохранены; изменена только запись объявлений.
+
+- `spec/sql_models/row_keys.lua`: `Deal:from{dwh.DEALS, dwh.USERS}` →
+  `Deal:from{dwh.DEALS}` (у `User` уже есть `User:from{dwh.USERS}`).
+- `spec/sql_models/sample.lua`: `Sensor:from{sensors, sites}` →
+  `Sensor:from{sensors}`; `Reading:from{readings, sensors}` →
+  `Reading:from{readings}` (ссылки на `Site` и `Sensor` читаются через их
+  собственные `from`).
+- `spec/sql_models/money.lua`: из `A:from` и `B:from` убрана таблица
+  `Currencies` (у `Currency` свой `from`).
+- `spec/sql_models/decoded_union.lua`: `Order:from{orders, people, bots}` →
+  `Order:from{orders}`; ссылка на объединение `User | Bot` восстанавливается
+  через `from` у `User` и у `Bot`.
+- `examples/dimensions/storage.lua`: `Deal:…:from{dwh.DEALS,dwh.USERS}` →
+  `from{dwh.DEALS}`.
+- `app/tests/support/cubes.rs` (`CUBE_SOURCE`): `bind` передавал в `from`
+  все ранее опубликованные таблицы (`Deal:from{T1,T2}`, а в вариантах с
+  `Member`/`Bot` — три таблицы); теперь каждое множество получает только
+  свою таблицу (`view:from{tables[published]}`).
+- `app/tests/project_layout.rs::separate_project_runtime` (ignored, layout-check):
+  модель использовала удалённую форму `Item:from(items, function … end,
+  {identity='id'})`; заменена на таблицу с колонками `id`, `label` и
+  `Item:from{tables.ITEMS}`. Проверка (`sql` содержит `"inventory"."items"`)
+  не менялась. Локально не запускался: требует собранного Angular.
+- `app/tests/declarations_api.rs::saved_relation_union_and_metric_relation_sql_are_stable_across_independent_builds`,
+  запрос `pullback`: число `LEFT JOIN` 4 → 3. Раньше ключ датчика
+  восстанавливался дважды (таблица `sensors` стояла в `from` у `Reading`);
+  теперь один поиск через `from` у `Sensor` общий для обеих метрик. Таблица
+  `sensors` по-прежнему читается один раз; строки и значения `pullback`
+  проверены манифестом `spec.sql_suite` (группа `sample`).
+
+Запись до правки на текущем коде (`typeql-check` над копией
+`spec/sql_models` со старыми файлами) давала ровно ошибки
+`A/B: … sql.money.tables.Currencies хранит Currency`,
+`Deal: … sql.row_keys.dwh.USERS хранит User`,
+`Order: … sql.decoded_union.tables.Bot хранит Bot`,
+`Reading: … sql.sample.tables.Sensors хранит Sensor`,
+`Sensor: … sql.sample.tables.Sites хранит Site`.
+- `support/aggregates.rs` и `support/dates.rs`: счётчики записей обновлены.
+  Потребитель тоже объявляет `core` через `tq.namespace`, его запись namespace
+  паркуется (+1 Name, +1 names.users, +1 cells.users в холодной сборке);
+  перевыполненный поставщик больше не переписывает Names, у которых менялся
+  только узел транспорта прогона (`declaration_ref`), поэтому правки пишут на
+  5–7 строк меньше.
+- `spec/compile_sql_fixtures.lua`, запрос `manager_case`: точный текст SQL
+  обновлён: `case_users` читается одним CTE с объединением колонок всех
+  использований (13 → 6 CTE), псевдоним чтения — по физической таблице.
+
+## Ревью 8, исполнитель B (бюджеты и зависания, шаг 4)
+
+- `app/tests/cli.rs::deep_formula_chains_build_or_report_a_nesting_diagnostic`
+  (и игнорируемый замер 50000): ожидаемая диагностика глубины получила
+  `"code": "module_failure"`. Цепочка глубже 1024 теперь останавливает модуль
+  в Lua на строке цикла (пункт 4.5), а не сохраняет ячейку ошибки на каждое
+  звено; текст и строка прежние.
+- Новые тесты: `app/tests/build_limits.rs` (4.2–4.6),
+  `core/src/semantic_plan/evaluation/tests/case_sharing.rs` (4.1, 4.2).
+- `spec/compile_models/contracts.lua:33` (`collectgarbage('collect')`) не
+  менялся: полная сборка мусора в песочнице разрешена и возвращает 0, запрещены
+  только режимы, сообщающие состояние кучи (`count`, `step`, …).
+- Требование владельца «подзапросы через join и CTE»: `app/examples/support/sql.rs::check`
+  отвергает `IN (SELECT` и `EXISTS (` в SQL каждого запроса манифестов и
+  интеграционных фикстур. `semantic_plan/evaluation/tests/application.rs`
+  (`filtered_function_keeps_exact_population_guard…`,
+  `nominal_group_and_filter_bodies_bind_the_receiver…`): проверка `IN (`
+  заменена проверкой соединения с CTE `members`; `assert_exact_fact_join`
+  считает соединения с фактами без соединений с `members`. Точный SQL
+  `manager_case` в `spec/compile_sql_fixtures.lua` обновлён снова.
+- `support/domain_selection.rs`: в `d6_exact_domain_rekey_…` и
+  `d6_symbolic_domain_changes_…` столкновение после смены области теперь
+  сравнивается с холодной сборкой тех же файлов: одна диагностика
+  «duplicate export …» (позднейшая публикация ждёт на парковочном адресе), а не
+  две и «ambiguous metric value», которые давал устаревший кандидат.
+- `core/src/storage/cells/wave.rs`:
+  `occupied_metric_key_waits_on_the_existing_names_users_index` →
+  `occupied_metric_key_is_ordered_like_a_cold_build`: занятый ключ после смены
+  области упорядочивается по имени модуля, как в холодной сборке; второй ждёт
+  на парковочном адресе и занимает ключ, когда тот освобождается.
+- Новый тест `warm_cold::a_reader_of_a_failed_module_reports_only_the_cause`:
+  модуль, упавший после сброса записей, — читатель его публикации без
+  `tq.use` наследует причину, без «no namespace export A.X».
+
+## Ревью 8, интеграция
+
+- `SEMANTICS_VERSION` поднят 37 → 38 (`core/src/storage.rs`): эталоны редактора
+  `spec/golden/editor/*` сняты заново после переписывания примеров на `from`
+  целевого множества. В `spec/semantic-goldens.json` добавлен дайджест 38
+  `7eafb37febe32b4373f8a5f0ba3089cf4a8a9b8ed094fb3a5e78985449f8141e`
+  (`core/tests/semantic_version.rs`); строгое сравнение всех пяти моделей проходит.
+- `collectgarbage('collect')` (и вызов без аргумента) в песочнице разрешён и
+  результата не меняет; `collectgarbage('count')` и прочие опции отвергаются
+  (`build_limits.rs`). `spec/compile_models/contracts.lua` собирается как есть.
+- Ожидания тестов при интеграции не менялись.

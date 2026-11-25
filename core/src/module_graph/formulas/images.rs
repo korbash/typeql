@@ -207,10 +207,12 @@ impl Graph {
             .cloned()
             .ok_or("missing local image cell")?;
         crate::context::with(|c| {
+            // Addressed by its saved construction and cell, not by the
+            // transport node of one run, so warm and cold builds agree.
             let key =
                 crate::storage::CellNameKey::Project(crate::storage::ProjectName::LocalDimension {
                     path: c.store.canonical_file_path(&construction.path),
-                    reference: site.reference.clone(),
+                    reference: format!("{}:{}:{cell}", construction.line, location.line),
                 });
             c.store.cell_put_name(
                 &key,

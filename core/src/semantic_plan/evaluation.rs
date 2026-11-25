@@ -42,6 +42,7 @@ pub(crate) use selection::NameConflict;
 pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
 pub(crate) struct Evaluator {
     builtins: crate::temporal::Types,
+    branches: case::BranchMemo,
 }
 struct Input {
     cell: CellId,
@@ -58,6 +59,7 @@ impl Evaluator {
     pub(crate) fn new(types: &crate::temporal::Types) -> Result<Self> {
         Ok(Self {
             builtins: types.clone(),
+            branches: Default::default(),
         })
     }
     pub(super) fn builtin(&self, name: &str) -> Option<&Type> {
@@ -74,6 +76,7 @@ impl Evaluator {
         formula: &CellFormula,
         mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Completed> {
+        crate::interrupt::check()?;
         let mut deepest = 0;
         let mut value = self.evaluate_unbounded(formula, |id| {
             let fetched = fetch(id)?;

@@ -214,7 +214,7 @@ DISCRIMINATOR
 dwh.ORDERS=o
 ns.User:from{dwh.USERS}
 ns.Bot:from{dwh.BOTS}
-ns.Order:from{dwh.ORDERS,dwh.USERS,dwh.BOTS}
+ns.Order:from{dwh.ORDERS}
 local shown=tq.file_namespace('shown')
 local view=ns.Order:with_namespace(shown)
 view.id=order.id;view.user=order.party:is(ns.User);view.bot=order.party:is(ns.Bot)
@@ -278,7 +278,7 @@ fn rule_six_case_column_discriminates_the_row_key_of_a_union_table() {
                 "dwh.ORDERS=o\nlocal a=ns.Actor:materialized_as{{database='main',table='ACTORS'}}\na.ACTOR_ID=a.key\n{kind}\ndwh.ACTORS=a"
             ),
         )
-        .replace("ns.Order:from{dwh.ORDERS,dwh.USERS,dwh.BOTS}", "")
+        .replace("ns.Order:from{dwh.ORDERS}", "")
     };
     assert_errors(
         &Model::new(&[("demo/model.lua", &actors(""))]).rebuild(),
@@ -492,4 +492,58 @@ fn changing_an_inverse_or_a_table_keeps_the_logical_cells() {
     };
     assert_ne!(code(&mut first), code(&mut second));
     assert_eq!(first, second);
+}
+
+/// Review 8, step 6.3: rule 5 on Integer. `x * c` keeps the type: a value
+/// that is not a multiple of `c` is outside the image and gives null; a
+/// fractional literal is inverted the same way; `x * 0` has no inverse.
+#[test]
+fn rule_five_on_integers_keeps_the_type_and_rejects_zero() {
+    let model = |column: &str| {
+        Model::new(&[(
+            "demo/model.lua",
+            &format!(
+                r#"
+local tq=require('typeql')
+local s=tq.namespace('s')
+tq.use(s)
+s.Deal=tq.dimension()
+local Deal=s.Deal
+Deal:with_namespace(s):declare('id',tq.Integer,{{inverse=true}})
+Deal:with_namespace(s):declare('amount',tq.Integer)
+local dwh=tq.namespace('dwh')
+local t=Deal:materialized_as{{database='dwh',table='DEALS'}}
+t.ID=t.id
+t.X={column}
+dwh.DEALS=t
+Deal:from{{dwh.DEALS}}
+return Deal
+"#
+            ),
+        )])
+    };
+    for (column, rows, expected) in [
+        (
+            "t.amount*100",
+            json!([{"ID":1,"X":300},{"ID":2,"X":250}]),
+            json!([{"id":1,"amount":3},{"id":2,"amount":null}]),
+        ),
+        (
+            "t.amount*0.5",
+            json!([{"ID":1,"X":3.5},{"ID":2,"X":1.25}]),
+            json!([{"id":1,"amount":7},{"id":2,"amount":null}]),
+        ),
+    ] {
+        let model = model(column);
+        let report = model.rebuild();
+        assert_eq!(report["errors"], json!([]), "{column}: {report}");
+        let fixture = json!({"tables":[{"database":"dwh","name":"DEALS","fields":[
+            {"name":"ID","kind":"number"},{"name":"X","kind":"number"}],"rows":rows}],
+            "queries":[{"name":column,"sql":compile(&model),"parameters":[],"expected":expected}]});
+        assert_eq!(sql_execution::check(&fixture, false), 1, "{column}");
+    }
+    assert_errors(
+        &model("t.amount*0").rebuild(),
+        &["Deal.amount: колонка X хранит amount * 0; у умножения нет обратной, задайте :with_inverse"],
+    );
 }

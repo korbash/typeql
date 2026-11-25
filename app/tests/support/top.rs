@@ -186,7 +186,7 @@ storage.sensor=Reading.sensor:with_namespace(ns).id
 storage.fallback=Reading.fallback:with_namespace(ns).id
 storage.value=Reading.value
 tables.READINGS=storage
-Reading:from{tables.READINGS,tables.SENSORS}
+Reading:from{tables.READINGS}
 local out=Reading:with_namespace(tq.file_namespace('result'))
 out.key=Reading.key
 out.bucket=Reading.sensor:top{by=Reading.value,limit=1,other=Reading.fallback}

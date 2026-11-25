@@ -287,7 +287,7 @@ impl Graph {
             &name,
         )?;
         crate::context::with(|c| {
-            c.store.cell_put_name(
+            c.store.cell_put_shared_name(
                 &Key::Project(ProjectName::Namespace(name.clone())),
                 &CellName {
                     source: None,
@@ -632,10 +632,11 @@ impl Graph {
                 definition: location.clone(),
                 doc: PublicationDoc::source(c.store.source_documentation(location)?),
             };
-            let metadata = if let Some(previous) =
-                c.store.cell_get_name(&key)?.filter(|candidate| {
-                    candidate.cell == cell && candidate.metadata.owner() == origin.declared_by
-                }) {
+            let metadata = if let Some(previous) = c
+                .store
+                .cell_own_candidate(&key, &origin.declared_by)?
+                .filter(|candidate| candidate.cell == cell)
+            {
                 let mut metadata = previous.metadata;
                 metadata.attach_export(publication);
                 metadata

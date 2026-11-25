@@ -198,16 +198,55 @@ fn observe_code_execution(lua: &Lua, module: &Table, sources: Rc<Sources>) -> ml
 /// The count is deterministic: the same saved sources stop at the same place.
 pub(crate) const LUA_INSTRUCTION_BUDGET: u64 = 1 << 30;
 const BUDGET_STEP: u32 = 1024;
+/// Wall time one module execution may take, excluding the modules it requires.
+/// Instructions bound pure Lua loops deterministically; time also bounds work
+/// that costs few instructions, such as resuming coroutines.
+const LUA_TIME_BUDGET_SECONDS: u64 = 60;
+/// Lua heap of one worker: every executed module and the SDK state.
+const LUA_MEMORY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
+const RESTRICTED_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
+/// Room above the limit in which a stopped module still unwinds and reports.
+const MEMORY_HEADROOM_BYTES: usize = 64 * 1024 * 1024;
+fn time_budget() -> u64 {
+    std::env::var("TYPEQL_LUA_TIME_BUDGET_SECONDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|seconds| (1..=600).contains(seconds))
+        .unwrap_or(LUA_TIME_BUDGET_SECONDS)
+}
+fn memory_limit(restricted: bool) -> usize {
+    std::env::var("TYPEQL_LSP_MEMORY_LIMIT_BYTES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|bytes| *bytes >= 1024 * 1024)
+        .unwrap_or(if restricted {
+            RESTRICTED_MEMORY_LIMIT_BYTES
+        } else {
+            LUA_MEMORY_LIMIT_BYTES
+        })
+}
+struct Frame {
+    instructions: u64,
+    time: std::time::Duration,
+    resumed: Instant,
+}
 #[derive(Default)]
 struct Budget {
-    /// Remaining instructions of each active module execution, innermost last.
-    active: Vec<u64>,
+    /// Remaining budgets of each active module execution, innermost last.
+    /// Only the innermost one runs; the outer ones wait without spending time.
+    active: Vec<Frame>,
     /// The innermost execution exhausted its budget. Sticky until it leaves,
     /// so a protected call cannot resume the module.
     exhausted: Option<String>,
 }
-fn install_execution_budget(lua: &Lua, module: &Table, sources: Rc<Sources>) -> mlua::Result<()> {
+fn install_execution_budget(
+    lua: &Lua,
+    module: &Table,
+    sources: Rc<Sources>,
+    memory: usize,
+) -> mlua::Result<()> {
     let budget = Rc::new(RefCell::new(Budget::default()));
+    let seconds = time_budget();
     let state = budget.clone();
     lua.set_global_hook(
         mlua::HookTriggers::new().every_nth_instruction(BUDGET_STEP),
@@ -220,20 +259,28 @@ fn install_execution_budget(lua: &Lua, module: &Table, sources: Rc<Sources>) -> 
                 }
                 return Err(mlua::Error::runtime(message.clone()));
             }
-            let Some(remaining) = budget.active.last_mut() else {
+            let Some(frame) = budget.active.last_mut() else {
                 return Ok(mlua::VmState::Continue);
             };
-            *remaining = remaining.saturating_sub(BUDGET_STEP.into());
-            if *remaining > 0 {
+            frame.instructions = frame.instructions.saturating_sub(BUDGET_STEP.into());
+            let cause = if frame.instructions == 0 {
+                format!("Lua execution budget of {LUA_INSTRUCTION_BUDGET} instructions exhausted")
+            } else if frame.resumed.elapsed() >= frame.time {
+                format!("Lua execution time budget of {seconds} s exhausted")
+            } else if lua.used_memory() > memory && {
+                // Garbage is not a reason to stop: only live data counts.
+                lua.gc_collect()?;
+                lua.used_memory() > memory
+            } {
+                format!("Lua memory limit of {memory} bytes exceeded")
+            } else {
                 return Ok(mlua::VmState::Continue);
-            }
+            };
             let site = sources.stack_site(lua, None, false);
             let location = Sources::diagnostic_location(&site)
                 .map(|(path, line)| format!("{path}:{line}: "))
                 .unwrap_or_default();
-            let message = format!(
-                "{location}Lua execution budget of {LUA_INSTRUCTION_BUDGET} instructions exhausted"
-            );
+            let message = format!("{location}{cause}");
             budget.exhausted = Some(message.clone());
             Err(mlua::Error::runtime(message))
         },
@@ -243,16 +290,33 @@ fn install_execution_budget(lua: &Lua, module: &Table, sources: Rc<Sources>) -> 
         "budget_enter",
         lua.create_function(move |_, ()| {
             let mut budget = state.borrow_mut();
-            budget.active.push(LUA_INSTRUCTION_BUDGET);
+            let now = Instant::now();
+            if let Some(outer) = budget.active.last_mut() {
+                outer.time = outer.time.saturating_sub(now - outer.resumed);
+            }
+            budget.active.push(Frame {
+                instructions: LUA_INSTRUCTION_BUDGET,
+                time: std::time::Duration::from_secs(seconds),
+                resumed: now,
+            });
             Ok(budget.active.len())
         })?,
     )?;
     module.set(
         "budget_leave",
-        lua.create_function(move |_, depth: usize| {
+        lua.create_function(move |lua, depth: usize| {
             let mut budget = budget.borrow_mut();
             budget.active.truncate(depth.saturating_sub(1));
-            Ok(budget.exhausted.take())
+            if let Some(outer) = budget.active.last_mut() {
+                outer.resumed = Instant::now();
+            }
+            let exhausted = budget.exhausted.take();
+            if exhausted.is_some() {
+                // The stopped module's data is garbage now; the next module
+                // starts below the memory limit.
+                lua.gc_collect()?;
+            }
+            Ok(exhausted)
         })?,
     )?;
     Ok(())
@@ -413,17 +477,11 @@ impl Vm {
         // SDK declarations report executing source files and diagnostic locations.
         let lua = unsafe { Lua::unsafe_new_with(StdLib::ALL, LuaOptions::default()) };
         let exhausted = Rc::new(Cell::new(false));
-        let memory = if std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1") {
-            let limit = std::env::var("TYPEQL_LSP_MEMORY_LIMIT_BYTES")
-                .ok()
-                .and_then(|s| s.parse().ok())
-                .filter(|n| *n >= 1024 * 1024)
-                .unwrap_or(256 * 1024 * 1024);
-            lua.set_memory_limit(limit)?;
-            Some(protected_call::track(&lua, &exhausted)?)
-        } else {
-            None
-        };
+        // The heap limit holds on every path (semantics §3.3). A module that
+        // grows past it stops where it grows; the headroom lets it unwind.
+        let memory_limit = memory_limit(std::env::var("TYPEQL_LSP_RESTRICT").as_deref() == Ok("1"));
+        lua.set_memory_limit(memory_limit + MEMORY_HEADROOM_BYTES)?;
+        let memory = Some(protected_call::track(&lua, &exhausted)?);
         let library = std::env::var("TYPEQL_LIBRARY_ROOT")
             .map_err(external)?
             .replace('\\', "/");
@@ -432,6 +490,7 @@ impl Vm {
         let sources = Rc::new(Sources::new(&lua, sdk_root)?);
         let module = lua.create_table()?;
         module.set("abi", ABI)?;
+        module.set("max_formula_depth", typeql_core::MAX_FORMULA_DEPTH)?;
         module.set(
             "diagnostic_text",
             lua.create_function(|_, value: mlua::String| Ok(diagnostic_text(&value.as_bytes())))?,
@@ -503,7 +562,7 @@ impl Vm {
                 Ok(())
             })?,
         )?;
-        install_execution_budget(&lua, &module, sources.clone())?;
+        install_execution_budget(&lua, &module, sources.clone(), memory_limit)?;
         sdk_syntax::install(&lua, &module, sources.clone())?;
         let construction = Rc::new(Cell::new(false));
         let building = construction.clone();

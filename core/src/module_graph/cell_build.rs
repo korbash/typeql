@@ -42,15 +42,23 @@ pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
         return Ok(id);
     }
     let mut evaluator = cell_evaluator()?;
+    // Branch narrowing reads the same immutable inputs under many assumption
+    // sets: decode each once per evaluation.
+    let mut decoded = std::collections::HashMap::new();
     let result = evaluator.evaluate(&formula, |input| {
-        crate::context::with(|c| {
-            Ok((
+        if let Some(found) = decoded.get(input) {
+            return Ok(Clone::clone(found));
+        }
+        let found = crate::context::with(|c| {
+            Ok::<_, crate::CoreError>((
                 c.store
                     .cell_formula(input)?
                     .ok_or("missing immutable input formula")?,
                 c.store.cell_result_required(input)?,
             ))
-        })
+        })?;
+        decoded.insert(*input, found.clone());
+        Ok(found)
     })?;
     crate::context::with(|c| c.store.cell_complete(&id, &result))?;
     Ok(id)
@@ -140,7 +148,21 @@ pub(super) fn complete_at_subject(
     })?;
     Ok(cell)
 }
+thread_local! {
+    /// Builtin types of the current semantic command. Every cell evaluation needs
+    /// them; reading them from the @sdk names each time made a build of N
+    /// declarations pay N times for them (review 8, 4.5).
+    static SDK_TYPES: std::cell::RefCell<Option<crate::temporal::Types>> =
+        const { std::cell::RefCell::new(None) };
+}
+/// Builtins were registered, or a new command starts.
+pub(crate) fn forget_sdk_types() {
+    SDK_TYPES.with(|types| types.borrow_mut().take());
+}
 pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evaluator> {
+    if let Some(types) = SDK_TYPES.with(|types| types.borrow().clone()) {
+        return crate::semantic_plan::evaluation::Evaluator::new(&types);
+    }
     use crate::semantic_plan::{
         identity::{BaseIdentity, BuiltinKind},
         values::StaticType,
@@ -174,6 +196,7 @@ pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evalu
             types.insert(name.member().expect("builtin member").1.into(), dtype);
         }
     }
+    SDK_TYPES.with(|cached| *cached.borrow_mut() = Some(types.clone()));
     crate::semantic_plan::evaluation::Evaluator::new(&types)
 }
 #[cfg(test)]
