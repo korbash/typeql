@@ -305,6 +305,9 @@ impl Evaluator {
             if defined {
                 result = result.without_null(self.builtins.require("Null")?)?;
             }
+            if matches!(source, Some(Source::Input(_) | Source::Filter { .. })) {
+                result = self.filtered_value_type(receiver_id, selected_id, result, fetch)?;
+            }
         }
         // Aggregates already account for empty observations in their result.
         // A non-null value at the grain of populated groups (such as a row

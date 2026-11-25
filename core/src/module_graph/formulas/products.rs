@@ -22,6 +22,7 @@ impl Graph {
         &self,
         receiver: CellId,
         arguments: &[&crate::lua_boundary::LuaArgument],
+        site: &crate::lua_boundary::ExpressionSite,
     ) -> Result<CellFormula> {
         use crate::storage::CellInput::Cell;
         use cell_operation::TableKey::{Index, Name};
@@ -51,17 +52,150 @@ impl Graph {
                 return Err("case branches must be {condition, value} tables".into());
             }
             let condition = pair.get(&Index(1)).ok_or("case branch needs a condition")?;
-            inputs.push(Cell(self.scalar_argument(condition)?));
-            inputs.push(Cell(
-                self.scalar_argument(pair.get(&Index(2)).unwrap_or(&null))?,
-            ));
+            let condition = self.scalar_argument(condition)?;
+            inputs.push(Cell(condition));
+            let value = self.scalar_argument(pair.get(&Index(2)).unwrap_or(&null))?;
+            inputs.push(Cell(value));
         }
         inputs.push(Cell(self.scalar_argument(
             entries.get(&Name("default".into())).unwrap_or(&null),
         )?));
+        Self::scope_case_values(&mut inputs, Some(site))?;
         Ok(CellFormula {
             operation: Operation::Case,
             inputs,
+        })
+    }
+
+    pub(in crate::module_graph) fn scope_case_values(
+        inputs: &mut [crate::storage::CellInput],
+        site: Option<&crate::lua_boundary::ExpressionSite>,
+    ) -> Result<()> {
+        use crate::storage::CellInput::Cell;
+        if inputs.len() < 2 || inputs.len() % 2 != 0 {
+            return Ok(());
+        }
+        let mut guards = Vec::new();
+        for index in (1..inputs.len() - 1).step_by(2) {
+            let (Cell(condition), Cell(value)) = (&inputs[index], &inputs[index + 1]) else {
+                unreachable!()
+            };
+            guards.push((*condition, true));
+            inputs[index + 1] = Cell(Self::case_value_in_scope(*value, &guards, site)?);
+            guards.last_mut().expect("current guard").1 = false;
+        }
+        if let Some(Cell(default)) = inputs.last_mut() {
+            *default = Self::case_value_in_scope(*default, &guards, site)?;
+        }
+        Ok(())
+    }
+
+    /// A member or cast can need a proof before a value exists to retype.
+    /// Construct its branch use from the same recipes and keep it as an
+    /// ordinary immutable input to the case.
+    fn case_value_in_scope(
+        value: CellId,
+        guards: &[(CellId, bool)],
+        site: Option<&crate::lua_boundary::ExpressionSite>,
+    ) -> Result<CellId> {
+        use crate::semantic_plan::values::Value;
+        crate::context::with(|c| {
+            let store = &c.store;
+            if guards.is_empty()
+                || !matches!(store.cell_result_required(&value)?.value, Value::Error(_))
+            {
+                return Ok(value);
+            }
+            let mut memo = BTreeMap::new();
+            let refined = Self::refine_case_value(value, guards, &mut memo)?;
+            if matches!(store.cell_result_required(&refined)?.value, Value::Error(_)) {
+                return Ok(value);
+            }
+            let Some(site) = site.and_then(|site| site.location.as_ref()) else {
+                return Ok(refined);
+            };
+            let module = store.saved_name_context().map(|(module, _)| module);
+            for (key, name) in store.cell_diagnostic_names(module.as_deref())? {
+                let replaced = memo.get(&name.cell).is_some_and(|cell| *cell != name.cell);
+                let expression = matches!(
+                    name.metadata.diagnostic_subject(),
+                    Some(crate::storage::DiagnosticSubject::Site { .. })
+                );
+                let local = name
+                    .metadata
+                    .diagnostic()
+                    .is_some_and(|diagnostic| diagnostic.location.path == site.path);
+                if replaced && expression && local {
+                    store.cell_delete_name(&key)?;
+                }
+            }
+            Ok(refined)
+        })
+    }
+
+    fn refine_case_value(
+        cell: CellId,
+        guards: &[(CellId, bool)],
+        memo: &mut BTreeMap<CellId, CellId>,
+    ) -> Result<CellId> {
+        use crate::semantic_plan::evaluation::current_fact_input;
+        use crate::semantic_plan::values::StaticType;
+        use crate::storage::CellInput::Cell;
+        crate::context::with(|c| {
+            if let Some(found) = memo.get(&cell) {
+                return Ok(*found);
+            }
+            let store = &c.store;
+            let fetch = |id: &CellId| {
+                Ok((
+                    store.cell_formula(id)?.ok_or("missing case value recipe")?,
+                    store.cell_result_required(id)?,
+                ))
+            };
+            let (formula, before) = fetch(&cell)?;
+            let mut refined = formula.clone();
+            let mut changed = false;
+            for input in &mut refined.inputs {
+                if let Cell(child) = input {
+                    if current_fact_input(&formula, child) {
+                        let replacement = Self::refine_case_value(*child, guards, memo)?;
+                        changed |= *child != replacement;
+                        *child = replacement;
+                    }
+                }
+            }
+            let mut result = cell;
+            if changed {
+                if matches!(&refined.operation, Operation::Member(member) if !member.projection)
+                    && matches!(before.r#type, StaticType::Error)
+                {
+                    refined = cell_evaluator()?.select(
+                        &refined,
+                        |key| store.cell_selector_bindings(key),
+                        fetch,
+                    )?;
+                }
+                result = complete(refined)?;
+            }
+            let value = store.cell_result_required(&result)?;
+            if matches!(value.r#type, StaticType::Metric(_)) {
+                let refinement = CellFormula {
+                    operation: Operation::Refine(
+                        guards.iter().map(|(_, matched)| *matched).collect(),
+                    ),
+                    inputs: std::iter::once(Cell(result))
+                        .chain(guards.iter().map(|(condition, _)| Cell(*condition)))
+                        .collect(),
+                };
+                let refined = cell_evaluator()?.evaluate(&refinement, fetch)?;
+                if matches!(refined.r#type, StaticType::Metric(_))
+                    && refined.type_hash != value.type_hash
+                {
+                    result = complete(refinement)?;
+                }
+            }
+            memo.insert(cell, result);
+            Ok(result)
         })
     }
 }

@@ -95,6 +95,22 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
             }
             value
         }
+        Check::Product { input, left, right } => {
+            let null = Type::builtin(super::identity::BuiltinKind::Null);
+            let component = |side: &str, check: &Check| {
+                let (field, _) =
+                    super::product::project(raw.clone(), input, &[side.to_owned()], &null)?;
+                build(check, &field, populations)
+            };
+            node(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Boolean {
+                    operator: Operator::And,
+                    left: component("left", left)?,
+                    right: component("right", right)?,
+                },
+            })
+        }
         Check::Integer => equal(raw.clone(), Expr::call("floor", vec![raw.clone()])),
         Check::Modulo(step) => equal(
             Expr::call("mod", vec![raw.clone(), literal((*step).into())]),
@@ -109,6 +125,26 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
         ),
         Check::Carrier(crate::membership::Carrier::Unit) => {
             total(Expr::call("is_unit_key", vec![raw.clone()]))
+        }
+        Check::Carrier(crate::membership::Carrier::Product) => {
+            let array = total(Expr::call(
+                "is_array",
+                vec![Expr::call("to_variant", vec![raw.clone()])],
+            ));
+            node(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Case {
+                    branches: vec![crate::formula::Branch {
+                        when: array,
+                        then_value: build(
+                            &Check::Not(Box::new(Check::Carrier(crate::membership::Carrier::Unit))),
+                            raw,
+                            populations,
+                        )?,
+                    }],
+                    default: literal(false.into()),
+                },
+            })
         }
         Check::Carrier(carrier) => {
             let tag = || Expr::call("typeof", vec![Expr::call("to_variant", vec![raw.clone()])]);

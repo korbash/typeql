@@ -86,10 +86,13 @@ impl Graph {
         let mut inputs = Vec::with_capacity(fields.len());
         for (key, field) in fields {
             names.push(declaration_syntax::record_field(key, "product")?.to_owned());
-            let dtype = field
-                .dimension()
-                .ok_or("product fields must be dimensions")?;
-            inputs.push(CellInput::Cell(self.syntax_cell(dtype.clone())?));
+            if let Some(dtype) = field.dimension() {
+                inputs.push(CellInput::Cell(self.syntax_cell(dtype.clone())?));
+            } else if let Some(value) = field.scalar().filter(|value| value.dtype.is_some()) {
+                inputs.push(CellInput::Cell(self.literal_cell(value, true)?));
+            } else {
+                return Err("product fields must be dimensions".into());
+            }
         }
         let domain = complete(CellFormula {
             operation: Operation::SetExpression {

@@ -76,6 +76,8 @@ pub(crate) enum Operation {
         arguments: Vec<Argument>,
     },
     Case,
+    /// A value read on a branch where the subsequent predicates matched.
+    Refine(Vec<bool>),
     OneOf,
     Product {
         named: bool,

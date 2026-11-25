@@ -134,7 +134,13 @@ impl Evaluator {
                             .ok_or("named product expects at least two fields")?;
                         let mut source = inputs
                             .iter()
-                            .map(|(cell, _)| Source::Input(*cell))
+                            .zip(&fields)
+                            .map(|((cell, value), (_, dtype))| match &value.r#type {
+                                StaticType::Literal(_) => Source::Nominal {
+                                    domain: dtype.clone(),
+                                },
+                                _ => Source::Input(*cell),
+                            })
                             .reduce(|left, right| Source::Product {
                                 left: Box::new(left),
                                 right: Box::new(right),

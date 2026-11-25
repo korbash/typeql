@@ -1038,3 +1038,75 @@ return Actor:with_namespace(shown)
             {"user":true,"number":42},{"user":false,"number":42}]}]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
+
+#[test]
+fn tagged_product_branches_recover_keys_from_leaf_columns() {
+    let source = r#"
+local tq = require('typeql')
+local s = tq.namespace('entries')
+tq.use(s)
+s.Entry = tq.dimension()
+local Entry = s.Entry
+local Linear = tq.product{order_id=tq.String,item_id=tq.String}
+local NumKey = tq.product{source=tq.value(tq.String,'numeric'),native_id=tq.Integer}
+local LineKey = tq.product{source=tq.value(tq.String,'line'),native_id=Linear}
+Entry:with_namespace(s):declare('id', NumKey | LineKey, {inverse=true})
+local dwh = tq.namespace('dwh')
+local n = Entry:filter(NUM_FILTER):materialized_as{database='db',table='NUM',key={'NATIVE_ID'}}
+n.NATIVE_ID = n.id.native_id
+dwh.NUM = n
+local l = Entry:filter(LINE_FILTER):materialized_as{database='db',table='LINE',key={'ORDER_ID','ITEM_ID'}}
+l.ORDER_ID = l.id.native_id.order_id
+l.ITEM_ID = l.id.native_id.item_id
+dwh.LINE = l
+Entry:from{dwh.NUM,dwh.LINE}
+local out = Entry:with_namespace(tq.file_namespace('out'))
+out.source = Entry.id.source
+out.order_id = Entry:case{{LINE_FILTER,Entry.id.native_id.order_id}}
+out.item_id = Entry:case{{LINE_FILTER,Entry.id.native_id.item_id}}
+return out
+"#;
+    let mut failures = Vec::new();
+    for (num, line) in [
+        ("Entry.id:is(NumKey)", "Entry.id:is(LineKey)"),
+        (
+            "Entry.id.source:eq('numeric')",
+            "Entry.id.source:eq('line')",
+        ),
+    ] {
+        let model = Model::new(&[(
+            "demo/model.lua",
+            &source
+                .replace("NUM_FILTER", num)
+                .replace("LINE_FILTER", line),
+        )]);
+        let check = model.command(&["check"]);
+        let checked: Value = serde_json::from_slice(&check.stdout).unwrap();
+        if !check.status.success() || checked["errors"] != json!([]) {
+            failures.push((
+                num,
+                messages(&checked["errors"])
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            ));
+            continue;
+        }
+        let sql = compile(&model);
+        assert!(sql.contains("UNION ALL"), "{sql}");
+        assert_eq!(
+            sql_execution::check(
+                &json!({"tables":[
+                    {"database":"db","name":"NUM","fields":[{"name":"NATIVE_ID","kind":"number"}],
+                     "rows":[{"NATIVE_ID":42}]},
+                    {"database":"db","name":"LINE","fields":[{"name":"ORDER_ID","kind":"string"},{"name":"ITEM_ID","kind":"string"}],
+                     "rows":[{"ORDER_ID":"order","ITEM_ID":"item"}]}],
+                    "queries":[{"name":num,"sql":sql,"parameters":[],"expected":[
+                        {"source":"numeric","order_id":null,"item_id":null},
+                        {"source":"line","order_id":"order","item_id":"item"}]}]}),
+                false
+            ),
+            1
+        );
+    }
+    assert_eq!(failures, vec![]);
+}

@@ -446,7 +446,7 @@ return out
     assert!(
         has_error(
             &report,
-            "as_type cannot prove String; use a conversion or rounding operation"
+            "as_type cannot prove \"RU\"; use a conversion or rounding operation"
         ),
         "{}",
         report["errors"]

@@ -89,13 +89,17 @@ impl Graph {
                     {
                         self.affected_recoveries.insert(recovery.name(binding));
                     }
-                    let value = evaluator.borrow_mut().evaluate(formula, |id| {
+                    let mut formula = formula.clone();
+                    if matches!(formula.operation, Operation::Case) {
+                        Self::scope_case_values(&mut formula.inputs, None)?;
+                    }
+                    let value = evaluator.borrow_mut().evaluate(&formula, |id| {
                         Ok((
                             c.store.cell_formula(id)?.ok_or("missing saved formula")?,
                             c.store.cell_result_required(id)?,
                         ))
                     })?;
-                    Ok((formula.clone(), value))
+                    Ok((formula, value))
                 },
             )?;
             // The topological wave already processed its retargeted Names.

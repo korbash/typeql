@@ -57,7 +57,7 @@ impl Graph {
             )));
         }
         if method == Method::Case {
-            return self.case_formula(receiver, &arguments);
+            return self.case_formula(receiver, &arguments, &syntax.site);
         }
         if method == Method::Literal {
             use crate::lua_boundary::{LuaDatum, ScalarSyntax};

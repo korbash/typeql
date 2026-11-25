@@ -205,6 +205,9 @@ impl Type {
                             return Ok(Kind::Any);
                         }
                         let kind = part.storage_kind()?;
+                        if kind == Kind::Any && matches!(node.as_ref(), Node::Union { .. }) {
+                            return Ok(Kind::Any);
+                        }
                         if !matches!(kind, Kind::Null | Kind::Any) {
                             kinds.insert(kind);
                         }

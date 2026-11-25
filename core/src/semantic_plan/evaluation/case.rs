@@ -2,9 +2,10 @@
 //! inputs for analysis without changing their identities or published results.
 use super::*;
 use crate::formula::{Branch, ExpressionKind, Metadata};
+use crate::recoverability::{term, Term};
 use crate::sets::Node;
 
-type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
+pub(super) type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
 const CONDITION: &str =
     "case condition must be a Bool expression; use x:is(...) to test membership";
 
@@ -60,14 +61,123 @@ fn alternatives(source: Source) -> Vec<Source> {
     }
 }
 
+/// Retain the product alternatives whose selected role can satisfy the bound.
+fn restrict_projection(dtype: &Type, path: &[String], bound: &Type) -> Result<Type> {
+    if path.is_empty() {
+        return restrict(dtype, bound);
+    }
+    if let Some(Node::Union { parts }) = dtype.set_node() {
+        return parts.iter().try_fold(Type::empty(), |kept, part| {
+            kept.join(&restrict_projection(part, path, bound)?)
+        });
+    }
+    let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+    if dtype.subtype(&null)? {
+        return restrict(dtype, bound);
+    }
+    let Some(role_path) = super::super::product::projection_path(dtype, &path[0], &null)? else {
+        return Ok(dtype.clone());
+    };
+    restrict_component(dtype, &role_path, &path[1..], bound, &null)
+}
+
+/// Rebuild a product alternative with the tested component's type. Named
+/// role metadata follows the updated layout, including flattened products.
+fn restrict_component(
+    dtype: &Type,
+    path: &[String],
+    roles: &[String],
+    bound: &Type,
+    null: &Type,
+) -> Result<Type> {
+    let Some((side, rest)) = path.split_first() else {
+        return restrict_projection(dtype, roles, bound);
+    };
+    let Some(Node::Product {
+        left,
+        right,
+        fields,
+    }) = dtype.set_node()
+    else {
+        return Ok(dtype.clone());
+    };
+    let (left, right) = if side == "left" {
+        (
+            restrict_component(left, rest, roles, bound, null)?,
+            right.clone(),
+        )
+    } else {
+        (
+            left.clone(),
+            restrict_component(right, rest, roles, bound, null)?,
+        )
+    };
+    if left.is_empty()? || right.is_empty()? {
+        return Ok(Type::empty());
+    }
+    let product = left.product(&right);
+    let mut fields = fields.clone();
+    for field in &mut fields {
+        let mut component = product.clone();
+        for side in &field.path {
+            component = component
+                .component(side, true, null)?
+                .ok_or("invalid product field path")?;
+        }
+        field.dtype = component;
+    }
+    Ok(Node::Product {
+        left,
+        right,
+        fields,
+    }
+    .into())
+}
+
+fn projection_relative_to(subject: &Term, parent: &Term, path: &mut Vec<String>) -> bool {
+    if subject == parent {
+        return true;
+    }
+    if let Term::Project {
+        parent: inner,
+        role,
+    } = subject
+    {
+        if projection_relative_to(inner, parent, path) {
+            path.push(role.clone());
+            return true;
+        }
+    }
+    false
+}
+
 struct Membership {
     subject: CellId,
     subject_type: Type,
     negated: bool,
+    comparison: bool,
+    ancestors: Vec<(CellId, Type, Vec<String>)>,
     target: Type,
     static_target: Type,
     population: Source,
     dynamic: Vec<Source>,
+}
+
+impl Membership {
+    fn bound(&self, matched: bool) -> Result<Type> {
+        let bound = if matched != self.negated {
+            self.target.clone()
+        } else {
+            self.static_target.negate()
+        };
+        if matched && self.comparison {
+            bound.without_null(&Type::builtin(
+                crate::semantic_plan::identity::BuiltinKind::Null,
+            ))
+        } else {
+            Ok(bound)
+        }
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -150,15 +260,20 @@ impl BranchBounds {
         }
         let member = matched != test.negated;
         let current = self.types.get(&test.subject).unwrap_or(&test.subject_type);
-        let bound = if member {
-            test.target.clone()
-        } else {
-            test.static_target.negate()
-        };
+        let bound = test.bound(matched)?;
         let refined = restrict(current, &bound)?;
         self.reachable = !refined.is_empty()?;
         if &refined != current {
             self.types.insert(test.subject, refined);
+        }
+
+        for (cell, dtype, path) in &test.ancestors {
+            let current = self.types.get(cell).unwrap_or(dtype);
+            let refined = restrict_projection(current, path, &bound)?;
+            self.reachable &= !refined.is_empty()?;
+            if &refined != current {
+                self.types.insert(*cell, refined);
+            }
         }
 
         // A failed static test also rules out the population alternatives
@@ -253,14 +368,14 @@ fn covers_any(domains: &[Source], source: &Source) -> Result<bool> {
 /// top, lookup tables, filters and every operation not listed here read other
 /// facts or change the source, so their inputs keep their unnarrowed types.
 /// Only the argument of `inverse` is read on the current fact.
-fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool {
+pub(crate) fn current_fact_input(formula: &CellFormula, input: &CellId) -> bool {
     let first = matches!(formula.inputs.first(), Some(CellInput::Cell(cell)) if cell == input);
     let receiver = application_inputs(formula).is_some_and(|(receiver, _)| receiver == input);
     match &formula.operation {
         // The first input is the declaration domain, not a value on the fact.
         Operation::Formula { .. } | Operation::DisplayFormula | Operation::LiftLiteral => !first,
         // The selected function is evaluated on the receiver's value.
-        Operation::Member(member) if !member.projection => receiver,
+        Operation::Member(member) if !member.projection => first,
         Operation::Member(_)
         | Operation::Binary { .. }
         | Operation::Unary(_)
@@ -464,7 +579,7 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<Membership>> {
         let Operation::Call {
-            method: method @ (Method::Is | Method::IsNot),
+            method: method @ (Method::Is | Method::IsNot | Method::Eq | Method::Ne),
             arguments,
         } = &condition.formula.operation
         else {
@@ -473,6 +588,39 @@ impl Evaluator {
         let mut fetch = fetch;
         let inputs = self.check_inputs(&condition.formula, &mut fetch)?;
         let subject = inputs.first().ok_or("case membership has no subject")?;
+        let mut ancestors = Vec::new();
+        let mut path = Vec::new();
+        let mut projection = subject.formula.clone();
+        while let Operation::Member(member) = &projection.operation {
+            let (true, Some(role), Some(CellInput::Cell(parent))) =
+                (member.projection, &member.name, projection.inputs.first())
+            else {
+                break;
+            };
+            let (formula, value) = fetch(parent)?;
+            path.insert(0, role.clone());
+            ancestors.push((*parent, value_type(&value)?.clone(), path.clone()));
+            projection = formula;
+        }
+        if matches!(method, Method::Eq | Method::Ne) {
+            let [argument] = arguments.as_slice() else {
+                return Ok(None);
+            };
+            let Some(target) = self.comparison_literal_type(argument, &inputs, fetch)? else {
+                return Ok(None);
+            };
+            return Ok(Some(Membership {
+                subject: subject.cell,
+                subject_type: value_type(&subject.value)?.clone(),
+                negated: *method == Method::Ne,
+                comparison: true,
+                ancestors,
+                static_target: target.clone(),
+                target,
+                population: Source::Union(Vec::new()),
+                dynamic: Vec::new(),
+            }));
+        }
         let mut target = Type::empty();
         let mut static_target = Type::empty();
         let mut population = Vec::new();
@@ -508,11 +656,206 @@ impl Evaluator {
             subject: subject.cell,
             subject_type: value_type(&subject.value)?.clone(),
             negated: *method == Method::IsNot,
+            comparison: false,
+            ancestors,
             target,
             static_target,
             population: Source::Union(population.into_iter().flat_map(alternatives).collect()),
             dynamic,
         }))
+    }
+
+    /// A typed literal keeps its carrier and normalized value in a comparison.
+    fn comparison_literal_type(
+        &mut self,
+        argument: &cell_operation::Argument,
+        inputs: &[Input],
+        mut fetch: &mut Fetch<'_>,
+    ) -> Result<Option<Type>> {
+        let datum = match argument {
+            cell_operation::Argument::Scalar(value) => value.clone(),
+            cell_operation::Argument::Input(index) => {
+                let Some(input) = inputs.get(*index) else {
+                    return Ok(None);
+                };
+                let mut formula = input.formula.clone();
+                let mut value = input.value.clone();
+                if let (Operation::LiftLiteral, Some(CellInput::Cell(literal))) =
+                    (&formula.operation, formula.inputs.get(1))
+                {
+                    (formula, value) = fetch(literal)?;
+                }
+                match &mut formula.operation {
+                    Operation::Unit => return Ok(Some(value_type(&value)?.clone())),
+                    Operation::TypedLiteral { singleton, .. } => {
+                        *singleton = true;
+                        let exact = self.declaration(&formula, &mut fetch)?;
+                        return Ok(Some(value_type(&exact)?.clone()));
+                    }
+                    Operation::Literal(literal) => literal.clone(),
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(
+            self.basic_literal(&cell_operation::Argument::Scalar(datum), None)?
+                .value
+                .value_type,
+        ))
+    }
+
+    fn matching_tests(
+        &mut self,
+        condition: &Input,
+        matched: bool,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Vec<Membership>> {
+        if matched
+            && matches!(
+                &condition.formula.operation,
+                Operation::Call {
+                    method: Method::And,
+                    ..
+                }
+            )
+        {
+            let mut tests = Vec::new();
+            for input in self.check_inputs(&condition.formula, &mut &mut *fetch)? {
+                tests.extend(self.matching_tests(&input, true, fetch)?);
+            }
+            return Ok(tests);
+        }
+        Ok(self
+            .case_membership(condition, fetch)?
+            .into_iter()
+            .collect())
+    }
+
+    /// A saved value with the assumptions at one use site. The runtime
+    /// expression is the original value; its parent case selects the branch.
+    pub(super) fn refine(
+        &mut self,
+        formula: &CellFormula,
+        matched: &[bool],
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Completed> {
+        let inputs = self.check_inputs(formula, &mut &mut *fetch)?;
+        let Some((value, conditions)) = inputs.split_first() else {
+            return Err("refinement needs a value".into());
+        };
+        let Value::Metric(plan) = &value.value.value else {
+            return Ok(value.value.clone());
+        };
+        let mut refined = value.value.clone();
+        let null = self.builtins.require("Null")?.clone();
+        for (condition, matched) in conditions.iter().zip(matched) {
+            if !matched && !value_type(&condition.value)?.disjoint(&null)? {
+                continue;
+            }
+            for test in self.matching_tests(condition, *matched, fetch)? {
+                let bound = test.bound(*matched)?;
+                let dtype = value_type(&refined)?;
+                let narrower = if test.subject == value.cell {
+                    restrict(dtype, &bound)?
+                } else if let Some((_, _, path)) = test
+                    .ancestors
+                    .iter()
+                    .find(|(parent, _, _)| *parent == value.cell)
+                {
+                    restrict_projection(dtype, path, &bound)?
+                } else {
+                    continue;
+                };
+                self.restrict_cell_result(&mut refined, narrower)?;
+            }
+        }
+        let Value::Metric(refined_plan) = &mut refined.value else {
+            unreachable!()
+        };
+        refined_plan.source = if matches!(plan.source, Source::Unit) {
+            Source::Unit
+        } else {
+            Source::Input(value.cell)
+        };
+        refined_plan.expression = Expr::Input(value.cell);
+        Completed::new(refined.value, refined.r#type)
+    }
+
+    /// The exact static range tested by a part's filter, if known.
+    pub(crate) fn static_test(
+        &mut self,
+        cell: CellId,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<(CellId, Type, Type)>> {
+        let (formula, value) = fetch(&cell)?;
+        let Some(test) = self.case_membership(
+            &Input {
+                cell,
+                formula,
+                value,
+            },
+            fetch,
+        )?
+        else {
+            return Ok(None);
+        };
+        if !test.dynamic.is_empty() || !test.target.subtype(&test.static_target)? {
+            return Ok(None);
+        }
+        let bound = restrict(&test.subject_type, &test.bound(true)?)?;
+        Ok(Some((test.subject, test.subject_type, bound)))
+    }
+
+    /// Type of a formula on a filtered set, including inherited aliases
+    /// reading the same declaration as the test on the parent population.
+    pub(crate) fn filtered_value_type(
+        &mut self,
+        domain: &CellId,
+        value: &CellId,
+        mut dtype: Type,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Type> {
+        let mut current = *domain;
+        let mut wanted = None;
+        loop {
+            let (formula, _) = fetch(&current)?;
+            match (&formula.operation, formula.inputs.as_slice()) {
+                (
+                    Operation::Call {
+                        method: Method::Filter,
+                        ..
+                    },
+                    [CellInput::Cell(parent), CellInput::Cell(condition)],
+                ) => {
+                    current = *parent;
+                    let (formula, condition_value) = fetch(condition)?;
+                    let condition = Input {
+                        cell: *condition,
+                        formula,
+                        value: condition_value,
+                    };
+                    for test in self.matching_tests(&condition, true, fetch)? {
+                        if wanted.is_none() {
+                            wanted = Some(term(value, fetch)?);
+                        }
+                        let mut path = Vec::new();
+                        if projection_relative_to(
+                            &term(&test.subject, fetch)?,
+                            wanted.as_ref().expect("requested term"),
+                            &mut path,
+                        ) {
+                            dtype = restrict_projection(&dtype, &path, &test.bound(true)?)?;
+                        }
+                    }
+                }
+                (
+                    Operation::NamedValue { .. } | Operation::PreparedFields(_),
+                    [CellInput::Cell(parent), ..],
+                ) => current = *parent,
+                _ => return Ok(dtype),
+            }
+        }
     }
 
     fn case_value(
@@ -630,9 +973,17 @@ impl Evaluator {
             let mut branch = remaining.clone();
             branch.reachable &= !key.disjoint(&truth)?;
             remaining.reachable &= !key.subtype(&truth)?;
-            if let Some(test) = self.case_membership(condition, fetch)? {
+            let compound = matches!(
+                condition.formula.operation,
+                Operation::Call {
+                    method: Method::And,
+                    ..
+                }
+            );
+            let total = key.disjoint(&null)?;
+            for test in self.matching_tests(condition, true, fetch)? {
                 branch.assume(&test, true)?;
-                if key.disjoint(&null)? {
+                if !compound && total {
                     remaining.assume(&test, false)?;
                 }
             }

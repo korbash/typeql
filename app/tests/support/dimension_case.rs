@@ -398,3 +398,131 @@ return out
     assert_errors(&report, &[]);
     assert_eq!(result(&model, &report, "out", "confirmed"), builtin("Bool"));
 }
+
+#[test]
+fn case_narrows_product_inputs_and_casts_before_projection() {
+    let source = r#"
+local tq = require('typeql')
+local ns = tq.namespace('entries')
+tq.use(ns)
+ns.Entry = tq.dimension()
+local Entry = ns.Entry
+local linear = tq.product{order_id=tq.String,item_id=tq.String}
+local num = tq.product{source=tq.value(tq.String,'numeric'),native_id=tq.Integer}
+local line = tq.product{source=tq.value(tq.String,'line'),native_id=linear}
+local d = Entry:with_namespace(ns)
+d:declare('id', num | line)
+d:declare('native', tq.Integer | linear)
+d:declare('s', tq.Integer | tq.String)
+d:declare('requested_source', tq.String)
+d:declare('stamp', tq.Time)
+local out = Entry:with_namespace(tq.namespace('out'))
+out.direct = Entry:case{{Entry.native:is(linear),Entry.native.order_id}}
+out.cast = Entry:case{{Entry.native:is(linear),Entry.native:as_type(linear).order_id}}
+out.scalar = Entry:case{{Entry.s:is(tq.String),Entry.s:as_type(tq.String)}}
+out.whole = Entry:case{{Entry.id:is(line),Entry.id.native_id.order_id}}
+out.equal = Entry:case{{Entry.id.source:eq('line'),Entry.id.native_id.order_id}}
+out.unequal = Entry:case{{Entry.id.source:ne('numeric'),Entry.id.native_id.order_id}}
+out.conjunction = Entry:case{{Entry.id.source:eq('line'):and_(Entry.native:is(linear)),Entry.id.native_id.order_id}}
+out.otherwise = Entry:case{{Entry.native:is(tq.Integer),'number'},default=Entry.native.order_id}
+out.instant = Entry:case{{Entry.stamp:eq(tq.value(tq.Time,'2026-06-01T00:00:00Z')),Entry.requested_source}}
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let columns = column_types(&model, "demo/model.lua");
+    for name in [
+        "direct",
+        "cast",
+        "scalar",
+        "whole",
+        "equal",
+        "unequal",
+        "conjunction",
+        "instant",
+    ] {
+        assert_eq!(columns[name], "Null | String", "{name}");
+    }
+    assert_eq!(columns["otherwise"], "String");
+    let bad = source.replace(
+        "return out",
+        r#"
+out.bad = Entry:case{{Entry.id.source:eq(Entry.requested_source),Entry.id.native_id.order_id}}
+return out
+"#,
+    );
+    assert_errors(&model.save("demo/model.lua", &bad), &["no metric order_id"]);
+
+    let direct = "out.direct = Entry:case{{Entry.native:is(linear),Entry.native.order_id}}";
+    let guarded = "out.direct = Entry:case{{Entry.native:is(linear),shared}}";
+    let raw = "out.raw = shared";
+    for (first, second) in [(raw, guarded), (guarded, raw)] {
+        let shared = source.replace(
+            direct,
+            &format!("local shared = Entry.native.order_id\n{first}\n{second}"),
+        );
+        let report = model.save("demo/model.lua", &shared);
+        assert_errors(&report, &["no metric order_id"]);
+        let raw_line = shared.lines().position(|line| line == raw).unwrap() + 1;
+        assert_eq!(report["errors"][0]["line"], raw_line, "{report}");
+        let direct = model.rpc(
+            "typeql/inspect",
+            json!({"cell":metric(&report,"out","direct")}),
+        );
+        assert_eq!(
+            direct["result"]["value"]["Metric"]["properties"]["nullable"],
+            true
+        );
+    }
+}
+
+#[test]
+fn saved_case_projection_is_specialized_after_a_dependency_widens() {
+    let types = r#"
+local tq = require('typeql')
+local ns = tq.namespace('entry_types')
+tq.set_default_namespace(ns)
+ns.Linear = tq.product{item_id=tq.String,order_id=tq.String}
+ns.Payload = ns.Linear
+return true
+"#;
+    let entry = r#"
+local tq = require('typeql')
+local types = tq.namespace('entry_types')
+local ns = tq.namespace('entries')
+tq.use(ns)
+ns.Entry = tq.dimension()
+local Entry = ns.Entry
+Entry:with_namespace(ns):declare('native',types.Payload)
+local out = Entry:with_namespace(tq.file_namespace('out'))
+out.order = Entry:case{{Entry.native:is(types.Linear),Entry.native.order_id}}
+return out
+"#;
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            "require('demo.types'); require('demo.consumer'); return true",
+        ),
+        ("demo/types.lua", types),
+        ("demo/consumer.lua", entry),
+    ]);
+    assert_errors(&model.rebuild(), &[]);
+    assert_eq!(column_types(&model, "demo/consumer.lua")["order"], "String");
+    let widened = types.replace(
+        "ns.Payload = ns.Linear",
+        "ns.Payload = tq.Integer | ns.Linear",
+    );
+    let report = model.save("demo/types.lua", &widened);
+    assert_errors(&report, &[]);
+    assert!(
+        !report["attempt"]["modules"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("demo.consumer")),
+        "{report}"
+    );
+    assert_eq!(
+        column_types(&model, "demo/consumer.lua")["order"],
+        "Null | String"
+    );
+}

@@ -202,22 +202,27 @@ impl Graph {
                 parts,
             );
         }
-        // Rule 7: parts must be proven pairwise disjoint and covering. A part
-        // proves a literal partition only as a filter of the target itself.
+        // Rule 7 only proves a partition from filters of the target itself.
         let mut read_fetch = fetch(store);
-        let mut literal = Vec::new();
+        let mut evaluator = cell_evaluator()?;
+        let mut tests = Vec::new();
         for part in &parts {
-            let found = crate::recoverability::literal_part(&part.domain, &mut read_fetch)?;
-            let found = match found {
-                Some(found) => store
-                    .cell_dimension_domain(&found.receiver)?
+            let mut test = None;
+            if let Some((receiver, predicate)) = filter_of(store, &part.domain)? {
+                if store
+                    .cell_dimension_domain(&receiver)?
                     .map(|receiver| target_domain.equivalent(&receiver))
                     .transpose()?
                     .unwrap_or(false)
-                    .then_some(found),
-                None => None,
-            };
-            literal.push(found);
+                {
+                    if let Some((metric, entire, bound)) =
+                        evaluator.static_test(predicate, &mut read_fetch)?
+                    {
+                        test = Some((term(&metric, &mut read_fetch)?, metric, entire, bound));
+                    }
+                }
+            }
+            tests.push(test);
         }
         let mut domains = Vec::new();
         for part in &parts {
@@ -229,18 +234,13 @@ impl Graph {
         }
         for left in 0..parts.len() {
             for right in left + 1..parts.len() {
-                let by_literals = match (&literal[left], &literal[right]) {
-                    (Some(a), Some(b)) => {
-                        a.term == b.term
-                            && a.literals.iter().all(|value| {
-                                !b.literals
-                                    .iter()
-                                    .any(|other| crate::recoverability::same_literal(value, other))
-                            })
+                let by_test = match (&tests[left], &tests[right]) {
+                    (Some((a, _, _, left)), Some((b, _, _, right))) => {
+                        a == b && left.disjoint(right)?
                     }
                     _ => false,
                 };
-                if !by_literals && !domains[left].disjoint(&domains[right])? {
+                if !by_test && !domains[left].disjoint(&domains[right])? {
                     return Err(format!(
                         "{target_name}: не доказано, что части {} и {} не пересекаются",
                         parts[left].name, parts[right].name
@@ -249,12 +249,19 @@ impl Graph {
                 }
             }
         }
-        let literal_parts = literal.iter().flatten().collect::<Vec<_>>();
-        let partition = literal_parts.len() == parts.len()
-            && literal_parts
-                .iter()
-                .all(|part| part.term == literal_parts[0].term)
-            && crate::recoverability::literals_cover(&literal_parts, &mut read_fetch)?;
+        let partition = if let Some(Some((tested, _, entire, _))) = tests.first() {
+            let mut union = crate::semantic_plan::Type::empty();
+            let mut same = true;
+            for test in &tests {
+                match test {
+                    Some((part, _, _, bound)) if part == tested => union = union.join(bound)?,
+                    _ => same = false,
+                }
+            }
+            same && entire.subtype(&union)?
+        } else {
+            false
+        };
         let covered = partition || {
             // Parts typed by disjoint bases cover a union of those bases.
             let mut union = crate::semantic_plan::Type::empty();
@@ -278,11 +285,21 @@ impl Graph {
             )
             .into());
         }
-        let premise = match &literal_parts.first() {
-            Some(first) if partition => {
-                let metric = metric_name(store, &first.metric)?;
+        let premise = match tests.first() {
+            Some(Some((_, tested, _, _))) if partition => {
+                let metric = metric_name(store, tested)?;
+                let mut literals = true;
+                for part in &parts {
+                    literals &= crate::recoverability::literal_part(&part.domain, &mut read_fetch)?
+                        .is_some();
+                }
+                let kind = if literals {
+                    "литералам"
+                } else {
+                    "типам значений"
+                };
                 format!(
-                    "части {} разбивают {target_name} по литералам {metric}",
+                    "части {} разбивают {target_name} по {kind} {metric}",
                     names(&parts)
                 )
             }
@@ -290,16 +307,9 @@ impl Graph {
         };
         let mut derived = Vec::new();
         let mut errors = Vec::new();
-        for (part, literal) in parts.iter().zip(&literal) {
-            // Rule 7: a metric equal to a literal by the part's filter.
-            let constants = match literal {
-                Some(literal) if literal.literals.len() == 1 => {
-                    vec![(literal.term.clone(), literal.literals[0].clone())]
-                }
-                _ => vec![],
-            };
+        for part in &parts {
             match self
-                .derive_part(&target_name, target_fields, part, &constants)
+                .derive_part(&target_name, target_fields, part)
                 .and_then(PartDerived::complete)
             {
                 Ok(part) => derived.push(part),
@@ -400,21 +410,9 @@ impl Graph {
     ) -> Result<Derived> {
         let tables = whole.iter().chain(&parts).collect::<Vec<_>>();
         let single = tables.len() == 1;
-        // Rule 7: a metric equal to a literal by the filter of the target
-        // itself is read from the filter, even from a single table.
-        let store = &crate::context::current().store;
-        let mut read_fetch = fetch(store);
-        let constants =
-            match crate::recoverability::literal_part(&tables[0].domain, &mut read_fetch)? {
-                Some(literal) if literal.literals.len() == 1 => {
-                    vec![(literal.term.clone(), literal.literals[0].clone())]
-                }
-                _ => vec![],
-            };
         let mut derived = Vec::new();
-        for (index, table) in tables.iter().enumerate() {
-            let constants = if index == 0 { &constants[..] } else { &[] };
-            derived.push(self.derive_part(target_name, target_fields, table, constants)?);
+        for table in &tables {
+            derived.push(self.derive_part(target_name, target_fields, table)?);
         }
         if single {
             let (population, fields) = derived.pop().expect("one table").complete()?;
@@ -583,7 +581,6 @@ impl Graph {
                 columns: &[],
                 fetch: &mut read_fetch,
                 names: &mut names,
-                constants: &[],
             };
             conditions.insert(0, deriver.render(&predicate)?);
             cell = receiver;
@@ -600,7 +597,6 @@ impl Graph {
         target_name: &str,
         target_fields: &[(String, CellId)],
         part: &Part,
-        constants: &[(crate::recoverability::Term, Datum)],
     ) -> Result<PartDerived> {
         let store = &crate::context::current().store;
         let subject = |field: &str| format!("{target_name}.{field}");
@@ -646,7 +642,6 @@ impl Graph {
                 columns: &stored,
                 fetch: &mut read_fetch,
                 names: &mut names,
-                constants: &[],
             };
             match deriver.rewrite(&condition, &mut build)? {
                 Some(rewritten) => {
@@ -674,6 +669,7 @@ impl Graph {
             }
         }
         let mut fields = Vec::new();
+        let mut evaluator = cell_evaluator()?;
         for (name, cell) in target_fields {
             let (_, value) = read_fetch(cell)?;
             // The fact of a union of bases is recovered as a reference to
@@ -683,6 +679,8 @@ impl Graph {
                 StaticType::Set(dtype) => (None, dtype),
                 _ => return Err(format!("{}: поле должно быть метрикой", subject(name)).into()),
             };
+            let result =
+                evaluator.filtered_value_type(&part.domain, cell, result, &mut read_fetch)?;
             let requested = term(cell, &mut read_fetch)?;
             // A role of a fact value is read from a column storing the same
             // role, as a published metric or as the projection of the fact
@@ -719,7 +717,6 @@ impl Graph {
                 columns: &stored,
                 fetch: &mut read_fetch,
                 names: &mut names,
-                constants,
             };
             let derivation = match role {
                 Some(column) => Ok((crate::recoverability::Recipe::Column { column }, vec![])),

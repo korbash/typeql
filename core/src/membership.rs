@@ -176,6 +176,11 @@ pub(crate) enum Check {
     Not(Box<Check>),
     Union(Vec<Check>),
     Intersection(Vec<Check>),
+    Product {
+        input: Box<Type>,
+        left: Box<Check>,
+        right: Box<Check>,
+    },
     Integer,
     Modulo(f64),
     UtcAlignment(Option<String>),
@@ -189,6 +194,7 @@ pub(crate) enum Check {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Carrier {
     Unit,
+    Product,
     String,
     Number,
     Boolean,
@@ -200,6 +206,9 @@ impl Carrier {
         use crate::storage_kind::StorageKind as Kind;
         if dtype.is_unit_carrier() {
             return Ok(Some(Self::Unit));
+        }
+        if matches!(dtype.set_node(), Some(Node::Product { .. })) {
+            return Ok(Some(Self::Product));
         }
         Ok(match dtype.storage_kind()? {
             Kind::String => Some(Self::String),
@@ -213,7 +222,7 @@ impl Carrier {
     /// SQL `TYPEOF` names of this carrier inside a VARIANT.
     pub(crate) fn sql_types(self) -> &'static [&'static str] {
         match self {
-            Self::Unit => &[],
+            Self::Unit | Self::Product => &[],
             Self::String => &["VARCHAR"],
             Self::Number => &["INTEGER", "DECIMAL", "DOUBLE"],
             Self::Boolean => &["BOOLEAN"],
@@ -268,6 +277,52 @@ fn carriers(
         _ => Check::Union(checks),
     }))
 }
+/// Products with the same named roles use the same physical component
+/// paths. Check those components without enumerating the product's facts.
+fn product_check(
+    input: &Type,
+    target: &Type,
+    types: &Types,
+) -> Result<Option<Check>, crate::CoreError> {
+    let Some(Node::Product {
+        left,
+        right,
+        fields,
+    }) = target.set_node()
+    else {
+        return Ok(None);
+    };
+    let parts = match input.set_node() {
+        Some(Node::Union { parts }) => parts,
+        _ => std::slice::from_ref(input),
+    };
+    for part in parts {
+        let Some(Node::Product { fields: actual, .. }) = part.set_node() else {
+            return Ok(None);
+        };
+        if fields.len() != actual.len()
+            || fields
+                .iter()
+                .zip(actual)
+                .any(|(want, have)| want.name != have.name || want.path != have.path)
+        {
+            return Ok(None);
+        }
+    }
+    let null = types.require("Null")?;
+    let left_input = input
+        .component("left", true, null)?
+        .ok_or("product has no left component")?;
+    let right_input = input
+        .component("right", true, null)?
+        .ok_or("product has no right component")?;
+    Ok(Some(Check::Product {
+        input: Box::new(input.clone()),
+        left: Box::new(symbolic(&left_input, left, types, false)?),
+        right: Box::new(symbolic(&right_input, right, types, false)?),
+    }))
+}
+
 pub(crate) fn symbolic(
     dtype: &Type,
     target: &Type,
@@ -306,6 +361,13 @@ pub(crate) fn symbolic(
             if let Some(check) = carriers(dtype, &clean, target, types)? {
                 return Ok(check);
             }
+        }
+        if let Some(product) = product_check(&clean, target, types)? {
+            return Ok(if dtype.disjoint(null)? {
+                product
+            } else {
+                Check::Guarded(Box::new(Check::Null { negated: true }), Box::new(product))
+            });
         }
         match target.set_node() {
             Some(Node::Literal { primitive, value }) => {

@@ -117,7 +117,9 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
     let inputs = cells(&formula);
     let nested = |cell: &CellId, fetch: &mut Fetch| term_at(cell, fetch, depth + 1);
     Ok(match &formula.operation {
-        Operation::NamedValue { .. } if inputs.len() == 1 => nested(&inputs[0], fetch)?,
+        Operation::NamedValue { .. } | Operation::Refine(_) if !inputs.is_empty() => {
+            nested(&inputs[0], fetch)?
+        }
         // A published formula restricts its body to the declared domain; the
         // representation already fixes the stored domain.
         Operation::Formula { unique: false } if inputs.len() >= 2 => {
@@ -348,7 +350,7 @@ pub(crate) enum Recipe {
     /// `value = literal`.
     Branch { value: Box<Recipe>, literal: Datum },
     /// Rule 7: a metric equal to a literal by the filter of the part.
-    Constant { literal: Datum },
+    Constant { dtype: Type },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -477,9 +479,25 @@ pub(crate) fn implementation(
     };
     Ok(match recipe {
         Recipe::Column { column } => build.column(column)?,
-        Recipe::Constant { literal } => {
-            // A literal lifted onto the read population.
-            let value = build.literal(literal)?;
+        Recipe::Constant { dtype } => {
+            // A literal lifted onto the read population with its original carrier.
+            let Some(crate::sets::Node::Literal { value, .. }) = dtype.set_node() else {
+                return Err("constant recipe requires a singleton type".into());
+            };
+            let declared = build.complete(CellFormula {
+                operation: Operation::Set(crate::storage::cell_operation::SetRecipe::Structural(
+                    dtype.clone(),
+                )),
+                inputs: vec![],
+            })?;
+            let value = build.complete(CellFormula {
+                operation: Operation::TypedLiteral {
+                    value: value.clone(),
+                    singleton: true,
+                    duration: false,
+                },
+                inputs: vec![CellInput::Cell(declared)],
+            })?;
             let read = build.read();
             build.complete(CellFormula {
                 operation: Operation::Case,
@@ -708,8 +726,6 @@ pub(crate) struct Deriver<'a, 'f> {
     pub fetch: &'a mut Fetch<'f>,
     /// Rendered names for diagnostics and explanations.
     pub names: &'a mut dyn FnMut(&CellId) -> Result<String>,
-    /// Rule 7: metrics equal to a literal by the filter of the stored part.
-    pub constants: &'a [(Term, Datum)],
 }
 
 /// A derived recipe with its premises, or the missing premise.
@@ -1040,11 +1056,12 @@ impl Deriver<'_, '_> {
                 "{subject}: вывод слишком глубок; задайте :with_inverse"
             )));
         }
-        // Rule 7: a value given by the filter of the part.
-        if let Some((_, literal)) = self.constants.iter().find(|(term, _)| term == target) {
+        // Rule 7: a singleton type fixes the value, including a role of a
+        // product narrowed by the part's filter.
+        if matches!(dtype.set_node(), Some(crate::sets::Node::Literal { .. })) {
             return Ok(Ok((
                 Recipe::Constant {
-                    literal: literal.clone(),
+                    dtype: dtype.clone(),
                 },
                 vec![],
             )));
@@ -1587,7 +1604,6 @@ impl crate::storage::Store {
             columns: &[],
             fetch: &mut fetch,
             names: &mut names,
-            constants: &[],
         }
         .premise(premise)
     }
@@ -1643,10 +1659,6 @@ pub(crate) fn branch_keys(
 /// `Target:filter(m:eq(c))` or `Target:filter(m:is(c1, c2, ...))`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LiteralPart {
-    /// The filtered dimension.
-    pub receiver: CellId,
-    /// The tested metric.
-    pub metric: CellId,
     pub term: Term,
     pub literals: Vec<Datum>,
 }
@@ -1667,7 +1679,7 @@ pub(crate) fn literal_part(domain: &CellId, fetch: &mut Fetch) -> Result<Option<
             method: Method::Filter,
             arguments,
         },
-        [receiver, predicate],
+        [_, predicate],
     ) = (&formula.operation, filter_inputs.as_slice())
     else {
         return Ok(None);
@@ -1710,39 +1722,7 @@ pub(crate) fn literal_part(domain: &CellId, fetch: &mut Fetch) -> Result<Option<
         return Ok(None);
     }
     Ok(Some(LiteralPart {
-        receiver: *receiver,
         term: term(&metric, fetch)?,
-        metric,
         literals,
     }))
-}
-
-/// Whether the literals of `parts`, all on one total metric, cover every
-/// value of that metric.
-pub(crate) fn literals_cover(parts: &[&LiteralPart], fetch: &mut Fetch) -> Result<bool> {
-    use crate::semantic_plan::values::StaticType;
-    let Some(first) = parts.first() else {
-        return Ok(false);
-    };
-    let (_, value) = fetch(&first.metric)?;
-    let (Value::Metric(plan), StaticType::Metric(dtype)) = (&value.value, &value.r#type) else {
-        return Ok(false);
-    };
-    if plan.properties.nullable {
-        return Ok(false);
-    }
-    let values = dtype.result.without_null(&null())?;
-    let mut covered = Type::empty();
-    for part in parts {
-        for literal in &part.literals {
-            let base = match literal.scalar_builtin()? {
-                "String" => BuiltinKind::String,
-                "Number" => BuiltinKind::Number,
-                "Bool" => BuiltinKind::Bool,
-                _ => return Ok(false),
-            };
-            covered = covered.union(&Type::builtin(base).literal(literal)?)?;
-        }
-    }
-    values.subtype(&covered)
 }
