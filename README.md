@@ -9,8 +9,8 @@ Source hosting: https://tangled.org/korbash.tngl.sh/typeql.
 The SDK is being migrated. [Language semantics](docs/semantics.md),
 [target architecture](docs/architecture.md) and the [migration plan](docs/migration-plan.md)
 define the approved target; existing runnable examples may still use earlier APIs.
-The target uses named base properties, receiver-scoped metric names, namespace-driven
-columns and explicit recovery builders. Documentation approval is not implementation status.
+The target uses named base properties, receiver-scoped metric names, tables with
+forward column formulas and inferred recovery. Documentation approval is not implementation status.
 
 ## Structure
 
@@ -89,8 +89,9 @@ A precise declaration key may be published once, including when the value is ide
 
 Returning a dimension selects rows; visible applicable metrics select columns.
 There is no separate result or select-column entity in the target API.
-Physical materializations describe existing storage; recovery uses explicit builders.
-Automatic inversion and codecs are future work. See the
+Physical tables describe existing storage by forward column formulas; recovery lists
+sources with `D:from{tables}` and is inferred, with `:with_inverse` where no rule applies.
+Codecs and automatic source selection are future work. See the
 [full binding contract](docs/reverse-sources.md) and [migration goals](docs/migration-plan.md#0-что-хотим-получить).
 
 
@@ -412,4 +413,4 @@ The SDK is installed separately; a consumer does not need an SDK subdirectory.
 
 Lua API: [values, constants and source dimensions](docs/lua-values.md).
 
-В целевом API конечные inline источники задаются `tq.catalog {schema = Dimension:with_namespace(view), rows = {{id="worker", title="Worker"}}}`. Конструктор возвращает source handle с `.columns`; поля восстанавливаются выводом по правилам или builder, ключ строки — порядковый номер записи. См. [контракт bindings](docs/reverse-sources.md#конечный-каталог-literals-и-атрибутов).
+В целевом API конечные inline источники задаются `tq.catalog {schema = Dimension, rows = {{ID="worker", TITLE="Worker"}}}`. Конструктор возвращает локальную таблицу: колонки задаются формулами (`c.ID = c.id`), таблица публикуется присваиванием в namespace, ключ строки — порядковый номер записи. См. [описание таблиц](docs/reverse-sources.md#конечный-каталог).

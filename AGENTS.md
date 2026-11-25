@@ -67,15 +67,24 @@ Key rules:
   names are columns. There is no tq.result or separate select-column entity.
   Show direct metrics; related facts are references, not recursively expanded fields.
 - `D._value = expr` accepts any well-typed TypeQL formula on D that SQL can return as one scalar per fact with a statically known column type. The cell may be NULL. Apply display only in the output projection. Reading `_value` inside a formula is invalid. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
-- Physical tables are bindings representing dimensions and selected expressions;
-  logical cells and types never depend on them. SQL = plan + bindings.
-  Recovery always uses an explicitly selected source. Inside it Rust infers the
-  row key of each table (from stored total injective metrics, by-key projections,
-  cube levels, or an explicit trusted `key`) and recoverable fields by the finite
-  rules of semantics §5.4.1; a partial builder supplies only fields without a rule.
+- Physical tables describe storage in the forward direction; logical cells and types
+  never depend on them. SQL = plan + bindings. `D:materialized_as{database, table[, key]}`
+  returns a local table whose rows are facts of `D`; `t.NAME = formula` prepares a
+  column, `t.NAME = tq.unused` marks a column nobody reads, and `ns.NAME = t` publishes
+  the table with all columns atomically. Columns are not metrics and live in no
+  namespace; every readable column has a formula; `declare` on a table is an error.
+  Absent: namespace-driven columns, `source.columns`, passing tables through
+  `return`/`require`, and builders or options in `from`.
+  `D:from{tables}` lists explicitly selected published tables. Rust infers the row
+  key of each table (stored total injective metrics, by-key projections, cube levels,
+  or an explicit trusted `key`) and recovers the promised properties by the finite
+  rules of semantics §5.4.1. Where no rule applies the author attaches the inverse
+  with `expr:with_inverse(f)` on the value formula or `t:with_inverse(f)` on the
+  table (which rows are facts); there is no other manual recovery form.
   No synthesized `ROW_NUMBER()` row identity (docs/reverse-sources.md).
   Decode through the selected total injective metric. Its inverse is defined on its image. Rendered values (including Unit's `"all"`) do not identify facts or recover an arbitrary source row.
-  Codecs and choosing the cheapest of several materializations are future work.
+  Codecs, automatic source selection and choosing the cheapest of several
+  materializations are future work.
   User-declared data constraints are trusted as facts. Formula validation uses
   those facts; reality is not checked now. Generated data-validation tests are
   future work, not a prerequisite for bindings.
