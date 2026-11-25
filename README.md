@@ -89,8 +89,9 @@ A precise declaration key may be published once, including when the value is ide
 
 Returning a dimension selects rows; visible applicable metrics select columns.
 There is no separate result or select-column entity in the target API.
-Physical tables describe existing storage by forward column formulas; recovery lists
-sources with `D:from{tables}` and is inferred, with `:with_inverse` where no rule applies.
+Physical tables describe existing storage by forward column formulas; `D:from{tables}`
+lists the tables of `D` itself, references use the referenced set's own `from`, and
+recovery is inferred, with `:with_inverse` where no rule applies.
 Codecs and automatic source selection are future work. See the
 [full binding contract](docs/reverse-sources.md) and [migration goals](docs/migration-plan.md#0-что-хотим-получить).
 

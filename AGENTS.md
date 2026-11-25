@@ -75,7 +75,12 @@ Key rules:
   namespace; every readable column has a formula; `declare` on a table is an error.
   Absent: namespace-driven columns, `source.columns`, passing tables through
   `return`/`require`, and builders or options in `from`.
-  `D:from{tables}` lists explicitly selected published tables. Rust infers the row
+  `D:from{tables}` lists the published tables that store `D` or its parts; a set has
+  one `from`. A reference to another set is recovered through that set's own `from`
+  (its tables are not repeated; no cycle through keys). Several tables of one set
+  join by identity: inner when each stores all of `D`, left for a table declared
+  over `D:filter(...)`. Literal arithmetic on Integer and Number is treated as exactly
+  invertible. Rust infers the row
   key of each table (stored total injective metrics, by-key projections, cube levels,
   or an explicit trusted `key`) and recovers the promised properties by the finite
   rules of semantics §5.4.1. Where no rule applies the author attaches the inverse
@@ -100,7 +105,7 @@ Key rules:
   checks. Such results remain symbolic; use TypeQL case/choose. Symbolic objects
   in Lua conditions, logical operators or loop controls are forbidden by contract;
   automatic diagnosis is deferred. Semantic barriers do not trigger Lua replay.
-  Code changes and ordinary Lua input dependencies may require re-execution.
+  Code changes may require re-execution; a model has no external inputs.
 - Syntax recovery retains only declarations proven independent of the error and
   valid for the current saved source. Otherwise invalidate the module and affected
   consumers; never serve an old result as the current declaration.
