@@ -5,6 +5,7 @@ use super::{
 use serde_json::{json, Value};
 use std::{
     future::Future,
+    io::Read,
     pin::Pin,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
@@ -262,16 +263,39 @@ impl Snowflake {
                     if !(200..300).contains(&status) && ![400, 408, 422].contains(&status) {
                         return Ok((status, Value::Null));
                     }
+                    let encoding = response.headers().get(reqwest::header::CONTENT_ENCODING).cloned();
+                    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE).cloned();
                     let bytes = response
                         .bytes()
                         .await
                         .map_err(|e| (e.is_body(), "network".to_owned(), Duration::ZERO))?;
-                    let data = match serde_json::from_slice::<Value>(&bytes) {
-                        Ok(data) => data,
-                        // A final failure keeps its status even without a JSON body
-                        // (for example from a proxy); the status alone selects the answer.
-                        Err(_) if [400, 408, 422].contains(&status) => Value::Null,
-                        Err(_) => return Err((false, "invalid JSON".into(), Duration::ZERO)),
+                    let gzip = encoding
+                        .as_ref()
+                        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"gzip"));
+                    let data = if gzip {
+                        let mut decoded = Vec::new();
+                        flate2::read::MultiGzDecoder::new(bytes.as_ref())
+                            .read_to_end(&mut decoded)
+                            .ok()
+                            .and_then(|_| serde_json::from_slice::<Value>(&decoded).ok())
+                    } else {
+                        serde_json::from_slice::<Value>(&bytes).ok()
+                    };
+                    let data = match data {
+                        Some(data) => data,
+                        None => {
+                            eprintln!(
+                                "typeql-snowflake: invalid response HTTP {status} Content-Encoding={encoding:?} Content-Type={content_type:?} body_bytes={}",
+                                bytes.len()
+                            );
+                            // A final failure keeps its status even without a JSON body
+                            // (for example from a proxy); the status alone selects the answer.
+                            if [400, 408, 422].contains(&status) {
+                                Value::Null
+                            } else {
+                                return Err((false, "invalid JSON".into(), Duration::ZERO));
+                            }
+                        }
                     };
                     Ok((status, data))
                 }))
@@ -304,10 +328,15 @@ impl Snowflake {
                 Err(_) => (true, "timeout".into(), Duration::ZERO),
             };
             if !failure.0 {
-                return Err(ApiError::new(
-                    502,
-                    "Не удалось получить корректный ответ Snowflake",
-                ));
+                let mut message = "Не удалось получить корректный ответ Snowflake".to_owned();
+                if failure.1 == "invalid JSON" {
+                    if let Some((_, partition)) =
+                        url.query_pairs().find(|(key, _)| key == "partition")
+                    {
+                        message.push_str(&format!(" для партиции {partition}"));
+                    }
+                }
+                return Err(ApiError::new(502, message));
             }
             if attempt == attempts || failure.2 > Duration::from_secs(30) {
                 return Err(ApiError::new(502,format!("Snowflake не ответил после {attempt} попыток ({}). Попробуйте выполнить запрос ещё раз.",failure.1)));
@@ -547,7 +576,7 @@ mod tests {
     use http_body_util::BodyExt;
     use hyper::{body::Incoming, service::service_fn, Request};
     use hyper_util::rt::TokioIo;
-    use std::{convert::Infallible, sync::Mutex};
+    use std::{convert::Infallible, io::Write, sync::Mutex};
     #[derive(Clone)]
     struct Call {
         path: String,
@@ -610,11 +639,27 @@ mod tests {
                                 let (status, body, delay) = respond(index, call);
                                 tokio::time::sleep(delay).await;
                                 // `{"raw": text}` answers with that text, not JSON.
+                                let gzip = body.get("gzip");
                                 let bytes = match body.get("raw").and_then(Value::as_str) {
                                     Some(raw) => raw.as_bytes().to_vec(),
                                     None => body.to_string().into_bytes(),
                                 };
-                                Ok::<_, Infallible>(response(status, "application/json", bytes))
+                                let mut answer = if let Some(body) = gzip {
+                                    let mut encoder = flate2::write::GzEncoder::new(
+                                        Vec::new(),
+                                        flate2::Compression::default(),
+                                    );
+                                    encoder.write_all(body.to_string().as_bytes()).unwrap();
+                                    response(status, "application/json", encoder.finish().unwrap())
+                                } else {
+                                    response(status, "application/json", bytes)
+                                };
+                                if gzip.is_some() || body.get("invalid_gzip").is_some() {
+                                    answer
+                                        .headers_mut()
+                                        .insert("content-encoding", "gzip".parse().unwrap());
+                                }
+                                Ok::<_, Infallible>(answer)
                             }
                         });
                         let _ = hyper::server::conn::http1::Builder::new()
@@ -663,8 +708,39 @@ mod tests {
     #[tokio::test]
     async fn retries_with_same_request_id_polls_loads_partitions_and_preserves_precision() {
         let columns = json!([{"name":"id","type":"fixed","scale":0},{"name":"decimal","type":"fixed","scale":2},{"name":"real","type":"real"},{"name":"enabled","type":"boolean"},{"name":"day","type":"date"},{"name":"time","type":"timestamp_tz"}]);
-        let mock=Mock::new(move|index,_|{let body=match index{
-            0=>json!({}),1=>json!({"statementHandle":HANDLE}),2=>json!({"statementHandle":HANDLE,"code":"391908","resultSetMetaData":{"numRows":3,"rowType":columns,"partitionInfo":[{"rowCount":1},{"rowCount":2}]}}),3=>json!({"data":[["9007199254740993","0.123456789012345678","1.5","true","2026-09-01","2026-09-01T12:34:56.123456789+00:00"]]}),4=>json!({"data":[["42","1.25",null,"0","2026-09-02",null],["43","2.50","2.5","1",null,null]]}),_=>panic!("unexpected request")};(if index==0{503}else if index==1{202}else{200},body,Duration::ZERO)}).await;
+        let mock = Mock::new(move |index, _| {
+            let (status, body) = match index {
+                0 => (503, json!({})),
+                1 => (202, json!({"statementHandle": HANDLE})),
+                2 => (
+                    200,
+                    json!({
+                        "statementHandle": HANDLE, "code": "391908",
+                        "resultSetMetaData": {
+                            "numRows": 3, "rowType": columns,
+                            "partitionInfo": [{"rowCount": 1}, {"rowCount": 2}]
+                        }
+                    }),
+                ),
+                3 => (
+                    200,
+                    json!({"data": [[
+                        "9007199254740993", "0.123456789012345678", "1.5", "true",
+                        "2026-09-01", "2026-09-01T12:34:56.123456789+00:00"
+                    ]]}),
+                ),
+                4 => (
+                    200,
+                    json!({"gzip": {"data": [
+                        ["42", "1.25", null, "0", "2026-09-02", null],
+                        ["43", "2.50", "2.5", "1", null, null]
+                    ]}}),
+                ),
+                _ => panic!("unexpected request"),
+            };
+            (status, body, Duration::ZERO)
+        })
+        .await;
         let backend = mock.backend();
         let result = backend
             .query(
@@ -713,6 +789,59 @@ mod tests {
         );
         assert_eq!(calls[0].body["parameters"]["multi_statement_count"], "1");
     }
+    #[tokio::test]
+    async fn malformed_response_names_the_requested_partition() {
+        for partition in [0, 1] {
+            let mock = Mock::new(move |index, call| {
+                let body = match index {
+                    0 => {
+                        let mut result = json!({
+                            "statementHandle": HANDLE,
+                            "resultSetMetaData": {
+                                "numRows": 2,
+                                "rowType": [{"name": "id", "type": "fixed", "scale": 0}],
+                                "partitionInfo": [{"rowCount": 1}, {"rowCount": 1}]
+                            }
+                        });
+                        if partition == 0 {
+                            result["code"] = json!("391908");
+                        } else {
+                            result["data"] = json!([["1"]]);
+                        }
+                        result
+                    }
+                    1 => {
+                        assert_eq!(
+                            call.path,
+                            format!("/api/v2/statements/{HANDLE}?partition={partition}")
+                        );
+                        json!({"raw": "broken gzip", "invalid_gzip": true})
+                    }
+                    _ => panic!("unexpected request"),
+                };
+                (200, body, Duration::ZERO)
+            })
+            .await;
+            let error = mock
+                .backend()
+                .query(
+                    "DB".into(),
+                    preview(),
+                    json!({"amount": "1"}),
+                    2,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.status, 502);
+            assert_eq!(
+                error.message,
+                format!("Не удалось получить корректный ответ Snowflake для партиции {partition} (query_id {HANDLE})")
+            );
+            assert_eq!(mock.calls.lock().unwrap().len(), 2);
+        }
+    }
+
     #[tokio::test]
     async fn cancellation_and_deadline_cancel_pending_statement_with_independent_deadline() {
         for timeout in [false, true] {

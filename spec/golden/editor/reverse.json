@@ -10339,7 +10339,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nDeclared at [`old.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"old\" }`\n\nDeclared at [`old.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -13848,7 +13848,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** `{ native_id: String, source: \"current\" | \"old\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" | \"old\" }`\n\nDeclared at [`current.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** `{ native_id: String, source: \"current\" }`\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8) → `{ native_id: String, source: \"current\" }`\n\nDeclared at [`current.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\nInvertible on its image.\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {

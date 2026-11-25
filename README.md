@@ -268,7 +268,10 @@ stale after a limit changes; stop it with `typeql owner stop`.
 Snowflake's HTTP 408 and failure code 000630 are final: the statement was
 cancelled by its statement limit, or by a smaller warehouse or session limit,
 and is not retried. Every execution error after Snowflake accepted the statement
-names its `query_id`. The CLI compiles SQL but does not execute it.
+names its `query_id`. Explorer decodes gzip-compressed SQL API result
+partitions. If a partition response cannot be decoded or parsed, the error
+names the partition and the server log records its HTTP status, encoding,
+content type and body size. The CLI compiles SQL but does not execute it.
 
 ## Commands
 
