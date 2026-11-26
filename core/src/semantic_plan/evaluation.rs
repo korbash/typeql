@@ -116,6 +116,12 @@ impl Evaluator {
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),
             OneOf => self.union(formula, &mut fetch),
             Case => self.case(formula, &mut fetch),
+            DiscriminatedInverse => self.lookup_call(
+                formula,
+                Method::Inverse,
+                &[cell_operation::Argument::Input(1)],
+                &mut fetch,
+            ),
             Refine(matched) => self.refine(formula, matched, &mut fetch),
             Binary { operator, operands } => self.binary(formula, *operator, operands, &mut fetch),
             Product { named, fields } => self.product(formula, *named, fields, &mut fetch),

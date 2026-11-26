@@ -77,6 +77,11 @@ pub(crate) fn dimension(
         physical: store,
         day: evaluator.builtin("Day").cloned(),
         physical_columns: BTreeMap::new(),
+        recoveries: None,
+        failed_recovery_sources: None,
+        missing_physical_populations: BTreeSet::new(),
+        complete_vertical_joins: BTreeSet::new(),
+        discriminated_columns: BTreeMap::new(),
         active_bindings: BTreeSet::new(),
         decoder_scope: None,
         wanted_metric: None,
@@ -136,6 +141,11 @@ struct View<'a> {
     physical: &'a crate::storage::Store,
     day: Option<Type>,
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
+    recoveries: Option<Vec<bindings::RecoverySource>>,
+    failed_recovery_sources: Option<BTreeMap<String, String>>,
+    missing_physical_populations: BTreeSet<String>,
+    complete_vertical_joins: BTreeSet<usize>,
+    discriminated_columns: BTreeMap<(usize, String), usize>,
     active_bindings: BTreeSet<String>,
     decoder_scope: Option<(String, crate::storage::bindings::Recovery)>,
     /// The declared metric read on the population being lowered: among
@@ -258,17 +268,11 @@ impl View<'_> {
             (&formula.operation, dtype, formula.inputs.first())
         {
             use crate::sql::scalar::PhysicalType;
-            let target = PhysicalType::logical(dtype)?;
             if let StaticType::Metric(original) = self.load(original)?.1.r#type {
+                let target = PhysicalType::logical(dtype)?;
                 let source = PhysicalType::logical(&original.result)?;
-                if source != target && matches!(target, PhysicalType::Int | PhysicalType::Decimal) {
-                    result = self.allocate(crate::formula::Expression {
-                        meta: Default::default(),
-                        kind: ExpressionKind::Call {
-                            name: format!("cast_refined_{}", target.projection()),
-                            arguments: vec![result],
-                        },
-                    })?;
+                if source != target && target != PhysicalType::Variant && !dtype.is_empty()? {
+                    result = self.refine_carrier(result, target)?;
                 }
             }
         }
@@ -321,14 +325,7 @@ impl View<'_> {
         let null = Type::builtin(super::identity::BuiltinKind::Null);
         let dtype = dtype.without_null(&null)?;
         if dtype.storage_kind()? == model::StorageKind::Number {
-            let physical = crate::sql::scalar::PhysicalType::logical(&dtype)?;
-            return self.allocate(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Call {
-                    name: format!("cast_refined_{}", physical.projection()),
-                    arguments: vec![value],
-                },
-            });
+            return self.refine_carrier(value, crate::sql::scalar::PhysicalType::logical(&dtype)?);
         }
         let mut kinds = BTreeSet::new();
         let parts = match dtype.set_node() {
@@ -379,6 +376,21 @@ impl View<'_> {
             self.allocate(node)
         }
     }
+
+    fn refine_carrier(
+        &mut self,
+        value: usize,
+        physical: crate::sql::scalar::PhysicalType,
+    ) -> Result<usize> {
+        self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Call {
+                name: format!("cast_refined_{}", physical.projection()),
+                arguments: vec![value],
+            },
+        })
+    }
+
     fn expression(
         &mut self,
         owner: &CellId,
@@ -402,6 +414,9 @@ impl View<'_> {
             } => {
                 Self::checked(formula, &function)?;
                 Self::checked(formula, &receiver)?;
+                if let Lookup::DiscriminatedInverse { selected } = &lookup {
+                    Self::checked(formula, selected)?;
+                }
                 self.lookup(&function, &receiver, lookup)
             }
             Expr::Node(mut node) => {
@@ -763,9 +778,15 @@ impl View<'_> {
     fn lookup(&mut self, function: &CellId, receiver: &CellId, lookup: Lookup) -> Result<usize> {
         use crate::formula::{Expression, Metadata};
         let parent = self.cell(receiver)?;
+        let parent = if let Lookup::DiscriminatedInverse { selected } = &lookup {
+            let guard = self.cell(selected)?;
+            self.discriminated_probe(function, parent, guard)?
+        } else {
+            parent
+        };
         self.independent(|view| {
             let (source, key, value, asof, name) = match (&lookup, &view.decoder_scope) {
-                (Lookup::Inverse, Some((binding, scope))) => {
+                (Lookup::Inverse | Lookup::DiscriminatedInverse { .. }, Some((binding, scope))) => {
                     let selected = view.physical.physical_inverse(binding, scope, function)?;
                     let (source, key, value) = view.inverse_binding(selected)?;
                     (source, key, value, None, "inverse")
@@ -787,7 +808,7 @@ impl View<'_> {
                             }),
                             "asof",
                         ),
-                        Lookup::Inverse => {
+                        Lookup::Inverse | Lookup::DiscriminatedInverse { .. } => {
                             let key = view.cell(function)?;
                             let value = view.expression(
                                 function,

@@ -170,12 +170,21 @@ impl Expr {
     pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Expr::Input(id) => visit(id),
-            Expr::Apply { function, receiver }
-            | Expr::Lookup {
-                function, receiver, ..
-            } => {
+            Expr::Apply { function, receiver } => {
                 visit(function)?;
                 visit(receiver)
+            }
+            Expr::Lookup {
+                function,
+                receiver,
+                lookup,
+            } => {
+                visit(function)?;
+                visit(receiver)?;
+                if let super::Lookup::DiscriminatedInverse { selected } = lookup {
+                    visit(selected)?;
+                }
+                Ok(())
             }
             Expr::Node(node) => {
                 // Collect borrowed links first so the closures do not borrow the

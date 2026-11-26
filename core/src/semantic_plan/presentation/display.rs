@@ -4,7 +4,7 @@ use crate::formula::{Branch, Operator};
 use crate::model::StorageKind;
 use crate::semantic_plan::{domains::Domain, identity::BuiltinKind};
 use crate::sets::Node;
-use crate::storage::bindings::{columns, Contract};
+use crate::storage::bindings::columns;
 
 const DISPLAY_TYPE_ERROR: &str = "display column requires a common SQL scalar type";
 
@@ -215,31 +215,29 @@ impl View<'_> {
         Ok((when, value))
     }
 
-    pub(super) fn reference_kind(&self, mut dtype: &Type) -> Result<Option<StorageKind>> {
-        let contracts = self
-            .physical
-            .published_bindings(crate::storage::bindings::BindingKind::Recovery)?;
+    pub(super) fn reference_kind(&mut self, mut dtype: &Type) -> Result<Option<StorageKind>> {
+        let store = self.physical;
+        let day = self.day.clone();
+        let contracts = self.recoveries()?;
         loop {
             let requested = Domain::typed(dtype.clone());
             let mut kind = None;
-            for (_, binding) in &contracts {
-                let Contract::Recovery(recovery) = &binding.contract else {
-                    continue;
-                };
-                let target = recovery.target.cell(self.physical)?;
-                let Some(domain) = self.physical.cell_dimension_domain(&target)? else {
+            for binding in contracts {
+                let recovery = &binding.recovery;
+                let target = recovery.target.cell(store)?;
+                let Some(domain) = store.cell_dimension_domain(&target)? else {
                     continue;
                 };
                 // A fact-valued recovery shows the key itself, not an identity.
                 if !requested.equivalent(&domain)? || recovery.is_fact_value() {
                     continue;
                 }
-                let selection = recovery.target_selection.cell(self.physical)?;
-                let (_, identity) = columns(self.physical, &selection)?
+                let selection = recovery.target_selection.cell(store)?;
+                let (_, identity) = columns(store, &selection)?
                     .into_iter()
                     .find(|(name, _)| name == &recovery.identity)
                     .ok_or("selected binding has no identity metric")?;
-                let value = self.physical.cell_result_required(&identity)?;
+                let value = store.cell_result_required(&identity)?;
                 let StaticType::Metric(identity) = value.r#type else {
                     return Err("selected identity is not a metric".into());
                 };
@@ -250,7 +248,7 @@ impl View<'_> {
                 }
                 let scalar = identity
                     .result
-                    .display_scalar_kind(self.day.as_ref())?
+                    .display_scalar_kind(day.as_ref())?
                     .ok_or(DISPLAY_TYPE_ERROR)?;
                 require_common_kind(&mut kind, scalar)?;
             }

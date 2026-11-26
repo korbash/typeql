@@ -1,9 +1,10 @@
 # Snowflake conformance
 
-Each model uses finite `tq.catalog` inputs. The command below compiles each
-model through Explorer, executes the saved generation on Snowflake, and compares
-its columns and rows with `cases.json`. Row order can vary. Repeated rows and
-exact numeric values are compared.
+Each model uses finite `tq.catalog` inputs. The command below runs `typeql check`,
+compiles the model through Explorer, executes the saved generation on Snowflake,
+and compares its columns and rows with `cases.json`. Row order can vary.
+Repeated rows, exact numeric values and nanosecond-precision instants are compared.
+Case entries can supply execution `parameters` and reuse a model by name.
 
 ```sh
 cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake
@@ -25,3 +26,11 @@ The same diagnostic is asserted by
 `image_projection_names_and_qualified_local_writes_have_exact_diagnostics`.
 The vertical split diagnostic from 25a is covered by
 `a_property_of_a_part_must_follow_from_its_filter_outside_the_part`.
+
+The runner uses the `America/Los_Angeles` session timezone. Case 08 compares
+timestamp strings with and without an explicit offset. Case 07a exercises
+the same forms as catalog literals.
+
+Case 23 filters out the observation with no buyer before building the cube
+levels, as specified in semantics §6. Its amount contributes to none of the
+subtotals or the grand total. Case 24 checks the grand total over empty input.

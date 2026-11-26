@@ -40,6 +40,7 @@ struct Options {
     statement_timeout_seconds: u64,
     wait_timeout_seconds: u64,
     max_rows: usize,
+    timezone: String,
 }
 impl Options {
     fn new(limits: &ExecutionLimits) -> Self {
@@ -52,6 +53,8 @@ impl Options {
             statement_timeout_seconds: limits.statement_timeout_seconds.value,
             wait_timeout_seconds: limits.wait_timeout_seconds.value,
             max_rows: limits.max_rows(),
+            timezone: std::env::var("TYPEQL_SNOWFLAKE_SESSION_TIMEZONE")
+                .unwrap_or_else(|_| "UTC".into()),
         }
     }
 }
@@ -474,7 +477,7 @@ impl Snowflake {
                 "parameters": {
                     "multi_statement_count": "1",
                     "query_tag": "typeql-explorer",
-                    "timezone": "UTC",
+                    "timezone": self.options.timezone,
                     "date_output_format": "YYYY-MM-DD",
                     "time_output_format": "HH24:MI:SS.FF9",
                     "timestamp_ntz_output_format": "YYYY-MM-DD\"T\"HH24:MI:SS.FF9",

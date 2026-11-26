@@ -44,7 +44,7 @@ fn nullable(e: &mut Evaluator, dtype: &Type) -> Type {
     let dtype = dtype.union(&null).unwrap();
     dtype.clone()
 }
-fn field(
+pub(super) fn field(
     cells: &mut Cells,
     source: &CellId,
     domain: &Type,
@@ -303,12 +303,12 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
         .filter(|node| node["tag"] == "property")
         .collect::<Vec<_>>();
     assert_eq!(properties.len(), 2);
-    assert!(properties
-        .iter()
-        .any(|node| node["name"] == format!("metric_{user_site}")));
-    assert!(properties
-        .iter()
-        .any(|node| node["name"] == format!("metric_{site_label}")));
+    assert!(properties.iter().any(|node| node["name"]
+        .as_str()
+        .is_some_and(|name| name.starts_with("metric_site_"))));
+    assert!(properties.iter().any(|node| node["name"]
+        .as_str()
+        .is_some_and(|name| name.starts_with("metric_label_"))));
     let identity = field(&mut cells, &users, &user, &user, "id", true, false);
     let f = member(&buyer, &identity);
     let result = evaluate(&mut e, &f, &cells);

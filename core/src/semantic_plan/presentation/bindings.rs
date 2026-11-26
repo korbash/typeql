@@ -17,7 +17,86 @@ fn set_source(value: Value) -> Option<Source> {
     }
 }
 
+pub(super) struct RecoverySource {
+    key: String,
+    population: Option<String>,
+    pub(super) recovery: Recovery,
+}
+
 impl View<'_> {
+    pub(super) fn discriminated_probe(
+        &mut self,
+        function: &CellId,
+        parent: usize,
+        guard: usize,
+    ) -> Result<usize> {
+        use crate::model::{PhysicalType, StoredKey};
+        let Some(ExpressionKind::Field { plan, name }) =
+            self.expressions.get(parent).map(|node| node.kind.clone())
+        else {
+            return Ok(parent);
+        };
+        let StaticType::Metric(metric) = self.load(function)?.1.r#type else {
+            return Ok(parent);
+        };
+        let carrier = PhysicalType::logical(&metric.result)?;
+        if !matches!(
+            carrier,
+            PhysicalType::Int | PhysicalType::Decimal | PhysicalType::Text
+        ) {
+            return Ok(parent);
+        }
+        let relation = &mut self.plans[plan - 1];
+        if !matches!(
+            relation.plan,
+            model::Plan::Table { .. } | model::Plan::Values { .. }
+        ) {
+            return Ok(parent);
+        }
+        let Some(column) = relation.schema.iter().find(|column| column.name == name) else {
+            return Ok(parent);
+        };
+        if !matches!(column.stored_key, Some(StoredKey::ScalarUnion { .. })) {
+            return Ok(parent);
+        }
+        let key = (plan, name);
+        let raw = if let Some(&raw) = self.discriminated_columns.get(&key) {
+            raw
+        } else {
+            let mut raw = column.clone();
+            raw.physical = Some(
+                column
+                    .physical
+                    .clone()
+                    .unwrap_or_else(|| column.name.clone()),
+            );
+            raw.stored_key = None;
+            let mut next = relation.schema.len();
+            let name = loop {
+                let name = format!("__typeql_stored_key_{next}");
+                if !relation.schema.iter().any(|column| column.name == name) {
+                    break name;
+                }
+                next += 1;
+            };
+            raw.name = name.clone();
+            relation.schema.push(raw);
+            let raw = self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Field { plan, name },
+            })?;
+            self.discriminated_columns.insert(key, raw);
+            raw
+        };
+        self.allocate(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Call {
+                name: format!("selected_key_{}", carrier.projection()),
+                arguments: vec![guard, raw],
+            },
+        })
+    }
+
     pub(super) fn physical_reference(
         &mut self,
         domain: &Type,
@@ -71,6 +150,7 @@ impl View<'_> {
             return self.allocate(crate::formula::Expression {
                 meta: crate::formula::Metadata {
                     target_plan: Some(plan),
+                    inner_join: self.complete_vertical_joins.contains(&plan),
                     ..Default::default()
                 },
                 kind: ExpressionKind::Property { parent, name },
@@ -343,6 +423,44 @@ impl View<'_> {
         ))
     }
 
+    pub(super) fn recoveries(&mut self) -> Result<&[RecoverySource]> {
+        if self.recoveries.is_none() {
+            let mut recoveries = Vec::new();
+            for (key, binding) in self.physical.published_bindings(BindingKind::Recovery)? {
+                let Contract::Recovery(recovery) = binding.contract else {
+                    continue;
+                };
+                let (formula, target) = self.load(&recovery.target.cell(self.physical)?)?;
+                let population = set_source(target.value)
+                    .map(|source| self.source_key(&source, &formula))
+                    .transpose()?;
+                recoveries.push(RecoverySource {
+                    key,
+                    population,
+                    recovery,
+                });
+            }
+            self.recoveries = Some(recoveries);
+        }
+        Ok(self.recoveries.as_deref().unwrap())
+    }
+
+    fn failed_recovery_sources(&mut self) -> Result<&BTreeMap<String, String>> {
+        if self.failed_recovery_sources.is_none() {
+            let mut failures = BTreeMap::new();
+            for (target, cause) in self.physical.failed_recoveries()? {
+                let (formula, target) = self.load(&target)?;
+                if let Some(source) = set_source(target.value) {
+                    failures
+                        .entry(self.source_key(&source, &formula)?)
+                        .or_insert(cause);
+                }
+            }
+            self.failed_recovery_sources = Some(failures);
+        }
+        Ok(self.failed_recovery_sources.as_ref().unwrap())
+    }
+
     pub(super) fn physical_population(
         &mut self,
         population: &Source,
@@ -350,6 +468,9 @@ impl View<'_> {
     ) -> Result<Option<model::Source>> {
         let cache = self.source_key(population, formula)?;
         let wanted = self.wanted_metric.take();
+        if self.missing_physical_populations.contains(&cache) {
+            return Ok(None);
+        }
         let cached = self.nominal_plans.get(&cache).copied();
         if let Some(id) = cached {
             if wanted.as_ref().is_none_or(|metric| {
@@ -365,21 +486,23 @@ impl View<'_> {
         // properties it stores (reverse-sources.md «Несколько таблиц
         // одного множества»); the population is never read from it.
         let mut joins = BTreeSet::new();
-        for (key, binding) in store.published_bindings(BindingKind::Recovery)? {
-            if let Contract::Recovery(recovery) = binding.contract {
-                let (target_formula, target) = self.load(&recovery.target.cell(store)?)?;
-                if let Some(source) = set_source(target.value) {
-                    if self.source_key(&source, &target_formula)? == cache {
-                        for (index, join) in recovery.joins.iter().enumerate() {
-                            let join_key = format!("{key}:join:{index}");
-                            joins.insert(join_key.clone());
-                            candidates.push((join_key, join.clone()));
-                        }
-                        candidates.push((key, recovery));
-                    }
-                }
+        for RecoverySource {
+            key,
+            population,
+            recovery,
+        } in self.recoveries()?
+        {
+            if population.as_ref() != Some(&cache) {
+                continue;
             }
+            for (index, join) in recovery.joins.iter().enumerate() {
+                let join_key = format!("{key}:join:{index}");
+                joins.insert(join_key.clone());
+                candidates.push((join_key, join.clone()));
+            }
+            candidates.push((key.clone(), recovery.clone()));
         }
+        let has_candidates = !candidates.is_empty();
         // A decoder reads a property only through an implementation over its
         // own selected sources; validation proved exactly one of them.
         if let (true, Some((_, scope))) = (candidates.len() > 1, &self.decoder_scope) {
@@ -415,13 +538,13 @@ impl View<'_> {
         if candidates.is_empty() {
             // A recovery over a failed source is the target's implementation;
             // readers get the source's cause.
-            for (target, cause) in store.failed_recoveries()? {
-                let (target_formula, target) = self.load(&target)?;
-                if let Some(source) = set_source(target.value) {
-                    if self.source_key(&source, &target_formula)? == cache {
-                        return Err(cause.into());
-                    }
-                }
+            if let Some(cause) = self.failed_recovery_sources()?.get(&cache) {
+                return Err(cause.clone().into());
+            }
+            // Filtering by a specific reader may reject candidates that a
+            // later reader of the same population can still use.
+            if !has_candidates {
+                self.missing_physical_populations.insert(cache);
             }
             return Ok(None);
         }
@@ -442,6 +565,19 @@ impl View<'_> {
                 .and_then(|source| source.plan()),
             false => None,
         };
+        let mut complete_vertical_join = false;
+        if population_plan.is_some() {
+            if let Some(binding) = recovery.sources.values().next() {
+                if let Some(binding) = store.checked_physical_binding(binding)? {
+                    if let Contract::Representation(table) = binding.contract {
+                        let (formula, domain) = self.load(&table.domain.cell(store)?)?;
+                        if let Some(domain) = set_source(domain.value) {
+                            complete_vertical_join = self.source_key(&domain, &formula)? == cache;
+                        }
+                    }
+                }
+            }
+        }
         // A fact-valued target is identified by the value of its key, as the
         // computed population is: no separate fact domain tags its keys.
         // The fact of a union of bases is its recovered reference: it keeps
@@ -471,7 +607,7 @@ impl View<'_> {
                 let mut projections = Vec::new();
                 let mut identity = None;
                 let mut values = BTreeMap::new();
-                for (name, cell) in target {
+                for (index, (name, cell)) in target.into_iter().enumerate() {
                     let source = decoded
                         .get(&name)
                         .ok_or("recovery is missing a promised property")?;
@@ -484,7 +620,7 @@ impl View<'_> {
                     };
                     let result = view.within_promised(&declared, source, result)?;
                     let column = match declared == cell {
-                        true => format!("metric_{cell}"),
+                        true => format!("metric_{name}_{}", index + 1),
                         false => FACT_VALUE.to_owned(),
                     };
                     if name == recovery.identity {
@@ -518,6 +654,9 @@ impl View<'_> {
                 Ok((source, schema, projections, identity))
             })?;
         let id = self.plans.len() + 1;
+        if complete_vertical_join {
+            self.complete_vertical_joins.insert(id);
+        }
         self.plans.push(model::Relation {
             id,
             plan: model::Plan::Result {
@@ -780,8 +919,8 @@ fn stored_key(dtype: &Type) -> Result<Option<model::StoredKey>> {
         return Ok(Some(StoredKey::Nominal(base)));
     }
     let alternatives = match carrier.set_node() {
-        Some(Node::Union { parts }) => parts.iter().map(Type::carrier).collect::<Vec<_>>(),
-        _ => vec![carrier],
+        Some(Node::Union { parts }) => parts.iter().collect::<Vec<_>>(),
+        _ => vec![&dtype],
     };
     if !alternatives
         .iter()

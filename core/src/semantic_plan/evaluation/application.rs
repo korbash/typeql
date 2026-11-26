@@ -21,6 +21,15 @@ impl Evaluator {
         });
         let function = inputs.next().ok_or("lookup needs a metric")?;
         let receiver = inputs.next().ok_or("lookup needs a receiver")?;
+        let selected = if matches!(formula.operation, Operation::DiscriminatedInverse) {
+            Some(
+                *inputs
+                    .next()
+                    .ok_or("discriminated inverse needs a condition")?,
+            )
+        } else {
+            None
+        };
         if inputs.next().is_some() || arguments.first().and_then(Syntax::input) != Some(1) {
             return Err(format!("{name} needs a scalar receiver").into());
         }
@@ -105,14 +114,22 @@ impl Evaluator {
             if !plan.unique {
                 return Err("metric is not invertible".into());
             }
-            (Lookup::Inverse, &dtype.result, &dtype.domain)
+            let lookup = if let Some(selected) = selected {
+                Lookup::DiscriminatedInverse { selected }
+            } else {
+                Lookup::Inverse
+            };
+            (lookup, &dtype.result, &dtype.domain)
         };
         let null = self.builtins.require("Null")?;
         let nonnull = receiver_type.without_null(null)?;
         // `id⁻¹(k) = null` for `k` outside the image: an inverse receiver only
         // has to overlap the key type, e.g. a tuple with a nullable component
         // (semantics.md §5.1). An ordered asof key must be a subtype.
-        let compatible = if matches!(lookup, Lookup::Inverse) {
+        let compatible = if matches!(
+            lookup,
+            Lookup::Inverse | Lookup::DiscriminatedInverse { .. }
+        ) {
             nonnull.is_empty()? || !nonnull.intersection(key)?.is_empty()?
         } else {
             nonnull.subtype(key)?

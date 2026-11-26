@@ -3,7 +3,10 @@ local null = require('typeql.json').null
 local namespace = 'sql.compile_contracts'
 local function seed(name, columns, rows)
   local fields = {}
-  for _, column in ipairs(columns) do fields[#fields+1] = {name=column,kind='any'} end
+  for _, column in ipairs(columns) do
+    local kind = column == 'day' and 'date' or 'any'
+    fields[#fields+1] = {name=column,kind=kind}
+  end
   return {database='fixture',name=name,fields=fields,rows=rows}
 end
 local function query(name, view, expected, shape, options)
@@ -118,80 +121,51 @@ WITH
 
 "__typeql_1_read_18615d29e1b4" AS (
   SELECT
-    CAST("read_18615d29e1b4"."MANAGER_ID" AS DECFLOAT) AS "MANAGER_ID",
-    CAST("read_18615d29e1b4"."ACTIVE" AS BOOLEAN) AS "ACTIVE",
-    CAST("read_18615d29e1b4"."ID" AS DECFLOAT) AS "ID",
-    TO_VARCHAR("read_18615d29e1b4"."NAME") AS "NAME"
+    "read_18615d29e1b4"."MANAGER_ID" AS "MANAGER_ID",
+    "read_18615d29e1b4"."ACTIVE" AS "ACTIVE",
+    "read_18615d29e1b4"."ID" AS "ID",
+    "read_18615d29e1b4"."NAME" AS "NAME"
   FROM "__typeql_raw_read_18615d29e1b4" AS "read_18615d29e1b4"
   WHERE "read_18615d29e1b4"."ID" IS NOT NULL
 ),
 
 "__typeql_3_rows" AS (
   SELECT
-    "b3"."ID" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217"
+    "b3"."ID" AS "metric_id_2"
   FROM "__typeql_1_read_18615d29e1b4" AS "b3"
-  WHERE (NOT COALESCE(("b3"."ACTIVE" = TRUE), FALSE))
-),
-
-"__typeql_4_candidates" AS (
-  SELECT
-    "q1"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217" AS "__value"
-  FROM "__typeql_3_rows" AS "q1"
+  WHERE (NOT COALESCE("b3"."ACTIVE", FALSE))
 ),
 
 "__typeql_5_members" AS (
-  SELECT DISTINCT "candidates"."__value" AS "__value"
-  FROM "__typeql_4_candidates" AS "candidates"
-  WHERE ("candidates"."__value" IS NOT NULL)
+  SELECT DISTINCT "candidates"."metric_id_2" AS "__value"
+  FROM "__typeql_3_rows" AS "candidates"
+  WHERE ("candidates"."metric_id_2" IS NOT NULL)
 ),
 
 "__typeql_6_rows" AS (
   SELECT
-    "b3"."ID" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217"
+    "b3"."ID" AS "metric_id_2"
   FROM "__typeql_1_read_18615d29e1b4" AS "b3"
   WHERE "b3"."ACTIVE"
 ),
 
-"__typeql_7_candidates" AS (
-  SELECT
-    "q1"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217" AS "__value"
-  FROM "__typeql_6_rows" AS "q1"
-),
-
 "__typeql_8_members" AS (
-  SELECT DISTINCT "candidates"."__value" AS "__value"
-  FROM "__typeql_7_candidates" AS "candidates"
-  WHERE ("candidates"."__value" IS NOT NULL)
-),
-
-"__typeql_9_bound_dimension" AS (
-  SELECT
-    "q2"."ACTIVE" AS "metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49",
-    "q2"."MANAGER_ID" AS "metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a",
-    "q2"."ID" AS "metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217",
-    "q2"."NAME" AS "metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d"
-  FROM "__typeql_1_read_18615d29e1b4" AS "q2"
-),
-
-"__typeql_12_inverse" AS (
-  SELECT
-    "q1"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217" AS "__key",
-    "q1"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217" AS "__value"
-  FROM "__typeql_9_bound_dimension" AS "q1"
+  SELECT DISTINCT "candidates"."metric_id_2" AS "__value"
+  FROM "__typeql_6_rows" AS "candidates"
+  WHERE ("candidates"."metric_id_2" IS NOT NULL)
 ),
 
 "__typeql_15_expression_input" AS (
   SELECT
-    "inverse_1"."__value" AS "__typeql_source_1",
+    "inverse_1"."ID" AS "__typeql_source_1",
     "member_2"."__value" AS "__typeql_source_2",
-    "bound_dimension_3"."metric_e9e4842ed551bb58d49bcf89184752cc91bfd48654f224367e318701eb678e0d" AS "__typeql_source_3",
+    "inverse_1"."NAME" AS "__typeql_source_3",
     "member_4"."__value" AS "__typeql_source_4"
-  FROM "__typeql_9_bound_dimension" AS "q1"
-  LEFT JOIN "__typeql_12_inverse" AS "inverse_1" ON "q1"."metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a" = "inverse_1"."__key"
-  LEFT JOIN "__typeql_5_members" AS "member_2" ON "inverse_1"."__value" = "member_2"."__value"
-  LEFT JOIN "__typeql_9_bound_dimension" AS "bound_dimension_3" ON "q1"."metric_33d0917783568ae9347803956573de1ab162487d090aff3eb2f00ee19e94067a" = "bound_dimension_3"."metric_ae44afe26bd1dc50b6c639288a3eb99246cd9ca4ab97fe3fcf38125d16b5a217"
-  LEFT JOIN "__typeql_8_members" AS "member_4" ON "inverse_1"."__value" = "member_4"."__value"
-  WHERE "q1"."metric_58d6f7eb507ec0c8e7d1ae44efdf37755b70e705c35e8bdfe88f81ff8cb6cb49"
+  FROM "__typeql_1_read_18615d29e1b4" AS "q1"
+  LEFT JOIN "__typeql_1_read_18615d29e1b4" AS "inverse_1" ON "q1"."MANAGER_ID" = "inverse_1"."ID"
+  LEFT JOIN "__typeql_5_members" AS "member_2" ON "inverse_1"."ID" = "member_2"."__value"
+  LEFT JOIN "__typeql_8_members" AS "member_4" ON "inverse_1"."ID" = "member_4"."__value"
+  WHERE "q1"."ACTIVE"
 ),
 
 "__typeql_16_shared_expression" AS (

@@ -65,7 +65,19 @@ fn literal(value: &crate::datum::Datum) -> Result<Sql> {
         Datum::Boolean(v) => (if *v { "TRUE" } else { "FALSE" }.to_owned(), P::Bool),
         Datum::Integer(v) => (v.to_string(), P::Int),
         Datum::Unsigned(v) => (v.to_string(), P::Int),
-        Datum::Number(v) if v.is_finite() => (format!("{v:?}"), P::Decimal),
+        Datum::Number(v) if v.is_finite() => {
+            let mut decimal = v.to_string();
+            // An exponent literal would be read as FLOAT by Snowflake.
+            // Use a fixed-point literal when it fits NUMBER, and retain the
+            // decimal digits with DECFLOAT only outside that range.
+            if decimal.bytes().filter(u8::is_ascii_digit).count() > 38 {
+                return Ok(sql!("TO_DECFLOAT(", literal(&decimal.into())?, ")").typed(P::Decimal));
+            }
+            if !decimal.contains('.') {
+                decimal.push_str(".0");
+            }
+            (decimal, P::Decimal)
+        }
         Datum::String(v) => (
             format!("'{}'", v.replace('\\', "\\\\").replace('\'', "''")),
             P::Text,
@@ -77,6 +89,47 @@ fn literal(value: &crate::datum::Datum) -> Result<Sql> {
 
 fn sql_type(kind: StorageKind) -> Result<&'static str> {
     Ok(PhysicalType::storage(kind)?.name())
+}
+
+fn timestamp_text(value: &Sql, format: Option<&Sql>) -> Sql {
+    if let Some(format) = format {
+        let has_offset = sql!("CONTAINS(UPPER(", format, "), 'TZH')");
+        return Sql::case(
+            [(
+                has_offset,
+                sql!("TO_TIMESTAMP_TZ(", value, ", ", format, ")"),
+            )],
+            sql!(
+                "TO_TIMESTAMP_TZ(",
+                value,
+                " || ' +00:00', ",
+                format,
+                " || ' TZH:TZM')"
+            ),
+        );
+    }
+    let value = sql!("TRIM(", value, ")");
+    let time = sql!("SUBSTR(", value, ", 11)");
+    let has_offset = sql!(
+        "(UPPER(SUBSTR(",
+        value,
+        ", -1)) = 'Z' OR CONTAINS(",
+        time,
+        ", '+') OR CONTAINS(",
+        time,
+        ", '-'))"
+    );
+    let input = Sql::case(
+        [
+            (has_offset, value.clone()),
+            (
+                sql!("LENGTH(", value, ") = 10"),
+                sql!(value, " || ' 00:00:00+00:00'"),
+            ),
+        ],
+        sql!(value, " || '+00:00'"),
+    );
+    sql!("TO_TIMESTAMP_TZ(", input, ")")
 }
 
 fn decimal_double(value: &Sql) -> Sql {
@@ -361,7 +414,7 @@ fn decimal_operand(value: &Sql, source: Option<PhysicalType>) -> Result<Sql> {
     )
 }
 
-fn decode_stored(value: Sql, layout: &crate::model::StoredKey) -> Result<Sql> {
+fn decode_stored(value: Sql, layout: &crate::model::StoredKey, tag: Option<Sql>) -> Result<Sql> {
     use crate::model::StoredKey;
     use PhysicalType as P;
     Ok(match layout {
@@ -371,7 +424,10 @@ fn decode_stored(value: Sql, layout: &crate::model::StoredKey) -> Result<Sql> {
             let mask = kinds
                 .iter()
                 .fold(0u16, |mask, kind| mask | (1 << (*kind as u8)));
-            Sql::value(ValueOp::Decode { mask, unit: *unit }, [value])
+            Sql::value(
+                ValueOp::Decode { mask, unit: *unit },
+                [value].into_iter().chain(tag),
+            )
         }
         StoredKey::Product { left, right, .. } => {
             let mut parts = Vec::new();
@@ -383,28 +439,31 @@ fn decode_stored(value: Sql, layout: &crate::model::StoredKey) -> Result<Sql> {
                     },
                     [value.clone()],
                 );
-                parts.push(decode_stored(leaf, layout)?);
+                parts.push(decode_stored(leaf, layout, None)?);
             }
             Sql::case([(value.is_null(true), Sql::product(parts))], Sql::null())
         }
     })
 }
 
-fn read_column(table: &str, column: &Column) -> Result<Sql> {
+fn read_column(table: &str, column: &Column, tag: Option<&str>) -> Result<Sql> {
     let physical = column
         .physical
         .as_ref()
         .ok_or("table field has no physical column")?;
     let raw = Sql::column(table, physical);
     if let Some(layout) = &column.stored_key {
-        return decode_stored(raw.typed(PhysicalType::Variant), layout);
+        return decode_stored(
+            raw.typed(PhysicalType::Variant),
+            layout,
+            tag.map(|name| Sql::column(table, name).typed(PhysicalType::Text)),
+        );
     }
-    match column.physical_type {
-        Some(target) => {
-            Ok(convert(&raw, PhysicalType::Variant, target, CastPolicy::Proven)?.typed(target))
-        }
-        None => Ok(raw),
-    }
+    Ok(if let Some(carrier) = column.physical_type {
+        raw.typed(carrier)
+    } else {
+        raw
+    })
 }
 
 fn catalog_value(column: &Column, value: &crate::datum::Datum) -> Result<Sql> {
@@ -429,19 +488,19 @@ fn catalog_value(column: &Column, value: &crate::datum::Datum) -> Result<Sql> {
         return Ok(sql!("CAST(NULL AS ", target.name(), ")").typed(target));
     }
     if target == PhysicalType::Decimal {
-        // An untyped exponent literal has already been converted to FLOAT by
-        // Snowflake before CAST can see it. Pass its decimal digits instead.
-        return convert(
-            &literal(&value.to_string().into())?,
-            PhysicalType::Text,
-            target,
-            CastPolicy::Proven,
-        );
+        return Ok(literal(value)?.typed(target));
     }
     if matches!(
         target,
         PhysicalType::Date | PhysicalType::Timestamp | PhysicalType::Time
     ) {
+        if target == PhysicalType::Timestamp {
+            let text = value.as_str().ok_or("catalog timestamp must be text")?;
+            if let Some(utc) = crate::temporal::normalize_timestamp(text) {
+                return Ok(sql!("TO_TIMESTAMP_TZ(", literal(&utc.into())?, ")").typed(target));
+            }
+            return Ok(timestamp_text(&literal(value)?, None).typed(target));
+        }
         return convert(
             &literal(value)?,
             PhysicalType::Text,
@@ -525,6 +584,7 @@ struct SemanticJoinKey {
     plan: Id,
     probe: ProbeKey,
     key_column: String,
+    inner: bool,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -571,6 +631,7 @@ struct MetricJoin {
 #[derive(Default)]
 struct PhysicalRead {
     columns: BTreeSet<String>,
+    type_columns: BTreeMap<String, String>,
     consumers: usize,
 }
 
@@ -583,6 +644,7 @@ enum Join {
         parent: JoinProbe,
         identity: String,
         fields: BTreeSet<String>,
+        inner: bool,
     },
 }
 impl Renderer {
@@ -617,6 +679,9 @@ struct Compiler {
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
     fact_shapes: HashMap<Id, Option<KeyShape>>,
     reuse_check: HashMap<Id, bool>,
+    fallible: HashMap<Id, bool>,
+    overflowable_shared: HashSet<usize>,
+    physical_types: std::cell::RefCell<HashMap<Id, Option<PhysicalType>>>,
     unit_plan: Option<Id>,
     reads: BTreeMap<String, PhysicalRead>,
 }
@@ -624,8 +689,24 @@ impl Compiler {
     /// Conservative query-local test. Reads have already crossed the typed
     /// binding boundary. These operations may still reject a value at runtime.
     fn may_raise(&mut self, id: Id) -> Result<bool> {
-        self.contains(id, |kind| match kind {
+        if let Some(&value) = self.fallible.get(&id) {
+            return Ok(value);
+        }
+        let value = self.contains(id, |kind| match kind {
             ExpressionKind::Call { name, arguments } => {
+                if matches!(
+                    name.as_str(),
+                    "to_timestamp" | "to_timestamp_tz" | "cast_date"
+                ) && arguments.len() == 1
+                    && self.expr(arguments[0]).is_ok_and(|expression| {
+                        matches!(expression.kind, ExpressionKind::Literal { value }
+                        if value.as_str().is_some_and(|value| {
+                            crate::temporal::timestamp_parts(value).is_some()
+                        }))
+                    })
+                {
+                    return false;
+                }
                 if let Some(numeric) = name.strip_prefix("cast_refined_") {
                     let target = PhysicalType::from_projection(numeric);
                     let source = arguments
@@ -648,7 +729,9 @@ impl Compiler {
                     )
             }
             _ => false,
-        })
+        })?;
+        self.fallible.insert(id, value);
+        Ok(value)
     }
 
     fn join_probe(&mut self, id: Id, r: &mut Renderer) -> Result<JoinProbe> {
@@ -711,6 +794,9 @@ impl Compiler {
             fact_dependencies: HashMap::new(),
             fact_shapes: HashMap::new(),
             reuse_check: HashMap::new(),
+            fallible: HashMap::new(),
+            overflowable_shared: HashSet::new(),
+            physical_types: Default::default(),
             unit_plan: None,
             reads: BTreeMap::new(),
         }
@@ -1085,18 +1171,26 @@ impl Compiler {
                     parent,
                     identity,
                     fields,
+                    inner,
                 } => {
                     let sql = if identity == FACT {
                         self.compile_facts(*plan, fields.clone())?
                     } else {
                         self.compile_plan(*plan, Some(fields.clone()))?
                     };
-                    JoinClause::equal(
+                    let mut join = JoinClause::equal(
                         self.cte(&sql, None),
                         alias,
                         parent.operand.fragment(),
                         identity,
-                    )
+                    );
+                    if let JoinClause::Equal {
+                        inner: required, ..
+                    } = &mut join
+                    {
+                        *required = *inner;
+                    }
+                    join
                 }
             });
         }
@@ -1265,7 +1359,24 @@ impl Compiler {
                 *uses += 1;
             });
         }
-        order.retain(|(key, _)| counts[key] > 1);
+        let mut required = HashSet::new();
+        if !select.clauses.iter().any(|clause| {
+            matches!(
+                clause,
+                Clause::Where(_) | Clause::Group(_) | Clause::Having(_) | Clause::Qualify(_)
+            )
+        }) && order
+            .iter()
+            .any(|(key, _)| self.overflowable_shared.contains(key))
+        {
+            let mut memo = HashMap::new();
+            for value in &select.projection {
+                required.extend(value.required_shared(&mut memo));
+            }
+        }
+        order.retain(|(key, _)| {
+            counts[key] > 1 && (!self.overflowable_shared.contains(key) || required.contains(key))
+        });
         if order.is_empty() {
             return select.query();
         }
@@ -1324,6 +1435,15 @@ impl Compiler {
 }
 impl Compiler {
     fn physical(&self, id: Id) -> Result<Option<PhysicalType>> {
+        if let Some(carrier) = self.physical_types.borrow().get(&id).copied() {
+            return Ok(carrier);
+        }
+        let carrier = self.physical_uncached(id)?;
+        self.physical_types.borrow_mut().insert(id, carrier);
+        Ok(carrier)
+    }
+
+    fn physical_uncached(&self, id: Id) -> Result<Option<PhysicalType>> {
         use crate::datum::Datum;
         use ExpressionKind::*;
         use PhysicalType as P;
@@ -1348,6 +1468,26 @@ impl Compiler {
             },
             MetricRelation { value, .. } => self.physical(value)?,
             KeyedValue { carrier, .. } => self.physical(carrier)?,
+            Parameter { .. } => {
+                use crate::formula::ParameterCarrier;
+                match expression
+                    .meta
+                    .value_type
+                    .as_ref()
+                    .map(|value| &value.carrier)
+                {
+                    Some(ParameterCarrier::Sdk(name)) if name == "Integer" => Some(P::Int),
+                    Some(ParameterCarrier::Sdk(name))
+                        if matches!(
+                            name.as_str(),
+                            "Date" | "Day" | "Week" | "Month" | "Quarter" | "Year"
+                        ) =>
+                    {
+                        Some(P::Date)
+                    }
+                    _ => expression.meta.value_kind.map(P::storage).transpose()?,
+                }
+            }
             Literal {
                 value: Datum::Boolean(_),
             }
@@ -1383,6 +1523,9 @@ impl Compiler {
                 let kind = name.rsplit('_').next().unwrap_or("");
                 P::from_projection(kind)
             }
+            Call { name, .. } if name.starts_with("selected_key_") => name
+                .strip_prefix("selected_key_")
+                .and_then(P::from_projection),
             Call { name, arguments } => match name.as_str() {
                 "normalize_time_carrier" => self.physical(arguments[0])?.map(|source| {
                     if source == P::Date {
@@ -1391,10 +1534,10 @@ impl Compiler {
                         source
                     }
                 }),
-                "to_number" | "cast_number" | "cast_refined_number" | "lookup_number" => {
-                    Some(P::Decimal)
-                }
-                "cast_refined_integer" => Some(P::Int),
+                "to_number" | "cast_number" | "lookup_number" => Some(P::Decimal),
+                name if name.starts_with("cast_refined_") => name
+                    .strip_prefix("cast_refined_")
+                    .and_then(P::from_projection),
                 "to_double" => Some(P::Double),
                 "cast_string" | "number_text" | "to_varchar" | "lookup_text" => Some(P::Text),
                 "cast_date" | "to_date" | "utc_week" => Some(P::Date),
@@ -1483,12 +1626,25 @@ impl Compiler {
         let right_type = self.physical(right)?;
         let left = self.render(left, r)?;
         let right = self.render(right, r)?;
+        let widen_integer = |value: &Sql| {
+            // Fixed-point syntax is preferable for a comparison literal
+            // representable even when the stored Number uses FLOAT.
+            if let Some(integer) = value
+                .literal_syntax()
+                .and_then(|text| text.parse::<i64>().ok())
+            {
+                if integer.unsigned_abs() <= (1 << 53) {
+                    return Ok(Sql::from(format!("{integer}.0")).typed(PhysicalType::Decimal));
+                }
+            }
+            decimal_operand(value, Some(PhysicalType::Int))
+        };
         Ok(match (left_type, right_type) {
             (Some(PhysicalType::Int), Some(PhysicalType::Decimal)) => {
-                (decimal_operand(&left, left_type)?, right)
+                (widen_integer(&left)?, right)
             }
             (Some(PhysicalType::Decimal), Some(PhysicalType::Int)) => {
-                (left, decimal_operand(&right, right_type)?)
+                (left, widen_integer(&right)?)
             }
             (Some(PhysicalType::Date), Some(PhysicalType::Timestamp)) => (
                 convert(
@@ -1603,7 +1759,9 @@ impl Compiler {
         }
         let share = matches!(
             self.expr(id)?.kind,
-            ExpressionKind::Case { .. } | ExpressionKind::Coalesce { .. }
+            ExpressionKind::Case { .. }
+                | ExpressionKind::Coalesce { .. }
+                | ExpressionKind::Binary { .. }
         ) && !self.may_raise(id)?
             && !self.contains(id, |node| {
                 matches!(
@@ -1613,7 +1771,6 @@ impl Compiler {
                         | ExpressionKind::Window { .. }
                         | ExpressionKind::Top { .. }
                         | ExpressionKind::TopKey { .. }
-                        | ExpressionKind::Binary { .. }
                 )
             })?;
         self.reuse_check.insert(id, share);
@@ -1621,7 +1778,7 @@ impl Compiler {
     }
 
     fn render(&mut self, id: Id, r: &mut Renderer) -> Result<Sql> {
-        let share = self.can_share_row(id)? && r.overrides.is_empty();
+        let share = self.can_share_row(id)?;
         let key = self.key(id)?;
         if share {
             if let Some(value) = r.reusable.get(&key) {
@@ -1634,6 +1791,9 @@ impl Compiler {
             None => value,
         };
         if share {
+            if self.contains(id, |node| matches!(node, ExpressionKind::Binary { .. }))? {
+                self.overflowable_shared.insert(key);
+            }
             let value = value.shared(key);
             r.reusable.insert(key, value.clone());
             Ok(value)
@@ -1686,16 +1846,7 @@ impl Compiler {
                 if meta.nonfinite {
                     return Err("SQL literals must be finite numbers".into());
                 }
-                if let crate::datum::Datum::Number(value) = value {
-                    convert(
-                        &literal(&value.to_string().into())?,
-                        PhysicalType::Text,
-                        PhysicalType::Decimal,
-                        CastPolicy::Proven,
-                    )?
-                } else {
-                    literal(value)?
-                }
+                literal(value)?
             }
             Expression {
                 kind: ExpressionKind::Parameter { name, .. },
@@ -1748,7 +1899,12 @@ impl Compiler {
                     ExpressionKind::Literal { value } if value.as_f64().is_some_and(|v| v != 0.0)
                 );
                 let dividend = self.render(*left, r)?;
-                let dividend = decimal_operand(&dividend, self.physical(*left)?)?;
+                let dividend = match self.physical(*left)? {
+                    // Fixed-point division in Snowflake otherwise rounds an
+                    // integral or fixed-point column to as few as six places.
+                    Some(PhysicalType::Decimal) => sql!("CAST(", dividend, " AS DECFLOAT)"),
+                    source => decimal_operand(&dividend, source)?,
+                };
                 sql!(
                     "(",
                     dividend,
@@ -1770,8 +1926,12 @@ impl Compiler {
                         ..
                     },
                 ..
+            } => {
+                let left = self.render(*left, r)?;
+                let right = self.render(*right, r)?;
+                Sql::value(ValueOp::Arithmetic(operator.as_str()), [left, right])
             }
-            | Expression {
+            Expression {
                 kind:
                     ExpressionKind::Compare {
                         left,
@@ -1795,6 +1955,9 @@ impl Compiler {
                 ..
             } => {
                 let left_sql = self.render(*left, r)?;
+                let op = ValueOp::Boolean {
+                    and: *operator == Operator::And,
+                };
                 if self.may_raise(*right)? {
                     let outer = r.guard.clone();
                     let (stop, value) = if *operator == Operator::And {
@@ -1805,29 +1968,9 @@ impl Compiler {
                     r.guard = Some(r.when(GuardTest::Condition(sql!("NOT (", stop, ")"))));
                     let right = self.render(*right, r)?;
                     r.guard = outer;
-                    sql!(
-                        "CASE WHEN ",
-                        stop,
-                        " THEN ",
-                        value,
-                        " ELSE (",
-                        left_sql,
-                        " ",
-                        operator.as_str(),
-                        " ",
-                        right,
-                        ") END"
-                    )
+                    Sql::case([(stop, value.into())], Sql::value(op, [left_sql, right]))
                 } else {
-                    sql!(
-                        "(",
-                        left_sql,
-                        " ",
-                        operator.as_str(),
-                        " ",
-                        self.render(*right, r)?,
-                        ")"
-                    )
+                    Sql::value(op, [left_sql, self.render(*right, r)?])
                 }
             }
             Expression {
@@ -2051,8 +2194,12 @@ impl Compiler {
                 } else {
                     *metric
                 };
+                let physical = self.physical(value)?;
                 let value = self.render(value, r)?;
                 let aggregate = match name {
+                    Aggregate::Avg if physical == Some(PhysicalType::Int) => {
+                        sql!("AVG(", decimal_operand(&value, physical)?, ")")
+                    }
                     Aggregate::Uniq => Sql::value(ValueOp::DistinctCount, [value]),
                     Aggregate::Count => Sql::value(ValueOp::Count, [value]),
                     Aggregate::Sum if meta.metric_type == Some(StorageKind::Boolean) => {
@@ -2304,6 +2451,16 @@ impl Compiler {
             let source = self.physical(operands[0])?.unwrap_or(PhysicalType::Variant);
             return convert(arg(0)?, source, target, CastPolicy::Proven);
         }
+        if let Some(kind) = name.strip_prefix("selected_key_") {
+            let target = PhysicalType::from_projection(kind).ok_or("invalid branch key carrier")?;
+            let payload = convert(
+                arg(1)?,
+                PhysicalType::Variant,
+                target,
+                CastPolicy::Discriminated,
+            )?;
+            return Ok(Sql::case([(arg(0)?.clone(), payload)], Sql::null()));
+        }
         Ok(match syntax {
             SqlSyntax::Cast(target) => {
                 if target == "NUMBER" && self.physical(operands[0])? == Some(PhysicalType::Bool) {
@@ -2332,7 +2489,19 @@ impl Compiler {
                 CastPolicy::Nullable,
             )?,
             SqlSyntax::Number => sql!("TRY_TO_DECFLOAT(", args.join(", "), ")"),
-            SqlSyntax::Timestamp => sql!("TO_TIMESTAMP_TZ(", args.join(", "), ")"),
+            SqlSyntax::Timestamp => {
+                if let [argument] = operands.as_slice() {
+                    if let ExpressionKind::Literal { value } = self.expr(*argument)?.kind {
+                        if let Some(utc) = value
+                            .as_str()
+                            .and_then(crate::temporal::normalize_timestamp)
+                        {
+                            return Ok(sql!("TO_TIMESTAMP_TZ(", literal(&utc.into())?, ")"));
+                        }
+                    }
+                }
+                timestamp_text(arg(0)?, args.get(1))
+            }
             SqlSyntax::ConvertTimezone => sql!("CONVERT_TIMEZONE(", arg(1)?, ", ", arg(0)?, ")"),
             SqlSyntax::Tuple => Sql::product(args),
             SqlSyntax::FactKey => Sql::case(
@@ -2370,9 +2539,9 @@ impl Compiler {
                     sql!("CONVERT_TIMEZONE('UTC', ", input, ")")
                 };
                 sql!(
-                    "DATEADD('nanosecond', ",
+                    "DATEADD('nanosecond', CAST((",
                     arg(1)?,
-                    " * 1000000000, ",
+                    " * 1000000000) AS NUMBER(38,0)), ",
                     utc,
                     ")"
                 )
@@ -2562,7 +2731,7 @@ impl Compiler {
         }
         if let Some((probe, key_column)) = self.direct_inverse(*parent, &plan)? {
             let probe = self.join_probe(probe, r)?;
-            return self.join_property(&plan, probe, key_column, field_name, r);
+            return self.join_property(&plan, probe, key_column, field_name, meta.inner_join, r);
         }
         let mut typed = if has_fact_domain(&plan) {
             self.fact_key(*parent)?
@@ -2591,7 +2760,7 @@ impl Compiler {
         } else {
             identity
         };
-        self.join_property(&plan, rendered, identity, field_name, r)
+        self.join_property(&plan, rendered, identity, field_name, meta.inner_join, r)
     }
 
     /// A lookup and the subsequent property read can use the same target
@@ -2756,12 +2925,14 @@ impl Compiler {
         parent: JoinProbe,
         identity: String,
         field: &str,
+        inner: bool,
         r: &mut Renderer,
     ) -> Result<Sql> {
         let key = SemanticJoinKey {
             plan: plan.id,
             probe: parent.key.clone(),
             key_column: identity.clone(),
+            inner,
         };
         let available = parent.key.available(|probe| {
             r.semantic
@@ -2769,6 +2940,7 @@ impl Compiler {
                     plan: key.plan,
                     probe: probe.clone(),
                     key_column: key.key_column.clone(),
+                    inner,
                 })
                 .copied()
         });
@@ -2788,6 +2960,7 @@ impl Compiler {
                 parent,
                 identity,
                 fields,
+                inner,
             });
             r.semantic.insert(key, index);
             index
@@ -3600,6 +3773,32 @@ pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
 }
 
 impl Compiler {
+    fn read_source_column(&mut self, table: &str, alias: &str, column: &Column) -> Result<Sql> {
+        let tag =
+            if let (Some(physical), Some(crate::model::StoredKey::ScalarUnion { .. })) =
+                (&column.physical, &column.stored_key)
+            {
+                let read = self.reads.entry(table.into()).or_default();
+                let tag =
+                    read.type_columns
+                        .entry(physical.clone())
+                        .or_insert_with(|| {
+                            let mut name = format!("__typeql_kind_{physical}");
+                            while self.graph.plans.iter().any(|plan| {
+                    matches!(&plan.plan, Plan::Table { table: source } if source == table)
+                        && plan.schema.iter().any(|column| column.physical.as_ref() == Some(&name))
+                }) {
+                    name.insert(0, '_');
+                }
+                            name
+                        });
+                Some(tag.as_str())
+            } else {
+                None
+            };
+        read_column(alias, column, tag)
+    }
+
     fn physical_read(&mut self, table: &str, columns: impl Iterator<Item = String>) -> RelationRef {
         let read = self.reads.entry(table.into()).or_default();
         read.consumers += 1;
@@ -3614,7 +3813,7 @@ impl Compiler {
             let alias = table_alias(&table);
             let name = format!("__typeql_raw_{alias}");
             let relation = RelationRef::Table(table);
-            if read.consumers == 1 {
+            if read.consumers == 1 && read.type_columns.is_empty() {
                 direct.insert(name, relation);
             } else {
                 let mut columns = read
@@ -3622,6 +3821,12 @@ impl Compiler {
                     .iter()
                     .map(|name| Sql::column(&alias, name))
                     .collect::<Vec<_>>();
+                columns.extend(read.type_columns.iter().map(|(name, kind)| {
+                    let raw = Sql::column(&alias, name);
+                    sql!("TYPEOF(", raw, ")")
+                        .typed(PhysicalType::Text)
+                        .aliased(kind)
+                }));
                 if columns.is_empty() {
                     columns.push(Sql::from("1").aliased("__row"));
                 }
@@ -3752,7 +3957,9 @@ impl Compiler {
                                 );
                                 continue;
                             }
-                            let value = row.get(&c.name).unwrap_or(&crate::datum::Datum::Null);
+                            let value = row
+                                .get(c.physical.as_deref().unwrap_or(&c.name))
+                                .unwrap_or(&crate::datum::Datum::Null);
                             let value = catalog_value(c, value)?;
                             columns.push(value.aliased(&c.name));
                         }
@@ -3824,12 +4031,12 @@ impl Compiler {
                                     .iter()
                                     .find(|column| &column.name == name)
                                     .ok_or("row key has no physical column")?;
-                                identity.push(read_column(&alias, column)?);
+                                identity.push(self.read_source_column(table, &alias, column)?);
                             }
                             columns.push(Sql::product(identity).aliased(&c.name));
                             continue;
                         }
-                        columns.push(read_column(&alias, c)?.aliased(&c.name));
+                        columns.push(self.read_source_column(table, &alias, c)?.aliased(&c.name));
                     }
                     if columns.is_empty() {
                         columns.push(Sql::from("1").aliased("__row"));

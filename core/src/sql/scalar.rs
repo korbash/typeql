@@ -105,6 +105,8 @@ pub(super) enum CastPolicy {
     Exact,
     /// The table declaration or a preceding logical check supplies the type.
     Proven,
+    /// A previously tested discriminator selects this stored payload.
+    Discriminated,
     /// A public conversion of a caller-supplied value can return Null.
     Nullable,
 }
@@ -153,6 +155,14 @@ pub(super) fn cast_scalar(
                 value,
                 ", 'YYYY-MM-DD') || 'T00:00:00+00:00')"
             )
+        }
+        (PhysicalType::Text, _) if source == PhysicalType::Timestamp => sql!(
+            "TO_CHAR(CONVERT_TIMEZONE('UTC', ",
+            value,
+            r###"), 'YYYY-MM-DD"T"HH24:MI:SS.FF9"Z"')"###
+        ),
+        (PhysicalType::Text, _) if source == PhysicalType::Date => {
+            sql!("TO_CHAR(", value, ", 'YYYY-MM-DD')")
         }
         (PhysicalType::Decimal, CastPolicy::Nullable) if source == PhysicalType::Text => {
             sql!("TRY_TO_DECFLOAT(", value, ")")

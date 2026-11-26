@@ -639,27 +639,48 @@ pub(crate) fn implementation(
         Recipe::Branches { value, branches } => {
             let value = implementation(value, build, fetch)?;
             let mut inputs = vec![CellInput::Cell(build.read())];
-            let mut default = None;
+            let mut remaining = None;
+            let mut fallback = None;
+            let selected_inverse = |build: &mut dyn Build, key, guard| {
+                build.complete(CellFormula {
+                    operation: Operation::DiscriminatedInverse,
+                    inputs: [key, value, guard]
+                        .into_iter()
+                        .map(CellInput::Cell)
+                        .collect(),
+                })
+            };
+            let and = |build: &mut dyn Build, earlier, condition| match earlier {
+                Some(earlier) => call(
+                    build,
+                    Method::And,
+                    vec![Argument::Input(1)],
+                    vec![earlier, condition],
+                ),
+                None => Ok(condition),
+            };
             for branch in branches {
-                let found = inverse(build, branch.key, value)?;
-                match &branch.discriminator {
-                    Some(discriminator) => {
-                        let flag = implementation(discriminator, build, fetch)?;
-                        let condition = call(
-                            build,
-                            Method::Is,
-                            vec![Argument::Scalar(Datum::Boolean(true))],
-                            vec![flag],
-                        )?;
-                        inputs.push(CellInput::Cell(condition));
-                        inputs.push(CellInput::Cell(found));
-                    }
-                    None => default = Some(found),
-                }
+                let Some(discriminator) = &branch.discriminator else {
+                    fallback = Some(branch.key);
+                    continue;
+                };
+                let flag = implementation(discriminator, build, fetch)?;
+                let condition = call(
+                    build,
+                    Method::Is,
+                    vec![Argument::Scalar(Datum::Boolean(true))],
+                    vec![flag],
+                )?;
+                let guard = and(build, remaining, condition)?;
+                let found = selected_inverse(build, branch.key, guard)?;
+                inputs.extend([CellInput::Cell(condition), CellInput::Cell(found)]);
+                let skipped = call(build, Method::Not, vec![], vec![condition])?;
+                remaining = Some(and(build, remaining, skipped)?);
             }
-            let default = match default {
-                Some(default) => default,
-                None => build.literal(&Datum::Null)?,
+            let default = match (fallback, remaining) {
+                (Some(key), Some(guard)) => selected_inverse(build, key, guard)?,
+                (Some(key), None) => inverse(build, key, value)?,
+                (None, _) => build.literal(&Datum::Null)?,
             };
             inputs.push(CellInput::Cell(default));
             build.complete(CellFormula {

@@ -569,7 +569,14 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
             } => Expr::Lookup {
                 function: self.cell(function)?,
                 receiver: self.cell(receiver)?,
-                lookup,
+                lookup: match lookup {
+                    super::Lookup::DiscriminatedInverse { selected } => {
+                        super::Lookup::DiscriminatedInverse {
+                            selected: self.cell(selected)?,
+                        }
+                    }
+                    other => other,
+                },
             },
             Expr::Node(node) => {
                 let keys = RefCell::new(self);

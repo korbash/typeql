@@ -17,7 +17,8 @@ local u = tq.catalog{schema = User, rows = seed.USERS_BY_ORGANIZATION}; u.ID = u
 local t = tq.catalog{schema = Order, rows = seed.ORDERS}; t.ID = t.id; t.BUYER_ID = t.buyer.id; t.AMOUNT = t.amount; t.QTY = t.qty; t.AT = t.at; t.STATUS = t.status; dwh.ORDERS = t
 Region:from{dwh.REGIONS}; Org:from{dwh.ORGS}; User:from{dwh.USERS}; Order:from{dwh.ORDERS}
 local v = Order:with_namespace(tq.file_namespace('o'))
-local e = Order.qty
+-- Six squarings can exceed NUMBER(38,0). Exercise Number arithmetic here.
+local e = Order.qty / 1
 e = (e + 1) * (e - 1)
 e = (e + 1) * (e - 1)
 e = (e + 1) * (e - 1)

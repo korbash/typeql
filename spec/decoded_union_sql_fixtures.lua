@@ -1,7 +1,7 @@
 local null = require('typeql.json').null
 local columns = {
-  {name='id',kind='number'}, {name='base',kind='string'}, {name='actor_id',kind='number'},
-  {name='year',kind='number'}, {name='stamp',kind='datetime'}, {name='email',kind='string'}, {name='amount',kind='number'},
+  {name='id',kind='integer'}, {name='base',kind='string'}, {name='actor_id',kind='integer'},
+  {name='year',kind='integer'}, {name='stamp',kind='datetime'}, {name='email',kind='string'}, {name='amount',kind='number'},
   {name='booked',kind='any'}, {name='fixed',kind='any'},
 }
 local function scalar(kind, text)

@@ -329,6 +329,7 @@ pub(crate) fn parameter(
     name: &str,
     description: &str,
     value_type: crate::formula::ParameterType,
+    value_kind: crate::storage_kind::StorageKind,
 ) -> Result<Expr> {
     if name.is_empty()
         || !name
@@ -345,6 +346,7 @@ pub(crate) fn parameter(
         meta: Metadata {
             description: Some(description.into()),
             value_type: Some(value_type),
+            value_kind: Some(value_kind),
             ..Default::default()
         },
         kind: ExpressionKind::Parameter { name: name.into() },

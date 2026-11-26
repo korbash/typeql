@@ -566,10 +566,7 @@ impl Compiler {
 
     fn tuple_column_slot(&mut self, plan: Id, column: &str, index: usize) -> Result<Option<Id>> {
         let relation = self.plan(plan)?;
-        if !matches!(
-            relation.plan,
-            Plan::Project { .. } | Plan::Result { .. } | Plan::Image { .. }
-        ) {
+        if !matches!(relation.plan, Plan::Project { .. } | Plan::Result { .. }) {
             return Ok(None);
         }
         let column = if column == FACT {

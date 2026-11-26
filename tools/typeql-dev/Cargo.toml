@@ -5,9 +5,10 @@ edition = "2021"
 publish = false
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 regex = "1"
 sha2 = "0.10"
-serde_json = "1"
+serde_json = { version = "1", features = ["arbitrary_precision"] }
 typeql-frontend-assets = { path = "../frontend-assets" }
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }

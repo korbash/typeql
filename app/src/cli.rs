@@ -236,11 +236,53 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         if !args.is_empty() {
             return Err(format!("usage: typeql {command}"));
         }
+        let entrypoint = (command == "check").then(|| w.entrypoint_path()).flatten();
         let model = crate::model_builder::ModelBuilder::shared(w)?;
-        let report = model.rebuild(|| false)?;
-        let errors = report["errors"]
+        let mut report = model.rebuild(|| false)?;
+        let mut errors = report["errors"]
             .as_array()
             .is_some_and(|errors| !errors.is_empty());
+        if let Some(entrypoint) = entrypoint.filter(|_| !errors) {
+            let path = crate::platform::normalized(&entrypoint);
+            let request = || DisplayRequest {
+                selector: DisplayTarget::File { path: path.clone() },
+                scope: None,
+            };
+            let display = model.execute_saved(
+                SavedRequest::Explorer(Box::new(ExplorerRequest::Display(request()))),
+                || false,
+            );
+            let failure = match display {
+                Ok(_) => model
+                    .execute_saved(
+                        SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request()))),
+                        || false,
+                    )
+                    .err()
+                    .filter(|failure| {
+                        matches!(
+                            failure.data,
+                            Some(typeql_core::ReadFailure::SqlLowering { .. })
+                        )
+                    }),
+                Err(failure)
+                    if matches!(
+                        failure.data,
+                        Some(typeql_core::ReadFailure::AmbiguousMetric {
+                            context: typeql_core::AmbiguityContext::DimensionDisplay,
+                            ..
+                        })
+                    ) =>
+                {
+                    Some(failure)
+                }
+                Err(_) => None,
+            };
+            if let (Some(failure), Some(diagnostics)) = (failure, report["errors"].as_array_mut()) {
+                diagnostics.push(json!({"path": path, "message": failure.message}));
+                errors = true;
+            }
+        }
         println!("{report}");
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }

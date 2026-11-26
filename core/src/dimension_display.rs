@@ -11,7 +11,7 @@ use crate::{
         cell_operation::{AccessScope, Interface, Member, Operation},
         CellFormula, CellId, CellInput, CellNameKey, Store,
     },
-    CoreError, Engine,
+    CoreError, Engine, ReadFailure,
 };
 use serde::{Deserialize, Serialize};
 type Result<T> = std::result::Result<T, CoreError>;
@@ -141,7 +141,10 @@ fn compile_projection(store: &Store, display: Projection) -> Result<CompiledProj
         .collect();
     let graph =
         crate::semantic_plan::presentation::dimension(store, &display.dimension.cell, columns)?;
-    let query = crate::sql::compile_graph(graph)?;
+    let query = crate::sql::compile_graph(graph).map_err(|error| match error {
+        CoreError::Internal(message) => CoreError::Read(ReadFailure::SqlLowering { message }),
+        error => error,
+    })?;
     Ok(CompiledProjection {
         query,
         version: display.version,

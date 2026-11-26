@@ -157,7 +157,9 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     let null = e.builtins["Null"].clone();
     let optional = key.union(&null).unwrap();
     let optional = optional.clone();
-    let receiver = value(&mut cells, &domain, &item, &optional, json!(1), true);
+    let receiver = super::application::field(
+        &mut cells, &domain, &item, &optional, "receiver", false, true,
+    );
     let f = CellFormula {
         operation: crate::storage::cell_operation::Operation::Member(
             crate::storage::cell_operation::Member::default(),
@@ -174,7 +176,7 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     let left = insert(&mut cells, f, left);
     let (f, scalar) = projection(&mut e, &mut cells, &left, "right");
     let scalar = insert(&mut cells, f.clone(), scalar);
-    let graph = sql_fixture::dimension(&cells, &scalar, "item",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]})).unwrap()).unwrap();
+    let graph = sql_fixture::dimension(&cells, &scalar, "item",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"},{"name":"receiver","kind":"number","physical":"receiver","nullable":true}]})).unwrap()).unwrap();
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(
         sql.contains("CASE WHEN")

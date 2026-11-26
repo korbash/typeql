@@ -145,7 +145,7 @@ pub(crate) fn apply(
             let no_kind = no.value.dtype.storage_kind()?;
             crate::metrics::require_compatible(yes_kind, no_kind, name)?;
             returns = yes.value.dtype.clone();
-            nullable = yes.value.nullable || no.value.nullable;
+            nullable = condition.value.nullable || yes.value.nullable || no.value.nullable;
         }
         Coalesce => {
             for argument in &arguments {
@@ -264,13 +264,29 @@ pub(crate) fn apply(
             Date(_) => unreachable!("temporal plan already built"),
             Choose => {
                 let (condition, yes, no) = (a, leaf(&arguments[0]), leaf(&arguments[1]));
+                let mut branches = Vec::new();
+                if receiver.value.nullable {
+                    branches.push(crate::formula::Branch {
+                        when: Expr::Node(Box::new(Expression {
+                            meta: Metadata::default(),
+                            kind: ExpressionKind::NullCheck {
+                                value: condition.clone(),
+                            },
+                        })),
+                        then_value: Expr::Node(Box::new(Expression {
+                            meta: Metadata::default(),
+                            kind: ExpressionKind::Null {},
+                        })),
+                    });
+                }
+                branches.push(crate::formula::Branch {
+                    when: condition,
+                    then_value: yes,
+                });
                 Expression {
                     meta: Metadata::default(),
                     kind: ExpressionKind::Case {
-                        branches: vec![crate::formula::Branch {
-                            when: condition,
-                            then_value: yes,
-                        }],
+                        branches,
                         default: no,
                     },
                 }

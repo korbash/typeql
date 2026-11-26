@@ -312,6 +312,82 @@ return Days
 }
 
 #[test]
+fn tuple_image_projects_grouped_leaves_over_tagged_source_parts() {
+    let conformance: Value = serde_json::from_str(include_str!(
+        "../../../spec/snowflake_conformance/cases.json"
+    ))
+    .unwrap();
+    for (name, source) in [
+        (
+            "16_product_key_image",
+            include_str!("../../../spec/snowflake_conformance/models/16_product_key_image.lua"),
+        ),
+        (
+            "21b_variant_tuple_int_vs_double",
+            include_str!(
+                "../../../spec/snowflake_conformance/models/21b_variant_tuple_int_vs_double.lua"
+            ),
+        ),
+    ] {
+        let model = Model::new(&[
+            ("demo/model.lua", source),
+            (
+                "support.lua",
+                include_str!("../../../spec/snowflake_conformance/support.lua"),
+            ),
+        ]);
+        assert_errors(&model.rebuild(), &[]);
+        let query = aggregate_sql(&model, "demo/model.lua");
+        sql_execution::validate_grouped_projections(query["sql"].as_str().unwrap());
+        let mut expected = conformance[name]["rows"].clone();
+        if name == "21b_variant_tuple_int_vs_double" {
+            // Snowflake's transport sends exact large numbers as strings.
+            for row in expected.as_array_mut().unwrap() {
+                if let Some(integer) = row[2].as_str() {
+                    row[2] = json!(integer.parse::<i64>().unwrap());
+                }
+            }
+        }
+        assert_eq!(
+            sql_execution::check(
+                &json!({
+                    "tables": [],
+                    "queries": [{"name": name, "sql": query["sql"],
+                        "parameters": query["parameters"], "expected": expected}]
+                }),
+                false
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn narrowed_image_roles_and_product_fields_are_sql_scalars() {
+    let source =
+        include_str!("../../../spec/snowflake_conformance/models/44_narrowed_union_scalars.lua");
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert!(sql.contains("TRIM(") && !sql.contains("GET("), "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [],
+                "queries": [{
+                    "name": "narrowed image roles and product fields",
+                    "sql": sql, "parameters": query["parameters"],
+                    "expected": [[7, null, "first", "ALPHA!"], [null, 9, "second", null]]
+                }]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
 fn scalar_image_sql_drops_null_and_keeps_empty_string() {
     let source = r#"
 local Deal = require('demo.deals')
@@ -754,4 +830,50 @@ return out
                     "expected":[{"pair":"A:FR"},{"pair":null}]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);
+}
+
+#[test]
+fn cube_levels_with_the_same_observations_share_grouping_sets() {
+    let name = "probe_g02_cube_2axes";
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            include_str!("../../../spec/snowflake_conformance/models/probe_g02_cube_2axes.lua"),
+        ),
+        (
+            "probe_rows.lua",
+            include_str!("../../../spec/snowflake_conformance/probe_rows.lua"),
+        ),
+    ]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert_eq!(sql.matches("GROUPING SETS").count(), 1, "{sql}");
+    sql_execution::validate_grouped_projections(sql);
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../spec/snowflake_conformance/cases.json"
+    ))
+    .unwrap();
+    let columns = manifest[name]["columns"].as_array().unwrap();
+    let rows = manifest[name]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            columns
+                .iter()
+                .zip(row.as_array().unwrap())
+                .map(|(name, value)| (name.as_str().unwrap().to_owned(), value.clone()))
+                .collect::<serde_json::Map<String, Value>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [], "queries": [{"name":name,"sql":sql,"parameters":query["parameters"],"expected":rows}]
+            }),
+            false
+        ),
+        1
+    );
 }

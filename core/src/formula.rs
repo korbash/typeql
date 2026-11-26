@@ -196,6 +196,9 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     /// Ordered logical branches impose their reachability on SQL lookup keys.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ordered_case: bool,
+    /// The binding proves that a vertical table stores this whole population.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inner_join: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nonfinite: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -293,6 +296,7 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             metric_type: None,
             negated: false,
             ordered_case: false,
+            inner_join: false,
             nonfinite: false,
             asof: None,
             source_type: None,
@@ -332,6 +336,7 @@ impl<E, P, S> Metadata<E, P, S> {
             metric_type: self.metric_type,
             negated: self.negated,
             ordered_case: self.ordered_case,
+            inner_join: self.inner_join,
             nonfinite: self.nonfinite,
             asof: self.asof,
             source_type: self.source_type.map(&mut *source).transpose()?,

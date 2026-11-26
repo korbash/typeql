@@ -439,6 +439,7 @@ impl Evaluator {
                 carrier,
                 nullable: scalar.nullable,
             },
+            scalar.dtype.storage_kind()?,
         )?;
         let nullable = scalar.nullable;
         self.complete_check(

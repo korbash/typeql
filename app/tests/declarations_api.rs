@@ -2129,7 +2129,18 @@ return Item"#;
     assert!(!output.status.success());
     let path = typeql_lsp::platform::normalized(&model.0.join("demo/model.lua"));
     let storage = typeql_lsp::platform::normalized(&model.0.join("demo/storage.lua"));
-    assert_eq!(String::from_utf8_lossy(&output.stderr), format!("typeql-lsp: SQL: ambiguous metric amount in dimension display: alternative.amount ({path}:3), core.amount ({storage}:4)\n"));
+    let diagnostic = format!("ambiguous metric amount in dimension display: alternative.amount ({path}:3), core.amount ({storage}:4)");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("typeql-lsp: SQL: {diagnostic}\n")
+    );
+    let check = model.command(&["check"]);
+    assert_eq!(check.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(
+        report["errors"],
+        json!([{"path": path, "message": diagnostic}])
+    );
 }
 
 #[test]

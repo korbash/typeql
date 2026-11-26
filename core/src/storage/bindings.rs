@@ -612,10 +612,11 @@ impl Store {
                     lookups &= self.cell_formula(value)?.is_some_and(|formula| {
                         matches!(
                             formula.operation,
-                            Operation::Call {
-                                method: Method::Inverse,
-                                ..
-                            }
+                            Operation::DiscriminatedInverse
+                                | Operation::Call {
+                                    method: Method::Inverse,
+                                    ..
+                                }
                         )
                     });
                 }
@@ -1115,12 +1116,13 @@ impl Store {
                 Operation::Call {
                     method: Method::Inverse,
                     ..
-                } => {
+                }
+                | Operation::DiscriminatedInverse => {
                     if let Value::Metric(plan) = self.cell_result_required(&cell)?.value {
                         if let Expr::Lookup {
                             function,
                             receiver,
-                            lookup: Lookup::Inverse,
+                            lookup: Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
                         } = plan.expression
                         {
                             if !functions.contains(&function) {
@@ -1171,14 +1173,15 @@ impl Store {
                 Operation::Call {
                     method: Method::Inverse,
                     ..
-                } => {
+                }
+                | Operation::DiscriminatedInverse => {
                     let Value::Metric(plan) = self.cell_result_required(&cell)?.value else {
                         continue;
                     };
                     let Expr::Lookup {
                         function,
                         receiver,
-                        lookup: Lookup::Inverse,
+                        lookup: Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
                     } = plan.expression
                     else {
                         continue;

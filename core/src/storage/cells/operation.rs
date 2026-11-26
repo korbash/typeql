@@ -100,6 +100,8 @@ pub(crate) enum Operation {
         key: Option<Vec<String>>,
     },
     ImplementationColumn(String),
+    /// Rule 4 proved the key's scalar type from a stored branch discriminator.
+    DiscriminatedInverse,
     ImplementationRecovery {
         binding: String,
         recovery: Box<crate::storage::bindings::Recovery>,

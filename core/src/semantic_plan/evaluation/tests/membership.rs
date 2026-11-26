@@ -377,7 +377,8 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     let exact = exact.clone();
     let target = set(&mut cells, &exact);
     let domain = domain(&mut cells, &item);
-    let candidate = scalar(&mut cells, &domain, &item, &dtype, Json::Null, true);
+    let candidate =
+        super::application::field(&mut cells, &domain, &item, &dtype, "candidate", false, true);
     let positive = check(&candidate, &target);
     let positive_result = evaluate(&mut e, &positive, &cells);
     let positive = insert(&mut cells, positive, positive_result);
@@ -396,7 +397,7 @@ fn fixed_finite_set_check_and_its_not_complement_lower_to_total_sql_with_an_expl
     let negative = insert(&mut cells, negative, negative_result);
     for (cell, complement) in [(&positive, false), (&negative, true)] {
         let graph = sql_fixture::dimension(&cells, cell, "checked",
-            |_, _| serde_json::from_value::<crate::model::Relation>(json!({"id":0,"tag":"values","name":"Anchor","identity":"id","schema":[{"name":"id","kind":"number"}],"rows":[{"id":1}]})).unwrap(),
+            |_, _| serde_json::from_value::<crate::model::Relation>(json!({"id":0,"tag":"values","name":"Anchor","identity":"id","schema":[{"name":"id","kind":"number"},{"name":"candidate","kind":"number","nullable":true}],"rows":[{"id":1},{"id":2,"candidate":0},{"id":3,"candidate":1}]})).unwrap(),
         )
         .unwrap();
         let sql = crate::sql::compile_graph(graph).unwrap().sql;

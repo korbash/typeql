@@ -88,7 +88,10 @@ end
 local function three_sources()
   local function seed(name, columns, rows)
     local fields = {}
-    for _, field in ipairs(columns) do fields[#fields + 1] = {name=field, kind='any'} end
+    for _, field in ipairs(columns) do
+      local kind = (field=='gift_created' or field=='gift_updated' or field=='pass_created' or field=='withdrawn_at') and 'datetime' or 'any'
+      fields[#fields + 1] = {name=field, kind=kind}
+    end
     return {database='fixture', name=name, fields=fields, rows=rows}
   end
   local function gift(id, user, robux, price, code, status, created)
@@ -164,7 +167,10 @@ end
 local function robux()
   local function seed(name, columns, rows)
     local fields = {}
-    for _, field in ipairs(columns) do fields[#fields + 1] = {name=field, kind='any'} end
+    for _, field in ipairs(columns) do
+      local kind = (field=='w_created' or field=='pass_created' or field=='gift_created') and 'datetime' or 'any'
+      fields[#fields + 1] = {name=field, kind=kind}
+    end
     return {database='fixture', name=name, fields=fields, rows=rows}
   end
   local function withdrawal(id, method, user, amount, status, created)
@@ -242,13 +248,13 @@ local function robux()
       -- Parts whose source literal contradicts the filter are not read; the
       -- two withdrawal parts share one read of their table.
       {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape={
-        metrics={bytes=1661, variant_joins=0, fact_joins=0, union_alls=0},
+        metrics={bytes=1036, variant_joins=0, fact_joins=0, union_alls=0},
         counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=0,
           ['FROM "fixture"."gift_cards"']=0, ['_fact_key']=0, ["= 'gamepass'"]=0},
       }},
       -- Every conjunct of a filter chain reaches each part's rows.
       {selector='sql.robux.queries.range', view='sql.robux.output', expected=range, shape={
-        metrics={bytes=5451, variant_joins=0, fact_joins=0, union_alls=3},
+        metrics={bytes=3535, variant_joins=0, fact_joins=0, union_alls=3},
         counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=1,
           ['FROM "fixture"."gift_cards"']=1, ['_fact_key']=0,
           [filter]=4, ["< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=4},
@@ -331,7 +337,10 @@ end
 local function row_keys()
   local function seed(name, columns, rows)
     local fields = {}
-    for _, field in ipairs(columns) do fields[#fields + 1] = {name=field, kind='any'} end
+    for _, field in ipairs(columns) do
+      local kind = (field=='created_at') and 'datetime' or 'any'
+      fields[#fields + 1] = {name=field, kind=kind}
+    end
     return {database='fixture', name=name, fields=fields, rows=rows}
   end
   local function shape(max_bytes)

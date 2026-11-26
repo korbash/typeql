@@ -16,6 +16,9 @@ pub enum CoreError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReadFailure {
+    SqlLowering {
+        message: String,
+    },
     AmbiguousMetric {
         name: String,
         context: AmbiguityContext,
@@ -89,6 +92,7 @@ impl std::error::Error for CoreError {}
 impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SqlLowering { message } => f.write_str(message),
             Self::AmbiguousMetric {
                 name,
                 context,

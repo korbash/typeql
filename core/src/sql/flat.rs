@@ -110,9 +110,13 @@ fn kind_name(physical: PhysicalType) -> &'static str {
     }
 }
 
-fn stored_payload(input: &Sql, physical: PhysicalType, mixed_integers: bool) -> Result<(Sql, Sql)> {
+fn stored_payload(
+    input: &Sql,
+    tag: &Sql,
+    physical: PhysicalType,
+    mixed_integers: bool,
+) -> Result<(Sql, Sql)> {
     use PhysicalType::*;
-    let tag = sql!("TYPEOF(TO_VARIANT(", input, "))");
     let label = literal(&kind_name(physical).into())?;
     let condition = match physical {
         Int => sql!(tag, " IN ('INTEGER', 'DECIMAL')"),
@@ -130,10 +134,20 @@ fn stored_payload(input: &Sql, physical: PhysicalType, mixed_integers: bool) -> 
     Ok((condition, cast))
 }
 
-fn scalar_case(branches: impl IntoIterator<Item = (Sql, Sql)>, fallback: Sql) -> Sql {
+fn scalar_case(branches: impl IntoIterator<Item = (Sql, Sql)>, mut fallback: Sql) -> Sql {
     let mut parts = vec!["CASE".into()];
     for (when, then) in branches {
-        parts.push(sql!("WHEN ", when, " THEN ", then));
+        match when.literal_syntax() {
+            Some("FALSE" | "NULL") => {}
+            Some("TRUE") => {
+                fallback = then;
+                break;
+            }
+            _ => parts.push(sql!("WHEN ", when, " THEN ", then)),
+        }
+    }
+    if parts.len() == 1 {
+        return fallback;
     }
     if fallback != Sql::null() {
         parts.push(sql!("ELSE ", fallback));
@@ -356,6 +370,7 @@ impl Value {
                     };
                     if !slot.path.is_empty()
                         || !(physical == target
+                            || policy == CastPolicy::Discriminated
                             || physical.common(target) != PhysicalType::Variant
                             || matches!(
                                 (physical, target),
@@ -451,6 +466,10 @@ impl Value {
 }
 
 fn coalesce(mut values: Vec<Sql>) -> Sql {
+    values.retain(|value| value.literal_syntax() != Some("NULL"));
+    if let Some(index) = values.iter().position(Sql::is_nonnull_literal) {
+        values.truncate(index + 1);
+    }
     match values.len() {
         0 => Sql::null(),
         1 => values.pop().unwrap(),
@@ -459,6 +478,14 @@ fn coalesce(mut values: Vec<Sql>) -> Sql {
 }
 
 fn null_test(value: &Sql, negated: bool) -> Sql {
+    if let Some(text) = value.literal_syntax() {
+        return if (text != "NULL") == negated {
+            "TRUE"
+        } else {
+            "FALSE"
+        }
+        .into();
+    }
     sql!(
         "(",
         value,
@@ -490,7 +517,70 @@ fn physical_type(value: Value) -> Result<Sql> {
 fn compare(left: Value, right: Value, negate: bool) -> Result<Sql> {
     let operator = if negate { " <> " } else { " = " };
     if !matches!(left, Value::Flat(_)) && !matches!(right, Value::Flat(_)) {
-        return Ok(sql!("(", left.scalar()?, operator, right.scalar()?, ")"));
+        if let (Value::Scalar(left, Some(a)), Value::Scalar(right, Some(b))) = (&left, &right) {
+            use PhysicalType::*;
+            let numeric = |kind| matches!(kind, Int | Decimal | Double);
+            if a.common(*b) == Variant
+                && *a != Variant
+                && *b != Variant
+                && !(numeric(*a) && numeric(*b))
+            {
+                let absent = sql!(
+                    "(",
+                    null_test(left, false),
+                    " OR ",
+                    null_test(right, false),
+                    ")"
+                );
+                let value = if negate { "TRUE" } else { "FALSE" };
+                return Ok(scalar_case([(absent, Sql::null())], value.into()));
+            }
+        }
+        let boolean = matches!(
+            (&left, &right),
+            (
+                Value::Scalar(_, Some(PhysicalType::Bool)),
+                Value::Scalar(_, Some(PhysicalType::Bool))
+            )
+        );
+        let (left, right) = (left.scalar()?, right.scalar()?);
+        if boolean {
+            for (value, constant) in [(&left, &right), (&right, &left)] {
+                if let Some(truth @ ("TRUE" | "FALSE")) = constant.literal_syntax() {
+                    return Ok(if (truth == "TRUE") != negate {
+                        value.clone()
+                    } else {
+                        sql!("(NOT ", value, ")")
+                    });
+                }
+            }
+        }
+        if let (Some(left), Some(right)) = (left.literal_syntax(), right.literal_syntax()) {
+            if left == "NULL" || right == "NULL" {
+                return Ok(Sql::null());
+            }
+            // The same string/Boolean literal encoder is used on both sides.
+            if (left.starts_with('\'') && right.starts_with('\''))
+                || (matches!(left, "TRUE" | "FALSE") && matches!(right, "TRUE" | "FALSE"))
+            {
+                return Ok(if (left == right) != negate {
+                    "TRUE"
+                } else {
+                    "FALSE"
+                }
+                .into());
+            }
+        }
+        return Ok(sql!("(", left, operator, right, ")"));
+    }
+    if let Some(equal) =
+        union_scalar_equality(&left, &right).or_else(|| union_scalar_equality(&right, &left))
+    {
+        return Ok(if negate {
+            sql!("(NOT ", equal, ")")
+        } else {
+            equal
+        });
     }
     let present = sql!(
         "(",
@@ -513,6 +603,68 @@ fn compare(left: Value, right: Value, negate: bool) -> Result<Sql> {
     let equal = sql!("(", parts.join(" AND "), ")");
     let result = if negate { sql!("NOT ", equal) } else { equal };
     Ok(scalar_case([(present, result)], Sql::null()))
+}
+
+fn union_scalar_equality(union: &Value, scalar: &Value) -> Option<Sql> {
+    let Value::Flat(slots) = union else {
+        return None;
+    };
+    let Value::Scalar(probe, Some(probe_type)) = scalar else {
+        return None;
+    };
+    if *probe_type == PhysicalType::Variant || slots.keys().any(|slot| !slot.path.is_empty()) {
+        return None;
+    }
+    let tag = slots.get(&Slot::tag())?;
+    let mut matches = Vec::new();
+    for (slot, value) in slots {
+        let Part::Leaf(carrier) = slot.kind else {
+            continue;
+        };
+        let common = carrier.common(*probe_type);
+        if common == PhysicalType::Variant {
+            continue;
+        }
+        let value = if carrier == common {
+            value.clone()
+        } else {
+            cast_scalar(value, carrier, common, CastPolicy::Exact)
+        };
+        let probe = if *probe_type == common {
+            probe.clone()
+        } else {
+            cast_scalar(probe, *probe_type, common, CastPolicy::Exact)
+        };
+        matches.push(sql!(
+            "(",
+            tag,
+            " = '",
+            kind_name(carrier),
+            "' AND ",
+            value,
+            " = ",
+            probe,
+            ")"
+        ));
+    }
+    let equal = if matches.is_empty() {
+        Sql::from("FALSE")
+    } else {
+        sql!("(", matches.join(" OR "), ")")
+    };
+    Some(scalar_case(
+        [(
+            sql!(
+                "(",
+                null_test(tag, false),
+                " OR ",
+                null_test(probe, false),
+                ")"
+            ),
+            Sql::null(),
+        )],
+        equal,
+    ))
 }
 
 fn distinct(value: Value) -> Sql {
@@ -715,6 +867,21 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             scalar(null_test(&get(0)?.present(), negated), PhysicalType::Bool)
         }
         ValueOp::Equal(negated) => scalar(compare(get(0)?, get(1)?, negated)?, PhysicalType::Bool),
+        ValueOp::Boolean { and } => {
+            let left = get(0)?.scalar()?;
+            let right = get(1)?.scalar()?;
+            let identity = if and { "TRUE" } else { "FALSE" };
+            let absorbing = if and { "FALSE" } else { "TRUE" };
+            let value = match (left.literal_syntax(), right.literal_syntax()) {
+                (Some(constant), _) | (_, Some(constant)) if constant == absorbing => {
+                    absorbing.into()
+                }
+                (Some(constant), _) if constant == identity => right,
+                (_, Some(constant)) if constant == identity => left,
+                _ => sql!("(", left, if and { " AND " } else { " OR " }, right, ")"),
+            };
+            scalar(value, PhysicalType::Bool)
+        }
         ValueOp::ComponentEqual => {
             let (left, right) = (get(0)?, get(1)?);
             if matches!(left, Value::Flat(_)) || matches!(right, Value::Flat(_)) {
@@ -747,6 +914,14 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                     PhysicalType::Bool,
                 )
             }
+        }
+        ValueOp::Arithmetic(operator) => {
+            let left = get(0)?.scalar()?;
+            let right = get(1)?.scalar()?;
+            Ok(Value::Scalar(
+                sql!("(", left, " ", operator, " ", right, ")"),
+                None,
+            ))
         }
         ValueOp::In => {
             let mut values = all()?;
@@ -801,6 +976,11 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             }
             use PhysicalType::*;
             let input = value.scalar()?;
+            let tag = if args.len() > 1 {
+                get(1)?.scalar()?
+            } else {
+                sql!("TYPEOF(TO_VARIANT(", input, "))")
+            };
             let mut slots = BTreeMap::new();
             let mut tags = Vec::new();
             if unit {
@@ -815,7 +995,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                 }
                 let label = literal(&kind_name(physical).into())?;
                 let (condition, cast) =
-                    stored_payload(&input, physical, mask & (1 << (Int as u8)) != 0)?;
+                    stored_payload(&input, &tag, physical, mask & (1 << (Int as u8)) != 0)?;
                 tags.push((condition.clone(), label));
                 slots.insert(
                     Slot::leaf(physical),
@@ -1035,7 +1215,8 @@ fn lookup_parts(
     null_safe: bool,
 ) -> Result<Vec<(bool, Sql, Sql)>> {
     let decode_variant = |value: &Sql, carrier| {
-        let (condition, payload) = stored_payload(value, carrier, false)?;
+        let tag = sql!("TYPEOF(TO_VARIANT(", value, "))");
+        let (condition, payload) = stored_payload(value, &tag, carrier, false)?;
         Ok::<_, CoreError>(Value::Scalar(
             scalar_case([(condition, payload)], Sql::null()),
             Some(carrier),
@@ -1128,6 +1309,7 @@ impl LookupStages {
         &mut self,
         keys: Vec<JoinKey>,
         mut target: From,
+        inner: bool,
         scopes: &Scope<'_>,
     ) -> Result<JoinClause> {
         let alias = target
@@ -1194,6 +1376,7 @@ impl LookupStages {
         Ok(JoinClause::Equal {
             target,
             keys: result,
+            inner,
         })
     }
 
@@ -1305,7 +1488,8 @@ fn lower(
                     JoinClause::Equal {
                         target,
                         keys: parts,
-                    } => stages.keys(parts.clone(), target.clone(), &scopes),
+                        inner,
+                    } => stages.keys(parts.clone(), target.clone(), *inner, &scopes),
                     JoinClause::Temporal { .. } => Err(invalid("temporal lookup was not aligned")),
                 })
                 .collect::<Result<_>>()?;
@@ -1333,6 +1517,14 @@ fn lower(
                     .flatten()
                     .collect();
             }
+            for clause in &mut output.clauses {
+                if let Clause::Where(terms) = clause {
+                    terms.retain(|term| term.literal_syntax() != Some("TRUE"));
+                }
+            }
+            output
+                .clauses
+                .retain(|clause| !matches!(clause, Clause::Where(terms) if terms.is_empty()));
             output.projection.clear();
             stages.project_probes(&mut output, &mut values);
             let layout = values

@@ -4,6 +4,72 @@
 //! a set has one `from`, and several tables of one set join by identity.
 use super::*;
 
+#[test]
+fn typed_union_parameters_compare_payloads_of_the_same_kind() {
+    let source = include_str!("../../../spec/snowflake_conformance/models/43_union_parameters.lua");
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    for (parameter, other, kind) in [
+        (":native_key", ":numeric_key", "'VARCHAR'"),
+        (":numeric_key", ":native_key", "'INTEGER'"),
+    ] {
+        let where_clause = sql
+            .lines()
+            .find(|line| line.trim_start().starts_with("WHERE") && line.contains(parameter))
+            .unwrap_or_else(|| panic!("{sql}"));
+        assert!(where_clause.contains(kind), "{sql}");
+        assert!(!where_clause.contains(other), "{sql}");
+        assert!(!where_clause.contains("'VARIANT'"), "{sql}");
+    }
+    for (text, number, expected) in [
+        ("alpha", json!(7), json!([["text alpha"], ["number seven"]])),
+        (
+            "alpha",
+            json!("9007199254740993"),
+            json!([["text alpha"], ["number large"]]),
+        ),
+        ("7", json!(0), json!([])),
+    ] {
+        assert_eq!(
+            sql_execution::check(
+                &json!({
+                    "tables": [], "bindings": {"native_key": text, "numeric_key": number},
+                    "queries": [{"name": "typed union parameters", "sql": sql,
+                        "parameters": query["parameters"], "expected": expected}]
+                }),
+                false
+            ),
+            1
+        );
+    }
+}
+
+#[test]
+fn incompatible_parameter_kind_does_not_coerce_a_typed_part() {
+    let source = include_str!(
+        "../../../spec/snowflake_conformance/models/43c_union_parameters_typed_parts.lua"
+    );
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert_eq!(sql.matches(" = :only_text").count(), 1, "{sql}");
+    assert!(!sql.contains("TYPEOF("), "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [], "bindings": {"only_text": "7"},
+                "queries": [{"name": "incompatible parameter in a typed part", "sql": sql,
+                    "parameters": query["parameters"], "expected": []}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
 fn compile(model: &Model) -> String {
     let packet = json!({"selector":{"path":model.0.join("demo/model.lua")}});
     let query = model.rpc(
@@ -1423,50 +1489,94 @@ return out
     assert_eq!(shape["computed_join_keys"], 0, "{sql}");
     assert_eq!(shape["joins"], 2, "{sql}");
     use sqlparser::{
-        ast::{visit_expressions, Expr, UnaryOperator, Value as SqlValue},
+        ast::{
+            visit_expressions, Expr, SelectItem, SetExpr, Statement, UnaryOperator,
+            Value as SqlValue,
+        },
         dialect::SnowflakeDialect,
         parser::Parser,
     };
     use std::ops::ControlFlow;
     let query = Parser::parse_sql(&SnowflakeDialect {}, &sql).unwrap();
-    let guarded = visit_expressions(&query, |expression| {
-        let Expr::Case {
-            conditions,
-            else_result,
-            ..
-        } = expression
-        else {
-            return ControlFlow::Continue(());
-        };
-        if else_result.as_deref().is_some_and(|default| {
-            !matches!(default, Expr::Cast { expr, .. }
-                if matches!(expr.as_ref(), Expr::Value(value) if value.value == SqlValue::Null))
-        }) {
-            return ControlFlow::Continue(());
-        }
-        for branch in conditions {
-            let integer_cast = matches!(&branch.result, Expr::Cast { data_type, .. }
-                if data_type.to_string().replace(' ', "") == "NUMBER(38,0)");
-            if !integer_cast {
-                continue;
-            }
-            let previous_branch = visit_expressions(&branch.condition, |test| {
-                if matches!(test, Expr::UnaryOp { op: UnaryOperator::Not, expr }
-                    if matches!(expr.as_ref(), Expr::Function(call)
-                        if call.name.to_string().eq_ignore_ascii_case("COALESCE")))
+    let raw_integer_cast = |expression: &Expr| {
+        matches!(expression, Expr::Cast { expr, data_type, .. }
+            if data_type.to_string().replace(' ', "") == "NUMBER(38,0)"
+                && matches!(expr.as_ref(), Expr::Function(call)
+                    if call.name.to_string().eq_ignore_ascii_case("GET")))
+    };
+    let mut raw_casts = 0;
+    let mut checked_casts = 0;
+    let _: ControlFlow<()> = visit_expressions(&query, |expression| {
+        raw_casts += usize::from(raw_integer_cast(expression));
+        if let Expr::Case { conditions, .. } = expression {
+            for branch in conditions {
+                if raw_integer_cast(&branch.result)
+                    && matches!(&branch.condition, Expr::InList { expr, list, negated: false }
+                        if matches!(expr.as_ref(), Expr::Function(call)
+                            if call.name.to_string().eq_ignore_ascii_case("TYPEOF"))
+                            && list.iter().map(ToString::to_string).collect::<Vec<_>>()
+                                == ["'INTEGER'", "'DECIMAL'"])
                 {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
+                    checked_casts += 1;
                 }
-            });
-            if previous_branch.is_break() {
-                return ControlFlow::Break(());
             }
         }
         ControlFlow::Continue(())
     });
-    assert!(guarded.is_break(), "{sql}");
+    assert_eq!((raw_casts, checked_casts), (1, 1), "{sql}");
+
+    let [Statement::Query(query)] = query.as_slice() else {
+        panic!("{sql}");
+    };
+    let lookup_keys = query
+        .with
+        .iter()
+        .flat_map(|with| &with.cte_tables)
+        .filter_map(|cte| match cte.query.body.as_ref() {
+            SetExpr::Select(select) => Some(&select.projection),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|column| match column {
+            SelectItem::ExprWithAlias { expr, alias }
+                if alias.value.starts_with("__typeql_lookup_key_") =>
+            {
+                Some(expr)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [Expr::Case {
+        conditions,
+        else_result,
+        ..
+    }] = lookup_keys.as_slice()
+    else {
+        panic!("{sql}");
+    };
+    let [branch] = conditions.as_slice() else {
+        panic!("{sql}");
+    };
+    assert!(
+        matches!(branch.result, Expr::CompoundIdentifier(_)),
+        "{sql}"
+    );
+    assert!(
+        matches!(else_result.as_deref(), Some(Expr::Cast { expr, .. })
+        if matches!(expr.as_ref(), Expr::Value(value) if value.value == SqlValue::Null)),
+        "{sql}"
+    );
+    let mut previous_branches = 0;
+    let _: ControlFlow<()> = visit_expressions(&branch.condition, |test| {
+        if matches!(test, Expr::UnaryOp { op: UnaryOperator::Not, expr }
+            if matches!(expr.as_ref(), Expr::Function(call)
+                if call.name.to_string().eq_ignore_ascii_case("COALESCE")))
+        {
+            previous_branches += 1;
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!(previous_branches, 2, "{sql}");
     assert_eq!(
         sql_execution::check(
             &json!({
@@ -1703,4 +1813,162 @@ fn count_defined_uses_a_key_of_the_unfiltered_population() {
         ),
         1
     );
+}
+
+#[test]
+fn stored_reference_uses_the_discriminator_with_a_text_key_column() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq = require('typeql')
+local s = tq.namespace('s')
+tq.use(s)
+tq.set_default_namespace(s)
+s.User = tq.dimension(); s.Bot = tq.dimension(); s.Deal = tq.dimension()
+local User, Bot, Deal = s.User, s.Bot, s.Deal
+User:declare('id', tq.Integer, {inverse=true})
+User:declare('name', tq.String)
+Bot:declare('id', tq.String, {inverse=true})
+Bot:declare('name', tq.String)
+Deal:declare('id', tq.Integer, {inverse=true})
+Deal:declare('buyer', User | Bot | nil)
+local u = s.User:materialized_as{database='dwh', table='USERS'}
+u.ID = u.id; u.NAME = u.name; s.USERS = u
+local b = Bot:materialized_as{database='dwh', table='BOTS'}
+b.ID = b.id; b.NAME = b.name; s.BOTS = b
+User:from{s.USERS}; Bot:from{s.BOTS}
+s.Buyer = tq.one_of{User, Bot}
+local Buyer = s.Buyer
+Buyer.key = Buyer:case{{Buyer:is(User), User.id}, {Buyer:is(Bot), Bot.id}}
+local t = Deal:materialized_as{database='dwh', table='DEALS'}
+t.ID = t.id
+t.BUYER_ID = t.buyer.key
+t.KIND = Deal:case{{t.buyer:is(User), 'u'}, {t.buyer:is(Bot), 'b'}}
+s.DEALS = t
+Deal:from{s.DEALS}
+local out = Deal:with_namespace(tq.file_namespace('out'))
+out.id = Deal.id
+out.name = Deal:case{{Deal.buyer:is(User), Deal.buyer.name}, {Deal.buyer:is(Bot), Deal.buyer.name}}
+out.bot = Deal.buyer:is(Bot)
+return out
+"#,
+    )]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::query_profile(&sql)["type_checks"],
+        0,
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables":[
+                    {"database":"dwh","name":"USERS","fields":[{"name":"ID","kind":"integer"},{"name":"NAME","kind":"string"}],
+                     "rows":[{"ID":7,"NAME":"user seven"},{"ID":9007199254740993_i64,"NAME":"large user"}]},
+                    {"database":"dwh","name":"BOTS","fields":[{"name":"ID","kind":"string"},{"name":"NAME","kind":"string"}],
+                     "rows":[{"ID":"7","NAME":"bot seven"},{"ID":"BOT","NAME":"bot"}]},
+                    {"database":"dwh","name":"DEALS","fields":[{"name":"ID","kind":"integer"},
+                        {"name":"BUYER_ID","kind":"string"},{"name":"KIND","kind":"string"}],
+                     "rows":[{"ID":1,"BUYER_ID":"7","KIND":"u"},{"ID":2,"BUYER_ID":"7","KIND":"b"},
+                         {"ID":3,"BUYER_ID":"BOT","KIND":"b"},{"ID":4,"BUYER_ID":"9007199254740993","KIND":"u"},
+                         {"ID":5}]}],
+                "queries":[{"name":"stored reference discriminator","sql":sql,"parameters":[],
+                    "expected":[{"id":1,"name":"user seven","bot":false},{"id":2,"name":"bot seven","bot":true},
+                        {"id":3,"name":"bot","bot":true},{"id":4,"name":"large user","bot":false},
+                        {"id":5,"name":null,"bot":false}]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
+fn fully_bound_vertical_table_joins_inside_and_part_outside() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq = require('typeql')
+local s = tq.namespace('s')
+tq.use(s)
+s.User = tq.dimension()
+local User = s.User:with_namespace(s)
+User:declare('id', tq.Integer, {inverse=true})
+User:declare('name', tq.String)
+User:declare('score', tq.Integer)
+User:declare('email', tq.String | nil)
+local u = s.User:materialized_as{database='dwh', table='USERS'}
+u.ID = u.id; u.NAME = u.name; s.USERS = u
+local p = s.User:materialized_as{database='dwh', table='PROFILES'}
+p.ID = p.id; p.SCORE = p.score; s.PROFILES = p
+local e = User:filter(User.email:is_not(nil)):materialized_as{database='dwh', table='EMAILS'}
+e.ID = e.id; e.EMAIL = e.email; s.EMAILS = e
+User:from{s.USERS, s.PROFILES, s.EMAILS}
+return User
+"#,
+    )]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(sql.matches("INNER JOIN").count(), 1, "{sql}");
+    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables":[
+                    {"database":"dwh","name":"USERS","fields":[{"name":"ID","kind":"integer"},{"name":"NAME","kind":"string"}],
+                     "rows":[{"ID":1,"NAME":"one"},{"ID":2,"NAME":"two"}]},
+                    {"database":"dwh","name":"PROFILES","fields":[{"name":"ID","kind":"integer"},{"name":"SCORE","kind":"integer"}],
+                     "rows":[{"ID":1,"SCORE":100},{"ID":2,"SCORE":0}]},
+                    {"database":"dwh","name":"EMAILS","fields":[{"name":"ID","kind":"integer"},{"name":"EMAIL","kind":"string"}],
+                     "rows":[{"ID":1,"EMAIL":"contact@example.org"}]}],
+                "queries":[{"name":"vertical split","sql":sql,"parameters":[],
+                    "expected":[{"id":1,"name":"one","score":100,"email":"contact@example.org"},
+                        {"id":2,"name":"two","score":0,"email":null}]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
+fn total_time_bounds_stay_outside_join_presence_guard() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq = require('typeql')
+local s = tq.namespace('s')
+tq.use(s)
+s.User = tq.dimension(); s.Deal = tq.dimension()
+local User, Deal = s.User:with_namespace(s), s.Deal:with_namespace(s)
+User:declare('id', tq.Integer, {inverse=true})
+User:declare('country', tq.String | nil)
+Deal:declare('id', tq.Integer, {inverse=true})
+Deal:declare('buyer', s.User | nil)
+Deal:declare('at', tq.Time)
+local u = s.User:materialized_as{database='dwh', table='USERS'}
+u.ID = u.id; u.COUNTRY = u.country; s.USERS = u
+local d = s.Deal:materialized_as{database='dwh', table='DEALS'}
+d.ID = d.id; d.BUYER = d.buyer.id; d.AT = d.at; s.DEALS = d
+s.User:from{s.USERS}; s.Deal:from{s.DEALS}
+local sample = s.Deal:filter(Deal.at:gte(tq.value(tq.Time, '2024-05-10T10:00:00Z'))
+  :and_(Deal.at:lt(tq.value(tq.Time, '2024-05-10T11:00:00Z'))))
+local country = sample.buyer.country
+local report = country:image{'country'}
+report.count = sample:count{by=country}
+return report
+"#,
+    )]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    let boundaries = sql
+        .lines()
+        .filter(|line| line.trim_start().starts_with("WHERE") && line.contains("2024-05-10"));
+    let mut count = 0;
+    for line in boundaries {
+        count += 1;
+        assert!(!line.contains("CASE WHEN"), "{line}");
+    }
+    assert!(count > 0, "{sql}");
 }

@@ -23,6 +23,7 @@ pub(crate) use types::Type;
 pub(crate) enum Lookup {
     Asof { next: bool },
     Inverse,
+    DiscriminatedInverse { selected: CellId },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Expr {

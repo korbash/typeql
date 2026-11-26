@@ -335,22 +335,55 @@ pub(crate) fn method(
         .transpose()
 }
 
-pub(crate) fn normalize_timestamp(value: &str) -> Option<String> {
-    let p = timestamp_parts(value)?;
-    let fraction = value
-        .find('.')
-        .map(|i| {
-            value[i..]
-                .trim_end_matches('Z')
-                .trim_end_matches("+00:00")
-                .trim_end_matches('0')
-                .trim_end_matches('.')
+fn utc_instant(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Timelike, Utc};
+    let bytes = value.as_bytes();
+    if bytes.len() < 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    if bytes.len() > 10
+        && (bytes.len() < 19
+            || !matches!(bytes[10], b'T' | b' ')
+            || bytes[13] != b':'
+            || bytes[16] != b':')
+    {
+        return None;
+    }
+    if let Some(fraction) = value.get(19..).and_then(|tail| tail.strip_prefix('.')) {
+        if fraction.bytes().take_while(u8::is_ascii_digit).count() > 9 {
+            return None;
+        }
+    }
+    let stamp = DateTime::parse_from_rfc3339(value)
+        .map(|stamp| stamp.with_timezone(&Utc))
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+                .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f"))
+                .or_else(|_| {
+                    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                        .map(|date| date.and_hms_opt(0, 0, 0).unwrap())
+                })
+                .map(|stamp| stamp.and_utc())
         })
-        .unwrap_or("");
-    Some(format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{fraction}Z",
-        p.year, p.month, p.day, p.hour, p.minute, p.second
-    ))
+        .ok()?;
+    ((1..=9999).contains(&stamp.year()) && stamp.nanosecond() < 1_000_000_000).then_some(stamp)
+}
+
+pub(crate) fn normalize_timestamp(value: &str) -> Option<String> {
+    use chrono::Timelike;
+    let stamp = utc_instant(value)?;
+    let date = stamp.format("%Y-%m-%dT%H:%M:%S");
+    if stamp.nanosecond() == 0 {
+        return Some(format!("{date}Z"));
+    }
+    let fraction = format!("{:09}", stamp.nanosecond());
+    Some(format!("{date}.{}Z", fraction.trim_end_matches('0')))
 }
 
 /// Public unary typing preserves the existing temporal input dimension.
@@ -414,75 +447,15 @@ pub(crate) struct Timestamp {
     pub fraction: f64,
 }
 pub(crate) fn timestamp_parts(value: &str) -> Option<Timestamp> {
-    let bytes = value.as_bytes();
-    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let parse = |a: usize, b: usize| -> Option<i64> {
-        let s = value.get(a..b)?;
-        if !s.bytes().all(|v| v.is_ascii_digit()) {
-            return None;
-        }
-        s.parse().ok()
-    };
-    let (year, month, day) = (parse(0, 4)?, parse(5, 7)?, parse(8, 10)?);
-    let (mut hour, mut minute, mut second, mut fraction) = (0, 0, 0, 0.);
-    if bytes.len() > 10 {
-        let tail = value
-            .strip_suffix('Z')
-            .or_else(|| value.strip_suffix("+00:00"))
-            .unwrap_or(value);
-        let b = tail.as_bytes();
-        if b.len() < 19 || !matches!(b[10], b'T' | b' ') || b[13] != b':' || b[16] != b':' {
-            return None;
-        }
-        hour = parse(11, 13)?;
-        minute = parse(14, 16)?;
-        second = parse(17, 19)?;
-        if b.len() > 19 {
-            let s = tail.get(19..)?;
-            if s.len() > 10
-                || !s.starts_with('.')
-                || s.len() == 1
-                || !s[1..].bytes().all(|v| v.is_ascii_digit())
-            {
-                return None;
-            }
-            fraction = format!("0{s}").parse().ok()?;
-        }
-    }
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    let days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if year < 1
-        || !(1..=12).contains(&month)
-        || day < 1
-        || day > days[month as usize - 1]
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
-        return None;
-    }
+    use chrono::{Datelike, Timelike};
+    let stamp = utc_instant(value)?;
     Some(Timestamp {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        fraction,
+        year: i64::from(stamp.year()),
+        month: i64::from(stamp.month()),
+        day: i64::from(stamp.day()),
+        hour: i64::from(stamp.hour()),
+        minute: i64::from(stamp.minute()),
+        second: i64::from(stamp.second()),
+        fraction: f64::from(stamp.nanosecond()) / 1_000_000_000.,
     })
 }

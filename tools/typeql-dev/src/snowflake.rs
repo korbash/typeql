@@ -1,5 +1,6 @@
 //! Execute independent catalog models through the normal Explorer endpoints.
 use crate::Result;
+use chrono::DateTime;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -20,8 +21,25 @@ impl Project {
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_PROJECT_MODULE")
             .env_remove("TYPEQL_LIBRARY_ROOT")
+            .env("TYPEQL_SNOWFLAKE_SESSION_TIMEZONE", "America/Los_Angeles")
             .env_remove("TYPEQL_STORE_FILE");
         command
+    }
+
+    fn check(&self) -> Result<()> {
+        let output = self.command().arg("check").output()?;
+        if output.status.success() {
+            return Ok(());
+        }
+        if let Ok(report) = serde_json::from_slice::<Value>(&output.stdout) {
+            return Err(format!("check failed ({}): {}", output.status, report["errors"]).into());
+        }
+        Err(format!(
+            "check failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into())
     }
 }
 
@@ -103,7 +121,7 @@ impl Explorer {
         Ok(serde_json::from_slice(&output.stdout)?)
     }
 
-    fn query(&self) -> Result<Value> {
+    fn query(&self, parameters: &Value) -> Result<Value> {
         let selector = json!({"path": "project.lua"});
         let preview = self.request("compile", &json!({"selector": selector}))?;
         let generation = preview["generation"]
@@ -115,7 +133,7 @@ impl Explorer {
         let response = self.request(
             "execute",
             &json!({
-                "selector": selector, "generation": generation, "parameters": {}, "arguments": {},
+                "selector": selector, "generation": generation, "parameters": parameters, "arguments": {},
             }),
         )?;
         if !response["rows"].is_array() || response["truncated"] == true {
@@ -172,15 +190,15 @@ fn rows(rows: &Value, columns: &[Value]) -> Result<BTreeMap<String, usize>> {
             .iter()
             .zip(columns)
             .map(|(value, column)| {
-                if matches!(
-                    column["type"].as_str(),
-                    Some("type/Integer" | "type/Decimal" | "type/Float")
-                ) {
-                    if let Some(value) = decimal(value) {
-                        return Value::String(value);
-                    }
-                }
-                value.clone()
+                let canonical = match column["type"].as_str() {
+                    Some("type/Integer" | "type/Decimal" | "type/Float") => decimal(value),
+                    Some("type/DateTime") => value
+                        .as_str()
+                        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+                        .map(|datetime| datetime.to_utc().to_rfc3339()),
+                    _ => None,
+                };
+                canonical.map_or_else(|| value.clone(), Value::String)
             })
             .collect::<Vec<_>>();
         *counts.entry(serde_json::to_string(&row)?).or_insert(0) += 1;
@@ -239,66 +257,74 @@ pub(super) fn run(sdk: &Path, selected: &[String]) -> Result<()> {
         if !selected.is_empty() && !selected.contains(name) {
             continue;
         }
-        let source = fs::read(suite.join("models").join(format!("{name}.lua")))?;
+        let model = expected["model"].as_str().unwrap_or(name);
+        let source = fs::read(suite.join("models").join(format!("{model}.lua")))?;
         fs::write(project.root.join("pending.tmp"), source)?;
         fs::rename(
             project.root.join("pending.tmp"),
             project.root.join("project.lua"),
         )?;
-        let result = explorer.query().and_then(|result| {
-            let actual = result["columns"]
-                .as_array()
-                .ok_or("missing output columns")?;
-            let columns: Vec<_> = actual.iter().map(|column| column["name"].clone()).collect();
-            let expected_columns = expected["columns"]
-                .as_array()
-                .ok_or("expected an array of output column names")?;
-            let mut expected_rows = expected["rows"].clone();
-            let columns_match = if expected["match_columns_by_name"] == true {
-                let reorder: Option<Vec<_>> = columns
-                    .iter()
-                    .map(|name| {
-                        expected_columns
-                            .iter()
-                            .position(|expected| expected == name)
-                    })
-                    .collect();
-                if let Some(reorder) = reorder.filter(|positions| {
-                    positions.len() == expected_columns.len()
-                        && positions
-                            .iter()
-                            .copied()
-                            .collect::<std::collections::BTreeSet<_>>()
-                            .len()
-                            == expected_columns.len()
-                }) {
-                    for row in expected_rows
-                        .as_array_mut()
-                        .ok_or("expected an array of rows")?
-                    {
-                        let old = row
-                            .as_array()
-                            .filter(|row| row.len() == reorder.len())
-                            .ok_or("expected row has the wrong width")?;
-                        *row =
-                            Value::Array(reorder.iter().map(|&index| old[index].clone()).collect());
+        let empty = json!({});
+        let parameters = expected.get("parameters").unwrap_or(&empty);
+        let result = project
+            .check()
+            .and_then(|()| explorer.query(parameters))
+            .and_then(|result| {
+                let actual = result["columns"]
+                    .as_array()
+                    .ok_or("missing output columns")?;
+                let columns: Vec<_> = actual.iter().map(|column| column["name"].clone()).collect();
+                let expected_columns = expected["columns"]
+                    .as_array()
+                    .ok_or("expected an array of output column names")?;
+                let mut expected_rows = expected["rows"].clone();
+                let columns_match = if expected["match_columns_by_name"] == true {
+                    let reorder: Option<Vec<_>> = columns
+                        .iter()
+                        .map(|name| {
+                            expected_columns
+                                .iter()
+                                .position(|expected| expected == name)
+                        })
+                        .collect();
+                    if let Some(reorder) = reorder.filter(|positions| {
+                        positions.len() == expected_columns.len()
+                            && positions
+                                .iter()
+                                .copied()
+                                .collect::<std::collections::BTreeSet<_>>()
+                                .len()
+                                == expected_columns.len()
+                    }) {
+                        for row in expected_rows
+                            .as_array_mut()
+                            .ok_or("expected an array of rows")?
+                        {
+                            let old = row
+                                .as_array()
+                                .filter(|row| row.len() == reorder.len())
+                                .ok_or("expected row has the wrong width")?;
+                            *row = Value::Array(
+                                reorder.iter().map(|&index| old[index].clone()).collect(),
+                            );
+                        }
+                        true
+                    } else {
+                        false
                     }
-                    true
                 } else {
-                    false
+                    &columns == expected_columns
+                };
+                if !columns_match || rows(&result["rows"], actual)? != rows(&expected_rows, actual)?
+                {
+                    return Err(format!(
+                        "expected {expected}, got {}",
+                        json!({"columns": columns, "rows": result["rows"]})
+                    )
+                    .into());
                 }
-            } else {
-                &columns == expected_columns
-            };
-            if !columns_match || rows(&result["rows"], actual)? != rows(&expected_rows, actual)? {
-                return Err(format!(
-                    "expected {expected}, got {}",
-                    json!({"columns": columns, "rows": result["rows"]})
-                )
-                .into());
-            }
-            Ok(())
-        });
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 passed += 1;
@@ -315,4 +341,49 @@ pub(super) fn run(sdk: &Path, selected: &[String]) -> Result<()> {
         return Err(failures.join("\n").into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_compare_instant_and_number_values_exactly() {
+        let columns = [
+            json!({"type": "type/DateTime"}),
+            json!({"type": "type/Decimal"}),
+        ];
+        let counted = |row| rows(&row, &columns).unwrap();
+        let expected = counted(json!([["2024-03-31T21:30:00Z", "0.30000000000000004"]]));
+        assert_eq!(
+            expected,
+            counted(json!([[
+                "2024-04-01T00:30:00.000000000+03:00",
+                "3.0000000000000004e-1"
+            ]]))
+        );
+        assert_ne!(
+            expected,
+            counted(json!([[
+                "2024-03-31T21:30:00.000000001Z",
+                "0.30000000000000004"
+            ]]))
+        );
+        assert_ne!(expected, counted(json!([["2024-03-31T21:30:00Z", "0.3"]])));
+    }
+
+    #[test]
+    fn rows_keep_text_and_boolean_types() {
+        let columns = [
+            json!({"type": "type/Text"}),
+            json!({"type": "type/Boolean"}),
+        ];
+        let counted = |row| rows(&row, &columns).unwrap();
+        let expected = counted(json!([["2024-03-31T21:30:00Z", true]]));
+        assert_ne!(expected, counted(json!([["2024-03-31T21:30:00Z", 1]])));
+        assert_ne!(
+            expected,
+            counted(json!([["2024-04-01T00:30:00+03:00", true]]))
+        );
+    }
 }
