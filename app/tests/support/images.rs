@@ -299,13 +299,15 @@ return Days
             {"id":1,"buyer":"B","country":"FR"},
             {"id":2,"buyer":"B","country":"FR"},
             {"id":3,"buyer":"B"},
-            {"id":4,"buyer":"","country":"US"}
+            {"id":4,"buyer":"","country":"US"},
+            {"id":5}
         ]))],
         "queries":[{"name":"local image","sql":query["sql"],"parameters":query["parameters"],
             "expected":[
                 {"buyer":"B","country":"FR","orders":2,"total":5},
                 {"buyer":"B","country":null,"orders":2,"total":5},
-                {"buyer":"","country":"US","orders":2,"total":5}
+                {"buyer":"","country":"US","orders":2,"total":5},
+                {"buyer":null,"country":null,"orders":2,"total":5}
             ]}]
     });
     assert_eq!(sql_execution::check(&fixture, false), 1);

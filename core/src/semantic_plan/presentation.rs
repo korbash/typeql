@@ -9,51 +9,31 @@ use crate::formula::{Expression, ExpressionKind};
 use crate::{
     formula::Expressions,
     model,
-    storage::{
-        cell_operation::{Member, Operation},
-        CellFormula, CellId, CellInput,
-    },
+    storage::{cell_operation::Operation, CellFormula, CellId, CellInput},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod bindings;
 mod display;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 /// Display is a projection of the exact population. No projection column is
 /// added to its row identity, and nullable values never become row predicates.
-pub(crate) fn dimension(
+pub(crate) fn project(
     store: &crate::storage::Store,
     cell: &CellId,
-    columns: Vec<(String, CellId)>,
+    columns: Vec<(String, Option<(CellFormula, Completed)>)>,
 ) -> Result<crate::sql::Graph> {
-    let mut evaluator = crate::module_graph::cell_evaluator()?;
+    let evaluator = crate::module_graph::cell_evaluator()?;
     let mut temporary = BTreeMap::new();
     let mut selected = Vec::new();
-    for (name, metric) in columns {
-        if name == "_value" && &metric == cell {
-            let (_, value) = (
-                store
-                    .cell_formula(cell)?
-                    .ok_or("missing scalar image formula")?,
-                store.cell_result_required(cell)?,
-            );
+    for (name, application) in columns {
+        let Some((formula, value)) = application else {
+            let value = store.cell_result_required(cell)?;
             let super::values::StaticType::Set(dtype) = value.r#type else {
                 return Err("scalar image has no display type".into());
             };
-            selected.push((name, metric, dtype, true));
+            selected.push((name, *cell, dtype, true));
             continue;
-        }
-        let formula = CellFormula {
-            operation: Operation::Member(Member::default()),
-            inputs: vec![CellInput::Cell(cell.clone()), CellInput::Cell(metric)],
         };
-        let value = evaluator.evaluate(&formula, |id| {
-            Ok((
-                store
-                    .cell_formula(id)?
-                    .ok_or("missing display metric formula")?,
-                store.cell_result_required(id)?,
-            ))
-        })?;
         if let Value::Error(cause) = &value.value {
             return Err(cause.clone().into());
         }
@@ -64,20 +44,28 @@ pub(crate) fn dimension(
         };
         selected.push((name, id, dtype.result.clone(), false));
     }
+    let mut fetched = HashMap::new();
     let mut view = View {
         fetch: &mut |id: &CellId| -> Result<(CellFormula, Completed)> {
             if let Some(value) = temporary.get(id) {
                 return Ok(value.clone());
             }
-            Ok((
+            if let Some(value) = fetched.get(id) {
+                return Ok(Clone::clone(value));
+            }
+            let value = (
                 store.cell_formula(id)?.ok_or("missing SQL input formula")?,
                 store.cell_result_required(id)?,
-            ))
+            );
+            fetched.insert(*id, value.clone());
+            Ok(value)
         },
         physical: store,
         day: evaluator.builtin("Day").cloned(),
         physical_columns: BTreeMap::new(),
         recoveries: None,
+        recovery_by_population: HashMap::new(),
+        reference_kinds: HashMap::new(),
         failed_recovery_sources: None,
         missing_physical_populations: BTreeSet::new(),
         complete_vertical_joins: BTreeSet::new(),
@@ -91,6 +79,8 @@ pub(crate) fn dimension(
         cells: BTreeMap::new(),
         active: BTreeSet::new(),
         pullbacks: vec![],
+        pullback_scope: 0,
+        pullback_scopes: HashMap::new(),
     };
     let (formula, value) = view.load(cell)?;
     let source = match value.value {
@@ -120,6 +110,39 @@ pub(crate) fn dimension(
         source,
     })
 }
+
+#[cfg(test)]
+pub(crate) fn dimension(
+    store: &crate::storage::Store,
+    cell: &CellId,
+    columns: Vec<(String, CellId)>,
+) -> Result<crate::sql::Graph> {
+    let mut evaluator = crate::module_graph::cell_evaluator()?;
+    let columns = columns
+        .into_iter()
+        .map(|(name, metric)| {
+            let application = if name == "_value" && metric == *cell {
+                None
+            } else {
+                let formula = CellFormula {
+                    operation: Operation::Member(Default::default()),
+                    inputs: vec![CellInput::Cell(*cell), CellInput::Cell(metric)],
+                };
+                let value = evaluator.evaluate(&formula, |id| {
+                    Ok((
+                        store
+                            .cell_formula(id)?
+                            .ok_or("missing display metric formula")?,
+                        store.cell_result_required(id)?,
+                    ))
+                })?;
+                Some((formula, value))
+            };
+            Ok((name, application))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    project(store, cell, columns)
+}
 #[cfg(test)]
 fn fixture_identity(operation: &Operation) -> bool {
     matches!(
@@ -131,6 +154,7 @@ fn fixture_identity(operation: &Operation) -> bool {
     )
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct Pullback {
     from: super::values::ResolvedSourceKey,
     parent: usize,
@@ -142,6 +166,8 @@ struct View<'a> {
     day: Option<Type>,
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
     recoveries: Option<Vec<bindings::RecoverySource>>,
+    recovery_by_population: HashMap<String, Vec<usize>>,
+    reference_kinds: HashMap<String, Option<model::StorageKind>>,
     failed_recovery_sources: Option<BTreeMap<String, String>>,
     missing_physical_populations: BTreeSet<String>,
     complete_vertical_joins: BTreeSet<usize>,
@@ -153,12 +179,14 @@ struct View<'a> {
     /// uses the same criterion).
     wanted_metric: Option<CellId>,
     pullbacks: Vec<Pullback>,
+    pullback_scope: usize,
+    pullback_scopes: HashMap<(usize, Pullback), usize>,
     fetch: &'a mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     expressions: Expressions,
     plans: Vec<model::Relation>,
     nominal_plans: BTreeMap<String, usize>,
-    cells: BTreeMap<(Option<String>, CellId), usize>,
-    active: BTreeSet<(Option<String>, CellId)>,
+    cells: BTreeMap<(Option<String>, usize, CellId), usize>,
+    active: BTreeSet<(Option<String>, usize, CellId)>,
 }
 impl View<'_> {
     fn load(&mut self, id: &CellId) -> Result<(CellFormula, Completed)> {
@@ -181,12 +209,19 @@ impl View<'_> {
         }
     }
     fn cell(&mut self, id: &CellId) -> Result<usize> {
+        let key = (
+            self.decoder_scope
+                .as_ref()
+                .map(|(binding, _)| binding.clone()),
+            self.pullback_scope,
+            *id,
+        );
+        let (formula, value) = self.load(id)?;
         {
-            let (formula, value) = self.load(id)?;
             if let (super::values::StaticType::Metric(dtype), Value::Metric(metric)) =
-                (value.r#type, value.value)
+                (&value.r#type, &value.value)
             {
-                let key = self.source_key(&metric.source, &formula)?;
+                let source_key = self.source_key(&metric.source, &formula)?;
                 let declared_field = match &formula.operation {
                     Operation::SourceField { key, .. } => Some(&key.name),
                     _ => None,
@@ -194,14 +229,18 @@ impl View<'_> {
                 if declared_field.is_some()
                     && !self
                         .physical_columns
-                        .contains_key(&(key.clone(), id.clone()))
+                        .contains_key(&(source_key.clone(), id.clone()))
                 {
                     self.wanted_metric = Some(id.clone());
                     let result = self.source(id, &formula, &metric.source);
                     self.wanted_metric = None;
                     result?;
                 }
-                if let Some((plan, name)) = self.physical_columns.get(&(key, id.clone())).cloned() {
+                if let Some((plan, name)) = self
+                    .physical_columns
+                    .get(&(source_key, id.clone()))
+                    .cloned()
+                {
                     return self.physical_reference(
                         &dtype.domain,
                         plan,
@@ -218,21 +257,12 @@ impl View<'_> {
                 }
             }
         }
-        // The same immutable decoder formula can be used with different
-        // explicitly selected representations in one SQL request.
-        let key = (
-            self.decoder_scope
-                .as_ref()
-                .map(|(binding, _)| binding.clone()),
-            *id,
-        );
-        if let Some(result) = self.cells.get(&key).filter(|_| self.pullbacks.is_empty()) {
+        if let Some(result) = self.cells.get(&key) {
             return Ok(*result);
         }
         if !self.active.insert(key.clone()) {
             return Err("cycle in owned expression inputs".into());
         }
-        let (formula, value) = self.load(id)?;
         let dtype = match &value.r#type {
             StaticType::Metric(dtype) => Some(&dtype.result),
             _ => None,
@@ -281,9 +311,7 @@ impl View<'_> {
             None => result,
         };
         self.active.remove(&key);
-        if self.pullbacks.is_empty() {
-            self.cells.insert(key, result);
-        }
+        self.cells.insert(key, result);
         Ok(result)
     }
 
@@ -627,8 +655,27 @@ impl View<'_> {
     /// is substituted; candidate rows and aggregate/key/value sources stay local.
     fn independent<T>(&mut self, lower: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let outer = std::mem::take(&mut self.pullbacks);
+        let scope = std::mem::take(&mut self.pullback_scope);
         let result = lower(self);
         self.pullbacks = outer;
+        self.pullback_scope = scope;
+        result
+    }
+    fn substituted<T>(
+        &mut self,
+        pullback: Pullback,
+        lower: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let scope = self.pullback_scope;
+        let next = self.pullback_scopes.len() + 1;
+        self.pullback_scope = *self
+            .pullback_scopes
+            .entry((scope, pullback.clone()))
+            .or_insert(next);
+        self.pullbacks.push(pullback);
+        let result = lower(self);
+        self.pullbacks.pop();
+        self.pullback_scope = scope;
         result
     }
     fn resolved_source_key(
@@ -974,15 +1021,13 @@ impl View<'_> {
                 },
             });
         }
-        self.pullbacks.push(Pullback {
+        let pullback = Pullback {
             from: underlying.comparison_key()?,
             parent,
             source,
             row,
-        });
-        let result = self.cell(function);
-        self.pullbacks.pop();
-        result
+        };
+        self.substituted(pullback, |view| view.cell(function))
     }
     fn group_identity(&mut self, keys: &[usize]) -> Result<usize> {
         let Some((&first, rest)) = keys.split_first() else {

@@ -76,7 +76,7 @@ fn revision_arg(args: &[String]) -> Result<&str> {
     Ok(revision)
 }
 
-fn check_revision(revision: &str) -> Result<()> {
+pub(crate) fn check_revision(revision: &str) -> Result<()> {
     if revision.len() == 40
         && revision
             .bytes()

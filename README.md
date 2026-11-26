@@ -412,8 +412,10 @@ Set `TYPEQL_SOURCE_REVISION=EXACT_COMMIT_ID` in your shell (PowerShell uses
 `$env:TYPEQL_SOURCE_REVISION`), then run the package command above. Move the
 resulting complete directory to your installation location and add its `bin`
 to PATH. Keep the previous complete directory to roll back; replace the SDK
-as a unit. A consumer without a local override checks its lock and package
-checksums before loading the model. `typeql doctor` identifies the active SDK.
+as a unit. Commands compare the revision built into their executable with
+the SDK manifest and the consumer lock. Each process verifies the Lua sources
+once. Explorer verifies the web bundle at startup. `typeql doctor` identifies
+the active SDK.
 
 ### Model source layout
 

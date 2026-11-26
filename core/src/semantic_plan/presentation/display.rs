@@ -215,7 +215,17 @@ impl View<'_> {
         Ok((when, value))
     }
 
-    pub(super) fn reference_kind(&mut self, mut dtype: &Type) -> Result<Option<StorageKind>> {
+    pub(super) fn reference_kind(&mut self, dtype: &Type) -> Result<Option<StorageKind>> {
+        let key = dtype.hash()?;
+        if let Some(&kind) = self.reference_kinds.get(&key) {
+            return Ok(kind);
+        }
+        let kind = self.reference_kind_uncached(dtype)?;
+        self.reference_kinds.insert(key, kind);
+        Ok(kind)
+    }
+
+    fn reference_kind_uncached(&mut self, mut dtype: &Type) -> Result<Option<StorageKind>> {
         let store = self.physical;
         let day = self.day.clone();
         let contracts = self.recoveries()?;
@@ -224,12 +234,11 @@ impl View<'_> {
             let mut kind = None;
             for binding in contracts {
                 let recovery = &binding.recovery;
-                let target = recovery.target.cell(store)?;
-                let Some(domain) = store.cell_dimension_domain(&target)? else {
+                let Some(domain) = binding.domain.as_ref() else {
                     continue;
                 };
                 // A fact-valued recovery shows the key itself, not an identity.
-                if !requested.equivalent(&domain)? || recovery.is_fact_value() {
+                if !requested.equivalent(domain)? || recovery.is_fact_value() {
                     continue;
                 }
                 let selection = recovery.target_selection.cell(store)?;
@@ -282,15 +291,13 @@ impl View<'_> {
             while let Source::Filter { input: parent, .. } = input {
                 input = parent;
             }
-            self.pullbacks.push(Pullback {
+            let pullback = Pullback {
                 from: input.comparison_key()?,
                 parent: carrier,
                 source: model::Source::Unit,
                 row: false,
-            });
-            let label = self.cell(setting);
-            self.pullbacks.pop();
-            label?
+            };
+            self.substituted(pullback, |view| view.cell(setting))?
         };
         let unit = Type::builtin(BuiltinKind::Unit);
         let kinds = if dtype.disjoint(&unit)? {

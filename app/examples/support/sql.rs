@@ -633,7 +633,27 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             // SQLite's 64-bit integer and floating-point conversions.
             json!(if digits.is_empty() { "0" } else { digits })
         }
+        "TO_TIMESTAMP_TZ" if a.len() == 2 && a[1] == 9 => {
+            let epoch = a[0]
+                .as_i64()
+                .map(i128::from)
+                .or_else(|| a[0].as_str()?.parse().ok())
+                .ok_or("timestamp expects an exact epoch")?;
+            let secs = i64::try_from(epoch.div_euclid(1_000_000_000)).map_err(|e| e.to_string())?;
+            let nanos = epoch.rem_euclid(1_000_000_000) as u32;
+            stamp(
+                DateTime::from_timestamp(secs, nanos)
+                    .ok_or("epoch is outside the timestamp range")?
+                    .fixed_offset(),
+            )
+        }
         "TO_TIMESTAMP_TZ" => stamp(date(0)?.with_timezone(&Utc).fixed_offset()),
+        "DATE_PART" if text(0)?.eq_ignore_ascii_case("epoch_nanosecond") => {
+            let timestamp = date(1)?;
+            let epoch = i128::from(timestamp.timestamp()) * 1_000_000_000
+                + i128::from(timestamp.timestamp_subsec_nanos());
+            i64::try_from(epoch).map_or_else(|_| json!(epoch.to_string()), |epoch| json!(epoch))
+        }
         "TO_DATE" => {
             json!({"__snowflake_scalar": "DATE", "text": date(0)?.date_naive().to_string()})
         }
@@ -760,7 +780,8 @@ fn register(db: &Connection) {
         ("TRY_TO_DECFLOAT", -1),
         ("TYPEQL_VARIANT_INTEGER", 1),
         ("TO_NUMBER", 3),
-        ("TO_TIMESTAMP_TZ", 1),
+        ("TO_TIMESTAMP_TZ", -1),
+        ("DATE_PART", 2),
         ("TO_DATE", 1),
         ("TO_VARCHAR", -1),
         ("TO_CHAR", 2),

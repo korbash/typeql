@@ -5,6 +5,88 @@
 use super::*;
 
 #[test]
+fn native_timestamp_read_preserves_the_utc_instant_and_nanoseconds() {
+    let source =
+        include_str!("../../../spec/snowflake_conformance/models/07b_native_timestamp.lua");
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert_eq!(
+        sql.matches("DATE_PART('epoch_nanosecond'").count(),
+        1,
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [{
+                    "database": "fixture", "name": "native_clock",
+                    "fields": [{"name": "ID", "kind": "integer"},
+                        {"name": "MOMENT", "kind": "datetime"}],
+                    "rows": [{"ID": 1, "MOMENT": "2024-03-31T23:30:15.123456789Z"}]
+                }],
+                "queries": [{"name": "native timestamp", "sql": sql, "parameters": query["parameters"],
+                    "expected": [[true, "2024-03-31", "2024-03-31T23:30:15.123456789Z"]]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
+fn filtered_metric_chain_reuses_shared_arithmetic_before_projection() {
+    let source = r#"
+local tq = require('typeql')
+local data = tq.namespace('data')
+tq.use(data)
+tq.set_default_namespace(data)
+data.Event = tq.dimension()
+local Event = data.Event
+Event:declare('id', tq.Integer, {inverse = true})
+Event:declare('amount', tq.Integer)
+local table = Event:materialized_as{database = 'fixture', table = 'events'}
+table.ID = table.id
+table.AMOUNT = table.amount
+data.Events = table
+Event:from{data.Events}
+local metric = Event.amount
+for level = 1, 10 do
+  local name = 'phase_' .. level
+  Event[name] = Event:case{{metric:gt(level), metric + 1}, default = metric * 2}
+  metric = Event[name]
+end
+local report = tq.namespace('report')
+report.Rows = Event:filter(Event.amount:gt(0))
+local out = report.Rows:with_namespace(report)
+out.value = metric
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert!(sql.len() < 12_000, "generated {} SQL bytes", sql.len());
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [{
+                    "database": "fixture", "name": "events",
+                    "fields": [{"name": "ID", "kind": "integer"},
+                        {"name": "AMOUNT", "kind": "integer"}],
+                    "rows": [{"ID": 1, "AMOUNT": 1}, {"ID": 2, "AMOUNT": -1}]
+                }],
+                "queries": [{"name": "filtered metric chain", "sql": sql,
+                    "parameters": query["parameters"], "expected": [[12]]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
 fn typed_union_parameters_compare_payloads_of_the_same_kind() {
     let source = include_str!("../../../spec/snowflake_conformance/models/43_union_parameters.lua");
     let model = Model::new(&[("demo/model.lua", source)]);

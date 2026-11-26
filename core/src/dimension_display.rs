@@ -49,6 +49,8 @@ pub(crate) struct ProjectedColumn {
     pub(crate) binding: BindingView,
     expression: Expr,
     value: ColumnType,
+    #[serde(skip)]
+    application: Option<(CellFormula, Completed)>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -133,14 +135,14 @@ pub struct CompiledProjection {
     pub inspection: Projection,
 }
 
-fn compile_projection(store: &Store, display: Projection) -> Result<CompiledProjection> {
+fn compile_projection(store: &Store, mut display: Projection) -> Result<CompiledProjection> {
     let columns = display
         .columns
-        .iter()
-        .map(|column| (column.name.clone(), column.cell.clone()))
+        .iter_mut()
+        .map(|column| (column.name.clone(), column.application.take()))
         .collect();
     let graph =
-        crate::semantic_plan::presentation::dimension(store, &display.dimension.cell, columns)?;
+        crate::semantic_plan::presentation::project(store, &display.dimension.cell, columns)?;
     let query = crate::sql::compile_graph(graph).map_err(|error| match error {
         CoreError::Internal(message) => CoreError::Read(ReadFailure::SqlLowering { message }),
         error => error,
@@ -243,6 +245,7 @@ pub(crate) fn project(
             } else {
                 ColumnType::Scalar(metric_type.result.clone())
             },
+            application: Some((application, selected)),
         });
     }
     if columns.is_empty() {
@@ -270,6 +273,7 @@ pub(crate) fn project(
                     description: None,
                 },
                 expression: Expr::Input(*cell),
+                application: None,
                 value: if reference_type(dtype) {
                     ColumnType::Reference(dtype.clone())
                 } else {

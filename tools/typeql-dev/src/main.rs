@@ -42,24 +42,32 @@ fn server(profile: &str) -> String {
     format!("app/target/{profile}/typeql-lsp{}", env::consts::EXE_SUFFIX)
 }
 fn build(sdk: &Path, release: bool) -> Result<()> {
-    cargo(
-        sdk,
-        "app",
-        "build",
-        if release {
-            &[
-                "--release",
-                "--features",
-                "sql-check",
-                "--bin",
-                "typeql-lsp",
-                "--bin",
-                "typeql-check",
-            ]
-        } else {
-            &["--bin", "typeql-lsp"]
-        },
-    )?;
+    let mut build = cargo_command(sdk, "app", "build");
+    if release {
+        build.args([
+            "--release",
+            "--features",
+            "sql-check",
+            "--bin",
+            "typeql-lsp",
+            "--bin",
+            "typeql-check",
+        ]);
+        if let Some(revision) = [
+            sdk_store::STAGE_REVISION,
+            "TYPEQL_SOURCE_REVISION",
+            "TANGLED_COMMIT_SHA",
+        ]
+        .into_iter()
+        .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()))
+        {
+            sdk_store::check_revision(&revision)?;
+            build.env("TYPEQL_EMBEDDED_SDK_REVISION", revision);
+        }
+    } else {
+        build.args(["--bin", "typeql-lsp"]);
+    }
+    run(&mut build)?;
     if release {
         copy(
             &sdk.join(server("release")),
@@ -185,6 +193,14 @@ fn package(sdk: &Path) -> Result<()> {
 /// Copies already-built artifacts into `dest` (which must not exist) and
 /// writes the stamped `sdk.json` and `checksums.json`. Builds nothing.
 fn write_package(sdk: &Path, dest: &Path, revision: &str) -> Result<()> {
+    for name in ["typeql", "typeql-check"] {
+        let output = Command::new(sdk.join(format!("bin/{name}{}", env::consts::EXE_SUFFIX)))
+            .arg("--sdk-revision")
+            .output()?;
+        if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != revision {
+            return Err(format!("SDK {name} was not built for revision {revision}").into());
+        }
+    }
     if !sdk.join("web/dist/explorer/browser/index.html").is_file() {
         return Err("Build Angular assets before packaging".into());
     }

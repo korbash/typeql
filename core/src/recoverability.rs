@@ -36,6 +36,10 @@ use crate::storage::{
     CellFormula, CellId, CellInput,
 };
 use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -48,30 +52,30 @@ pub(crate) enum Term {
     Leaf(CellId),
     /// `receiver.function`: a metric applied to a metric value.
     Apply {
-        function: Box<Term>,
+        function: Rc<Term>,
         /// The selected metric cell, usable as an inverse lookup key.
         selected: CellId,
-        receiver: Box<Term>,
+        receiver: Rc<Term>,
     },
     /// A named role of a tuple value.
-    Project { parent: Box<Term>, role: String },
+    Project { parent: Rc<Term>, role: String },
     /// A named tuple built from components.
-    Tuple(Vec<(String, Term)>),
+    Tuple(Vec<(String, Rc<Term>)>),
     /// `value:is(nil)` (`absent`) or `value:is_not(nil)`.
-    Presence { value: Box<Term>, absent: bool },
+    Presence { value: Rc<Term>, absent: bool },
     /// `value:is(Set)`, a membership check of a fact value.
-    Member { value: Box<Term>, set: CellId },
+    Member { value: Rc<Term>, set: CellId },
     /// A formula with an explicit inverse of its single metric input.
     Inverted {
         cell: CellId,
-        input: Box<Term>,
+        input: Rc<Term>,
         inverse: ExplicitInverse,
     },
     /// `case` with its (condition, value) branches and default value.
     Case {
         cell: CellId,
-        branches: Vec<(Term, Term)>,
-        default: Box<Term>,
+        branches: Vec<(Rc<Term>, Rc<Term>)>,
+        default: Rc<Term>,
     },
     /// A literal value inside a `case`.
     Literal(Datum),
@@ -79,7 +83,7 @@ pub(crate) enum Term {
     Other {
         cell: CellId,
         kind: OtherKind,
-        parts: Vec<Term>,
+        parts: Vec<Rc<Term>>,
     },
 }
 
@@ -106,30 +110,85 @@ fn cells(formula: &CellFormula) -> Vec<CellId> {
 
 /// The normalized term of a metric cell.
 pub(crate) fn term(cell: &CellId, fetch: &mut Fetch) -> Result<Term> {
-    term_at(cell, fetch, 0)
+    Ok(term_at(cell, fetch, &mut HashMap::new(), 0)?
+        .as_ref()
+        .clone())
 }
 
-fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
+type Terms = HashMap<CellId, Rc<Term>>;
+
+fn term_at(cell: &CellId, fetch: &mut Fetch, terms: &mut Terms, depth: usize) -> Result<Rc<Term>> {
     if depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
-        return Ok(Term::Leaf(*cell));
+        return Ok(Rc::new(Term::Leaf(*cell)));
     }
+    if let Some(term) = terms.get(cell) {
+        return Ok(Rc::clone(term));
+    }
+    let term = Rc::new(term_node(cell, fetch, terms, depth)?);
+    terms.insert(*cell, Rc::clone(&term));
+    Ok(term)
+}
+
+#[test]
+fn recovery_term_reads_each_shared_input_once() {
+    use crate::semantic_plan::values::{Completed, StaticType};
+
+    let leaf = CellFormula {
+        operation: Operation::Literal(Datum::Null),
+        inputs: vec![],
+    };
+    let mut root = leaf.id().unwrap();
+    let mut formulas = HashMap::from([(root, leaf)]);
+    for _ in 0..12 {
+        let pair = CellFormula {
+            operation: Operation::Product {
+                named: true,
+                fields: ["left", "right"]
+                    .map(|name| Component {
+                        name: Some(name.into()),
+                        value: Argument::Input(0),
+                    })
+                    .into(),
+            },
+            inputs: vec![CellInput::Cell(root)],
+        };
+        root = pair.id().unwrap();
+        formulas.insert(root, pair);
+    }
+    let value = Completed::new(Value::Error("test cell".into()), StaticType::Error).unwrap();
+    let mut reads = 0;
+    let output = term(&root, &mut |cell| {
+        reads += 1;
+        Ok((formulas[cell].clone(), value.clone()))
+    })
+    .unwrap();
+    let Term::Tuple(parts) = output else {
+        panic!("expected a tuple");
+    };
+    assert!(Rc::ptr_eq(&parts[0].1, &parts[1].1));
+    assert_eq!(reads, formulas.len());
+}
+
+fn term_node(cell: &CellId, fetch: &mut Fetch, terms: &mut Terms, depth: usize) -> Result<Term> {
     let (formula, _) = fetch(cell)?;
     let inputs = cells(&formula);
-    let nested = |cell: &CellId, fetch: &mut Fetch| term_at(cell, fetch, depth + 1);
+    let nested = |cell: &CellId, fetch: &mut Fetch, terms: &mut Terms| {
+        term_at(cell, fetch, terms, depth + 1)
+    };
     Ok(match &formula.operation {
         Operation::NamedValue { .. } | Operation::Refine(_) if !inputs.is_empty() => {
-            nested(&inputs[0], fetch)?
+            nested(&inputs[0], fetch, terms)?.as_ref().clone()
         }
         // A published formula restricts its body to the declared domain; the
         // representation already fixes the stored domain.
         Operation::Formula { unique: false } if inputs.len() >= 2 => {
             match fetch(&inputs[1])?.1.value {
-                Value::Metric(_) => nested(&inputs[1], fetch)?,
+                Value::Metric(_) => nested(&inputs[1], fetch, terms)?.as_ref().clone(),
                 _ => Term::Leaf(*cell),
             }
         }
         Operation::Member(member) if member.projection && !inputs.is_empty() => Term::Project {
-            parent: Box::new(nested(&inputs[0], fetch)?),
+            parent: nested(&inputs[0], fetch, terms)?,
             role: member.name.clone().unwrap_or_default(),
         },
         Operation::Member(member) if !member.projection => {
@@ -140,11 +199,11 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
             };
             let (_, receiver) = fetch(&receiver_cell)?;
             match receiver.value {
-                Value::Set { .. } => nested(&selected, fetch)?,
+                Value::Set { .. } => nested(&selected, fetch, terms)?.as_ref().clone(),
                 Value::Metric(_) => Term::Apply {
-                    function: Box::new(nested(&selected, fetch)?),
+                    function: nested(&selected, fetch, terms)?,
                     selected,
-                    receiver: Box::new(nested(&receiver_cell, fetch)?),
+                    receiver: nested(&receiver_cell, fetch, terms)?,
                 },
                 _ => Term::Leaf(*cell),
             }
@@ -161,7 +220,7 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
                 ) else {
                     return Ok(Term::Leaf(*cell));
                 };
-                roles.push((name, nested(input, fetch)?));
+                roles.push((name, nested(input, fetch, terms)?));
             }
             Term::Tuple(roles)
         }
@@ -171,7 +230,7 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
         } => match explicit_inverse(&formula, fetch)? {
             Some(inverse) => Term::Inverted {
                 cell: *cell,
-                input: Box::new(nested(&inverse.input, fetch)?),
+                input: nested(&inverse.input, fetch, terms)?,
                 inverse,
             },
             None => Term::Leaf(*cell),
@@ -180,14 +239,14 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
             let mut branches = Vec::new();
             for pair in inputs[1..inputs.len() - 1].chunks_exact(2) {
                 branches.push((
-                    case_part(&pair[0], fetch, depth)?,
-                    case_part(&pair[1], fetch, depth)?,
+                    case_part(&pair[0], fetch, terms, depth)?,
+                    case_part(&pair[1], fetch, terms, depth)?,
                 ));
             }
             Term::Case {
                 cell: *cell,
                 branches,
-                default: Box::new(case_part(&inputs[inputs.len() - 1], fetch, depth)?),
+                default: case_part(&inputs[inputs.len() - 1], fetch, terms, depth)?,
             }
         }
         Operation::Call {
@@ -195,14 +254,14 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
             arguments,
         } if !inputs.is_empty() => match arguments.as_slice() {
             [Argument::Scalar(Datum::Null)] => Term::Presence {
-                value: Box::new(nested(&inputs[0], fetch)?),
+                value: nested(&inputs[0], fetch, terms)?,
                 absent: *method == Method::Is,
             },
             [Argument::Dimension(index) | Argument::Input(index)]
                 if *method == Method::Is && inputs.len() > *index =>
             {
                 Term::Member {
-                    value: Box::new(nested(&inputs[0], fetch)?),
+                    value: nested(&inputs[0], fetch, terms)?,
                     set: inputs[*index],
                 }
             }
@@ -211,6 +270,7 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
                 OtherKind::Call(method.name().into()),
                 &inputs,
                 fetch,
+                terms,
                 depth,
             )?,
         },
@@ -222,6 +282,7 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
             },
             &inputs,
             fetch,
+            terms,
             depth,
         )?,
         Operation::Call { method, .. } => other(
@@ -229,6 +290,7 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
             OtherKind::Call(method.name().into()),
             &inputs,
             fetch,
+            terms,
             depth,
         )?,
         Operation::Unary(operator) => other(
@@ -239,9 +301,10 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
             },
             &inputs,
             fetch,
+            terms,
             depth,
         )?,
-        Operation::Case => other(*cell, OtherKind::Opaque, &inputs, fetch, depth)?,
+        Operation::Case => other(*cell, OtherKind::Opaque, &inputs, fetch, terms, depth)?,
         _ => Term::Leaf(*cell),
     })
 }
@@ -259,11 +322,16 @@ pub(crate) fn literal(cell: &CellId, fetch: &mut Fetch) -> Result<Option<Datum>>
     })
 }
 
-fn case_part(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Term> {
+fn case_part(
+    cell: &CellId,
+    fetch: &mut Fetch,
+    terms: &mut Terms,
+    depth: usize,
+) -> Result<Rc<Term>> {
     if let Some(value) = literal(cell, fetch)? {
-        return Ok(Term::Literal(value));
+        return Ok(Rc::new(Term::Literal(value)));
     }
-    term_at(cell, fetch, depth + 1)
+    term_at(cell, fetch, terms, depth + 1)
 }
 
 fn other(
@@ -271,13 +339,14 @@ fn other(
     kind: OtherKind,
     inputs: &[CellId],
     fetch: &mut Fetch,
+    terms: &mut Terms,
     depth: usize,
 ) -> Result<Term> {
     let mut parts = Vec::new();
     for input in inputs {
         // Populations and receivers are not values of the stored expression.
         if matches!(fetch(input)?.1.value, Value::Metric(_)) {
-            parts.push(term_at(input, fetch, depth + 1)?);
+            parts.push(term_at(input, fetch, terms, depth + 1)?);
         }
     }
     Ok(Term::Other { cell, kind, parts })
@@ -286,27 +355,35 @@ fn other(
 impl Term {
     /// Whether `target` is this term or occurs inside it.
     fn contains(&self, target: &Term) -> bool {
+        self.contains_once(target, &mut HashSet::new())
+    }
+
+    fn contains_once(&self, target: &Term, seen: &mut HashSet<*const Term>) -> bool {
+        if !seen.insert(self) {
+            return false;
+        }
         if self == target {
             return true;
         }
+        let mut contains = |term: &Term| term.contains_once(target, seen);
         match self {
             Term::Leaf(_) | Term::Literal(_) => false,
             Term::Apply {
                 function, receiver, ..
-            } => receiver.contains(target) || function.contains(target),
-            Term::Project { parent, .. } => parent.contains(target),
-            Term::Tuple(roles) => roles.iter().any(|(_, term)| term.contains(target)),
-            Term::Presence { value, .. } | Term::Member { value, .. } => value.contains(target),
-            Term::Inverted { input, .. } => input.contains(target),
+            } => contains(receiver) || contains(function),
+            Term::Project { parent, .. } => contains(parent),
+            Term::Tuple(roles) => roles.iter().any(|(_, term)| contains(term)),
+            Term::Presence { value, .. } | Term::Member { value, .. } => contains(value),
+            Term::Inverted { input, .. } => contains(input),
             Term::Case {
                 branches, default, ..
             } => {
-                default.contains(target)
-                    || branches.iter().any(|(condition, value)| {
-                        condition.contains(target) || value.contains(target)
-                    })
+                contains(default)
+                    || branches
+                        .iter()
+                        .any(|(condition, value)| contains(condition) || contains(value))
             }
-            Term::Other { parts, .. } => parts.iter().any(|part| part.contains(target)),
+            Term::Other { parts, .. } => parts.iter().any(|part| contains(part)),
         }
     }
 }
@@ -826,7 +903,9 @@ pub(crate) fn case_branches(term: &Term, fetch: &mut Fetch) -> Result<Option<Vec
     let mut tested = None;
     let mut sets = Vec::new();
     for (condition, value) in branches {
-        let (Term::Literal(literal), Term::Member { value: fact, set }) = (value, condition) else {
+        let (Term::Literal(literal), Term::Member { value: fact, set }) =
+            (value.as_ref(), condition.as_ref())
+        else {
             return Ok(None);
         };
         if literal.is_null() || literals.iter().any(|known| same_literal(known, literal)) {
@@ -851,7 +930,7 @@ pub(crate) fn case_branches(term: &Term, fetch: &mut Fetch) -> Result<Option<Vec
     Ok(Some(
         branches
             .iter()
-            .map(|(condition, _)| condition.clone())
+            .map(|(condition, _)| condition.as_ref().clone())
             .zip(literals)
             .collect(),
     ))
@@ -874,7 +953,7 @@ pub(crate) fn discriminated(term: &Term, fetch: &mut Fetch) -> Result<Vec<(Term,
     Ok(conditions
         .into_iter()
         .filter_map(|condition| match condition {
-            Term::Member { value, set } => Some((*value, set)),
+            Term::Member { value, set } => Some((value.as_ref().clone(), set)),
             _ => None,
         })
         .collect())
@@ -1223,14 +1302,14 @@ impl Deriver<'_, '_> {
             .iter()
             .map(|field| {
                 let role = Term::Project {
-                    parent: Box::new(target.clone()),
+                    parent: Rc::new(target.clone()),
                     role: field.name.clone(),
                 };
                 match target {
                     Term::Tuple(components) => components
                         .iter()
                         .find(|(name, _)| *name == field.name)
-                        .map(|(_, term)| term.clone())
+                        .map(|(_, term)| term.as_ref().clone())
                         .unwrap_or(role),
                     _ => role,
                 }
@@ -1346,24 +1425,26 @@ impl Deriver<'_, '_> {
                 } if per_branch.is_none() && **default == Term::Literal(Datum::Null) => {
                     let cases = branches
                         .iter()
-                        .map(|(condition, key)| match (condition, key) {
-                            (
-                                Term::Member { value: fact, set },
-                                Term::Apply {
-                                    selected, receiver, ..
-                                },
-                            ) if **fact == *target && **receiver == *target => {
-                                Some((*set, *selected))
-                            }
-                            // The fact itself, a union of bases: the key of
-                            // each branch is read on that branch.
-                            (Term::Member { value: fact, set }, Term::Leaf(key))
-                                if **fact == *target =>
-                            {
-                                Some((*set, *key))
-                            }
-                            _ => None,
-                        })
+                        .map(
+                            |(condition, key)| match (condition.as_ref(), key.as_ref()) {
+                                (
+                                    Term::Member { value: fact, set },
+                                    Term::Apply {
+                                        selected, receiver, ..
+                                    },
+                                ) if **fact == *target && **receiver == *target => {
+                                    Some((*set, *selected))
+                                }
+                                // The fact itself, a union of bases: the key of
+                                // each branch is read on that branch.
+                                (Term::Member { value: fact, set }, Term::Leaf(key))
+                                    if **fact == *target =>
+                                {
+                                    Some((*set, *key))
+                                }
+                                _ => None,
+                            },
+                        )
                         .collect::<Option<Vec<_>>>();
                     if let Some(cases) = cases.filter(|cases| !cases.is_empty()) {
                         per_branch = Some((value.clone(), cases));

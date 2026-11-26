@@ -16,6 +16,10 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-env-changed=TYPEQL_EMBEDDED_SDK_REVISION");
+    if let Ok(revision) = std::env::var("TYPEQL_EMBEDDED_SDK_REVISION") {
+        println!("cargo:rustc-env=TYPEQL_EMBEDDED_SDK_REVISION={revision}");
+    }
     let mut hash = Sha256::new();
     sources(std::path::Path::new("src"), &mut hash);
     println!("cargo:rustc-env=TYPEQL_APP_HASH={:x}", hash.finalize());

@@ -150,7 +150,6 @@ impl ModelBuilder {
         if let Some(model) = existing.filter(|model| model.is_alive()) {
             return Ok(model);
         }
-        workspace.verify()?;
         let remote = crate::workspace_owner::Client::connect(&workspace)?;
         let host = Host::remote(remote.clone());
         let model = Arc::new(Self {
@@ -244,6 +243,7 @@ impl ModelBuilder {
         let run = shared.clone();
         let thread = std::thread::Builder::new()
             .name("typeql-model-builder".into())
+            .stack_size(typeql_core::ENGINE_STACK_BYTES)
             .spawn(move || manage(project, worker_host, run))
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
@@ -362,13 +362,26 @@ impl ModelBuilder {
         self.wait(cancel)?;
         let _parse_work = self.shared.parse_work.enter();
         let mut report = self.report()?;
-        report["errors"] = saved::wire(
+        report["errors"] = self.diagnostics()?;
+        Ok(report)
+    }
+    pub(crate) fn rebuild_errors(
+        &self,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Value, RequestFailure> {
+        if let Some(remote) = &self.remote {
+            return remote.call_until("rebuild_errors", Value::Null, cancel);
+        }
+        self.wait(cancel)?;
+        self.diagnostics()
+    }
+    fn diagnostics(&self) -> Result<Value, RequestFailure> {
+        Ok(saved::wire(
             self.host
                 .published()?
                 .diagnostics(None)
-                .map_err(|error| error.to_string())?,
-        )?;
-        Ok(report)
+                .map_err(RequestFailure::from)?,
+        )?)
     }
     pub fn report(&self) -> Result<Value, String> {
         if let Some(remote) = &self.remote {

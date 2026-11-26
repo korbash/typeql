@@ -1357,24 +1357,26 @@ fn promised_fields(
     else {
         return Err("from target must be a dimension".into());
     };
-    let mut stored = Vec::new();
-    for binding in bindings.values() {
-        let Some(Contract::Representation(table)) = store
-            .physical_binding(binding)?
-            .map(|binding| binding.contract)
-        else {
-            continue;
-        };
-        for (_, column) in columns(store, &table.selection.cell(store)?)? {
-            stored.push(term(&column, &mut fetch)?);
-        }
-    }
     // A derived set (an image, a grouping, a summary) promises the visible
     // fields stored directly; a set of declared bases only its base
     // properties (computed metrics are computed from them).
     let projections =
         crate::storage::bindings::row_key::fact_projections(&dtype, visible, &mut fetch)?;
     let derived = projections.is_some() || crate::recoverability::bases(&dtype)?.is_none();
+    let mut stored = Vec::new();
+    if derived {
+        for binding in bindings.values() {
+            let Some(Contract::Representation(table)) = store
+                .physical_binding(binding)?
+                .map(|binding| binding.contract)
+            else {
+                continue;
+            };
+            for (_, column) in columns(store, &table.selection.cell(store)?)? {
+                stored.push(term(&column, &mut fetch)?);
+            }
+        }
+    }
     let mut promised = Vec::new();
     for (index, (name, cell)) in visible.iter().enumerate() {
         let projection = projections

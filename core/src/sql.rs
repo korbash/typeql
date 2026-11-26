@@ -459,10 +459,17 @@ fn read_column(table: &str, column: &Column, tag: Option<&str>) -> Result<Sql> {
             tag.map(|name| Sql::column(table, name).typed(PhysicalType::Text)),
         );
     }
-    Ok(if let Some(carrier) = column.physical_type {
-        raw.typed(carrier)
-    } else {
-        raw
+    Ok(match column.physical_type {
+        // TIME values without an offset are UTC. Extracting the epoch from
+        // NTZ uses its wall clock directly; TZ/LTZ use their actual instant.
+        Some(PhysicalType::Timestamp) => sql!(
+            "TO_TIMESTAMP_TZ(DATE_PART('epoch_nanosecond', ",
+            raw,
+            "), 9)"
+        )
+        .typed(PhysicalType::Timestamp),
+        Some(carrier) => raw.typed(carrier),
+        None => raw,
     })
 }
 
@@ -664,7 +671,9 @@ impl Renderer {
 }
 struct Compiler {
     graph: Graph,
-    plans: HashMap<Id, Relation>,
+    required_fields: HashMap<(Id, Vec<Id>), BTreeSet<String>>,
+    tuple_fields: HashMap<(Id, String, usize), Id>,
+    plans: HashMap<Id, std::sync::Arc<Relation>>,
     keys: HashMap<Id, usize>,
     expressions_by_key: HashMap<Expression, usize>,
     key_visiting: HashSet<Id>,
@@ -679,7 +688,9 @@ struct Compiler {
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
     fact_shapes: HashMap<Id, Option<KeyShape>>,
     reuse_check: HashMap<Id, bool>,
-    fallible: HashMap<Id, bool>,
+    properties: HashMap<Id, u8>,
+    property_visiting: HashSet<Id>,
+    disjoint_unions: HashMap<Vec<Id>, bool>,
     overflowable_shared: HashSet<usize>,
     physical_types: std::cell::RefCell<HashMap<Id, Option<PhysicalType>>>,
     unit_plan: Option<Id>,
@@ -689,17 +700,51 @@ impl Compiler {
     /// Conservative query-local test. Reads have already crossed the typed
     /// binding boundary. These operations may still reject a value at runtime.
     fn may_raise(&mut self, id: Id) -> Result<bool> {
-        if let Some(&value) = self.fallible.get(&id) {
-            return Ok(value);
+        Ok(self.expression_properties(id)? & Self::FALLIBLE != 0)
+    }
+
+    const FALLIBLE: u8 = 1;
+    const STAGE: u8 = 2;
+    const ARITHMETIC: u8 = 4;
+    const WINDOW: u8 = 8;
+
+    fn expression_properties(&mut self, id: Id) -> Result<u8> {
+        if let Some(&properties) = self.properties.get(&id) {
+            return Ok(properties);
         }
-        let value = self.contains(id, |kind| match kind {
+        if !self.property_visiting.insert(id) {
+            return Err("cyclic SQL expression graph".into());
+        }
+        let kind = &self.expression(id)?.kind;
+        let mut properties = match kind {
+            ExpressionKind::Aggregate { .. }
+            | ExpressionKind::Group { .. }
+            | ExpressionKind::Top { .. }
+            | ExpressionKind::TopKey { .. } => Self::STAGE,
+            ExpressionKind::Window { .. } => Self::STAGE | Self::WINDOW,
+            ExpressionKind::Binary { .. } => Self::ARITHMETIC,
+            _ => 0,
+        };
+        if self.can_raise(kind) {
+            properties |= Self::FALLIBLE;
+        }
+        for child in self.children(id)? {
+            properties |= self.expression_properties(child)?;
+        }
+        self.property_visiting.remove(&id);
+        self.properties.insert(id, properties);
+        Ok(properties)
+    }
+
+    fn can_raise(&self, kind: &ExpressionKind) -> bool {
+        match kind {
             ExpressionKind::Call { name, arguments } => {
                 if matches!(
                     name.as_str(),
                     "to_timestamp" | "to_timestamp_tz" | "cast_date"
                 ) && arguments.len() == 1
-                    && self.expr(arguments[0]).is_ok_and(|expression| {
-                        matches!(expression.kind, ExpressionKind::Literal { value }
+                    && self.expression(arguments[0]).is_ok_and(|expression| {
+                        matches!(&expression.kind, ExpressionKind::Literal { value }
                         if value.as_str().is_some_and(|value| {
                             crate::temporal::timestamp_parts(value).is_some()
                         }))
@@ -729,9 +774,7 @@ impl Compiler {
                     )
             }
             _ => false,
-        })?;
-        self.fallible.insert(id, value);
-        Ok(value)
+        }
     }
 
     fn join_probe(&mut self, id: Id, r: &mut Renderer) -> Result<JoinProbe> {
@@ -776,9 +819,15 @@ impl Compiler {
     }
 
     fn new(graph: Graph) -> Self {
-        let plans = graph.plans.iter().map(|p| (p.id, p.clone())).collect();
+        let plans = graph
+            .plans
+            .iter()
+            .map(|p| (p.id, std::sync::Arc::new(p.clone())))
+            .collect();
         Self {
             graph,
+            required_fields: HashMap::new(),
+            tuple_fields: HashMap::new(),
             plans,
             keys: HashMap::new(),
             expressions_by_key: HashMap::new(),
@@ -794,7 +843,9 @@ impl Compiler {
             fact_dependencies: HashMap::new(),
             fact_shapes: HashMap::new(),
             reuse_check: HashMap::new(),
-            fallible: HashMap::new(),
+            properties: HashMap::new(),
+            property_visiting: HashSet::new(),
+            disjoint_unions: HashMap::new(),
             overflowable_shared: HashSet::new(),
             physical_types: Default::default(),
             unit_plan: None,
@@ -813,7 +864,7 @@ impl Compiler {
             let id = self.plans.keys().max().copied().unwrap_or(0) + 1;
             self.plans.insert(
                 id,
-                Relation {
+                std::sync::Arc::new(Relation {
                     id,
                     plan: Plan::Values {
                         rows: vec![BTreeMap::new()],
@@ -823,20 +874,25 @@ impl Compiler {
                     identity: None,
                     fact_domain: None,
                     row_key: None,
-                },
+                }),
             );
             id
         });
         Some(plan)
     }
     fn expr(&self, id: Id) -> Result<Expression> {
+        self.expression(id).cloned()
+    }
+    fn expression(&self, id: Id) -> Result<&Expression> {
         self.graph
             .expressions
             .get(id)
-            .cloned()
             .ok_or_else(|| crate::CoreError::Invalid(format!("unknown expression {id}")))
     }
     fn plan(&self, id: Id) -> Result<Relation> {
+        Ok((*self.shared_plan(id)?).clone())
+    }
+    fn shared_plan(&self, id: Id) -> Result<std::sync::Arc<Relation>> {
         self.plans
             .get(&id)
             .cloned()
@@ -861,7 +917,7 @@ impl Compiler {
         Ok(key)
     }
     fn children(&self, id: Id) -> Result<Vec<Id>> {
-        let e = self.expr(id)?;
+        let e = self.expression(id)?;
         let mut children = match &e.kind {
             ExpressionKind::Group { .. } => Vec::new(),
             ExpressionKind::InQuery { value, .. } | ExpressionKind::RangeContains { value, .. } => {
@@ -872,7 +928,8 @@ impl Compiler {
             ExpressionKind::In { value, candidates } => {
                 let mut local = vec![*value];
                 for id in candidates {
-                    if *id > 0 && !matches!(self.expr(*id)?.kind, ExpressionKind::Parameter { .. })
+                    if *id > 0
+                        && !matches!(self.expression(*id)?.kind, ExpressionKind::Parameter { .. })
                     {
                         local.push(*id);
                     }
@@ -896,12 +953,21 @@ impl Compiler {
         Ok(children)
     }
     fn walk(&self, id: Id, out: &mut Vec<Id>) -> Result<()> {
+        self.walk_roots(&[id], out, &mut |_, _| {})
+    }
+    fn walk_roots(
+        &self,
+        roots: &[Id],
+        out: &mut Vec<Id>,
+        edge: &mut impl FnMut(Id, Id),
+    ) -> Result<()> {
         fn visit(
             c: &Compiler,
             id: Id,
             out: &mut Vec<Id>,
             seen: &mut HashSet<Id>,
             active: &mut HashSet<Id>,
+            edge: &mut impl FnMut(Id, Id),
         ) -> Result<()> {
             if active.contains(&id) {
                 return Err("cyclic SQL expression graph".into());
@@ -912,12 +978,18 @@ impl Compiler {
             active.insert(id);
             out.push(id);
             for child in c.children(id)? {
-                visit(c, child, out, seen, active)?;
+                edge(id, child);
+                visit(c, child, out, seen, active, edge)?;
             }
             active.remove(&id);
             Ok(())
         }
-        visit(self, id, out, &mut HashSet::new(), &mut HashSet::new())
+        let mut seen = HashSet::new();
+        let mut active = HashSet::new();
+        for &id in roots {
+            visit(self, id, out, &mut seen, &mut active, edge)?;
+        }
+        Ok(())
     }
     /// Whether a rendered value can be SQL NULL. Only bound non-null
     /// columns, fact keys and non-null literals are known to be present.
@@ -994,7 +1066,7 @@ impl Compiler {
         if !seen.insert(self.key(id)?) {
             return Ok(id);
         }
-        let plan = self.plan(plan)?;
+        let plan = self.shared_plan(plan)?;
         let column = plan.schema.iter().find(|column| column.name == name);
         if let Some(formula) = column.and_then(|column| column.expression) {
             return self.origin(formula, seen);
@@ -1021,142 +1093,140 @@ impl Compiler {
         else {
             return Ok(None);
         };
-        if self.plan(original)?.identity.as_deref() != Some(&identity)
+        if self.shared_plan(original)?.identity.as_deref() != Some(&identity)
             || meta.target_plan != Some(original)
         {
             return Ok(None);
         }
-        for column in self.plan(plan)?.schema {
+        let relation = self.shared_plan(plan)?;
+        for column in &relation.schema {
             if let Some(expr) = column.expression {
                 let origin = self.origin(expr, &mut HashSet::new())?;
                 if matches!(self.expr(origin)?.kind, ExpressionKind::Field { plan, name: field } if plan == original && field == name)
                 {
-                    return Ok(Some(column.name));
+                    return Ok(Some(column.name.clone()));
                 }
             } else if plan == original && column.name == name {
-                return Ok(Some(column.name));
+                return Ok(Some(column.name.clone()));
             }
         }
         Ok(None)
     }
-    /// Whether every use of `id` among `nodes` projects a component of its
-    /// value: the typed fact key next to a fact-valued column is then unused.
-    fn projected_only(&self, id: Id, nodes: &[Id], roots: &[Id]) -> Result<bool> {
-        if roots.contains(&id) {
-            return Ok(false);
+    fn required(&mut self, expressions: &[Id], plan: Id) -> Result<BTreeSet<String>> {
+        let request = (plan, expressions.to_vec());
+        if let Some(names) = self.required_fields.get(&request) {
+            return Ok(names.clone());
         }
-        let mut used = false;
-        for &node in nodes {
-            if !self.children(node)?.contains(&id) {
+        let roots: HashSet<_> = expressions.iter().copied().collect();
+        let mut nodes = Vec::new();
+        let mut users: HashMap<Id, Vec<Id>> = HashMap::new();
+        self.walk_roots(expressions, &mut nodes, &mut |parent, child| {
+            users.entry(child).or_default().push(parent);
+        })?;
+
+        let mut names = BTreeSet::new();
+        let mut flat_uses = HashMap::new();
+        for &id in &nodes {
+            let ExpressionKind::Call { name, arguments } = &self.expression(id)?.kind else {
+                continue;
+            };
+            if !(name.starts_with("tuple_left_")
+                || name.starts_with("tuple_right_")
+                || name.starts_with("tuple_element_"))
+            {
                 continue;
             }
-            used = true;
-            let projection = matches!(
-                &self.expr(node)?.kind,
-                ExpressionKind::Call { name, arguments }
-                    if arguments.first() == Some(&id)
-                        && !name.contains("_keyed_")
-                        && (name.starts_with("tuple_left_")
-                            || name.starts_with("tuple_right_")
-                            || name.starts_with("tuple_element_"))
-            );
-            if !projection {
-                return Ok(false);
-            }
-        }
-        Ok(used)
-    }
-    fn required(&mut self, expressions: &[Id], plan: Id) -> Result<BTreeSet<String>> {
-        let mut names = BTreeSet::new();
-        for expression in expressions {
-            let mut nodes = Vec::new();
-            self.walk(*expression, &mut nodes)?;
-            let mut flat_uses = HashMap::new();
-            for node in nodes.clone() {
-                let ExpressionKind::Call { name, arguments } = self.expr(node)?.kind else {
-                    continue;
-                };
-                let Some(slot) = self.tuple_slot(&name, &arguments)? else {
-                    continue;
-                };
-                if let ExpressionKind::Field { plan: owner, name } = self.expr(slot)?.kind {
-                    if owner == plan {
-                        flat_uses.insert(node, arguments[0]);
-                        names.insert(name);
-                    }
+            let (name, arguments) = (name.clone(), arguments.clone());
+            let Some(slot) = self.tuple_slot(&name, &arguments)? else {
+                continue;
+            };
+            if let ExpressionKind::Field { plan: owner, name } = &self.expression(slot)?.kind {
+                if *owner == plan {
+                    flat_uses.insert(id, arguments[0]);
+                    names.insert(name.clone());
                 }
             }
-            for id in nodes.clone() {
-                match self.expr(id)?.kind {
-                    ExpressionKind::Field {
-                        plan: field_plan,
-                        name,
-                    } if field_plan == plan => {
-                        if !expressions.contains(&id)
-                            && flat_uses.values().any(|&value| value == id)
-                        {
-                            let mut needs_whole = false;
-                            for &use_site in &nodes {
-                                if flat_uses.get(&use_site) != Some(&id)
-                                    && self.children(use_site)?.contains(&id)
-                                {
-                                    needs_whole = true;
-                                    break;
-                                }
-                            }
-                            if !needs_whole {
-                                continue;
-                            }
-                        }
-                        let column = match name.as_str() {
-                            KEY => FACT.into(),
-                            FACT => {
-                                let population = self.plan(plan)?;
-                                if matches!(
-                                    &population.plan,
-                                    Plan::Cross { .. } | Plan::Union { .. }
-                                ) || matches!(&population.plan, Plan::Image { .. })
+        }
+        let mut uses = HashMap::new();
+        for (child, parents) in users {
+            let mut all_flat = true;
+            let mut all_projected = true;
+            for parent in parents {
+                all_flat &= flat_uses.get(&parent) == Some(&child);
+                all_projected &= matches!(
+                    &self.expression(parent)?.kind,
+                    ExpressionKind::Call { name, arguments }
+                        if arguments.first() == Some(&child)
+                            && !name.contains("_keyed_")
+                            && (name.starts_with("tuple_left_")
+                                || name.starts_with("tuple_right_")
+                                || name.starts_with("tuple_element_"))
+                );
+            }
+            uses.insert(child, (all_flat, all_projected));
+        }
+        for id in nodes {
+            match &self.expression(id)?.kind {
+                ExpressionKind::Field {
+                    plan: field_plan,
+                    name,
+                } if *field_plan == plan => {
+                    if !roots.contains(&id) && uses.get(&id).is_some_and(|(all_flat, _)| *all_flat)
+                    {
+                        continue;
+                    }
+                    let name = name.clone();
+                    let column = match name.as_str() {
+                        KEY => FACT.into(),
+                        FACT => {
+                            let population = self.plan(plan)?;
+                            if matches!(&population.plan, Plan::Cross { .. } | Plan::Union { .. })
+                                || matches!(&population.plan, Plan::Image { .. })
                                     && self.fact_key(id)?.is_some()
-                                {
-                                    names.insert(FACT.into());
-                                }
-                                let identity = population
-                                    .identity
-                                    .ok_or("logical fact has no bound identity")?;
-                                // A rebuilt key identifies its fact by the
-                                // typed key column next to it.
-                                if let Some(key) = population
-                                    .schema
+                            {
+                                names.insert(FACT.into());
+                            }
+                            let identity = population
+                                .identity
+                                .ok_or("logical fact has no bound identity")?;
+                            // A rebuilt key identifies its fact by the
+                            // typed key column next to it.
+                            if let Some(key) = population
+                                .schema
+                                .iter()
+                                .find(|column| column.name == identity)
+                                .and_then(|column| column.fact_key_column.clone())
+                            {
+                                names.insert(key);
+                            }
+                            identity
+                        }
+                        _ => {
+                            let key = self.plans.get(&plan).and_then(|plan| {
+                                plan.schema
                                     .iter()
-                                    .find(|column| column.name == identity)
+                                    .find(|c| c.name == name)
                                     .and_then(|column| column.fact_key_column.clone())
+                            });
+                            if let Some(key) = key {
+                                if roots.contains(&id)
+                                    || !uses
+                                        .get(&id)
+                                        .is_some_and(|(_, all_projected)| *all_projected)
                                 {
                                     names.insert(key);
                                 }
-                                identity
                             }
-                            _ => {
-                                let key = self.plans.get(&plan).and_then(|plan| {
-                                    plan.schema
-                                        .iter()
-                                        .find(|c| c.name == name)
-                                        .and_then(|column| column.fact_key_column.clone())
-                                });
-                                if let Some(key) = key {
-                                    if !self.projected_only(id, &nodes, expressions)? {
-                                        names.insert(key);
-                                    }
-                                }
-                                name
-                            }
-                        };
-                        names.insert(column);
-                    }
-                    ExpressionKind::Property { .. } => names.extend(self.local_property(id, plan)?),
-                    _ => {}
+                            name
+                        }
+                    };
+                    names.insert(column);
                 }
+                ExpressionKind::Property { .. } => names.extend(self.local_property(id, plan)?),
+                _ => {}
             }
         }
+        self.required_fields.insert(request, names.clone());
         Ok(names)
     }
     fn joins(&mut self, renderer: &Renderer) -> Result<Vec<JoinClause>> {
@@ -1360,14 +1430,16 @@ impl Compiler {
             });
         }
         let mut required = HashSet::new();
-        if !select.clauses.iter().any(|clause| {
+        let row_stage = !select.clauses.iter().any(|clause| {
             matches!(
                 clause,
-                Clause::Where(_) | Clause::Group(_) | Clause::Having(_) | Clause::Qualify(_)
+                Clause::Group(_) | Clause::Having(_) | Clause::Qualify(_)
             )
-        }) && order
-            .iter()
-            .any(|(key, _)| self.overflowable_shared.contains(key))
+        });
+        if row_stage
+            && order
+                .iter()
+                .any(|(key, _)| self.overflowable_shared.contains(key))
         {
             let mut memo = HashMap::new();
             for value in &select.projection {
@@ -1386,7 +1458,7 @@ impl Compiler {
         let mut carry = |column: &ColumnRef| {
             let next = names.len() + 1;
             names.entry(column.clone()).or_insert_with(|| {
-                let name = format!("__typeql_source_{next}");
+                let name = format!("__typeql_src_{next}");
                 fields.push(Sql::column(&column.relation, &column.name).aliased(&name));
                 name
             });
@@ -1407,6 +1479,20 @@ impl Compiler {
         let mut input = Select::new(fields);
         input.from = select.from.take();
         input.joins = std::mem::take(&mut select.joins);
+        if row_stage
+            && order
+                .iter()
+                .any(|(key, _)| self.overflowable_shared.contains(key))
+        {
+            select.clauses.retain(|clause| {
+                if matches!(clause, Clause::Where(_)) {
+                    input.clauses.push(clause.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         let mut input = self.cte(&input.query(), Some("expression_input"));
         let rename =
             |column: &ColumnRef| names.get(column).map(|name| Sql::column(row_alias, name));
@@ -1763,16 +1849,7 @@ impl Compiler {
                 | ExpressionKind::Coalesce { .. }
                 | ExpressionKind::Binary { .. }
         ) && !self.may_raise(id)?
-            && !self.contains(id, |node| {
-                matches!(
-                    node,
-                    ExpressionKind::Aggregate { .. }
-                        | ExpressionKind::Group { .. }
-                        | ExpressionKind::Window { .. }
-                        | ExpressionKind::Top { .. }
-                        | ExpressionKind::TopKey { .. }
-                )
-            })?;
+            && self.expression_properties(id)? & Self::STAGE == 0;
         self.reuse_check.insert(id, share);
         Ok(share)
     }
@@ -1791,7 +1868,7 @@ impl Compiler {
             None => value,
         };
         if share {
-            if self.contains(id, |node| matches!(node, ExpressionKind::Binary { .. }))? {
+            if self.expression_properties(id)? & Self::ARITHMETIC != 0 {
                 self.overflowable_shared.insert(key);
             }
             let value = value.shared(key);
@@ -3081,6 +3158,7 @@ impl Compiler {
             .plans
             .get_mut(&plan)
             .ok_or("missing grouped population")?;
+        let target = std::sync::Arc::make_mut(target);
         if !target.schema.iter().any(|c| c.name == raw) {
             target.schema.push(Column {
                 name: raw.clone(),
@@ -3850,7 +3928,7 @@ impl Compiler {
                 return self.compile_facts(id, std::mem::take(required));
             }
         }
-        let p = self.plan(id)?;
+        let p = self.shared_plan(id)?;
         // A catalog read keeps its literal rows whole and identifies a row by
         // its record number; a table read selects only the requested columns
         // and identifies a row by its row key columns, which `required` need
@@ -4092,9 +4170,7 @@ impl Compiler {
                     let mut conditions = Vec::new();
                     let mut windows = Vec::new();
                     for condition in predicates {
-                        if self.contains(*condition, |node| {
-                            matches!(node, ExpressionKind::Window { .. })
-                        })? {
+                        if self.expression_properties(*condition)? & Self::WINDOW != 0 {
                             windows.push(*condition)
                         } else {
                             conditions.push(*condition)
@@ -4123,7 +4199,7 @@ impl Compiler {
         let name = match &p.plan {
             Plan::Table { table } if !p.plan_reads_identity(&selected) => table_alias(table),
             _ if p.name.is_empty() => p.plan.name().into(),
-            _ => p.name,
+            _ => p.name.clone(),
         };
         self.sql_names.insert(sql.clone(), name);
         Ok(sql)

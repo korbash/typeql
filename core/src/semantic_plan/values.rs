@@ -598,7 +598,7 @@ mod tests {
 
 /// Lossless comparison data for this computation only. It is never serialized
 /// or persisted, and cannot establish freshness or validate a saved name.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ResolvedSourceKey {
     bytes: Vec<u8>,
     unit: bool,

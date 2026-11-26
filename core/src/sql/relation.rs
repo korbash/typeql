@@ -605,8 +605,22 @@ impl fmt::Display for Guard {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Query(Arc<Node>);
+#[derive(Clone, Debug)]
+pub(super) struct Query(Arc<Node>, u64);
+
+impl PartialEq for Query {
+    fn eq(&self, other: &Self) -> bool {
+        self.1 == other.1 && (Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0)
+    }
+}
+
+impl Eq for Query {}
+
+impl Hash for Query {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.1.hash(state);
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Node {
@@ -971,7 +985,7 @@ impl Select {
     }
 
     pub(super) fn query(self) -> Query {
-        Query(Arc::new(Node::Select(self)))
+        Query::new(Node::Select(self))
     }
 }
 
@@ -983,6 +997,11 @@ enum Columns {
 }
 
 impl Query {
+    fn new(node: Node) -> Self {
+        let mut hash = DefaultHasher::new();
+        node.hash(&mut hash);
+        Self(Arc::new(node), hash.finish())
+    }
     pub(super) fn map_ctes(&self, replace: &impl Fn(&str) -> Option<RelationRef>) -> Self {
         let rewrite = |from: &mut From| {
             if let RelationRef::Cte(name) = &from.relation {
@@ -1079,9 +1098,32 @@ impl Query {
                             .iter()
                             .all(|value| value.output_name().is_some())
                     {
+                        let used_aggregates = select
+                            .projection
+                            .iter()
+                            .filter_map(|projection| match projection.0.as_ref() {
+                                Expression::Alias { name, value }
+                                    if needed.contains(name)
+                                        && matches!(
+                                            value.0.as_ref(),
+                                            Expression::GroupAggregate(_)
+                                        ) =>
+                                {
+                                    Some(value.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect::<HashSet<_>>();
                         select.projection.retain(|value| {
-                            needed.contains(value.output_name().unwrap())
-                                || value.contains_group_aggregate()
+                            if needed.contains(value.output_name().unwrap()) {
+                                return true;
+                            }
+                            if let Expression::Alias { value, .. } = value.0.as_ref() {
+                                if used_aggregates.contains(value) {
+                                    return false;
+                                }
+                            }
+                            value.contains_group_aggregate()
                         });
                         if select.projection.is_empty() {
                             select.projection.push(Sql::from("1").aliased("__row"));
@@ -1114,7 +1156,7 @@ impl Query {
         if inputs.len() == 1 {
             inputs.pop().unwrap()
         } else {
-            Self(Arc::new(Node::Union { inputs, all }))
+            Self::new(Node::Union { inputs, all })
         }
     }
 }
@@ -1164,8 +1206,8 @@ struct ForwardingProjection {
     columns: HashMap<String, String>,
 }
 
-/// Remove projection-only CTEs and share identical lookup targets. The
-/// column mapping preserves the public names of the consuming SELECT.
+/// Remove projection-only CTEs, share equal lookups and let consumers reuse
+/// a single output for each repeated aggregate.
 fn simplify_sources(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
     fn rewrite(query: Query, forward: &HashMap<String, ForwardingProjection>) -> Query {
         let mut select = match query.0.as_ref() {
@@ -1305,11 +1347,35 @@ fn simplify_sources(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, 
         })
     }
 
+    fn repeated_aggregates(name: &str, query: &Query) -> Option<ForwardingProjection> {
+        let Node::Select(select) = query.0.as_ref() else {
+            return None;
+        };
+        let mut seen = HashMap::<&Sql, &str>::new();
+        let mut columns = HashMap::new();
+        for projection in &select.projection {
+            let Expression::Alias { name, value } = projection.0.as_ref() else {
+                continue;
+            };
+            if matches!(value.0.as_ref(), Expression::GroupAggregate(_)) {
+                let canonical = *seen.entry(value).or_insert(name);
+                if canonical != name {
+                    columns.insert(name.clone(), canonical.to_owned());
+                }
+            }
+        }
+        (!columns.is_empty()).then(|| ForwardingProjection {
+            source: name.into(),
+            columns,
+        })
+    }
+
     let mut forward = HashMap::new();
     let mut result = Vec::new();
     for (name, query) in ctes {
         let query = rewrite(query, &forward);
-        if let Some(projection) = forwarding(&query) {
+        if let Some(projection) = forwarding(&query).or_else(|| repeated_aggregates(&name, &query))
+        {
             forward.insert(name.clone(), projection);
         }
         // A wildcard or an unaliased consumer may still need this CTE.
@@ -1900,6 +1966,68 @@ fn push_predicates(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Qu
         }
     }
 
+    // A shared producer can absorb only predicates implied by every read.
+    // A null-extending join or an unfiltered reader contributes an empty set.
+    fn shareable(
+        query: &Query,
+        producers: &HashMap<String, Query>,
+        uses: &HashMap<String, usize>,
+        shared: &mut HashMap<String, HashSet<Vec<Sql>>>,
+    ) {
+        match query.0.as_ref() {
+            Node::Union { inputs, .. } => {
+                for input in inputs {
+                    shareable(input, producers, uses, shared);
+                }
+            }
+            Node::Select(select) => {
+                let readers =
+                    select
+                        .from
+                        .iter()
+                        .map(|from| (from, true))
+                        .chain(select.joins.iter().map(|join| {
+                            (
+                                join.target(),
+                                matches!(
+                                    join,
+                                    JoinClause::Cross(_) | JoinClause::Equal { inner: true, .. }
+                                ),
+                            )
+                        }));
+                for (from, eligible) in readers {
+                    let RelationRef::Cte(name) = &from.relation else {
+                        continue;
+                    };
+                    let Some(producer) = producers.get(name).filter(|_| uses[name] > 1) else {
+                        continue;
+                    };
+                    let mut predicates = HashSet::new();
+                    if let Some(alias) = from.alias.as_ref().filter(|_| eligible) {
+                        for clause in &select.clauses {
+                            if let Clause::Where(parts) = clause {
+                                for predicate in parts.iter().filter(|predicate| {
+                                    matches!(
+                                        predicate.0.as_ref(),
+                                        Expression::Value(ValueOp::MovablePredicate, _)
+                                    )
+                                }) {
+                                    predicates.extend(translate(producer, alias, predicate));
+                                }
+                            }
+                        }
+                    }
+                    shared
+                        .entry(name.clone())
+                        .and_modify(|common| {
+                            common.retain(|predicate| predicates.contains(predicate));
+                        })
+                        .or_insert(predicates);
+                }
+            }
+        }
+    }
+
     fn install(query: &Query, predicates: &mut impl Iterator<Item = Sql>) -> Query {
         match query.0.as_ref() {
             Node::Union { inputs, all } => Query::union(
@@ -1933,13 +2061,14 @@ fn push_predicates(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Qu
         query: &Query,
         producers: &HashMap<String, Query>,
         uses: &HashMap<String, usize>,
+        shared: &HashMap<String, HashSet<Vec<Sql>>>,
         demand: &mut HashMap<String, Vec<Vec<Sql>>>,
     ) -> Query {
         match query.0.as_ref() {
             Node::Union { inputs, all } => Query::union(
                 inputs
                     .iter()
-                    .map(|input| move_from(input, producers, uses, demand))
+                    .map(|input| move_from(input, producers, uses, shared, demand))
                     .collect(),
                 *all,
             ),
@@ -1964,7 +2093,7 @@ fn push_predicates(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Qu
                     let Some(alias) = &from.alias else {
                         continue;
                     };
-                    if uses[name] != 1 {
+                    if uses[name] != 1 && shared.get(name).is_none_or(HashSet::is_empty) {
                         continue;
                     }
                     let Some(input) = producers.get(name) else {
@@ -1980,11 +2109,12 @@ fn push_predicates(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Qu
                                     return true;
                                 }
                                 if let Some(translated) = translate(input, alias, predicate) {
-                                    demand.entry(name.clone()).or_default().push(translated);
-                                    false
-                                } else {
-                                    true
+                                    if uses[name] == 1 || shared[name].contains(&translated) {
+                                        demand.entry(name.clone()).or_default().push(translated);
+                                        return false;
+                                    }
                                 }
+                                true
                             });
                         }
                     }
@@ -2002,13 +2132,21 @@ fn push_predicates(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Qu
         count(input, &mut uses);
     }
     let producers = ctes.iter().cloned().collect::<HashMap<_, _>>();
-    let output = move_from(&query, &producers, &uses, &mut demand);
+    let mut shared = HashMap::new();
+    shareable(&query, &producers, &uses, &mut shared);
+    for (_, input) in &ctes {
+        shareable(input, &producers, &uses, &mut shared);
+    }
+    let output = move_from(&query, &producers, &uses, &shared, &mut demand);
     let mut result = Vec::new();
     for (name, mut input) in ctes.into_iter().rev() {
         for predicates in demand.remove(&name).into_iter().flatten() {
             input = install(&input, &mut predicates.into_iter());
         }
-        result.push((name, move_from(&input, &producers, &uses, &mut demand)));
+        result.push((
+            name,
+            move_from(&input, &producers, &uses, &shared, &mut demand),
+        ));
     }
     result.reverse();
     (result, output)
@@ -2021,6 +2159,80 @@ fn render_query(query: &Query) -> Result<String> {
         crate::CoreError::Internal("a non-scalar operation reached the Snowflake printer".into())
     })?;
     Ok(output)
+}
+
+#[cfg(test)]
+#[test]
+fn a_shared_read_receives_only_predicates_required_by_both_readers() {
+    let mut read = Select::new(vec![Sql::column("b", "id")]);
+    read.from = Some(From::aliased(RelationRef::Table("table".into()), "b"));
+    let reader = |alias: &str, filtered: bool| {
+        let id = Sql::column(alias, "id");
+        let mut select = Select::new(vec![id.clone()]);
+        select.from = Some(From::aliased(RelationRef::Cte("read".into()), alias));
+        if filtered {
+            select.clauses.push(Clause::Where(vec![Sql::value(
+                ValueOp::MovablePredicate,
+                [sql!(id, " > 5")],
+            )]));
+        }
+        select.query()
+    };
+    for (both, expected) in [(true, (true, false)), (false, (false, true))] {
+        let output = Query::union(vec![reader("first", true), reader("second", both)], true);
+        let (ctes, output) = push_predicates(vec![("read".into(), read.clone().query())], output);
+        assert_eq!(
+            (
+                ctes[0].1.to_string().contains("WHERE"),
+                output.to_string().contains("WHERE")
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn identical_lookups_share_one_alias_and_keep_both_values() {
+    let mut select = Select::new(vec![
+        Sql::column("first", "label"),
+        Sql::column("second", "count"),
+    ]);
+    select.from = Some(From::aliased(RelationRef::Cte("source".into()), "s"));
+    for alias in ["first", "second"] {
+        select.joins.push(JoinClause::equal(
+            RelationRef::Cte("target".into()),
+            alias,
+            Sql::column("s", "key"),
+            "id",
+        ));
+    }
+    let (_, sql) = simplify_sources(Vec::new(), select.query());
+    let sql = sql.to_string();
+    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
+    assert!(sql.contains(r#""first"."label""#), "{sql}");
+    assert!(sql.contains(r#""first"."count""#), "{sql}");
+}
+
+#[test]
+fn projection_and_filter_share_equal_aggregate_output() {
+    let sum = sql!("SUM(", Sql::column("row", "quantity"), ")").group_aggregate();
+    let mut totals = Select::new(vec![sum.clone().aliased("value"), sum.aliased("filter")]);
+    totals.from = Some(From::aliased(RelationRef::Table("sales".into()), "row"));
+    let mut select = Select::new(vec![Sql::column("m", "value").aliased("sum")]);
+    select.from = Some(From::aliased(RelationRef::Cte("totals".into()), "m"));
+    select.clauses.push(Clause::Where(vec![sql!(
+        Sql::column("m", "filter"),
+        " > 0"
+    )]));
+    let (ctes, output) = simplify_sources(vec![("totals".into(), totals.query())], select.query());
+    let mut requests = HashMap::new();
+    let output = output
+        .retain_outputs(&Columns::All, &mut requests)
+        .to_string();
+    let needed = requests.remove("totals").unwrap();
+    let totals = ctes[0].1.retain_outputs(&needed, &mut requests);
+    assert!(output.contains(r#"WHERE "m"."value" > 0"#), "{output}");
+    assert_eq!(totals.to_string().matches("SUM(").count(), 1, "{totals}");
 }
 
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {

@@ -157,10 +157,10 @@ WITH
 
 "__typeql_15_expression_input" AS (
   SELECT
-    "inverse_1"."ID" AS "__typeql_source_1",
-    "member_2"."__value" AS "__typeql_source_2",
-    "inverse_1"."NAME" AS "__typeql_source_3",
-    "member_4"."__value" AS "__typeql_source_4"
+    "inverse_1"."ID" AS "__typeql_src_1",
+    "member_2"."__value" AS "__typeql_src_2",
+    "inverse_1"."NAME" AS "__typeql_src_3",
+    "member_4"."__value" AS "__typeql_src_4"
   FROM "__typeql_1_read_18615d29e1b4" AS "q1"
   LEFT JOIN "__typeql_1_read_18615d29e1b4" AS "inverse_1" ON "q1"."MANAGER_ID" = "inverse_1"."ID"
   LEFT JOIN "__typeql_5_members" AS "member_2" ON "inverse_1"."ID" = "member_2"."__value"
@@ -170,15 +170,15 @@ WITH
 
 "__typeql_16_shared_expression" AS (
   SELECT
-    "__typeql_row_input"."__typeql_source_1" AS "__typeql_source_1",
-    "__typeql_row_input"."__typeql_source_2" AS "__typeql_source_2",
-    "__typeql_row_input"."__typeql_source_3" AS "__typeql_source_3",
-    CASE WHEN COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_source_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_source_4" IS NOT NULL) END, FALSE) THEN 'active' ELSE 'other' END AS "__typeql_expression_9"
+    "__typeql_row_input"."__typeql_src_1" AS "__typeql_src_1",
+    "__typeql_row_input"."__typeql_src_2" AS "__typeql_src_2",
+    "__typeql_row_input"."__typeql_src_3" AS "__typeql_src_3",
+    CASE WHEN COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_src_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_src_4" IS NOT NULL) END, FALSE) THEN 'active' ELSE 'other' END AS "__typeql_expression_9"
   FROM "__typeql_15_expression_input" AS "__typeql_row_input"
 )
 
 SELECT
-  CASE WHEN COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_source_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_source_2" IS NOT NULL) END, FALSE) THEN "__typeql_row_input"."__typeql_source_3" ELSE CAST(NULL AS VARCHAR) END AS "admin_name",
+  CASE WHEN COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_src_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_src_2" IS NOT NULL) END, FALSE) THEN "__typeql_row_input"."__typeql_src_3" ELSE CAST(NULL AS VARCHAR) END AS "admin_name",
   COALESCE(("__typeql_row_input"."__typeql_expression_9" = 'active'), FALSE) AS "is_active",
   "__typeql_row_input"."__typeql_expression_9" AS "status"
 FROM "__typeql_16_shared_expression" AS "__typeql_row_input"]=]},

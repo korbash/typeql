@@ -271,7 +271,7 @@ impl Compiler {
         match &expression.kind {
             ExpressionKind::Field { plan, .. } if *plan == scope.input => return Ok(Some(id)),
             ExpressionKind::Field { plan, name } if *plan == scope.result => {
-                let result = self.plan(*plan)?;
+                let result = self.shared_plan(*plan)?;
                 let is_fact = name == FACT;
                 let name = if name == FACT {
                     result.identity.as_deref().unwrap_or(name)
@@ -280,7 +280,7 @@ impl Compiler {
                 };
                 let Some(value) = result
                     .schema
-                    .into_iter()
+                    .iter()
                     .find(|column| column.name == name)
                     .and_then(|column| column.expression)
                 else {
@@ -290,11 +290,11 @@ impl Compiler {
                     return Ok(None);
                 };
                 if is_fact {
-                    if let Some(domain @ FactDomain::Nominal(_)) = result.fact_domain {
+                    if let Some(domain @ FactDomain::Nominal(_)) = &result.fact_domain {
                         // Moving a lookup or filter to a stored key changes
                         // its carrier, while its nominal identity stays the
                         // same fact of the recovered dimension.
-                        let key = self.tag_fact(carrier, domain)?;
+                        let key = self.tag_fact(carrier, domain.clone())?;
                         return Ok(Some(self.graph.expressions.add(Expression {
                             meta: Default::default(),
                             kind: ExpressionKind::KeyedValue { carrier, key },
@@ -565,7 +565,11 @@ impl Compiler {
     }
 
     fn tuple_column_slot(&mut self, plan: Id, column: &str, index: usize) -> Result<Option<Id>> {
-        let relation = self.plan(plan)?;
+        let key = (plan, column.to_owned(), index);
+        if let Some(&field) = self.tuple_fields.get(&key) {
+            return Ok(Some(field));
+        }
+        let relation = self.shared_plan(plan)?;
         if !matches!(relation.plan, Plan::Project { .. } | Plan::Result { .. }) {
             return Ok(None);
         }
@@ -600,10 +604,12 @@ impl Compiler {
         };
         let leaf = format!("__typeql_tuple_{column}_{index}");
         let nullable = self.may_be_null(component)?;
+        drop(relation);
         let relation = self
             .plans
             .get_mut(&plan)
             .ok_or("missing tuple projection")?;
+        let relation = std::sync::Arc::make_mut(relation);
         if !relation.schema.iter().any(|field| field.name == leaf) {
             relation.schema.push(Column {
                 name: leaf.clone(),
@@ -613,10 +619,12 @@ impl Compiler {
                 ..Default::default()
             });
         }
-        Ok(Some(self.graph.expressions.add(Expression {
+        let field = self.graph.expressions.add(Expression {
             meta: Default::default(),
             kind: ExpressionKind::Field { plan, name: leaf },
-        })?))
+        })?;
+        self.tuple_fields.insert(key, field);
+        Ok(Some(field))
     }
 
     /// The constant value of `id` when it depends only on literals: a
@@ -738,16 +746,7 @@ impl Compiler {
             if !seen.insert(id) {
                 continue;
             }
-            let stage = self.contains(id, |node| {
-                matches!(
-                    node,
-                    ExpressionKind::Aggregate { .. }
-                        | ExpressionKind::Window { .. }
-                        | ExpressionKind::Group { .. }
-                        | ExpressionKind::Top { .. }
-                        | ExpressionKind::TopKey { .. }
-                )
-            })?;
+            let stage = self.expression_properties(id)? & Self::STAGE != 0;
             if stage {
                 // An arm of a case cannot be materialized on its own.
                 if !matches!(self.expr(id)?.kind, ExpressionKind::Case { .. }) {
@@ -873,9 +872,7 @@ impl Compiler {
             }
             let mut predicates = Vec::new();
             for condition in &input.conditions {
-                if self.contains(*condition, |node| {
-                    matches!(node, ExpressionKind::Window { .. })
-                })? {
+                if self.expression_properties(*condition)? & Self::WINDOW != 0 {
                     return Ok(None);
                 }
             }

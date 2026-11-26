@@ -28,6 +28,16 @@ static ALLOCATOR: typeql_core::Allocator = typeql_core::Allocator;
 
 fn main() {
     let arguments: Vec<String> = env::args().collect();
+    if arguments
+        .get(1)
+        .is_some_and(|argument| argument == "--sdk-revision")
+    {
+        println!(
+            "{}",
+            typeql_lsp::workspace::Workspace::BUILD_REVISION.unwrap_or_default()
+        );
+        return;
+    }
     // Worker invocations already belong to their parent's selected SDK.
     if arguments.get(1).map(String::as_str) == Some("worker") {
         let result = typeql_lsp::lua_worker::run(&arguments[2..]);

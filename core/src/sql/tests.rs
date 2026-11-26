@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn row_dependencies_visit_each_edge_once_across_shared_roots() {
+    let mut expressions = crate::formula::Expressions::standalone();
+    let mut add = |kind| {
+        expressions
+            .add(Expression {
+                meta: Default::default(),
+                kind,
+            })
+            .unwrap()
+    };
+    let first = add(ExpressionKind::Field {
+        plan: 1,
+        name: "qty".into(),
+    });
+    let mut root = first;
+    for _ in 0..64 {
+        root = add(ExpressionKind::Binary {
+            left: root,
+            right: root,
+            operator: Operator::Add,
+        });
+    }
+    let mut compiler = Compiler::new(Graph {
+        expressions,
+        plans: vec![],
+        entries: vec![],
+        source: Source::Unit,
+    });
+    let roots = [root, root - 1, first];
+    let mut nodes = Vec::new();
+    let mut edges = 0;
+    compiler
+        .walk_roots(&roots, &mut nodes, &mut |_, _| edges += 1)
+        .unwrap();
+    assert_eq!((nodes.len(), edges), (65, 128));
+    assert_eq!(
+        compiler.required(&roots, 1).unwrap(),
+        BTreeSet::from(["qty".into()])
+    );
+    assert_eq!(
+        compiler.expression_properties(root).unwrap(),
+        Compiler::ARITHMETIC
+    );
+    assert_eq!(compiler.properties.len(), 65);
+}
+
+#[test]
 fn sql_rejects_cyclic_expression_graphs() {
     let mut expressions = crate::formula::Expressions::standalone();
     let expression = expressions

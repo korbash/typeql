@@ -78,8 +78,14 @@ const EDITOR_MODELS: [&str; 5] = ["project", "schema", "dimensions", "builtins",
 // Only an explicit numbered migration deferral on the exact test can suppress
 // its special --ignored invocation. Ordinary expensive-test ignores still run.
 fn numbered_test_deferral(source: &str, test: &str) -> Option<String> {
-    let pattern = format!(r#"(?m)^#\[ignore = "(step [1-7]: [^"\r\n]+)"\]\r?\nfn {}\("#, regex::escape(test));
-    regex::Regex::new(&pattern).ok()?.captures(source).map(|capture| capture[1].to_owned())
+    let pattern = format!(
+        r#"(?m)^#\[ignore = "(step [1-7]: [^"\r\n]+)"\]\r?\nfn {}\("#,
+        regex::escape(test)
+    );
+    regex::Regex::new(&pattern)
+        .ok()?
+        .captures(source)
+        .map(|capture| capture[1].to_owned())
 }
 fn editor_migration_deferral(sdk: &Path) -> Result<Option<String>> {
     Ok(numbered_test_deferral(
@@ -256,7 +262,9 @@ fn owner_running(root: &Path) -> Result<bool> {
 fn stop_owners_with(sdk: &Path, mut stop: impl FnMut(&Path) -> Result<()>) -> Result<()> {
     let mut errors = Vec::new();
     for root in [
-        sdk.to_path_buf(), sdk.join("examples"), sdk.join("spec/sql_models"),
+        sdk.to_path_buf(),
+        sdk.join("examples"),
+        sdk.join("spec/sql_models"),
         sdk.join("spec/compile_models"),
     ] {
         if !owner_running(&root)? {
@@ -392,7 +400,11 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
             if let Some(reason) = editor_migration_deferral(sdk)? {
                 eprintln!("gate: strict editor equivalence SKIP: {reason}");
                 details.push(format!("strict editor equivalence: SKIP: {reason}"));
-                rows.push(("strict editor equivalence".to_owned(), std::time::Duration::ZERO, "SKIP"));
+                rows.push((
+                    "strict editor equivalence".to_owned(),
+                    std::time::Duration::ZERO,
+                    "SKIP",
+                ));
             } else {
                 step!("strict editor equivalence", editor(sdk));
             }
@@ -466,7 +478,11 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         if full {
             details.push("sdk store: staging runs only in gate, not check".into());
         } else if failed {
-            rows.push(("sdk store staging".into(), std::time::Duration::ZERO, "SKIP"));
+            rows.push((
+                "sdk store staging".into(),
+                std::time::Duration::ZERO,
+                "SKIP",
+            ));
         } else {
             step!("sdk store staging", crate::sdk_store::stage(sdk, &revision));
         }
@@ -516,16 +532,25 @@ mod owner_cleanup_tests {
     fn stops_fixture_owners_and_accepts_already_stopped_roots() {
         let root = fixture();
         let paths = [
-            root.clone(), root.join("examples"), root.join("spec/sql_models"),
+            root.clone(),
+            root.join("examples"),
+            root.join("spec/sql_models"),
             root.join("spec/compile_models"),
         ];
         fs::create_dir_all(paths[2].join(".typeql")).unwrap();
         fs::create_dir_all(paths[3].join(".typeql")).unwrap();
-        let mut locks = paths.iter().map(|path| Some(hold(path))).collect::<Vec<_>>();
+        let mut locks = paths
+            .iter()
+            .map(|path| Some(hold(path)))
+            .collect::<Vec<_>>();
         let mut calls = Vec::new();
         stop_owners_with(&root, |path| {
             calls.push(path.to_path_buf());
-            locks[paths.iter().position(|candidate| candidate == path).unwrap()].take();
+            locks[paths
+                .iter()
+                .position(|candidate| candidate == path)
+                .unwrap()]
+            .take();
             Ok(())
         })
         .unwrap();
@@ -559,7 +584,10 @@ mod migration_deferral_tests {
     #[test]
     fn numbered_deferral_applies_only_to_the_adjacent_exact_test() {
         let source = "#[test]\n#[ignore = \"step 5: unavailable example kernels\"]\nfn public_examples_editor_snapshot_equivalence() {}\n";
-        assert_eq!(numbered_test_deferral(source, EDITOR).as_deref(), Some("step 5: unavailable example kernels"));
+        assert_eq!(
+            numbered_test_deferral(source, EDITOR).as_deref(),
+            Some("step 5: unavailable example kernels")
+        );
         assert_eq!(numbered_test_deferral(source, "another_test"), None);
     }
     #[test]

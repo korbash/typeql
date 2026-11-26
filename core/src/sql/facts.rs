@@ -880,6 +880,15 @@ impl Compiler {
     /// they carry disjoint literal tags, or they filter one input by
     /// provably disjoint literal sets of one column.
     pub(super) fn disjoint_union(&mut self, branches: &[Id]) -> Result<bool> {
+        if let Some(&disjoint) = self.disjoint_unions.get(branches) {
+            return Ok(disjoint);
+        }
+        let disjoint = self.compute_disjoint_union(branches)?;
+        self.disjoint_unions.insert(branches.to_vec(), disjoint);
+        Ok(disjoint)
+    }
+
+    fn compute_disjoint_union(&mut self, branches: &[Id]) -> Result<bool> {
         let mut tags = Vec::new();
         for branch in branches {
             if !self.unique_facts(*branch)? {
@@ -889,6 +898,10 @@ impl Compiler {
                 return Ok(false);
             };
             tags.push(branch_tags);
+        }
+        let mut seen = HashSet::new();
+        if tags.iter().flatten().all(|tag| seen.insert(tag)) {
+            return Ok(true);
         }
         for (i, left) in branches.iter().enumerate() {
             for (j, right) in branches.iter().enumerate().skip(i + 1) {

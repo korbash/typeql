@@ -1,6 +1,6 @@
 # Snowflake conformance
 
-Each model uses finite `tq.catalog` inputs. The command below runs `typeql check`,
+Most models use finite `tq.catalog` inputs. The command below runs `typeql check`,
 compiles the model through Explorer, executes the saved generation on Snowflake,
 and compares its columns and rows with `cases.json`. Row order can vary.
 Repeated rows, exact numeric values and nanosecond-precision instants are compared.
@@ -29,7 +29,10 @@ The vertical split diagnostic from 25a is covered by
 
 The runner uses the `America/Los_Angeles` session timezone. Case 08 compares
 timestamp strings with and without an explicit offset. Case 07a exercises
-the same forms as catalog literals.
+the same forms as catalog literals. Case 07b compiles a materialized Time
+column and supplies a fixture of native `TIMESTAMP_NTZ` values in a CTE.
+The fixture compares the instant, its UTC day and a timestamp predicate
+without needing to create a Snowflake table.
 
 Case 23 filters out the observation with no buyer before building the cube
 levels, as specified in semantics §6. Its amount contributes to none of the

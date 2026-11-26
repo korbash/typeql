@@ -1,7 +1,6 @@
 use super::settings::Settings;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-#[cfg(test)]
 use std::fs;
 
 use typeql_frontend_assets::fingerprint;
@@ -19,6 +18,16 @@ fn assets_ready(settings: &Settings) -> bool {
 pub fn ensure_frontend(settings: &Settings) -> Result<(), String> {
     // A standalone, already built runtime has no Angular source package.
     if !settings.library.join("web/package.json").exists() {
+        let manifest = settings.library.join("sdk.json");
+        if manifest.is_file() {
+            let metadata: serde_json::Value = serde_json::from_slice(
+                &fs::read(&manifest).map_err(|error| format!("{}: {error}", manifest.display()))?,
+            )
+            .map_err(|error| format!("{}: {error}", manifest.display()))?;
+            if metadata["development"] == false {
+                crate::workspace::Workspace::verify_assets(&settings.library, "web")?;
+            }
+        }
         return settings
             .static_dir
             .join("index.html")
@@ -52,6 +61,7 @@ pub fn service_revision(settings: &Settings) -> Result<String, String> {
             settings.snowflake.schema,
             settings.snowflake.warehouse,
             settings.snowflake.role,
+            settings.snowflake.timezone,
             settings.snowflake.private_key,
             settings.snowflake.passphrase,
             settings.execution.values()

@@ -302,12 +302,9 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             scope: None,
         };
         let model = crate::model_builder::ModelBuilder::shared(w)?;
-        let report = model.rebuild(|| false)?;
-        if report["errors"]
-            .as_array()
-            .is_some_and(|errors| !errors.is_empty())
-        {
-            return Err(report["errors"].to_string());
+        let errors = model.rebuild_errors(|| false)?;
+        if errors.as_array().is_some_and(|errors| !errors.is_empty()) {
+            return Err(errors.to_string());
         }
         let compiled = compile_saved(&model, request)?;
         if as_json {

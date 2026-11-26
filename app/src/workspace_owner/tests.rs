@@ -1,4 +1,19 @@
 use super::*;
+
+#[test]
+fn saved_reply_preserves_deep_tuple_inspection() {
+    let (reader, writer) = Stream::pair().unwrap();
+    let value = (0..150).fold(
+        json!({"type": "Integer"}),
+        |child, _| json!({"type": "Product", "left": child, "right": {"type": "Integer"}}),
+    );
+    let reply = json!({"result": {"inspection": value}});
+    let expected = reply.clone();
+    let sent = std::thread::spawn(move || write_reply(&writer, "execute_saved", &reply));
+    assert_eq!(read_reply(&reader, "execute_saved").unwrap(), expected);
+    sent.join().unwrap().unwrap();
+}
+
 #[test]
 fn client_sends_no_environment_after_peer_verification() {
     let root = std::env::temp_dir().join(format!("typeql-owner-wire-{}", uuid::Uuid::new_v4()));

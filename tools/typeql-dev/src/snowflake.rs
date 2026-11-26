@@ -15,7 +15,11 @@ struct Project {
 
 impl Project {
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.launcher);
+        self.command_for(&self.launcher)
+    }
+
+    fn command_for(&self, executable: &Path) -> Command {
+        let mut command = Command::new(executable);
         command
             .current_dir(&self.root)
             .env_remove("TYPEQL_ROOT")
@@ -138,6 +142,34 @@ impl Explorer {
         )?;
         if !response["rows"].is_array() || response["truncated"] == true {
             return Err(format!("invalid result: {}", response["error"]).into());
+        }
+        Ok(response)
+    }
+
+    fn native_timestamp(&self, project: &Project) -> Result<Value> {
+        let preview = self.request("compile", &json!({"selector": {"path": "project.lua"}}))?;
+        if !preview["sql"].is_string() {
+            return Err(format!("compile failed: {}", preview["error"]).into());
+        }
+        let checker = project
+            .launcher
+            .with_file_name(format!("typeql-check{}", env::consts::EXE_SUFFIX));
+        let mut command = project.command_for(&checker);
+        command
+            .arg("--snowflake-native-timestamp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = command.spawn()?;
+        let mut input = child.stdin.take().ok_or("missing fixture stdin")?;
+        serde_json::to_writer(&mut input, &preview)?;
+        drop(input);
+        let output = child.wait_with_output()?;
+        if !output.status.success() {
+            return Err(format!("native timestamp fixture failed ({})", output.status).into());
+        }
+        let response: Value = serde_json::from_slice(&output.stdout)?;
+        if response["truncated"] == true {
+            return Err("native timestamp fixture returned more than one row".into());
         }
         Ok(response)
     }
@@ -268,7 +300,13 @@ pub(super) fn run(sdk: &Path, selected: &[String]) -> Result<()> {
         let parameters = expected.get("parameters").unwrap_or(&empty);
         let result = project
             .check()
-            .and_then(|()| explorer.query(parameters))
+            .and_then(|()| {
+                if expected["native_timestamp"] == true {
+                    explorer.native_timestamp(&project)
+                } else {
+                    explorer.query(parameters)
+                }
+            })
             .and_then(|result| {
                 let actual = result["columns"]
                     .as_array()

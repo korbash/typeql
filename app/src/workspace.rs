@@ -151,9 +151,54 @@ impl Workspace {
             .unwrap_or(&cwd);
         Self::load(root)
     }
+
+    pub const BUILD_REVISION: Option<&'static str> = option_env!("TYPEQL_EMBEDDED_SDK_REVISION");
+
     pub fn verify(&self) -> Result<(), String> {
+        use std::collections::HashSet;
+        use std::sync::{Mutex, OnceLock};
+
+        static LUA: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
+        if let Some(revision) = self.verify_selection(Self::BUILD_REVISION)? {
+            let mut verified = LUA.get_or_init(Mutex::default).lock().unwrap();
+            let key = (self.library.clone(), revision);
+            if !verified.contains(&key) {
+                Self::verify_assets(&self.library, "lua")?;
+                verified.insert(key);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_selection(
+        &self,
+        executable_revision: Option<&str>,
+    ) -> Result<Option<String>, String> {
         self.verify_manifest_lock()?;
-        let path = self.library.join("sdk.json");
+        let (metadata, revision) =
+            Self::sdk_metadata(&self.library.join("sdk.json"), executable_revision)?;
+        let lock = self.root.join("typeql.lock");
+        let local = descriptor(&self.root.join("typeql.local.json"))?;
+        if lock.is_file() && local.library.is_none() {
+            let pinned: serde_json::Value =
+                serde_json::from_slice(&fs::read(lock).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            if !pinned["revision"].is_string() {
+                return Err("typeql.lock has no SDK revision; run typeql lock".into());
+            }
+            if pinned["version"] != metadata["version"]
+                || pinned["revision"] != metadata["revision"]
+            {
+                return Err("Installed SDK does not match typeql.lock; install its pinned revision or select a development checkout in typeql.local.json".into());
+            }
+        }
+        Ok(revision)
+    }
+
+    fn sdk_metadata(
+        path: &Path,
+        executable_revision: Option<&str>,
+    ) -> Result<(serde_json::Value, Option<String>), String> {
         let bytes = fs::read(&path).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => format!("SDK manifest is missing: {}", path.display()),
             _ => format!("SDK manifest {}: {error}", path.display()),
@@ -173,54 +218,66 @@ impl Workspace {
                 path.display()
             )
         })?;
+
         if !development {
-            use sha2::{Digest, Sha256};
-            if !metadata["revision"].is_string() {
-                return Err(format!(
+            let revision = metadata["revision"].as_str().ok_or_else(|| {
+                format!(
                     "SDK manifest {} has no revision; reinstall the complete package",
                     path.display()
-                ));
-            }
-            let sums: std::collections::BTreeMap<String, String> = serde_json::from_slice(
-                &fs::read(self.library.join("checksums.json"))
-                    .map_err(|e| format!("SDK checksums: {e}"))?,
-            )
-            .map_err(|e| format!("SDK checksums: {e}"))?;
-            for (name, expected) in sums {
-                let relative = Path::new(&name);
-                if relative.is_absolute()
-                    || relative
-                        .components()
-                        .any(|p| matches!(p, std::path::Component::ParentDir))
-                {
-                    return Err("Invalid path in SDK checksums".into());
-                }
-                let bytes = fs::read(self.library.join(relative))
-                    .map_err(|e| format!("SDK {name}: {e}"))?;
-                if format!("{:x}", Sha256::digest(bytes)) != expected {
-                    return Err(format!(
-                        "SDK {name} checksum mismatch; reinstall the complete package"
-                    ));
-                }
+                )
+            })?;
+            if executable_revision != Some(revision) {
+                return Err("SDK executable revision does not match sdk.json; reinstall the complete package".into());
             }
         }
-        let lock = self.root.join("typeql.lock");
-        let local = descriptor(&self.root.join("typeql.local.json"))?;
-        if lock.is_file() && local.library.is_none() {
-            let pinned: serde_json::Value =
-                serde_json::from_slice(&fs::read(lock).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-            if !pinned["revision"].is_string() {
-                return Err("typeql.lock has no SDK revision; run typeql lock".into());
-            }
-            if pinned["version"] != metadata["version"]
-                || pinned["revision"] != metadata["revision"]
+
+        let revision = (!development).then(|| metadata["revision"].as_str().unwrap().to_owned());
+        Ok((metadata, revision))
+    }
+
+    pub fn verify_executable() -> Result<(), String> {
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        if let Some(manifest) = executable
+            .parent()
+            .and_then(Path::parent)
+            .map(|root| root.join("sdk.json"))
+            .filter(|path| path.is_file())
+        {
+            Self::sdk_metadata(&manifest, Self::BUILD_REVISION)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_assets(library: &Path, tree: &str) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+        let sums: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+            &fs::read(library.join("checksums.json"))
+                .map_err(|error| format!("SDK checksums: {error}"))?,
+        )
+        .map_err(|error| format!("SDK checksums: {error}"))?;
+        for (name, expected) in sums {
+            let relative = Path::new(&name);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
             {
-                return Err("Installed SDK does not match typeql.lock; install its pinned revision or select a development checkout in typeql.local.json".into());
+                return Err("Invalid path in SDK checksums".into());
+            }
+            if !relative.starts_with(tree) {
+                continue;
+            }
+            let bytes =
+                fs::read(library.join(relative)).map_err(|error| format!("SDK {name}: {error}"))?;
+            if format!("{:x}", Sha256::digest(bytes)) != expected {
+                return Err(format!(
+                    "SDK {name} checksum mismatch; reinstall the complete package"
+                ));
             }
         }
         Ok(())
     }
+
     fn desired_lock(&self) -> Result<Option<serde_json::Value>, String> {
         use sha2::{Digest, Sha256};
         let Some(sdk) = descriptor(&self.root.join("typeql.json"))?.sdk else {
@@ -446,34 +503,39 @@ mod tests {
         use serde_json::json;
         use sha2::{Digest, Sha256};
         let root = std::env::temp_dir().join(format!("typeql-package-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join("lua")).unwrap();
         fs::write(root.join("typeql.json"), r#"{"library":"."}"#).unwrap();
         fs::write(root.join("sdk.json"), json!({"version":env!("CARGO_PKG_VERSION"),"abi":crate::lua_worker::ABI,"development":false,"revision":"abc"}).to_string()).unwrap();
-        fs::write(root.join("model.lua"), b"original").unwrap();
+        fs::write(root.join("lua/model.lua"), b"original").unwrap();
         fs::write(
             root.join("checksums.json"),
-            json!({"model.lua":format!("{:x}",Sha256::digest(b"original"))}).to_string(),
+            json!({"lua/model.lua":format!("{:x}",Sha256::digest(b"original"))}).to_string(),
         )
         .unwrap();
         let workspace = Workspace::load(&root).unwrap();
-        workspace.verify().unwrap();
-        fs::write(root.join("model.lua"), b"mixed version").unwrap();
+        workspace.verify_selection(Some("abc")).unwrap();
         assert_eq!(
-            workspace.verify().unwrap_err(),
-            "SDK model.lua checksum mismatch; reinstall the complete package"
+            workspace.verify_selection(Some("other")).unwrap_err(),
+            "SDK executable revision does not match sdk.json; reinstall the complete package"
         );
-        fs::write(root.join("model.lua"), b"original").unwrap();
+        Workspace::verify_assets(&root, "lua").unwrap();
+        fs::write(root.join("lua/model.lua"), b"mixed version").unwrap();
+        assert_eq!(
+            Workspace::verify_assets(&root, "lua").unwrap_err(),
+            "SDK lua/model.lua checksum mismatch; reinstall the complete package"
+        );
+        fs::write(root.join("lua/model.lua"), b"original").unwrap();
         fs::write(
             root.join("typeql.lock"),
             json!({"version":env!("CARGO_PKG_VERSION"),"revision":"other"}).to_string(),
         )
         .unwrap();
         assert_eq!(
-            workspace.verify().unwrap_err(),
+            workspace.verify_selection(Some("abc")).unwrap_err(),
             "Installed SDK does not match typeql.lock; install its pinned revision or select a development checkout in typeql.local.json"
         );
         fs::write(root.join("typeql.local.json"), r#"{"library":"."}"#).unwrap();
-        workspace.verify().unwrap();
+        workspace.verify_selection(Some("abc")).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -497,7 +559,7 @@ mod tests {
         // Without the flag, checksum verification must not be skipped.
         write_manifest(json!({"revision":"abc"}));
         assert_eq!(
-            workspace.verify().unwrap_err(),
+            workspace.verify_selection(Some("abc")).unwrap_err(),
             format!(
                 "SDK manifest {} has no development flag; reinstall the complete package",
                 manifest.display()
@@ -505,7 +567,7 @@ mod tests {
         );
         write_manifest(json!({"development":false}));
         assert_eq!(
-            workspace.verify().unwrap_err(),
+            workspace.verify_selection(Some("abc")).unwrap_err(),
             format!(
                 "SDK manifest {} has no revision; reinstall the complete package",
                 manifest.display()
@@ -519,7 +581,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            workspace.verify().unwrap_err(),
+            workspace.verify_selection(Some("abc")).unwrap_err(),
             "typeql.lock has no SDK revision; run typeql lock"
         );
         fs::write(
@@ -527,7 +589,7 @@ mod tests {
             json!({"version":env!("CARGO_PKG_VERSION"),"revision":"abc"}).to_string(),
         )
         .unwrap();
-        workspace.verify().unwrap();
+        workspace.verify_selection(Some("abc")).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

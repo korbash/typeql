@@ -14,6 +14,7 @@ pub struct SnowflakeConfig {
     pub schema: String,
     pub warehouse: String,
     pub role: String,
+    pub timezone: String,
     pub private_key: String,
     pub passphrase: String,
 }
@@ -31,9 +32,10 @@ pub struct Settings {
 /// environment (source `environment`) overrides all of them.
 pub const ENVIRONMENT_FILES: [&str; 4] = ["web/.env", "web/.env.local", ".env", ".env.local"];
 /// Variables read by [`Settings`]; the Explorer request of a client carries them.
-pub const ENVIRONMENT_VARIABLES: [&str; 15] = [
+pub const ENVIRONMENT_VARIABLES: [&str; 16] = [
     "PORT",
     "TYPEQL_PREVIEW_DIR",
+    "TYPEQL_SNOWFLAKE_SESSION_TIMEZONE",
     "SNOWFLAKE_ACCOUNT",
     "SNOWFLAKE_USER",
     "SNOWFLAKE_DATABASE",
@@ -158,6 +160,7 @@ impl Settings {
                 schema: get("SNOWFLAKE_SCHEMA"),
                 warehouse: get("SNOWFLAKE_WAREHOUSE"),
                 role: get("SNOWFLAKE_ROLE"),
+                timezone: get("TYPEQL_SNOWFLAKE_SESSION_TIMEZONE"),
                 private_key: get("SNOWFLAKE_PRIVATE_KEY"),
                 passphrase: get("SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"),
             },

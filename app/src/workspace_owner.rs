@@ -72,7 +72,7 @@ pub(crate) fn explorer_environment() -> Value {
     )
 }
 
-const PROTOCOL: u32 = 3;
+const PROTOCOL: u32 = 4;
 fn compatibility(workspace: &Workspace) -> Value {
     json!([
         PROTOCOL,
@@ -91,6 +91,24 @@ fn read(stream: &Stream) -> Result<Value, String> {
 }
 fn write(stream: &Stream, value: &Value) -> Result<(), String> {
     protocol::write_message(&mut &*stream, value)
+}
+fn read_reply(stream: &Stream, method: &str) -> Result<Value, String> {
+    if method == "execute_saved" {
+        return protocol::read_frame_with(
+            &mut BufReader::new(stream),
+            typeql_protocol::engine::decode,
+        )?
+        .ok_or_else(|| "Workspace owner disconnected".into());
+    }
+    read(stream)
+}
+fn write_reply(stream: &Stream, method: &str, value: &Value) -> Result<(), String> {
+    if method == "execute_saved" {
+        // Display types can contain deep products. Use the same binary framing
+        // as engine IPC so the local reply doesn't hit the JSON depth limit.
+        return typeql_protocol::engine::write(&mut &*stream, value);
+    }
+    write(stream, value)
 }
 fn result(value: Value) -> Result<Value, String> {
     operation_result(value).map_err(String::from)
@@ -254,7 +272,7 @@ impl Client {
         local_transport::verify(&stream, self.pid)?;
         stream
             .set_read_timeout(match method {
-                "rebuild" | "wait" | "execute_saved" => None,
+                "rebuild" | "rebuild_errors" | "wait" | "execute_saved" => None,
                 _ => Some(Duration::from_secs(30)),
             })
             .map_err(|e| e.to_string())?;
@@ -275,7 +293,7 @@ impl Client {
         }
     }
     pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        result(read(&self.open(method, params)?)?)
+        result(read_reply(&self.open(method, params)?, method)?)
     }
     pub(crate) fn call_until(
         &self,
@@ -293,7 +311,7 @@ impl Client {
                 Ok(0) => return Err("Workspace owner disconnected".into()),
                 Ok(_) => {
                     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
-                    return operation_result(read(&stream)?);
+                    return operation_result(read_reply(&stream, method)?);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(2))
@@ -568,13 +586,14 @@ fn handle(
         return Ok(());
     }
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    let method = request["method"].as_str().unwrap_or("");
     if request["compatibility"] != compatibility(workspace) {
-        return write(
+        return write_reply(
             &stream,
+            method,
             &json!({"error":"Incompatible workspace owner protocol, engine or SDK. Close clients and stop the owner explicitly before upgrading."}),
         );
     }
-    let method = request["method"].as_str().unwrap_or("");
     if method == "hold" {
         let owner = uuid::Uuid::new_v4().to_string();
         owners
@@ -592,7 +611,7 @@ fn handle(
     }
     let owner = request["owner"].as_str().ok_or("Missing client context")?;
     if !owners.lock().unwrap().contains_key(owner) {
-        return write(&stream, &json!({"error":"Client context closed"}));
+        return write_reply(&stream, method, &json!({"error":"Client context closed"}));
     }
     let params = &request["params"];
     let session = params["session"].as_u64().unwrap_or(0);
@@ -624,6 +643,10 @@ fn handle(
                     let peer = PeerWatch::start(&stream, &model)?;
                     model.rebuild(|| peer.gone())
                 }
+                "rebuild_errors" => {
+                    let peer = PeerWatch::start(&stream, &model)?;
+                    model.rebuild_errors(|| peer.gone())
+                }
                 "explorer" => {
                     let mut web = service.web.lock().unwrap();
                     crate::saved::catch_request_panic("Explorer startup", || {
@@ -631,14 +654,15 @@ fn handle(
                             web.take();
                         }
                         let environment = explorer_request_environment(&params)?;
-                        if web.is_none() {
+                        if let Some(active) = web.as_ref() {
+                            active.ensure_current(&workspace.root, environment)?;
+                        } else {
                             *web = Some(crate::web::owned::Service::start(
                                 &workspace.root,
-                                environment.clone(),
+                                environment,
                             )?);
                         }
                         let active = web.as_ref().unwrap();
-                        active.ensure_current(&workspace.root, environment)?;
                         serde_json::to_value(&active.explorer).map_err(|e| e.to_string().into())
                     })?
                 }
@@ -714,8 +738,9 @@ fn handle(
     if method == "connect" && answer.is_ok() {
         return Ok(());
     }
-    write(
+    write_reply(
         &stream,
+        method,
         &match answer {
             Ok(value) => json!({"result":value}),
             Err(error) => json!({"error":error.message,"reason":error.reason,"data":error.data}),

@@ -546,7 +546,7 @@ impl Worker {
     }
     fn saved_runtime(&mut self, root: &Path) -> Result<Arc<ModelBuilder>, RequestFailure> {
         let workspace = Workspace::load(root)?;
-        workspace.verify()?;
+        workspace.verify_selection(Workspace::BUILD_REVISION)?;
         let runtime = self.runtime(&workspace)?;
         if self.cancelled() {
             return Err(RequestFailure::cancelled());

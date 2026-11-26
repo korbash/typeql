@@ -19,7 +19,9 @@ impl Service {
         environment: HashMap<String, String>,
     ) -> Result<(), String> {
         let settings = Settings::with_environment(root, environment).map_err(|e| e.message)?;
-        super::freshness::ensure_frontend(&settings)?;
+        if settings.library.join("web/package.json").is_file() {
+            super::freshness::ensure_frontend(&settings)?;
+        }
         if super::freshness::service_revision(&settings)? != self.revision {
             return Err("В workspace запущен несовместимый Explorer. Выполните typeql owner stop перед обновлением конфигурации или SDK.".into());
         }

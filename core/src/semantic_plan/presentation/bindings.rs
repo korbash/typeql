@@ -19,7 +19,7 @@ fn set_source(value: Value) -> Option<Source> {
 
 pub(super) struct RecoverySource {
     key: String,
-    population: Option<String>,
+    pub(super) domain: Option<crate::semantic_plan::domains::Domain>,
     pub(super) recovery: Recovery,
 }
 
@@ -434,9 +434,17 @@ impl View<'_> {
                 let population = set_source(target.value)
                     .map(|source| self.source_key(&source, &formula))
                     .transpose()?;
+                if let Some(population) = population {
+                    self.recovery_by_population
+                        .entry(population)
+                        .or_default()
+                        .push(recoveries.len());
+                }
                 recoveries.push(RecoverySource {
                     key,
-                    population,
+                    domain: self
+                        .physical
+                        .cell_dimension_domain(&recovery.target.cell(self.physical)?)?,
                     recovery,
                 });
             }
@@ -486,15 +494,14 @@ impl View<'_> {
         // properties it stores (reverse-sources.md «Несколько таблиц
         // одного множества»); the population is never read from it.
         let mut joins = BTreeSet::new();
-        for RecoverySource {
-            key,
-            population,
-            recovery,
-        } in self.recoveries()?
+        self.recoveries()?;
+        for &index in self
+            .recovery_by_population
+            .get(&cache)
+            .into_iter()
+            .flatten()
         {
-            if population.as_ref() != Some(&cache) {
-                continue;
-            }
+            let RecoverySource { key, recovery, .. } = &self.recoveries.as_ref().unwrap()[index];
             for (index, join) in recovery.joins.iter().enumerate() {
                 let join_key = format!("{key}:join:{index}");
                 joins.insert(join_key.clone());

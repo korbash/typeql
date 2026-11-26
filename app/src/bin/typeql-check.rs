@@ -1,6 +1,11 @@
 //! Optional development runner, distributed separately from the runtime executable.
 #[path = "../../examples/support/sql.rs"]
 mod sql;
+use std::io::Read;
+use typeql_lsp::web::{
+    settings::Settings,
+    snowflake::{QueryBackend, Snowflake},
+};
 #[global_allocator]
 static ALLOCATOR: typeql_core::Allocator = typeql_core::Allocator;
 fn main() {
@@ -9,6 +14,17 @@ fn main() {
         let first = args.first().ok_or(
             "usage: typeql-check MODULE [GROUP] | --fixtures FILE [GROUP] | --profile SQL...",
         )?;
+        if first == "--sdk-revision" {
+            println!(
+                "{}",
+                typeql_lsp::workspace::Workspace::BUILD_REVISION.unwrap_or_default()
+            );
+            return Ok(());
+        }
+        typeql_lsp::workspace::Workspace::verify_executable()?;
+        if first == "--snowflake-native-timestamp" {
+            return native_timestamp_fixture();
+        }
         if first == "--profile" {
             if args.len() < 2 {
                 return Err("provide at least one SQL file to profile".into());
@@ -81,6 +97,50 @@ fn main() {
         }
         Err(_) => std::process::exit(1),
     }
+}
+
+fn native_timestamp_fixture() -> Result<(), String> {
+    let root = std::env::current_dir().map_err(|error| error.to_string())?;
+    let settings = Settings::load(&root).map_err(|error| error.message)?;
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| error.to_string())?;
+    let mut preview: serde_json::Value =
+        serde_json::from_str(&input).map_err(|error| error.to_string())?;
+    let compiled = preview["sql"].as_str().ok_or("missing fixture SQL")?;
+    let (before, after) = compiled
+        .split_once(r#""fixture"."native_clock""#)
+        .ok_or("fixture SQL does not read native_clock")?;
+    let compiled = format!(r#"{before}"native_clock"{after}"#);
+    // Use a native column without creating persistent objects or granting DDL.
+    let seed = r#""native_clock" AS (SELECT 1 AS "ID", CAST('2024-03-31 23:30:15.123456789' AS TIMESTAMP_NTZ) AS "MOMENT")"#;
+    let sql = if let Some(rest) = compiled.strip_prefix("WITH\n") {
+        format!("WITH {seed},\n{rest}")
+    } else {
+        format!("WITH {seed}\n{compiled}")
+    };
+    preview["sql"] = sql.into();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let result = runtime
+        .block_on(async {
+            let database = settings.snowflake.database.clone();
+            Snowflake::new(settings.snowflake, &settings.execution)?
+                .execute(
+                    database,
+                    preview,
+                    serde_json::json!({}),
+                    1,
+                    tokio_util::sync::CancellationToken::new(),
+                )
+                .await
+        })
+        .map_err(|error| error.message)?;
+    println!("{result}");
+    Ok(())
 }
 
 #[cfg(test)]

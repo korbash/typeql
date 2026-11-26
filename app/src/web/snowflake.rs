@@ -40,7 +40,6 @@ struct Options {
     statement_timeout_seconds: u64,
     wait_timeout_seconds: u64,
     max_rows: usize,
-    timezone: String,
 }
 impl Options {
     fn new(limits: &ExecutionLimits) -> Self {
@@ -53,8 +52,6 @@ impl Options {
             statement_timeout_seconds: limits.statement_timeout_seconds.value,
             wait_timeout_seconds: limits.wait_timeout_seconds.value,
             max_rows: limits.max_rows(),
-            timezone: std::env::var("TYPEQL_SNOWFLAKE_SESSION_TIMEZONE")
-                .unwrap_or_else(|_| "UTC".into()),
         }
     }
 }
@@ -477,7 +474,7 @@ impl Snowflake {
                 "parameters": {
                     "multi_statement_count": "1",
                     "query_tag": "typeql-explorer",
-                    "timezone": self.options.timezone,
+                    "timezone": if self.config.timezone.is_empty() { "UTC" } else { &self.config.timezone },
                     "date_output_format": "YYYY-MM-DD",
                     "time_output_format": "HH24:MI:SS.FF9",
                     "timestamp_ntz_output_format": "YYYY-MM-DD\"T\"HH24:MI:SS.FF9",
@@ -758,7 +755,8 @@ mod tests {
             (status, body, Duration::ZERO)
         })
         .await;
-        let backend = mock.backend();
+        let mut backend = mock.backend();
+        backend.config.timezone = "America/Los_Angeles".into();
         let result = backend
             .query(
                 "DB".into(),
@@ -805,6 +803,10 @@ mod tests {
             json!({"1":{"type":"REAL","value":"1.25"}})
         );
         assert_eq!(calls[0].body["parameters"]["multi_statement_count"], "1");
+        assert_eq!(
+            calls[0].body["parameters"]["timezone"],
+            "America/Los_Angeles"
+        );
     }
     #[tokio::test]
     async fn malformed_response_names_the_requested_partition() {
