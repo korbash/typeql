@@ -503,7 +503,47 @@ impl Evaluator {
                         }
                         applied
                     } else {
-                        body.clone()
+                        let no_key_on_rows = if let Value::Metric(plan) = &body.value {
+                            let (recipe, _) = fetch(body_id)?;
+                            let mut source = super::super::values::resolve_source(
+                                &plan.source,
+                                &recipe,
+                                &mut *fetch,
+                            )?;
+                            while let Source::Filter { input, .. } = source {
+                                source = *input;
+                            }
+                            matches!(
+                                source,
+                                Source::Group {
+                                    group_key: None,
+                                    ..
+                                }
+                            )
+                        } else {
+                            false
+                        };
+                        if no_key_on_rows && domain.disjoint(unit)? {
+                            expression = Expr::Node(Box::new(Expression {
+                                meta: Default::default(),
+                                kind: ExpressionKind::Null {},
+                            }));
+                            Completed::new(
+                                Value::Literal {
+                                    expression: expression.clone(),
+                                },
+                                StaticType::Literal(self.builtins.require("Null")?.clone()),
+                            )?
+                        } else if no_key_on_rows {
+                            let applied =
+                                self.application(domain_id, domain_input, body_id, body, fetch)?;
+                            if let Value::Metric(plan) = &applied.value {
+                                expression = plan.expression.clone();
+                            }
+                            applied
+                        } else {
+                            body.clone()
+                        }
                     }
                 } else {
                     body.clone()

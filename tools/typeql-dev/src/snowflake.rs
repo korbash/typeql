@@ -1,0 +1,318 @@
+//! Execute independent catalog models through the normal Explorer endpoints.
+use crate::Result;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{env, fs};
+
+struct Project {
+    root: PathBuf,
+    launcher: PathBuf,
+}
+
+impl Project {
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.launcher);
+        command
+            .current_dir(&self.root)
+            .env_remove("TYPEQL_ROOT")
+            .env_remove("TYPEQL_PROJECT_MODULE")
+            .env_remove("TYPEQL_LIBRARY_ROOT")
+            .env_remove("TYPEQL_STORE_FILE");
+        command
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        match self.command().args(["owner", "stop"]).output() {
+            Ok(output) if output.status.success() => {
+                if let Err(error) = fs::remove_dir_all(&self.root) {
+                    eprintln!("could not remove {}: {error}", self.root.display());
+                }
+            }
+            _ => eprintln!("Snowflake test project retained at {}", self.root.display()),
+        }
+    }
+}
+
+struct Explorer {
+    origin: String,
+    token: String,
+}
+
+impl Explorer {
+    fn start(project: &Project) -> Result<Self> {
+        let output = project.command().arg("--web-start").output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "could not start the conformance Explorer ({})",
+                output.status
+            )
+            .into());
+        }
+        let address: Value = serde_json::from_slice(&output.stdout)?;
+        let origin = address["origin"]
+            .as_str()
+            .filter(|origin| {
+                origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:")
+            })
+            .ok_or("conformance Explorer did not return a loopback origin")?;
+        let token = address["access_token"]
+            .as_str()
+            .ok_or("missing Explorer access token")?;
+        Ok(Self {
+            origin: origin.into(),
+            token: token.into(),
+        })
+    }
+
+    fn request(&self, action: &str, request: &Value) -> Result<Value> {
+        // Keep the access token and JSON payload out of the process arguments.
+        let mut process = Command::new("curl")
+            .args([
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "600",
+                "--config",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut input = process
+            .stdin
+            .take()
+            .ok_or("curl does not have an input pipe")?;
+        writeln!(input, "url = \"{}/api/{action}\"", self.origin)?;
+        writeln!(input, "header = \"x-typeql-token: {}\"", self.token)?;
+        writeln!(input, "header = \"content-type: application/json\"")?;
+        writeln!(
+            input,
+            "data-binary = {}",
+            serde_json::to_string(&request.to_string())?
+        )?;
+        drop(input);
+        let output = process.wait_with_output()?;
+        if !output.status.success() {
+            return Err(format!("Explorer {action} failed ({})", output.status).into());
+        }
+        Ok(serde_json::from_slice(&output.stdout)?)
+    }
+
+    fn query(&self) -> Result<Value> {
+        let selector = json!({"path": "project.lua"});
+        let preview = self.request("compile", &json!({"selector": selector}))?;
+        let generation = preview["generation"]
+            .as_str()
+            .ok_or_else(|| format!("compile did not produce a generation: {}", preview["error"]))?;
+        if !preview["sql"].is_string() {
+            return Err(format!("compile did not produce SQL: {}", preview["error"]).into());
+        }
+        let response = self.request(
+            "execute",
+            &json!({
+                "selector": selector, "generation": generation, "parameters": {}, "arguments": {},
+            }),
+        )?;
+        if !response["rows"].is_array() || response["truncated"] == true {
+            return Err(format!("invalid result: {}", response["error"]).into());
+        }
+        Ok(response)
+    }
+}
+
+fn decimal(value: &Value) -> Option<String> {
+    let display;
+    let text = if let Some(text) = value.as_str() {
+        text
+    } else if value.is_number() {
+        display = value.to_string();
+        &display
+    } else {
+        return None;
+    };
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let negative = mantissa.starts_with('-');
+    let mantissa = mantissa.trim_start_matches(['+', '-']);
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    let coefficient = digits.trim_end_matches('0');
+    if coefficient.is_empty() {
+        return Some("0".into());
+    }
+    let scale = exponent
+        .checked_sub(i32::try_from(fraction.len()).ok()?)?
+        .checked_add(i32::try_from(digits.len() - coefficient.len()).ok()?)?;
+    let sign = if negative { "-" } else { "" };
+    Some(format!("{sign}{coefficient}e{scale}"))
+}
+
+fn rows(rows: &Value, columns: &[Value]) -> Result<BTreeMap<String, usize>> {
+    let mut counts = BTreeMap::new();
+    for row in rows.as_array().ok_or("expected an array of rows")? {
+        let row = row
+            .as_array()
+            .filter(|row| row.len() == columns.len())
+            .ok_or("row has the wrong width")?;
+        let row = row
+            .iter()
+            .zip(columns)
+            .map(|(value, column)| {
+                if matches!(
+                    column["type"].as_str(),
+                    Some("type/Integer" | "type/Decimal" | "type/Float")
+                ) {
+                    if let Some(value) = decimal(value) {
+                        return Value::String(value);
+                    }
+                }
+                value.clone()
+            })
+            .collect::<Vec<_>>();
+        *counts.entry(serde_json::to_string(&row)?).or_insert(0) += 1;
+    }
+    Ok(counts)
+}
+
+pub(super) fn run(sdk: &Path, selected: &[String]) -> Result<()> {
+    if [
+        "SNOWFLAKE_ACCOUNT",
+        "SNOWFLAKE_USER",
+        "SNOWFLAKE_DATABASE",
+        "SNOWFLAKE_PRIVATE_KEY",
+    ]
+    .into_iter()
+    .any(|name| env::var_os(name).is_none_or(|value| value.is_empty()))
+    {
+        return Err("Snowflake conformance requires SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_DATABASE and SNOWFLAKE_PRIVATE_KEY in the environment".into());
+    }
+    let suite = sdk.join("spec/snowflake_conformance");
+    let manifest: Value = serde_json::from_slice(&fs::read(suite.join("cases.json"))?)?;
+    let cases = manifest
+        .as_object()
+        .ok_or("conformance cases must be a JSON object")?;
+    for name in selected {
+        if !cases.contains_key(name) {
+            return Err(format!("no Snowflake conformance case {name}").into());
+        }
+    }
+    let launcher = sdk.join(format!("bin/typeql{}", env::consts::EXE_SUFFIX));
+    if !launcher.is_file() {
+        return Err("build the SDK before running Snowflake conformance".into());
+    }
+    let root = sdk
+        .join("target")
+        .join(format!("snowflake-conformance-{}", std::process::id()));
+    fs::create_dir_all(root.parent().unwrap())?;
+    fs::create_dir(&root)?;
+    let project = Project { root, launcher };
+    fs::write(
+        project.root.join("typeql.json"),
+        json!({"library": sdk, "entrypoint": "project"}).to_string(),
+    )?;
+    fs::copy(suite.join("support.lua"), project.root.join("support.lua"))?;
+    fs::copy(
+        suite.join("probe_rows.lua"),
+        project.root.join("probe_rows.lua"),
+    )?;
+    // Install the initial entrypoint before Explorer starts. Every subsequent
+    // request sees a saved replacement of this independent model.
+    fs::write(project.root.join("project.lua"), "return true\n")?;
+    let explorer = Explorer::start(&project)?;
+    let mut failures = Vec::new();
+    let mut passed = 0;
+    for (name, expected) in cases {
+        if !selected.is_empty() && !selected.contains(name) {
+            continue;
+        }
+        let source = fs::read(suite.join("models").join(format!("{name}.lua")))?;
+        fs::write(project.root.join("pending.tmp"), source)?;
+        fs::rename(
+            project.root.join("pending.tmp"),
+            project.root.join("project.lua"),
+        )?;
+        let result = explorer.query().and_then(|result| {
+            let actual = result["columns"]
+                .as_array()
+                .ok_or("missing output columns")?;
+            let columns: Vec<_> = actual.iter().map(|column| column["name"].clone()).collect();
+            let expected_columns = expected["columns"]
+                .as_array()
+                .ok_or("expected an array of output column names")?;
+            let mut expected_rows = expected["rows"].clone();
+            let columns_match = if expected["match_columns_by_name"] == true {
+                let reorder: Option<Vec<_>> = columns
+                    .iter()
+                    .map(|name| {
+                        expected_columns
+                            .iter()
+                            .position(|expected| expected == name)
+                    })
+                    .collect();
+                if let Some(reorder) = reorder.filter(|positions| {
+                    positions.len() == expected_columns.len()
+                        && positions
+                            .iter()
+                            .copied()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            == expected_columns.len()
+                }) {
+                    for row in expected_rows
+                        .as_array_mut()
+                        .ok_or("expected an array of rows")?
+                    {
+                        let old = row
+                            .as_array()
+                            .filter(|row| row.len() == reorder.len())
+                            .ok_or("expected row has the wrong width")?;
+                        *row =
+                            Value::Array(reorder.iter().map(|&index| old[index].clone()).collect());
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                &columns == expected_columns
+            };
+            if !columns_match || rows(&result["rows"], actual)? != rows(&expected_rows, actual)? {
+                return Err(format!(
+                    "expected {expected}, got {}",
+                    json!({"columns": columns, "rows": result["rows"]})
+                )
+                .into());
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                passed += 1;
+                println!("{name}: PASS");
+            }
+            Err(error) => failures.push(format!("{name}: {error}")),
+        }
+    }
+    println!(
+        "Snowflake conformance: {passed} passed, {} failed",
+        failures.len()
+    );
+    if !failures.is_empty() {
+        return Err(failures.join("\n").into());
+    }
+    Ok(())
+}

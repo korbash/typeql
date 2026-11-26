@@ -136,6 +136,7 @@ fn column_type(column: &Value) -> &'static str {
             }
         }
         "real" => "type/Float",
+        "decfloat" => "type/Decimal",
         "boolean" => "type/Boolean",
         "date" => "type/Date",
         "time" => "type/Time",
@@ -159,6 +160,19 @@ fn decode(value: &Value, column: &Value) -> Value {
             .ok()
             .filter(|n| n.is_finite())
             .map_or_else(|| value.clone(), |n| json!(n)),
+        "decfloat" => {
+            let digits = text
+                .split(['e', 'E'])
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches(['+', '-', '0'])
+                .replace('.', "");
+            text.parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite() && (*n != 0.0 || digits.trim_matches('0').is_empty()))
+                .filter(|_| digits.trim_matches('0').len() <= 15)
+                .map_or_else(|| value.clone(), |n| json!(n))
+        }
         "array" => {
             serde_json::from_str::<Vec<Value>>(text).map_or_else(|_| value.clone(), Value::Array)
         }

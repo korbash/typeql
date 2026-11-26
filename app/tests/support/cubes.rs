@@ -103,13 +103,13 @@ end
         .unwrap();
     assert_eq!(level["nullable"], false);
     let expected = [
-        (Some("1.0"), Some("1.0"), 10, 10.0, 1, Some(10)),
-        (Some("1.0"), Some("2.0"), 40, 20.0, 2, Some(10)),
-        (Some("2.0"), Some("1.0"), 50, 50.0, 1, None),
-        (Some("1.0"), None, 50, 50.0 / 3.0, 2, Some(20)),
-        (Some("2.0"), None, 50, 50.0, 1, None),
-        (None, Some("1.0"), 60, 30.0, 2, Some(10)),
-        (None, Some("2.0"), 40, 20.0, 2, Some(10)),
+        (Some("1"), Some("1"), 10, 10.0, 1, Some(10)),
+        (Some("1"), Some("2"), 40, 20.0, 2, Some(10)),
+        (Some("2"), Some("1"), 50, 50.0, 1, None),
+        (Some("1"), None, 50, 50.0 / 3.0, 2, Some(20)),
+        (Some("2"), None, 50, 50.0, 1, None),
+        (None, Some("1"), 60, 30.0, 2, Some(10)),
+        (None, Some("2"), 40, 20.0, 2, Some(10)),
         (None, None, 100, 25.0, 3, Some(20)),
     ]
     .map(|(buyer, seller, total, mean, distinct, paid)| {
@@ -120,7 +120,7 @@ end
         let key = |value: Option<&str>| json!(value.unwrap_or("all"));
         json!({
             "buyer":key(buyer),"seller":key(seller),
-            "buyer_label":buyer.map(|v| if v=="1.0" {"Ivan"}else{"Peter"}),
+            "buyer_label":buyer.map(|v| if v=="1" {"Ivan"}else{"Peter"}),
             "level":roles.join(","),
             "total":total,"mean":mean,"distinct":distinct,"a_paid":paid
         })
@@ -224,11 +224,11 @@ return Rows:with_namespace(output)
         .any(|c| c["name"] == "turnover"));
     let renamed = aggregate_sql(&model, "demo/model.lua");
     let expected = [
-        ("1.0", Some("1.0"), 10),
-        ("1.0", Some("2.0"), 40),
-        ("2.0", Some("1.0"), 50),
-        ("1.0", None, 50),
-        ("2.0", None, 50),
+        ("1", Some("1"), 10),
+        ("1", Some("2"), 40),
+        ("2", Some("1"), 50),
+        ("1", None, 50),
+        ("2", None, 50),
     ]
     .map(|(buyer, seller, turnover)| {
         json!({

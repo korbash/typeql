@@ -20,8 +20,8 @@ return {
     table_seed('ImportPeople', {id='string'}, {{id='u1'},{id='u2'}}),
   },
   queries={
-    query('public', {{id='1.0',amount=2,extra=null},{id='b',amount=3,extra=true}}),
-    query('diagnostic', {{id='1.0',backend='hidden'},{id='b',backend=null}}),
+    query('public', {{id='1',amount=2,extra=null},{id='b',amount=3,extra=true}}),
+    query('diagnostic', {{id='1',backend='hidden'},{id='b',backend=null}}),
     query('empty_count', {{value=2}}),
     query('hidden_identity', {{label='same'},{label='same'}}),
     query('filtered', {{amount=2,double_amount=4},{amount=3,double_amount=6}}),

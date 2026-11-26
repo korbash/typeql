@@ -90,7 +90,7 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
     let no = literal(&mut e, &mut cells, json!(false));
     let null = literal(&mut e, &mut cells, Json::Null);
     let wrong = literal(&mut e, &mut cells, json!("wrong"));
-    for value in [json!(false), json!(0), json!("")] {
+    for (value, expected_sql) in [(json!(false), "FALSE"), (json!(0), "0"), (json!(""), "''")] {
         let value = literal(&mut e, &mut cells, value);
         let f = case(
             &rows,
@@ -125,9 +125,11 @@ fn ordered_case_keeps_falsy_values_and_exhaustive_singleton_sets_without_filteri
         };
         let sql = compile("one.items");
         assert!(
-            sql.contains("CASE WHEN FALSE") && sql.contains("WHEN TRUE"),
+            sql.lines()
+                .any(|line| line.trim() == format!("{expected_sql} AS \"choice\"")),
             "{sql}"
         );
+        assert!(!sql.contains("CASE WHEN"), "{sql}");
         // The only filter drops read rows whose declared key is null.
         assert_eq!(
             sql.matches("WHERE").collect::<Vec<_>>(),

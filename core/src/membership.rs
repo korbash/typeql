@@ -229,7 +229,7 @@ impl Carrier {
         match self {
             Self::Unit | Self::Product => &[],
             Self::String => &["VARCHAR"],
-            Self::Number => &["INTEGER", "DECIMAL", "DOUBLE"],
+            Self::Number => &["INTEGER", "DECIMAL", "DECFLOAT", "DOUBLE"],
             Self::Boolean => &["BOOLEAN"],
             Self::Instant => &["DATE", "TIMESTAMP_TZ", "TIMESTAMP_LTZ", "TIMESTAMP_NTZ"],
             Self::TimeOfDay => &["TIME"],

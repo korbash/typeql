@@ -253,7 +253,25 @@ impl View<'_> {
             Value::Error(cause) => return Err(cause.into()),
             _ => return Err("expression input is not a metric or literal".into()),
         };
-        let result = self.expression(id, &formula, expression)?;
+        let mut result = self.expression(id, &formula, expression)?;
+        if let (Operation::Refine(_), Some(dtype), Some(CellInput::Cell(original))) =
+            (&formula.operation, dtype, formula.inputs.first())
+        {
+            use crate::sql::scalar::PhysicalType;
+            let target = PhysicalType::logical(dtype)?;
+            if let StaticType::Metric(original) = self.load(original)?.1.r#type {
+                let source = PhysicalType::logical(&original.result)?;
+                if source != target && matches!(target, PhysicalType::Int | PhysicalType::Decimal) {
+                    result = self.allocate(crate::formula::Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::Call {
+                            name: format!("cast_refined_{}", target.projection()),
+                            arguments: vec![result],
+                        },
+                    })?;
+                }
+            }
+        }
         let result = match dtype {
             Some(dtype) => self.typed_carrier(result, dtype)?,
             None => result,
@@ -302,10 +320,26 @@ impl View<'_> {
         };
         let null = Type::builtin(super::identity::BuiltinKind::Null);
         let dtype = dtype.without_null(&null)?;
-        let Some(crate::sets::Node::Union { parts }) = dtype.set_node() else {
-            return Ok(value);
-        };
+        if dtype.storage_kind()? == model::StorageKind::Number {
+            let physical = crate::sql::scalar::PhysicalType::logical(&dtype)?;
+            return self.allocate(Expression {
+                meta: Default::default(),
+                kind: ExpressionKind::Call {
+                    name: format!("cast_refined_{}", physical.projection()),
+                    arguments: vec![value],
+                },
+            });
+        }
         let mut kinds = BTreeSet::new();
+        let parts = match dtype.set_node() {
+            Some(crate::sets::Node::Union { parts }) => parts.as_slice(),
+            _ if dtype.display_scalar_kind(self.day.as_ref())?
+                == Some(model::StorageKind::DateTime) =>
+            {
+                std::slice::from_ref(&dtype)
+            }
+            _ => return Ok(value),
+        };
         for part in parts {
             let kind = if bindings::nominal_domain(part)?.is_some() {
                 self.reference_kind(part)?
@@ -314,11 +348,36 @@ impl View<'_> {
             };
             kinds.insert(kind.unwrap_or(part.storage_kind()?));
         }
-        if kinds.len() <= 1 {
-            return Ok(value);
+        if kinds.contains(&model::StorageKind::DateTime)
+            && !kinds.contains(&model::StorageKind::Date)
+        {
+            let arms = match &mut node.kind {
+                ExpressionKind::Case { branches, default } => branches
+                    .iter_mut()
+                    .map(|branch| &mut branch.then_value)
+                    .chain(std::iter::once(default))
+                    .collect::<Vec<_>>(),
+                ExpressionKind::Coalesce { arguments } => arguments.iter_mut().collect(),
+                _ => unreachable!("typed conditional expression"),
+            };
+            for arm in arms {
+                *arm = self.allocate(Expression {
+                    meta: Default::default(),
+                    kind: ExpressionKind::Call {
+                        name: "normalize_time_carrier".into(),
+                        arguments: vec![*arm],
+                    },
+                })?;
+            }
         }
-        node.meta.value_kind = Some(model::StorageKind::Any);
-        self.allocate(node)
+        if kinds.len() > 1 {
+            node.meta.value_kind = Some(model::StorageKind::Any);
+        }
+        if self.expressions.get(value) == Some(&node) {
+            Ok(value)
+        } else {
+            self.allocate(node)
+        }
     }
     fn expression(
         &mut self,
@@ -941,7 +1000,9 @@ impl View<'_> {
                 unique: true,
                 physical: None,
                 expression: Some(identity),
+                physical_type: None,
                 type_key: None,
+                stored_key: None,
                 fact_key_column: None,
             }],
             fact_domain: None,

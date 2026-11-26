@@ -53,12 +53,32 @@ impl Evaluator {
             StaticType::Metric(dtype) => Some(dtype.domain.clone()),
             _ => None,
         };
-        let key = self.key_argument(
+        let mut key = self.key_argument(
             &inputs,
             options.and_then(|value| value.option("by")),
             aggregated.as_ref(),
             fetch,
         )?;
+        // Defined(f) restricts observations of its input population. A key
+        // on that same input is also evaluated on each retained fact.
+        if method == Method::Count {
+            if let (
+                Some(key),
+                Value::Set {
+                    plan: super::super::values::SetPlan::Defined(_),
+                    source: Some(source),
+                },
+            ) = (&mut key, &first.value.value)
+            {
+                let source =
+                    super::super::values::resolve_source(source, &first.formula, &mut *fetch)?;
+                if let Source::Filter { input, .. } = source {
+                    if input.comparison_key()? == key.source_key {
+                        key.source_key = receiver.source_key.clone();
+                    }
+                }
+            }
+        }
         let domain = Self::aggregated_domain_name(first, fetch)?;
         let output = kernel::apply(method, receiver, domain.as_deref(), key, &self.builtins)?;
         let source = group_source(output.group);

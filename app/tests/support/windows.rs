@@ -292,7 +292,7 @@ fn saved_group_and_cube_windows_order_population_keys() {
     .map(|(day, site, value, previous)| {
         let level = if site.is_some() { "day,site" } else { "day" };
         json!({
-            "day":format!("{day}T00:00:00Z"),"site":site.unwrap_or("all"),"value":value,"previous":previous,"level":level,
+            "day":day,"site":site.unwrap_or("all"),"value":value,"previous":previous,"level":level,
         })
     });
     let fixture = json!({"tables":window_tables(),"queries":[

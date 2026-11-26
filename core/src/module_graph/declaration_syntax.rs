@@ -80,7 +80,10 @@ pub(super) fn table_binding(storage: &LuaArgument) -> Result<TableBinding> {
 type CatalogRows = Vec<BTreeMap<String, Datum>>;
 
 /// `tq.catalog { schema = D, rows = {...} }`: records keyed by column names.
-pub(super) fn catalog_rows(argument: &LuaArgument) -> Result<CatalogRows> {
+pub(super) fn catalog_rows(
+    argument: &LuaArgument,
+    mut typed: impl FnMut(&crate::lua_boundary::ScalarSyntax) -> Result<Datum>,
+) -> Result<CatalogRows> {
     let argument = options(argument, "catalog requires a dimension schema")?;
     option_names(argument, &["schema", "rows"], "catalog")?;
     option(argument, "schema")
@@ -101,11 +104,14 @@ pub(super) fn catalog_rows(argument: &LuaArgument) -> Result<CatalogRows> {
                     if name.is_empty() {
                         return Err("catalog columns require nonempty string names".into());
                     }
-                    let value = value
+                    let scalar = value
                         .scalar()
-                        .filter(|value| !value.requires_cell())
-                        .ok_or("catalog values must be scalar literals")?
-                        .datum();
+                        .ok_or("catalog values must be scalar literals")?;
+                    let value = if scalar.requires_cell() {
+                        typed(scalar)?
+                    } else {
+                        scalar.datum()
+                    };
                     match value {
                         Datum::Number(value) if !value.is_finite() => {
                             Err("catalog literals must be finite".into())

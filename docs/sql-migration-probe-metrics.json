@@ -1,0 +1,2492 @@
+[
+  {
+    "case": "a01_proj",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2249,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2389,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a02_chain3",
+    "before": {
+      "array_keys": 6,
+      "array_values": 6,
+      "bytes": 7171,
+      "computed_join_keys": 3,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"REGIONS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 12580,
+      "computed_join_keys": 0,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"REGIONS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a03_filter",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2340,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2413,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a04_filter_chain",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2434,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2442,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a05_filter_ref",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 3635,
+      "computed_join_keys": 1,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3105,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a06_filter_ref2",
+    "before": {
+      "array_keys": 6,
+      "array_values": 6,
+      "bytes": 7862,
+      "computed_join_keys": 3,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"REGIONS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 14462,
+      "computed_join_keys": 0,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"REGIONS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a07_bigint_eq",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2477,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2761,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a08_arith",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1315,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1413,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a09_str",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 2639,
+      "computed_join_keys": 1,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1643,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a10_date",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 917,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 957,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a11_agg_scalar",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1747,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1821,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a12_agg_ref",
+    "before": {
+      "array_keys": 1,
+      "array_values": 1,
+      "bytes": 3391,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 4171,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a13_agg_tuple",
+    "before": {
+      "array_keys": 10,
+      "array_values": 11,
+      "bytes": 4474,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 10326,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a14_agg_nokey",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 889,
+      "computed_join_keys": 1,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1331,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a15_agg_agg",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 4593,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"REGIONS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 6051,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"REGIONS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a16_window",
+    "before": {
+      "array_keys": 3,
+      "array_values": 4,
+      "bytes": 4422,
+      "computed_join_keys": 1,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 4730,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a17_case",
+    "before": {
+      "array_keys": 6,
+      "array_values": 6,
+      "bytes": 6929,
+      "computed_join_keys": 5,
+      "joins": 7,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 7621,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a18_inverse",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 4029,
+      "computed_join_keys": 4,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2403,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a19_value",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 3535,
+      "computed_join_keys": 1,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3022,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a20_image_str",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 4646,
+      "computed_join_keys": 2,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 5134,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a21_agg_at",
+    "before": {
+      "array_keys": 1,
+      "array_values": 1,
+      "bytes": 3658,
+      "computed_join_keys": 1,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 4808,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a22_unit_total",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 1635,
+      "computed_join_keys": 1,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2065,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a23_img_day",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1340,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1362,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "a24_tuple_int_num",
+    "before": {
+      "array_keys": 8,
+      "array_values": 8,
+      "bytes": 2303,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 5053,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b01_proj",
+    "before": {
+      "array_keys": 0,
+      "array_values": 2,
+      "bytes": 1604,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1352,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b03_filter_lit",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 716,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 746,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b04_case_narrow",
+    "before": {
+      "array_keys": 0,
+      "array_values": 2,
+      "bytes": 980,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 795,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b05_filter_case",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 899,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 945,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b06_bigint_filter",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 569,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 603,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b07_agg_src",
+    "before": {
+      "array_keys": 0,
+      "array_values": 4,
+      "bytes": 2155,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2025,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b08_agg_native",
+    "before": {
+      "array_keys": 0,
+      "array_values": 2,
+      "bytes": 1451,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1145,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b09_inverse_tuple",
+    "before": {
+      "array_keys": 10,
+      "array_values": 10,
+      "bytes": 4617,
+      "computed_join_keys": 4,
+      "joins": 4,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 12954,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b10_window",
+    "before": {
+      "array_keys": 4,
+      "array_values": 8,
+      "bytes": 2728,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 5358,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b11_filter_val_chain",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 557,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 605,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b12_filter_val",
+    "before": {
+      "array_keys": 0,
+      "array_values": 2,
+      "bytes": 1381,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1169,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "b13_agg_filtered",
+    "before": {
+      "array_keys": 0,
+      "array_values": 2,
+      "bytes": 1815,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1439,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"fx\".\"NUMBERS\"": 1,
+        "\"fx\".\"STRINGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "c01_proj",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2532,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2640,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "c02_filter_left",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 4058,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2912,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "c03_filter_score",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 3795,
+      "computed_join_keys": 2,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2663,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "c04_deal_ref",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 4027,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2883,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1
+      }
+    }
+  },
+  {
+    "case": "c05_agg_by_email",
+    "before": {
+      "array_keys": 3,
+      "array_values": 3,
+      "bytes": 4015,
+      "computed_join_keys": 2,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3666,
+      "computed_join_keys": 0,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1
+      }
+    }
+  },
+  {
+    "case": "c06_user_agg",
+    "before": {
+      "array_keys": 5,
+      "array_values": 5,
+      "bytes": 5256,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 4889,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "c07_window",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2972,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3287,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "c08_agg_country_email",
+    "before": {
+      "array_keys": 12,
+      "array_values": 13,
+      "bytes": 6783,
+      "computed_join_keys": 4,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 7659,
+      "computed_join_keys": 0,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"EMAILS\"": 1,
+        "\"dwh\".\"PROFILES\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d01_proj",
+    "before": {
+      "array_keys": 0,
+      "array_values": 2,
+      "bytes": 12880,
+      "computed_join_keys": 2,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 7559,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d02_case_narrow",
+    "before": {
+      "array_keys": 42,
+      "array_values": 54,
+      "bytes": 22285,
+      "computed_join_keys": 14,
+      "joins": 14,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 31741,
+      "computed_join_keys": 0,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d03_filter_isbot",
+    "before": {
+      "array_keys": 3,
+      "array_values": 3,
+      "bytes": 4136,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 10919,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d06_value",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 5912,
+      "computed_join_keys": 2,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 14806,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d07_window_union",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 3609,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 8505,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d08_filter_country",
+    "before": {
+      "array_keys": 14,
+      "array_values": 22,
+      "bytes": 10329,
+      "computed_join_keys": 6,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 18466,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d09_agg_tuple_union_day",
+    "before": {
+      "array_keys": 8,
+      "array_values": 9,
+      "bytes": 11390,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 20823,
+      "computed_join_keys": 0,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "d13_filter_then_agg",
+    "before": {
+      "array_keys": 0,
+      "array_values": 2,
+      "bytes": 4325,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 8755,
+      "computed_join_keys": 0,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "e_chain1",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 2167,
+      "computed_join_keys": 1,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1303,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    }
+  },
+  {
+    "case": "e_chain2",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 3282,
+      "computed_join_keys": 2,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 5872,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    }
+  },
+  {
+    "case": "e_chain3",
+    "before": {
+      "array_keys": 5,
+      "array_values": 5,
+      "bytes": 4090,
+      "computed_join_keys": 3,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 9986,
+      "computed_join_keys": 0,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    }
+  },
+  {
+    "case": "e_chain4",
+    "before": {
+      "array_keys": 6,
+      "array_values": 6,
+      "bytes": 5035,
+      "computed_join_keys": 4,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 13795,
+      "computed_join_keys": 0,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    }
+  },
+  {
+    "case": "e_chain5",
+    "before": {
+      "array_keys": 7,
+      "array_values": 7,
+      "bytes": 6117,
+      "computed_join_keys": 5,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 18275,
+      "computed_join_keys": 0,
+      "joins": 7,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    }
+  },
+  {
+    "case": "e_chain6",
+    "before": {
+      "array_keys": 8,
+      "array_values": 8,
+      "bytes": 7336,
+      "computed_join_keys": 6,
+      "joins": 7,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 23426,
+      "computed_join_keys": 0,
+      "joins": 8,
+      "table_reads": {
+        "\"dwh\".\"NODES\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_acase1",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 4288,
+      "computed_join_keys": 2,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 6388,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_acase2",
+    "before": {
+      "array_keys": 10,
+      "array_values": 10,
+      "bytes": 9615,
+      "computed_join_keys": 11,
+      "joins": 13,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 8221,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_acase3",
+    "before": {
+      "array_keys": 25,
+      "array_values": 25,
+      "bytes": 28827,
+      "computed_join_keys": 35,
+      "joins": 37,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 9334,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_acase4",
+    "before": {
+      "array_keys": 70,
+      "array_values": 70,
+      "bytes": 101202,
+      "computed_join_keys": 107,
+      "joins": 109,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 11656,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_acase5",
+    "before": {
+      "array_keys": 205,
+      "array_values": 205,
+      "bytes": 364398,
+      "computed_join_keys": 323,
+      "joins": 325,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 18622,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_acase6",
+    "before": {
+      "array_keys": 610,
+      "array_values": 610,
+      "bytes": 1287042,
+      "computed_join_keys": 971,
+      "joins": 973,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 39520,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_arith1",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 504,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 526,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_arith3",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 789,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 811,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_arith5",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1929,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1951,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_arith7",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 6489,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 6511,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_rcase2_1",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 2401,
+      "computed_join_keys": 1,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1399,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_rcase2_3",
+    "before": {
+      "array_keys": 5,
+      "array_values": 5,
+      "bytes": 5120,
+      "computed_join_keys": 8,
+      "joins": 9,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2498,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_rcase2_5",
+    "before": {
+      "array_keys": 17,
+      "array_values": 17,
+      "bytes": 18808,
+      "computed_join_keys": 32,
+      "joins": 33,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3316,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_rcase2_7",
+    "before": {
+      "array_keys": 65,
+      "array_values": 65,
+      "bytes": 85584,
+      "computed_join_keys": 128,
+      "joins": 129,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 4134,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_scase1",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 504,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 526,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_scase3",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1197,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1036,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_scase5",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 5265,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 5752,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_scase7",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 41877,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 48196,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_ucase1",
+    "before": {
+      "array_keys": 9,
+      "array_values": 13,
+      "bytes": 6977,
+      "computed_join_keys": 5,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 11239,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_ucase2",
+    "before": {
+      "array_keys": 55,
+      "array_values": 65,
+      "bytes": 26137,
+      "computed_join_keys": 17,
+      "joins": 17,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 12880,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_ucase3",
+    "before": {
+      "array_keys": 265,
+      "array_values": 293,
+      "bytes": 107347,
+      "computed_join_keys": 53,
+      "joins": 53,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 13830,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_ucase4",
+    "before": {
+      "array_keys": 1111,
+      "array_values": 1193,
+      "bytes": 423915,
+      "computed_join_keys": 161,
+      "joins": 161,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 14420,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_ucase5",
+    "before": {
+      "array_keys": 4297,
+      "array_values": 4541,
+      "bytes": 1593590,
+      "computed_join_keys": 485,
+      "joins": 485,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 15010,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "f_ucase6",
+    "before": {
+      "array_keys": 15799,
+      "array_values": 16529,
+      "bytes": 5763808,
+      "computed_join_keys": 1457,
+      "joins": 1457,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 15600,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"BOTS\"": 1,
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "g01_cube2",
+    "before": {
+      "array_keys": 26,
+      "array_values": 27,
+      "bytes": 8607,
+      "computed_join_keys": 3,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 27327,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "g02_cube_2axes",
+    "before": {
+      "array_keys": 104,
+      "array_values": 106,
+      "bytes": 30353,
+      "computed_join_keys": 8,
+      "joins": 9,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 60880,
+      "computed_join_keys": 0,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "h01_proj",
+    "before": {
+      "array_keys": 6,
+      "array_values": 6,
+      "bytes": 6596,
+      "computed_join_keys": 3,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3563,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "h02_inv_num",
+    "before": {
+      "array_keys": 5,
+      "array_values": 5,
+      "bytes": 5111,
+      "computed_join_keys": 5,
+      "joins": 6,
+      "table_reads": {
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3159,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "h03_agg_day",
+    "before": {
+      "array_keys": 1,
+      "array_values": 1,
+      "bytes": 2284,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"SALES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2991,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"SALES\"": 1
+      }
+    }
+  },
+  {
+    "case": "h04_agg_tag_filter",
+    "before": {
+      "array_keys": 1,
+      "array_values": 1,
+      "bytes": 2370,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3071,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "h05_img_num",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 2634,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1929,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1
+      }
+    }
+  },
+  {
+    "case": "h06_filter_bool",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 4534,
+      "computed_join_keys": 1,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 3986,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"PRICES\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "h07_uniq_bool",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 5338,
+      "computed_join_keys": 2,
+      "joins": 5,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 6503,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"DAYS\"": 1,
+        "\"dwh\".\"SALES\"": 1,
+        "\"dwh\".\"TAGS\"": 1
+      }
+    }
+  },
+  {
+    "case": "i01_mix_cmp",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1434,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1588,
+      "computed_join_keys": 0,
+      "joins": 0,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "i02_inv_lit",
+    "before": {
+      "array_keys": 3,
+      "array_values": 3,
+      "bytes": 2782,
+      "computed_join_keys": 4,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1838,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "i03_value_ref",
+    "before": {
+      "array_keys": 4,
+      "array_values": 4,
+      "bytes": 4955,
+      "computed_join_keys": 2,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 7329,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "i04_agg_by_value_ref",
+    "before": {
+      "array_keys": 5,
+      "array_values": 5,
+      "bytes": 5839,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 11298,
+      "computed_join_keys": 0,
+      "joins": 4,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"ORGS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "i05_str_ops",
+    "before": {
+      "array_keys": 2,
+      "array_values": 2,
+      "bytes": 2966,
+      "computed_join_keys": 1,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1970,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "i06_filter_agg_ref",
+    "before": {
+      "array_keys": 1,
+      "array_values": 1,
+      "bytes": 4226,
+      "computed_join_keys": 0,
+      "joins": 3,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 4857,
+      "computed_join_keys": 0,
+      "joins": 2,
+      "table_reads": {
+        "\"dwh\".\"ORDERS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  },
+  {
+    "case": "t0",
+    "before": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1613,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    },
+    "after": {
+      "array_keys": 0,
+      "array_values": 0,
+      "bytes": 1697,
+      "computed_join_keys": 0,
+      "joins": 1,
+      "table_reads": {
+        "\"dwh\".\"DEALS\"": 1,
+        "\"dwh\".\"USERS\"": 1
+      }
+    }
+  }
+]

@@ -115,7 +115,25 @@ impl Graph {
             }
             (None, Some(options)) => (
                 Storage::Finite {
-                    rows: declaration_syntax::catalog_rows(options)?,
+                    rows: declaration_syntax::catalog_rows(options, |scalar| {
+                        let dtype = scalar
+                            .dtype
+                            .as_ref()
+                            .filter(|_| !scalar.unit && scalar.duration_unit.is_none())
+                            .ok_or("catalog values must be scalar literals")?;
+                        let cell = self.syntax_cell(dtype.clone())?;
+                        let value = crate::context::with(|context| {
+                            context.store.cell_result_required(&cell)
+                        })?;
+                        let crate::semantic_plan::values::StaticType::Set(dtype) = value.r#type
+                        else {
+                            return Err("catalog literal requires a scalar type".into());
+                        };
+                        self.with_builtin_types(|builtins| {
+                            crate::membership::typed_literal(&dtype, &scalar.datum(), builtins)
+                                .map(|(_, value)| value)
+                        })
+                    })?,
                 },
                 None,
             ),

@@ -128,20 +128,29 @@ fn bound_plan(graph: &crate::sql::Graph, dtype: &Type) -> usize {
         .id
 }
 fn assert_exact_fact_join(sql: &str, dtype: &Type, identity_column: &str) {
-    let Type::Base(base) = dtype else {
+    let Type::Base(_) = dtype else {
         panic!("expected one nominal fact carrier")
     };
-    let key = base.key().unwrap();
     // A population check is a join to its members, not a fact join.
     let fact_join = |line: &&str| line.contains("LEFT JOIN") && !line.contains("_members\" AS ");
     assert_eq!(sql.lines().filter(fact_join).count(), 1, "{sql}");
     let join = sql.lines().find(fact_join).unwrap();
     let (_, predicate) = join.split_once(" ON ").unwrap();
     let (receiver, target) = predicate.rsplit_once(" = ").unwrap();
-    // A metric keyed by facts of the same base compares the identities
-    // themselves: both tags are equal, so the tagged arrays are not built.
+    let target = target.rsplit_once('.').unwrap().1;
+    // A metric keyed by facts of the same base compares the identities.
+    // If one SQL column comes from VARIANT, it is decoded in a projection.
+    assert!(!receiver.contains("ARRAY_CONSTRUCT"), "{sql}");
     if identity_column == "__key" {
-        assert!(!receiver.contains("ARRAY_CONSTRUCT"), "{sql}");
+        let uses_exact_carrier = target == "\"__key\""
+            || sql.lines().any(|line| {
+                line.contains("CASE WHEN")
+                    && line.contains(".\"__key\"")
+                    && line
+                        .trim_end_matches(',')
+                        .ends_with(&format!("AS {target}"))
+            });
+        assert!(uses_exact_carrier, "{sql}");
         assert!(
             sql.lines()
                 .any(|line| line.ends_with("AS \"__key\",") && !line.contains("ARRAY_CONSTRUCT")),
@@ -149,14 +158,12 @@ fn assert_exact_fact_join(sql: &str, dtype: &Type, identity_column: &str) {
         );
     } else {
         assert!(
-            receiver.contains(&format!("ARRAY_CONSTRUCT('{key}', ")),
+            sql.lines().any(|line| line
+                .trim_end_matches(',')
+                .ends_with(&format!("\"id\" AS {target}"))),
             "{sql}"
         );
     }
-    assert_eq!(
-        target.rsplit_once('.').unwrap().1,
-        format!("\"{identity_column}\"")
-    );
 }
 fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
     sql_fixture::dimension(&cells, cell, "value",|_,dtype| {

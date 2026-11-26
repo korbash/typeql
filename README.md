@@ -168,6 +168,13 @@ Lua/SQL suites. Its summary includes step durations, failures and flaky tests.
 `make check` also runs doctests, cold-start and ignored release scaling
 checks. See [verification and temporary artifact retention](docs/merge-gate.md).
 
+Run Snowflake conformance after building the SDK with
+`cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake`.
+Append case names from `spec/snowflake_conformance/cases.json` to run a subset.
+The command uses the Explorer compile and execute endpoints with finite catalogs.
+Set `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_DATABASE`, and
+`SNOWFLAKE_PRIVATE_KEY` in the environment. The merge gate runs without this suite.
+
 For Zed also install Rust target wasm32-wasip2 and run:
 
 ```sh

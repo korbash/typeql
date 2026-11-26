@@ -72,6 +72,36 @@ impl Source {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PhysicalType {
+    Bool,
+    Int,
+    Decimal,
+    Double,
+    Text,
+    Date,
+    Timestamp,
+    Time,
+    Variant,
+}
+
+/// The logical identity recoverable from a composite physical column.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) enum StoredKey {
+    Scalar(PhysicalType),
+    ScalarUnion {
+        kinds: Vec<PhysicalType>,
+        unit: bool,
+    },
+    Nominal(crate::semantic_plan::identity::BaseIdentity),
+    Product {
+        roles: Vec<String>,
+        left: Box<StoredKey>,
+        right: Box<StoredKey>,
+    },
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Column {
     pub name: String,
@@ -83,6 +113,10 @@ pub struct Column {
     pub unique: bool,
     pub physical: Option<String>,
     pub expression: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) physical_type: Option<PhysicalType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stored_key: Option<StoredKey>,
     pub(crate) type_key: Option<crate::semantic_plan::identity::BaseIdentity>,
     pub(crate) fact_key_column: Option<String>,
 }

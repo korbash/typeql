@@ -331,10 +331,20 @@ fn assert_saved_basic_operation(
     let body = original["formula"]["inputs"][1]["Cell"].clone();
     let body = lsp.inspect(221, json!({"cell":body}));
     assert_eq!(body["formula"]["operation"], operation, "{body}");
-    let expected = lsp.inspect(223, json!({"namespace":"@sdk","name":returns}));
-    let expected = lsp.inspect(224, json!({"cell":expected[0]["cell"]}));
+    let alternatives = returns
+        .split(" | ")
+        .map(|name| {
+            let name = lsp.inspect(223, json!({"namespace":"@sdk","name":name}));
+            let cell = lsp.inspect(224, json!({"cell":name[0]["cell"]}));
+            cell["result"]["type"]["Set"].clone()
+        })
+        .collect::<Vec<_>>();
+    let expected = match alternatives.as_slice() {
+        [single] => single.clone(),
+        _ => json!({"Set":{"tag":"union","parts":alternatives}}),
+    };
     assert_eq!(
-        body["result"]["type"]["Metric"]["result"], expected["result"]["type"]["Set"],
+        body["result"]["type"]["Metric"]["result"], expected,
         "exact public result type: {body}"
     );
     let plan = &body["result"]["value"]["Metric"]["expression"]["Node"];
@@ -518,7 +528,7 @@ fn c2_saved_basic_calls_recompute_without_consumer_lua() {
         ),
         (
             "i.a:to_string():to_number()",
-            "Number",
+            "Null | Number",
             json!({"tag":"call","name":"to_number"}),
         ),
         (

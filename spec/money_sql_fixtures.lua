@@ -23,7 +23,7 @@ return {
     query('doubled', {{amount=0,currency='rub'},{amount=null,currency='usd'}}),
     query('money_union', {{amount=0,currency='rub',only_b=null},{amount=null,currency='usd',only_b=null},
       {amount=7,currency='usd',only_b=true}}),
-    query('identifiers', {{id='1.0'},{id='2.0'},{id='two'}}),
+    query('identifiers', {{id='1'},{id='2'},{id='two'}}),
     query('hidden_identity', {{label='same'},{label='same'},{label='same'}}),
   },
 }

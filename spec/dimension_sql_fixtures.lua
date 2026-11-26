@@ -52,13 +52,13 @@ local expected = {
     {id=3,next_id=4,upper='',rounded=2,active=null},
   },
   daily={
-    {day='2026-01-31T00:00:00Z',active=false,total=10.5,count=1},
-    {day='2026-01-31T00:00:00Z',active=true,total=7.25,count=1},
+    {day='2026-01-31',active=false,total=10.5,count=1},
+    {day='2026-01-31',active=true,total=7.25,count=1},
   },
   temporal={
-    {id=1,aligned_hour=0,second='2026-01-31T23:45:30Z',quarter='2026-01-01T00:00:00Z',minute='2026-01-31T23:45:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31T00:00:00Z',week='2026-01-26T00:00:00Z',month='2026-01-01T00:00:00Z',year='2026-01-01T00:00:00Z',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01T00:00:00Z',work_seconds=7200,elapsed_seconds=3600,optional_hour=null},
-    {id=2,aligned_hour=0,second='2026-01-31T23:15:00Z',quarter='2026-01-01T00:00:00Z',minute='2026-01-31T23:15:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31T00:00:00Z',week='2026-01-26T00:00:00Z',month='2026-01-01T00:00:00Z',year='2026-01-01T00:00:00Z',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01T00:00:00Z',work_seconds=14400,elapsed_seconds=3600,optional_hour='2026-01-31T23:00:00Z'},
-    {id=3,aligned_hour=1,second='2026-06-01T00:00:00Z',quarter='2026-04-01T00:00:00Z',minute='2026-06-01T00:00:00Z',hour='2026-06-01T00:00:00Z',day='2026-06-01T00:00:00Z',week='2026-06-01T00:00:00Z',month='2026-06-01T00:00:00Z',year='2026-01-01T00:00:00Z',next_hour='2026-06-01T01:00:00Z',finer='2026-06-01T00:01:00Z',next_month='2026-07-01T00:00:00Z',work_seconds=0,elapsed_seconds=3600,optional_hour='2026-06-01T00:00:00Z'},
+    {id=1,aligned_hour=0,second='2026-01-31T23:45:30Z',quarter='2026-01-01',minute='2026-01-31T23:45:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31',week='2026-01-26',month='2026-01-01',year='2026-01-01',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01',work_seconds=7200,elapsed_seconds=3600,optional_hour=null},
+    {id=2,aligned_hour=0,second='2026-01-31T23:15:00Z',quarter='2026-01-01',minute='2026-01-31T23:15:00Z',hour='2026-01-31T23:00:00Z',day='2026-01-31',week='2026-01-26',month='2026-01-01',year='2026-01-01',next_hour='2026-02-01T00:00:00Z',finer='2026-01-31T23:01:00Z',next_month='2026-02-01',work_seconds=14400,elapsed_seconds=3600,optional_hour='2026-01-31T23:00:00Z'},
+    {id=3,aligned_hour=1,second='2026-06-01T00:00:00Z',quarter='2026-04-01',minute='2026-06-01T00:00:00Z',hour='2026-06-01T00:00:00Z',day='2026-06-01',week='2026-06-01',month='2026-06-01',year='2026-01-01',next_hour='2026-06-01T01:00:00Z',finer='2026-06-01T00:01:00Z',next_month='2026-07-01',work_seconds=0,elapsed_seconds=3600,optional_hour='2026-06-01T00:00:00Z'},
   },
 }
 for _, c in ipairs({'DE','FR','JP','SG'}) do

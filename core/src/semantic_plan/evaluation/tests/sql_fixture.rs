@@ -171,9 +171,17 @@ fn bind(
     });
     if identity_cell.is_none() {
         let source = Source::Input(target);
+        let result = if matches!(binding.plan, crate::model::Plan::Values { .. })
+            && binding.schema.iter().any(|field| {
+                field.name == identity && domain.storage_kind().is_ok_and(|kind| kind == field.kind)
+            }) {
+            domain.clone()
+        } else {
+            Type::builtin(BuiltinKind::Number)
+        };
         let dtype = MetricType {
             domain: domain.clone(),
-            result: Type::builtin(BuiltinKind::Number),
+            result,
         };
         let metric = MetricPlan {
             shape: crate::model::MetricShape::Scalar,

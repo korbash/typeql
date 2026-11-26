@@ -49,6 +49,22 @@ struct Validate {
 }
 impl Visitor for Validate {
     type Break = ();
+    fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<()> {
+        assert!(
+            !matches!(
+                expression,
+                Expr::IsTrue(_)
+                    | Expr::IsNotTrue(_)
+                    | Expr::IsFalse(_)
+                    | Expr::IsNotFalse(_)
+                    | Expr::IsUnknown(_)
+                    | Expr::IsNotUnknown(_)
+            ),
+            "unsupported Snowflake truth predicate: {expression}"
+        );
+        ControlFlow::Continue(())
+    }
+
     fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
         if let Some(with) = &q.with {
             self.withs += 1;
@@ -159,6 +175,10 @@ impl VisitorMut for Translate {
                     *e = expr(&format!("TO_TIMESTAMP_TZ({inner})"));
                 } else if data_type.to_string() == "DATE" {
                     *e = expr(&format!("TO_DATE({inner})"));
+                } else if data_type.to_string() == "DECFLOAT" {
+                    *e = expr(&format!("TO_DECFLOAT({inner})"));
+                } else if data_type.to_string().replace(' ', "") == "NUMBER(38,0)" {
+                    *e = expr(&format!("TYPEQL_VARIANT_INTEGER({inner})"));
                 } else if matches!(inner.as_ref(), Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"))
                 {
                     match data_type.to_string().replace(' ', "").as_str() {
@@ -172,6 +192,20 @@ impl VisitorMut for Translate {
             }
             Expr::BinaryOp {
                 left,
+                op: op @ (BinaryOperator::And | BinaryOperator::Or),
+                right,
+            } => {
+                // A SQL predicate is not an evaluation barrier. A function
+                // call makes SQLite evaluate both sides before combining them.
+                let name = if *op == BinaryOperator::And {
+                    "TYPEQL_STRICT_AND"
+                } else {
+                    "TYPEQL_STRICT_OR"
+                };
+                *e = expr(&format!("{name}({left}, {right})"));
+            }
+            Expr::BinaryOp {
+                left,
                 op: BinaryOperator::Divide,
                 right,
             } => {
@@ -179,6 +213,28 @@ impl VisitorMut for Translate {
                 // would silently return NULL.
                 **left = expr(&format!("(1.0 * {left})"));
                 **right = expr(&format!("TYPEQL_DIVISOR({right})"));
+            }
+            Expr::Function(f)
+                if f.name.to_string().eq_ignore_ascii_case("COUNT")
+                    && matches!(&f.args, FunctionArguments::List(arguments)
+                    if arguments.duplicate_treatment == Some(DuplicateTreatment::Distinct)
+                        && arguments.args.len() > 1) =>
+            {
+                // SQLite supports one DISTINCT aggregate argument. Serialize
+                // the already typed, non-null SQL columns for this test dialect.
+                let args = args(f)
+                    .into_iter()
+                    .map(|arg| arg.to_string())
+                    .collect::<Vec<_>>();
+                let null = args
+                    .iter()
+                    .map(|arg| format!("({arg}) IS NULL"))
+                    .collect::<Vec<_>>();
+                *e = expr(&format!(
+                    "COUNT(DISTINCT CASE WHEN {} THEN NULL ELSE ARRAY_CONSTRUCT({}) END)",
+                    null.join(" OR "),
+                    args.join(", ")
+                ));
             }
             Expr::Function(f) if f.over.is_some() => {
                 if let Some(WindowType::WindowSpec(spec)) = &mut f.over {
@@ -208,12 +264,17 @@ impl VisitorMut for Translate {
         ControlFlow::Continue(())
     }
 }
-pub fn translate(sql: &str, parameters: &Json, bindings: &Json) -> String {
+fn validated_query(sql: &str) -> Vec<Statement> {
     let statements = Parser::parse_sql(&SnowflakeDialect {}, sql)
         .unwrap_or_else(|e| panic!("Snowflake parse: {e}"));
     assert_eq!(statements.len(), 1);
     assert!(matches!(statements[0], Statement::Query(_)));
     let _ = statements.visit(&mut Validate { withs: 0 });
+    statements
+}
+
+pub fn translate(sql: &str, parameters: &Json, bindings: &Json) -> String {
+    let statements = validated_query(sql);
     let declared: BTreeSet<String> = parameters
         .as_array()
         .unwrap()
@@ -262,9 +323,75 @@ fn parse(s: &str) -> Result<DateTime<FixedOffset>, String> {
         .map_err(|e| e.to_string())
 }
 fn stamp(d: DateTime<FixedOffset>) -> Json {
-    json!(d.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+    json!({
+        "__snowflake_scalar": "TIMESTAMP_TZ",
+        "text": d.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+    })
 }
+fn decimal_parts(text: &str) -> Option<(bool, String, i32)> {
+    let (coefficient, exponent) = match text.split_once(['e', 'E']) {
+        Some((coefficient, exponent)) => (coefficient, exponent.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let negative = coefficient.starts_with('-');
+    let coefficient = coefficient.trim_start_matches(['+', '-']);
+    let fractional = coefficient
+        .split_once('.')
+        .map_or(0, |(_, tail)| tail.len());
+    let digits = coefficient.replace('.', "");
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let significant = digits.trim_matches('0');
+    if significant.is_empty() {
+        return Some((false, "0".into(), 0));
+    }
+    let zeros = digits.len() - digits.trim_end_matches('0').len();
+    let exponent = exponent
+        .checked_sub(i32::try_from(fractional).ok()?)?
+        .checked_add(i32::try_from(zeros).ok()?)?;
+    Some((negative, significant.into(), exponent))
+}
+
+fn sqlite_decimal(text: &str) -> Option<Json> {
+    let text = text.trim();
+    if let Ok(value) = text.parse::<i64>() {
+        return Some(json!(value));
+    }
+    let parts = decimal_parts(text)?;
+    let number = text
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())?;
+    let number = json!(number);
+    if decimal_parts(&number.to_string()).as_ref() == Some(&parts) {
+        Some(number)
+    } else {
+        Some(json!({"__snowflake_scalar":"DECFLOAT", "text":text}))
+    }
+}
+
 fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
+    if matches!(name, "TYPEQL_STRICT_AND" | "TYPEQL_STRICT_OR") {
+        let truth = |value: &Json| {
+            if value.is_null() {
+                Ok(None)
+            } else {
+                value
+                    .as_bool()
+                    .or_else(|| value.as_i64().map(|number| number != 0))
+                    .map(Some)
+                    .ok_or("Boolean predicate has a non-Boolean operand")
+            }
+        };
+        let and = name == "TYPEQL_STRICT_AND";
+        let law = match (truth(&a[0])?, truth(&a[1])?) {
+            (Some(value), _) | (_, Some(value)) if value != and => Some(value),
+            (Some(_), Some(_)) => Some(and),
+            _ => None,
+        };
+        return Ok(json!(law));
+    }
     if name != "ARRAY_CONSTRUCT" && a.iter().any(Json::is_null) {
         return Ok(Json::Null);
     }
@@ -288,6 +415,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             .unwrap_or(Json::Null),
         "TO_VARIANT" => a[0].clone(),
         "IS_ARRAY" => json!(a[0].is_array()),
+        "ARRAY_SIZE" => json!(a[0].as_array().map(Vec::len)),
         "TYPEOF" => json!(match &a[0] {
             Json::Bool(_) => "BOOLEAN",
             Json::Number(value) if value.is_f64() => "DOUBLE",
@@ -316,11 +444,30 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         "TYPEQL_DIVISOR" if a[0].as_f64() == Some(0.0) => return Err("Division by zero".into()),
         "TYPEQL_DIVISOR" => a[0].clone(),
         "TO_DOUBLE" if a[0].is_null() => Json::Null,
+        "TO_DECFLOAT" | "TRY_TO_DECFLOAT" => {
+            if a[0].is_number() {
+                a[0].clone()
+            } else if let Some(number) = a[0].as_bool() {
+                json!(i64::from(number))
+            } else {
+                match text(0).ok().and_then(sqlite_decimal) {
+                    Some(value) => value,
+                    None if name == "TRY_TO_DECFLOAT" => Json::Null,
+                    None => return Err(format!("TO_DECFLOAT cannot convert {}", a[0])),
+                }
+            }
+        }
         "TYPEQL_VARIANT_INTEGER" if a[0].is_null() => Json::Null,
         "TYPEQL_VARIANT_INTEGER" => {
             let value = a[0]
                 .as_i64()
                 .or_else(|| a[0].as_str()?.parse().ok())
+                .or_else(|| {
+                    let value = a[0].as_f64()?;
+                    let limit = (1_u64 << 63) as f64;
+                    (value.fract() == 0.0 && (-limit..limit).contains(&value))
+                        .then_some(value as i64)
+                })
                 .ok_or_else(|| format!("cannot convert VARIANT {} to INTEGER", a[0]))?;
             json!(value)
         }
@@ -350,14 +497,9 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             json!(if digits.is_empty() { "0" } else { digits })
         }
         "TO_TIMESTAMP_TZ" => stamp(date(0)?.with_timezone(&Utc).fixed_offset()),
-        "TO_DATE" => stamp(
-            date(0)?
-                .date_naive()
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc()
-                .fixed_offset(),
-        ),
+        "TO_DATE" => {
+            json!({"__snowflake_scalar": "DATE", "text": date(0)?.date_naive().to_string()})
+        }
         "TO_VARCHAR" | "TO_CHAR" => {
             if a.len() == 2 {
                 match text(1)? {
@@ -463,14 +605,19 @@ fn register(db: &Connection) {
         ("GET", 2),
         ("FLOOR", 1),
         ("TYPEQL_DIVISOR", 1),
+        ("TYPEQL_STRICT_AND", 2),
+        ("TYPEQL_STRICT_OR", 2),
         ("TO_VARIANT", 1),
         ("IS_ARRAY", 1),
+        ("ARRAY_SIZE", 1),
         ("TYPEOF", 1),
         ("SPLIT_PART", 3),
         ("REPEAT", 2),
         ("TO_JSON", 1),
         ("PARSE_JSON", 1),
         ("TO_DOUBLE", 1),
+        ("TO_DECFLOAT", 1),
+        ("TRY_TO_DECFLOAT", -1),
         ("TYPEQL_VARIANT_INTEGER", 1),
         ("TO_NUMBER", 3),
         ("TO_TIMESTAMP_TZ", 1),
@@ -536,49 +683,427 @@ fn bag(rows: &[Json], dates: bool) -> BTreeMap<String, usize> {
     }
     result
 }
-/// Size and join profile of generated SQL. VARIANT joins are equality joins
-/// and `IN` semi-joins on array-valued fact or read-row identities.
-pub fn sql_metrics(sql: &str) -> BTreeMap<&'static str, usize> {
-    let joins = sql
-        .lines()
-        .filter(|line| line.trim_start().starts_with("LEFT JOIN"))
-        .filter(|line| {
-            line.split_once(" ON ").is_some_and(|(_, on)| {
-                on.contains("\"__typeql_fact_identity\"")
-                    || on.contains("\"__typeql_read_identity\"")
+#[derive(Default)]
+struct Profile {
+    joins: usize,
+    computed_join_keys: usize,
+    arrays: usize,
+    table_reads: BTreeMap<String, usize>,
+    fact_joins: usize,
+    semi_joins: usize,
+    windows: usize,
+    service_windows: usize,
+    unions: usize,
+    union_alls: usize,
+}
+
+fn column_equalities(predicate: &Expr) -> bool {
+    let column =
+        |operand: &Expr| matches!(operand, Expr::Identifier(_) | Expr::CompoundIdentifier(_));
+    match predicate {
+        Expr::Nested(inner) => column_equalities(inner),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And,
+            right,
+        } => column_equalities(left) && column_equalities(right),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        }
+        | Expr::IsNotDistinctFrom(left, right) => column(left) && column(right),
+        _ => false,
+    }
+}
+
+impl Profile {
+    fn set(&mut self, relation: &SetExpr) {
+        match relation {
+            SetExpr::Select(select) => {
+                for join in select.from.iter().flat_map(|from| &from.joins) {
+                    self.joins += 1;
+                    let constraint = match &join.join_operator {
+                        JoinOperator::Join(constraint)
+                        | JoinOperator::Inner(constraint)
+                        | JoinOperator::Left(constraint)
+                        | JoinOperator::LeftOuter(constraint) => constraint,
+                        _ => continue,
+                    };
+                    let JoinConstraint::On(predicate) = constraint else {
+                        continue;
+                    };
+                    self.computed_join_keys += usize::from(!column_equalities(predicate));
+                    let fact = visit_expressions(predicate, |expr| {
+                        let column = match expr {
+                            Expr::CompoundIdentifier(parts) => parts.last(),
+                            Expr::Identifier(name) => Some(name),
+                            _ => None,
+                        };
+                        if column.is_some_and(|name| {
+                            matches!(
+                                name.value.as_str(),
+                                "__typeql_fact_identity" | "__typeql_read_identity"
+                            ) || name.value.starts_with("__typeql_fact_identity_")
+                                || name.value.starts_with("__typeql_read_identity_")
+                        }) {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    });
+                    self.fact_joins += usize::from(fact.is_break());
+                }
+            }
+            SetExpr::SetOperation {
+                op,
+                set_quantifier,
+                left,
+                right,
+            } => {
+                if *op == SetOperator::Union {
+                    match set_quantifier {
+                        SetQuantifier::All => self.union_alls += 1,
+                        _ => self.unions += 1,
+                    }
+                }
+                self.set(left);
+                self.set(right);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Visitor for Profile {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        self.set(&query.body);
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        match expr {
+            Expr::InSubquery { .. } => self.semi_joins += 1,
+            Expr::Function(function) if function.over.is_some() => {
+                self.windows += 1;
+                if function.name.to_string().eq_ignore_ascii_case("ROW_NUMBER")
+                    && matches!(&function.over, Some(WindowType::WindowSpec(spec)) if spec.partition_by.first().is_some_and(
+                        |key| matches!(key, Expr::Function(function) if function.name.to_string().eq_ignore_ascii_case("ARRAY_CONSTRUCT"))
+                    ))
+                {
+                    self.service_windows += 1;
+                }
+            }
+            Expr::Function(function)
+                if function
+                    .name
+                    .to_string()
+                    .eq_ignore_ascii_case("ARRAY_CONSTRUCT") =>
+            {
+                self.arrays += 1;
+            }
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_relation(&mut self, name: &ObjectName) -> ControlFlow<()> {
+        if name.0.len() > 1 {
+            *self.table_reads.entry(name.to_string()).or_default() += 1;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn profile(sql: &str) -> Profile {
+    let mut profile = Profile::default();
+    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).expect("SQL profile parse");
+    let _ = statements.visit(&mut profile);
+    profile
+}
+
+/// Count constructor sites that supply a relational key, including keys
+/// carried by a CTE column. A constructor shared by consumers counts once.
+struct KeyArrays<'a> {
+    ctes: BTreeMap<&'a str, &'a SetExpr>,
+    visited: BTreeSet<(*const SetExpr, String)>,
+    arrays: BTreeSet<*const Expr>,
+}
+
+impl<'a> KeyArrays<'a> {
+    fn scope(&self, select: &'a Select) -> BTreeMap<&'a str, &'a SetExpr> {
+        select
+            .from
+            .iter()
+            .flat_map(|table| {
+                std::iter::once(&table.relation)
+                    .chain(table.joins.iter().map(|join| &join.relation))
             })
-        })
-        .count();
-    let semi = sql.matches("IN (SELECT \"__value\" FROM").count();
+            .filter_map(|table| {
+                let TableFactor::Table { name, alias, .. } = table else {
+                    return None;
+                };
+                let [name] = name.0.as_slice() else {
+                    return None;
+                };
+                let name = name.as_ident()?.value.as_str();
+                let alias = alias
+                    .as_ref()
+                    .map_or(name, |alias| alias.name.value.as_str());
+                Some((alias, *self.ctes.get(name)?))
+            })
+            .collect()
+    }
+
+    fn expression<T: Visit>(&mut self, key: &T, scope: &BTreeMap<&str, &'a SetExpr>) {
+        let _ = visit_expressions(key, |node| {
+            match node {
+                Expr::Function(function)
+                    if function
+                        .name
+                        .to_string()
+                        .eq_ignore_ascii_case("ARRAY_CONSTRUCT") =>
+                {
+                    self.arrays.insert(node);
+                }
+                Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
+                    if let Some(source) = scope.get(parts[0].value.as_str()) {
+                        self.column(source, &parts[1].value);
+                    }
+                }
+                Expr::Identifier(column) if scope.len() == 1 => {
+                    self.column(scope.values().next().unwrap(), &column.value);
+                }
+                _ => {}
+            }
+            ControlFlow::<()>::Continue(())
+        });
+    }
+
+    fn column(&mut self, body: &'a SetExpr, column: &str) {
+        if !self.visited.insert((body, column.to_owned())) {
+            return;
+        }
+        match body {
+            SetExpr::Select(select) => {
+                let scope = self.scope(select);
+                for item in &select.projection {
+                    match item {
+                        SelectItem::ExprWithAlias { expr, alias } if alias.value == column => {
+                            self.expression(expr, &scope);
+                        }
+                        SelectItem::UnnamedExpr(expr @ Expr::CompoundIdentifier(parts))
+                            if parts.last().is_some_and(|last| last.value == column) =>
+                        {
+                            self.expression(expr, &scope);
+                        }
+                        SelectItem::UnnamedExpr(expr @ Expr::Identifier(name))
+                            if name.value == column =>
+                        {
+                            self.expression(expr, &scope);
+                        }
+                        SelectItem::QualifiedWildcard(
+                            SelectItemQualifiedWildcardKind::ObjectName(name),
+                            _,
+                        ) => {
+                            if let [alias] = name.0.as_slice() {
+                                if let Some(target) = alias
+                                    .as_ident()
+                                    .and_then(|alias| scope.get(alias.value.as_str()))
+                                {
+                                    self.column(target, column);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            SetExpr::SetOperation { left, right, .. } => {
+                self.column(left, column);
+                self.column(right, column);
+            }
+            SetExpr::Query(query) => self.column(&query.body, column),
+            _ => {}
+        }
+    }
+
+    fn set(&mut self, body: &'a SetExpr, distinct: bool) {
+        match body {
+            SetExpr::Select(select) => {
+                let scope = self.scope(select);
+                if distinct || select.distinct.is_some() {
+                    self.expression(&select.projection, &scope);
+                }
+                for table in &select.from {
+                    for join in &table.joins {
+                        let on = match &join.join_operator {
+                            JoinOperator::Join(JoinConstraint::On(on))
+                            | JoinOperator::Inner(JoinConstraint::On(on))
+                            | JoinOperator::Left(JoinConstraint::On(on))
+                            | JoinOperator::LeftOuter(JoinConstraint::On(on)) => on,
+                            _ => continue,
+                        };
+                        self.expression(on, &scope);
+                    }
+                }
+                if let GroupByExpr::Expressions(keys, _) = &select.group_by {
+                    self.expression(keys, &scope);
+                }
+                let _ = visit_expressions(select, |node| {
+                    if let Expr::Function(function) = node {
+                        if let Some(WindowType::WindowSpec(window)) = &function.over {
+                            self.expression(&window.partition_by, &scope);
+                            self.expression(&window.order_by, &scope);
+                        }
+                        if let FunctionArguments::List(args) = &function.args {
+                            if args.duplicate_treatment == Some(DuplicateTreatment::Distinct) {
+                                self.expression(&args.args, &scope);
+                            }
+                        }
+                    }
+                    ControlFlow::<()>::Continue(())
+                });
+            }
+            SetExpr::SetOperation {
+                left,
+                right,
+                set_quantifier,
+                ..
+            } => {
+                let distinct = distinct || *set_quantifier != SetQuantifier::All;
+                self.set(left, distinct);
+                self.set(right, distinct);
+            }
+            SetExpr::Query(query) => self.set(&query.body, distinct),
+            _ => {}
+        }
+    }
+}
+
+fn array_key_count(statements: &[Statement]) -> usize {
+    let mut count = 0;
+    for statement in statements {
+        let Statement::Query(query) = statement else {
+            continue;
+        };
+        let ctes: BTreeMap<_, _> = query
+            .with
+            .iter()
+            .flat_map(|with| &with.cte_tables)
+            .map(|cte| (cte.alias.name.value.as_str(), cte.query.body.as_ref()))
+            .collect();
+        let mut keys = KeyArrays {
+            ctes: ctes.clone(),
+            visited: BTreeSet::new(),
+            arrays: BTreeSet::new(),
+        };
+        for input in ctes.values() {
+            keys.set(input, false);
+        }
+        keys.set(&query.body, false);
+        count += keys.arrays.len();
+    }
+    count
+}
+
+/// Shape measurements for migrations, with separately reported physical reads.
+#[allow(dead_code)]
+pub fn query_profile(sql: &str) -> Json {
+    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).expect("SQL profile parse");
+    let mut profile = Profile::default();
+    let _ = statements.visit(&mut profile);
+    json!({
+        "bytes": sql.len(),
+        "joins": profile.joins,
+        "computed_join_keys": profile.computed_join_keys,
+        "array_values": profile.arrays,
+        "array_keys": array_key_count(&statements),
+        "table_reads": profile.table_reads,
+    })
+}
+
+/// Size and structural profile of compiled SQL.
+pub fn sql_metrics(sql: &str) -> BTreeMap<&'static str, usize> {
+    let profile = profile(sql);
     BTreeMap::from([
         ("bytes", sql.len()),
+        ("array_values", profile.arrays),
         ("max_line", sql.lines().map(str::len).max().unwrap_or(0)),
-        ("fact_joins", joins),
-        ("semi_joins", semi),
-        ("variant_joins", joins + semi),
-        ("windows", sql.matches(" OVER (").count()),
-        // A row number over all stored columns synthesizing a read identity.
-        // Row keys replace it (semantics §5.4); formula windows stay.
-        (
-            "service_windows",
-            sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
-                .count(),
-        ),
-        (
-            "unions",
-            sql.lines().filter(|line| line.trim() == "UNION").count(),
-        ),
-        (
-            "union_alls",
-            sql.lines()
-                .filter(|line| line.trim() == "UNION ALL")
-                .count(),
-        ),
+        ("computed_join_keys", profile.computed_join_keys),
+        ("fact_joins", profile.fact_joins),
+        ("semi_joins", profile.semi_joins),
+        ("variant_joins", profile.fact_joins + profile.semi_joins),
+        ("windows", profile.windows),
+        ("service_windows", profile.service_windows),
+        ("unions", profile.unions),
+        ("union_alls", profile.union_alls),
     ])
 }
+
+fn numeric_literal(expression: &Expr) -> Option<&str> {
+    match expression {
+        Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => numeric_literal(inner),
+        Expr::Value(value) => match &value.value {
+            Value::Number(text, _) | Value::SingleQuotedString(text) => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn check_expression_shape(name: &Json, shape: &Json, sql: &str) {
+    if shape["numeric_operations"].is_null() && shape["output_functions"].is_null() {
+        return;
+    }
+    let statements = validated_query(sql);
+    for operation in shape["numeric_operations"].as_array().into_iter().flatten() {
+        let operator = operation["operator"].as_str().expect("SQL operator name");
+        let right = operation["right"].as_str().expect("SQL numeric literal");
+        let literal = decimal_parts(right).expect("valid SQL numeric literal");
+        let found = visit_expressions(&statements, |expression| {
+            if let Expr::BinaryOp { op, right, .. } = expression {
+                if op.to_string() == operator
+                    && numeric_literal(right).and_then(decimal_parts).as_ref() == Some(&literal)
+                {
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        assert!(
+            found.is_break(),
+            "{name}: missing operation {operator} {right}\n{sql}"
+        );
+    }
+    if let Some(functions) = shape["output_functions"].as_object() {
+        let Statement::Query(query) = &statements[0] else {
+            unreachable!()
+        };
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            panic!("{name}: expected a SELECT for output function checks");
+        };
+        for (column, expected) in functions {
+            let found = select.projection.iter().any(|item| {
+                matches!(item,
+                    SelectItem::ExprWithAlias { expr: Expr::Function(call), alias }
+                        if &alias.value == column && Some(call.name.to_string().as_str()) == expected.as_str()
+                )
+            });
+            assert!(
+                found,
+                "{name}: {column} is not produced by {expected}\n{sql}"
+            );
+        }
+    }
+}
+
 fn check_shape(query: &Json, sql: &str) {
     let name = &query["name"];
     let shape = &query["shape"];
+    check_expression_shape(name, shape, sql);
     let metrics = sql_metrics(sql);
     println!(
         "sql-metrics {} {}",
@@ -743,6 +1268,15 @@ pub fn check(group: &Json, dates: bool) -> usize {
             continue;
         }
         let compiled = q["sql"].as_str().expect("missing fixture SQL");
+        if q.get("selector").is_some() {
+            let profile = profile(compiled);
+            assert_eq!(
+                profile.computed_join_keys, 0,
+                "{}: computed JOIN key",
+                q["name"]
+            );
+            assert_eq!(profile.arrays, 0, "{}: packed internal value", q["name"]);
+        }
         // Generated SQL joins CTEs; it has no subqueries in conditions.
         for subquery in ["IN (SELECT", "EXISTS ("] {
             assert!(
@@ -754,6 +1288,7 @@ pub fn check(group: &Json, dates: bool) -> usize {
         if q["shape"].is_object() {
             check_shape(q, compiled);
             if q.get("expected").is_none() && q.get("expected_error").is_none() {
+                validated_query(compiled);
                 continue;
             }
         }
@@ -791,7 +1326,17 @@ pub fn check(group: &Json, dates: bool) -> usize {
         {
             let values: Vec<_> = (0..columns.len())
                 .map(|i| match row.get_ref(i).unwrap() {
-                    ValueRef::Blob(b) => json!(std::str::from_utf8(b).unwrap()),
+                    ValueRef::Blob(b) => {
+                        let value = json_cell(ValueRef::Blob(b));
+                        if matches!(
+                            value["__snowflake_scalar"].as_str(),
+                            Some("DATE" | "TIMESTAMP_TZ" | "DECFLOAT")
+                        ) {
+                            value["text"].clone()
+                        } else {
+                            json!(std::str::from_utf8(b).unwrap())
+                        }
+                    }
                     v => json_cell(v),
                 })
                 .collect();
@@ -850,6 +1395,8 @@ mod tests {
         let metrics = sql_metrics(sql);
         let expected = BTreeMap::from([
             ("bytes", sql.len()),
+            ("array_values", 0),
+            ("computed_join_keys", 0),
             ("max_line", 83),
             ("fact_joins", 1),
             ("semi_joins", 1),
@@ -864,6 +1411,16 @@ mod tests {
         assert_eq!(sql_metrics(numbered)["service_windows"], 1);
         let query = json!({"name":"q","shape":{"max_bytes":sql.len(),"metrics":{"variant_joins":2},"counts":{"UNION":2}}});
         check_shape(&query, sql);
+    }
+
+    #[test]
+    fn profile_distinguishes_array_keys_from_array_values() {
+        let sql = "WITH p AS (SELECT ARRAY_CONSTRUCT(1) AS k, ARRAY_CONSTRUCT(2) AS v),
+                         q AS (SELECT p.* FROM p)
+                   SELECT q.v FROM q LEFT JOIN p AS j ON q.k = j.k";
+        let profile = query_profile(sql);
+        assert_eq!(profile["array_values"], 2);
+        assert_eq!(profile["array_keys"], 1);
     }
 
     #[test]
@@ -938,6 +1495,25 @@ mod tests {
     }
 
     #[test]
+    fn conjunction_does_not_guard_a_fallible_predicate() {
+        for sql in [
+            "SELECT 1 WHERE FALSE AND TO_DOUBLE('bad') > 0",
+            "WITH p AS (SELECT 1 AS k) SELECT p.k FROM p LEFT JOIN p AS q
+             ON FALSE AND TO_DOUBLE('bad') > q.k",
+        ] {
+            assert_eq!(run(sql).unwrap_err(), "TO_DOUBLE cannot convert \"bad\"");
+        }
+        assert_eq!(
+            run(
+                "SELECT FALSE AND NULL, TRUE OR NULL, TRUE AND NULL, FALSE OR NULL,
+                        CASE WHEN FALSE THEN TO_DOUBLE('bad') ELSE 1 END"
+            )
+            .unwrap(),
+            vec![json!([0, 1, null, null, 1])]
+        );
+    }
+
+    #[test]
     fn default_null_order_matches_snowflake() {
         let rows = run("WITH \"t\" AS (SELECT NULL AS \"x\" UNION ALL SELECT 1 AS \"x\") SELECT \"x\", ROW_NUMBER() OVER (ORDER BY \"x\"), ROW_NUMBER() OVER (ORDER BY \"x\" DESC) FROM \"t\" ORDER BY \"x\"").unwrap();
         assert_eq!(rows, vec![json!([1, 1, 2]), json!([null, 2, 1])]);
@@ -951,7 +1527,7 @@ mod tests {
                 &[json!("month"), json!(1), json!("2026-01-31T23:30:00Z")]
             )
             .unwrap(),
-            json!("2026-02-28T23:30:00Z")
+            json!({"__snowflake_scalar":"TIMESTAMP_TZ","text":"2026-02-28T23:30:00Z"})
         );
         assert_eq!(
             scalar(
@@ -959,12 +1535,15 @@ mod tests {
                 &[json!("Europe/Moscow"), json!("2026-01-31T23:30:00Z")]
             )
             .unwrap(),
-            json!("2026-02-01T02:30:00+03:00")
+            json!({"__snowflake_scalar":"TIMESTAMP_TZ","text":"2026-02-01T02:30:00+03:00"})
         );
-        assert!(scalar(
-            "CONVERT_TIMEZONE",
-            &[json!("Unknown/Zone"), json!("2026-01-31T23:30:00Z")]
-        )
-        .is_err());
+        assert_eq!(
+            scalar(
+                "CONVERT_TIMEZONE",
+                &[json!("Unknown/Zone"), json!("2026-01-31T23:30:00Z")]
+            )
+            .unwrap_err(),
+            "unsupported fixture timezone Unknown/Zone"
+        );
     }
 }

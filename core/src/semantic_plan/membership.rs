@@ -174,7 +174,7 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
             use crate::membership::Carrier;
             let value = match guard.as_ref() {
                 Check::Carrier(Carrier::String) => Expr::call("to_varchar", vec![raw.clone()]),
-                Check::Carrier(Carrier::Number) => Expr::call("to_double", vec![raw.clone()]),
+                Check::Carrier(Carrier::Number) => Expr::call("cast_number", vec![raw.clone()]),
                 Check::Carrier(Carrier::Instant) => {
                     Expr::call("to_timestamp_tz", vec![raw.clone()])
                 }

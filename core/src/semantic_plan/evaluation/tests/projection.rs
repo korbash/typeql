@@ -177,9 +177,10 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     let graph = sql_fixture::dimension(&cells, &scalar, "item",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]})).unwrap()).unwrap();
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(
-        sql.contains("GET(CASE WHEN")
-            && sql.contains("ARRAY_CONSTRUCT")
-            && sql.contains("IS NOT NULL"),
+        sql.contains("CASE WHEN")
+            && sql.contains("IS NOT NULL")
+            && !sql.contains("GET(")
+            && !sql.contains("ARRAY_CONSTRUCT"),
         "{sql}"
     );
     let parent_error = insert(

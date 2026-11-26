@@ -6,9 +6,22 @@ static ALLOCATOR: typeql_core::Allocator = typeql_core::Allocator;
 fn main() {
     let result = std::panic::catch_unwind(|| -> Result<(), String> {
         let args: Vec<_> = std::env::args().skip(1).collect();
-        let first = args
-            .first()
-            .ok_or("usage: typeql-check MODULE [GROUP] | --fixtures FILE [GROUP]")?;
+        let first = args.first().ok_or(
+            "usage: typeql-check MODULE [GROUP] | --fixtures FILE [GROUP] | --profile SQL...",
+        )?;
+        if first == "--profile" {
+            if args.len() < 2 {
+                return Err("provide at least one SQL file to profile".into());
+            }
+            let mut measurements = serde_json::Map::new();
+            for file in &args[1..] {
+                let query =
+                    std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))?;
+                measurements.insert(file.clone(), sql::query_profile(&query));
+            }
+            println!("{}", serde_json::Value::Object(measurements));
+            return Ok(());
+        }
         let (groups, filter) = if first == "--fixtures" {
             let file = args.get(1).ok_or("missing fixture file")?;
             (

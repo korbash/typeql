@@ -272,6 +272,7 @@ impl Compiler {
             ExpressionKind::Field { plan, .. } if *plan == scope.input => return Ok(Some(id)),
             ExpressionKind::Field { plan, name } if *plan == scope.result => {
                 let result = self.plan(*plan)?;
+                let is_fact = name == FACT;
                 let name = if name == FACT {
                     result.identity.as_deref().unwrap_or(name)
                 } else {
@@ -285,12 +286,27 @@ impl Compiler {
                 else {
                     return Ok(None);
                 };
-                return self.branch_value(value, scope, memo);
+                let Some(carrier) = self.branch_value(value, scope, memo)? else {
+                    return Ok(None);
+                };
+                if is_fact {
+                    if let Some(domain @ FactDomain::Nominal(_)) = result.fact_domain {
+                        // Moving a lookup or filter to a stored key changes
+                        // its carrier, while its nominal identity stays the
+                        // same fact of the recovered dimension.
+                        let key = self.tag_fact(carrier, domain)?;
+                        return Ok(Some(self.graph.expressions.add(Expression {
+                            meta: Default::default(),
+                            kind: ExpressionKind::KeyedValue { carrier, key },
+                        })?));
+                    }
+                }
+                return Ok(Some(carrier));
             }
             ExpressionKind::Field { plan, .. }
                 if *plan == scope.union || scope.branches.contains(plan) =>
             {
-                return Ok(None)
+                return Ok(None);
             }
             ExpressionKind::Aggregate { .. }
             | ExpressionKind::Window { .. }
@@ -537,15 +553,80 @@ impl Compiler {
             ExpressionKind::Call { name, arguments } if name == "tuple" => {
                 arguments.get(index).copied()
             }
+            ExpressionKind::Field { plan, name: column }
+                if !name.contains("_keyed_")
+                    && PhysicalType::from_projection(name.rsplit('_').next().unwrap_or(""))
+                        .is_some_and(|kind| kind != PhysicalType::Variant) =>
+            {
+                self.tuple_column_slot(plan, &column, index)?
+            }
             _ => None,
         })
+    }
+
+    fn tuple_column_slot(&mut self, plan: Id, column: &str, index: usize) -> Result<Option<Id>> {
+        let relation = self.plan(plan)?;
+        if !matches!(
+            relation.plan,
+            Plan::Project { .. } | Plan::Result { .. } | Plan::Image { .. }
+        ) {
+            return Ok(None);
+        }
+        let column = if column == FACT {
+            let Some(identity) = relation.identity.as_deref() else {
+                return Ok(None);
+            };
+            identity
+        } else {
+            column
+        };
+        let Some(value) = relation
+            .schema
+            .iter()
+            .find(|field| field.name == column)
+            .and_then(|field| field.expression)
+        else {
+            return Ok(None);
+        };
+        let ExpressionKind::Call { name, arguments } = self.expr(value)?.kind else {
+            return Ok(None);
+        };
+        if name != "tuple" {
+            return Ok(None);
+        }
+        let Some(&component) = arguments.get(index) else {
+            return Ok(None);
+        };
+        let physical = self.physical(component)?;
+        let Some(physical) = physical.filter(|physical| *physical != PhysicalType::Variant) else {
+            return Ok(None);
+        };
+        let leaf = format!("__typeql_tuple_{column}_{index}");
+        let nullable = self.may_be_null(component)?;
+        let relation = self
+            .plans
+            .get_mut(&plan)
+            .ok_or("missing tuple projection")?;
+        if !relation.schema.iter().any(|field| field.name == leaf) {
+            relation.schema.push(Column {
+                name: leaf.clone(),
+                physical_type: Some(physical),
+                nullable,
+                expression: Some(component),
+                ..Default::default()
+            });
+        }
+        Ok(Some(self.graph.expressions.add(Expression {
+            meta: Default::default(),
+            kind: ExpressionKind::Field { plan, name: leaf },
+        })?))
     }
 
     /// The constant value of `id` when it depends only on literals: a
     /// projection of a tuple built with a literal role, a comparison of
     /// literals and boolean logic over them. A branch whose pushed filter is
     /// constant needs no condition or no rows at all.
-    fn constant(&mut self, id: Id, depth: usize) -> Result<Option<crate::datum::Datum>> {
+    pub(super) fn constant(&mut self, id: Id, depth: usize) -> Result<Option<crate::datum::Datum>> {
         use crate::datum::Datum;
         if depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
             return Ok(None);
@@ -558,6 +639,23 @@ impl Compiler {
         Ok(match self.expr(id)?.kind {
             ExpressionKind::Literal { value } => Some(value),
             ExpressionKind::Null {} => Some(Datum::Null),
+            ExpressionKind::Call { name, arguments }
+                if matches!(name.as_str(), "typeof" | "is_array") =>
+            {
+                let [argument] = arguments.as_slice() else {
+                    return Ok(None);
+                };
+                let Some((tag, value)) = self.known_variant_tag(*argument)? else {
+                    return Ok(None);
+                };
+                if self.may_be_null(value)? {
+                    None
+                } else if name == "typeof" {
+                    Some(tag.into())
+                } else {
+                    Some(Datum::Boolean(tag == "ARRAY"))
+                }
+            }
             ExpressionKind::Call { name, arguments } => {
                 match self.tuple_slot(&name, &arguments)? {
                     Some(role) => self.constant(role, depth + 1)?,
@@ -632,7 +730,7 @@ impl Compiler {
         wanted: &BTreeSet<String>,
         alias: &str,
         filters: &[Id],
-    ) -> Result<Option<(String, Renderer)>> {
+    ) -> Result<Option<(Query, Renderer)>> {
         if wanted.contains(FACT) || !matches!(self.plan(plan)?.plan, Plan::Result { .. }) {
             return Ok(None);
         }
@@ -662,7 +760,7 @@ impl Compiler {
             }
             let mut nodes = Vec::new();
             self.walk(id, &mut nodes)?;
-            let useful = nodes.iter().any(|id| {
+            let mut useful = nodes.iter().any(|id| {
                 self.graph
                     .expressions
                     .get(*id)
@@ -672,6 +770,14 @@ impl Compiler {
                         _ => false,
                     })
             });
+            if !useful {
+                for node in nodes {
+                    if self.lookup_from_projection(node)? {
+                        useful = true;
+                        break;
+                    }
+                }
+            }
             if useful && !self.required(&[id], plan)?.is_empty() {
                 values.push(id);
                 if let Some(key) = self.fact_key(id)? {
@@ -679,7 +785,7 @@ impl Compiler {
                 }
             }
         }
-        if values.is_empty() {
+        if values.is_empty() && filters.is_empty() {
             return Ok(None);
         }
         let result = self.plan(plan)?;
@@ -699,19 +805,24 @@ impl Compiler {
                     break candidate;
                 }
             };
-            renderer.overrides.insert(
-                self.key(expression)?,
-                format!("{}.{}", quote(alias), quote(&name)),
-            );
+            renderer
+                .overrides
+                .insert(self.key(expression)?, Sql::column(alias, &name));
             selected.push(Column {
                 name,
                 expression: Some(expression),
                 ..Default::default()
             });
         }
-        Ok(self
-            .branch_local(&result, &selected, filters, true)?
-            .map(|sql| (sql, renderer)))
+        let Some(sql) = self.branch_local(&result, &selected, filters, true)? else {
+            return Ok(None);
+        };
+        for filter in filters {
+            renderer
+                .input_filters
+                .extend(self.filter_terms(*filter)?.into_iter().map(|(key, _)| key));
+        }
+        Ok(Some((sql, renderer)))
     }
 
     /// SQL of a result population over a disjoint union, evaluated per
@@ -724,7 +835,7 @@ impl Compiler {
         selected: &[Column],
         filters: &[Id],
         allow_single: bool,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Query>> {
         let Plan::Result {
             result_source: Source::Plan { id: union },
         } = result.plan
@@ -843,6 +954,24 @@ impl Compiler {
             }
         }
         // Only a fully resolved union registers SQL views.
+        let mut common_types: Vec<Option<PhysicalType>> = vec![None; selected.len()];
+        let mut mixed = vec![false; selected.len()];
+        for (_, values, _, _, empty) in &resolved {
+            if *empty {
+                continue;
+            }
+            for (index, value) in values.iter().enumerate() {
+                if let Some(actual) = self.physical(*value)? {
+                    let common = &mut common_types[index];
+                    if let Some(previous) = *common {
+                        mixed[index] |= previous != actual;
+                        *common = Some(previous.common(actual));
+                    } else {
+                        *common = Some(actual);
+                    }
+                }
+            }
+        }
         let mut parts = Vec::new();
         for (input, values, predicates, pushed, empty) in resolved {
             if empty {
@@ -857,35 +986,42 @@ impl Compiler {
             let alias = self.alias(input.input, "b");
             let mut renderer = Renderer::at(input.input, alias.clone());
             let mut columns = Vec::new();
-            for (column, value) in selected.iter().zip(&values) {
-                let value = self.render(*value, &mut renderer)?;
-                columns.push(format!("{value} AS {}", quote(&column.name)));
+            for (index, (column, value)) in selected.iter().zip(&values).enumerate() {
+                let mut sql = self.render(*value, &mut renderer)?;
+                if let (true, Some(target)) = (mixed[index], common_types[index]) {
+                    let source = self.physical(*value)?;
+                    sql = match source {
+                        Some(source) => convert(&sql, source, target, CastPolicy::Exact)?,
+                        None => sql!("CAST(", sql, " AS ", target.name(), ")"),
+                    };
+                }
+                columns.push(sql.aliased(&column.name));
             }
             if columns.is_empty() {
-                columns.push("1 AS \"__row\"".into());
+                columns.push(Sql::from("1").aliased("__row"));
             }
-            let mut conditions = Vec::new();
-            for condition in &input.conditions {
-                conditions.push(self.render(*condition, &mut renderer)?);
-            }
+            let mut conditions = input.conditions;
             // A null identity key identifies no fact («Нарушенный ключ»).
             for identity in predicates {
-                conditions.push(format!(
-                    "{} IS NOT NULL",
-                    self.render(identity, &mut renderer)?
-                ));
+                conditions.push(self.graph.expressions.add(Expression {
+                    meta: crate::formula::Metadata {
+                        negated: true,
+                        ..Default::default()
+                    },
+                    kind: ExpressionKind::NullCheck { value: identity },
+                })?);
             }
-            for pushed in pushed {
-                conditions.push(self.render(pushed, &mut renderer)?);
-            }
+            conditions.extend(pushed);
             let tail = if conditions.is_empty() {
                 Vec::new()
             } else {
-                vec![format!("WHERE {}", conditions.join(" AND "))]
+                vec![Clause::Where(
+                    self.render_predicates(&conditions, &mut renderer)?,
+                )]
             };
             parts.push(self.select(columns, sql, &alias, &renderer, tail)?);
         }
-        Ok(Some(parts.join("\nUNION ALL\n")))
+        Ok(Some(Query::union(parts, true)))
     }
 
     /// `R:filter(p)` displayed without aggregates or windows: the filter is
@@ -894,7 +1030,7 @@ impl Compiler {
         &mut self,
         entries: &[Entry],
         source: &Source,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Query>> {
         // A chain of filters moves conjunct by conjunct.
         let mut filters = Vec::new();
         let mut input = source;

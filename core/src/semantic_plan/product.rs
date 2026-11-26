@@ -36,18 +36,7 @@ pub(crate) fn project(
         dtype = dtype
             .component(side, true, null)?
             .ok_or("not a product component")?;
-        let kind = dtype.storage_kind()?;
-        let integer = Type::refined(
-            Type::builtin(super::identity::BuiltinKind::Number),
-            crate::sets::Predicate::Integer,
-        );
-        let kind = if kind == crate::storage_kind::StorageKind::Number
-            && dtype.without_null(null)?.subtype(&integer)?
-        {
-            "integer".to_owned()
-        } else {
-            kind.to_string()
-        };
+        let kind = crate::sql::scalar::PhysicalType::logical(&dtype)?.projection();
         let keyed = if dtype.needs_fact_key() { "keyed_" } else { "" };
         expression = Expr::Node(Box::new(Expression {
             meta: Metadata::default(),

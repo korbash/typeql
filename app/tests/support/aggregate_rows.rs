@@ -369,7 +369,9 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
     let compiled = paths.map(|file| aggregate_sql(&model, file));
     let sql = compiled[0]["sql"].as_str().unwrap();
     assert!(
-        sql.contains("LEAD(") && sql.contains("IS NOT NULL"),
+        sql_execution::sql_metrics(sql)["computed_join_keys"] == 0
+            && sql_execution::sql_metrics(sql)["windows"] > 0
+            && sql.contains("IS NOT NULL"),
         "{sql}"
     );
     let stop = model.command(&["owner", "stop"]);
@@ -616,7 +618,10 @@ return out
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
     assert!(
-        sql.contains("LEAD(") && sql.contains("CAST(DATE") && sql.contains("AS DATE)"),
+        sql_execution::sql_metrics(sql)["computed_join_keys"] == 0
+            && sql_execution::sql_metrics(sql)["windows"] > 0
+            && sql.contains("CAST(DATE")
+            && sql.contains("AS DATE)"),
         "{sql}"
     );
     let fixture = json!({"tables":[

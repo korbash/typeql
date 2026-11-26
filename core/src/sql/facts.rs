@@ -5,6 +5,7 @@ use super::*;
 use crate::formula::ExpressionKind;
 
 pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
+pub(super) const FACT_TAG: &str = "__typeql_fact_tag";
 const COUNT: &str = "__typeql_fact_variants";
 
 fn tuple_role_tag(roles: &[&str]) -> String {
@@ -77,6 +78,16 @@ impl Compiler {
                 kind: ExpressionKind::KeyedValue { key, .. },
                 ..
             } => return Ok(Some(key)),
+            Expression {
+                kind: ExpressionKind::Call { name, arguments },
+                ..
+            } if matches!(
+                name.as_str(),
+                "cast_refined_integer" | "cast_refined_number" | "normalize_time_carrier"
+            ) =>
+            {
+                return self.fact_key(arguments[0]);
+            }
             Expression {
                 kind: ExpressionKind::Call { name, arguments },
                 ..
@@ -468,11 +479,88 @@ impl Compiler {
             };
             return Ok(Some(self.graph.expressions.add(Expression { meta, kind })?));
         }
+        if let Some(layout @ crate::model::StoredKey::Product { .. }) = column.stored_key {
+            return Ok(Some(self.stored_fact_key(
+                value,
+                &layout,
+                column.nullable,
+            )?));
+        }
         column
             .type_key
             .map(FactDomain::Nominal)
             .map(|domain| self.tag_fact(value, domain))
             .transpose()
+    }
+
+    fn stored_fact_key(
+        &mut self,
+        value: Id,
+        layout: &crate::model::StoredKey,
+        nullable: bool,
+    ) -> Result<Id> {
+        use crate::model::StoredKey;
+        match layout {
+            StoredKey::Scalar(_) | StoredKey::ScalarUnion { .. } => Ok(value),
+            StoredKey::Nominal(base) => self.tag_fact(value, FactDomain::Nominal(base.clone())),
+            StoredKey::Product { roles, left, right } => {
+                let mut exact = Vec::with_capacity(3);
+                for (side, part) in [("left", left.as_ref()), ("right", right.as_ref())] {
+                    let kind = match part {
+                        StoredKey::Scalar(kind) => kind.projection(),
+                        _ => "any",
+                    };
+                    let leaf = self.graph.expressions.add(Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::Call {
+                            name: format!("tuple_{side}_{kind}"),
+                            arguments: vec![value],
+                        },
+                    })?;
+                    exact.push(self.stored_fact_key(leaf, part, true)?);
+                }
+                if !roles.is_empty() {
+                    let roles = roles.iter().map(String::as_str).collect::<Vec<_>>();
+                    exact.push(self.graph.expressions.add(Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::Literal {
+                            value: tuple_role_tag(&roles).into(),
+                        },
+                    })?);
+                }
+                let tuple = self.graph.expressions.add(Expression {
+                    meta: Default::default(),
+                    kind: ExpressionKind::Call {
+                        name: "tuple".into(),
+                        arguments: exact,
+                    },
+                })?;
+                if !nullable {
+                    return Ok(tuple);
+                }
+                let when = self.graph.expressions.add(Expression {
+                    meta: crate::formula::Metadata {
+                        negated: true,
+                        ..Default::default()
+                    },
+                    kind: ExpressionKind::NullCheck { value },
+                })?;
+                let default = self.graph.expressions.add(Expression {
+                    meta: Default::default(),
+                    kind: ExpressionKind::Null {},
+                })?;
+                self.graph.expressions.add(Expression {
+                    meta: Default::default(),
+                    kind: ExpressionKind::Case {
+                        branches: vec![crate::formula::Branch {
+                            when,
+                            then_value: tuple,
+                        }],
+                        default,
+                    },
+                })
+            }
+        }
     }
 
     pub(super) fn fact_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
@@ -529,7 +617,7 @@ impl Compiler {
         Ok((variant(left)?, variant(right)?))
     }
 
-    fn tag_fact(&mut self, value: Id, domain: crate::model::FactDomain) -> Result<Id> {
+    pub(super) fn tag_fact(&mut self, value: Id, domain: crate::model::FactDomain) -> Result<Id> {
         let domain = self.fact_domain_label(domain)?;
         let tag = self.graph.expressions.add(Expression {
             meta: Default::default(),
@@ -558,32 +646,33 @@ impl Compiler {
             .or_insert_with(|| format!("fact{next}"))
             .clone())
     }
-    fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool) -> Vec<String> {
+    fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool, keep_tag: bool) -> Vec<Sql> {
         let mut columns = selected
             .iter()
-            .map(|c| format!("{}.{} AS {}", quote(alias), quote(&c.name), quote(&c.name)))
+            .map(|c| Sql::column(alias, &c.name).aliased(&c.name))
             .collect::<Vec<_>>();
         if keep_fact {
-            columns.push(format!(
-                "{}.{} AS {}",
-                quote(alias),
-                quote(FACT),
-                quote(FACT)
-            ));
+            columns.push(Sql::column(alias, FACT).aliased(FACT));
+        }
+        if keep_tag {
+            columns.push(Sql::column(alias, FACT_TAG).aliased(FACT_TAG));
         }
         if columns.is_empty() {
-            columns.push("1 AS \"__row\"".into());
+            columns.push(Sql::from("1").aliased("__row"));
         }
         columns
     }
 
-    pub(super) fn compile_facts(&mut self, id: Id, required: BTreeSet<String>) -> Result<String> {
+    pub(super) fn compile_facts(&mut self, id: Id, required: BTreeSet<String>) -> Result<Query> {
         let p = self.plan(id)?;
         self.fact_dependencies
             .entry(id)
             .or_default()
             .extend(required.iter().cloned());
-        if p.schema.iter().any(|c| c.name == FACT || c.name == COUNT) {
+        if p.schema
+            .iter()
+            .any(|c| [FACT, FACT_TAG, COUNT].contains(&c.name.as_str()))
+        {
             return Err("one_of input uses a reserved fact identity column".into());
         }
         let selected = p
@@ -646,19 +735,12 @@ impl Compiler {
             let alias = self.alias(id, "f");
             let domain = self.fact_domain_label(domain)?;
             let tag = literal(&domain.into())?;
-            let mut columns = Self::fact_columns(&selected, &alias, false);
-            columns.push(format!(
-                "ARRAY_CONSTRUCT({tag}, {}.{}) AS {}",
-                quote(&alias),
-                quote(&key.name),
-                quote(FACT)
-            ));
-            format!(
-                "SELECT\n  {}\nFROM {} AS {}",
-                columns.join(",\n  "),
-                self.cte(&sql, None),
-                quote(&alias)
-            )
+            let mut columns = Self::fact_columns(&selected, &alias, false, false);
+            columns.push(tag.clone().aliased(FACT_TAG));
+            columns.push(Sql::product([tag, Sql::column(&alias, &key.name)]).aliased(FACT));
+            let mut select = Select::new(columns);
+            select.from = Some(From::aliased(self.cte(&sql, None), &alias));
+            select.query()
         } else if let Plan::Union { branches } = &p.plan {
             self.compile_fact_union(p.id, branches, &selected, true)?
         } else if let Plan::Project { input, conditions } = &p.plan {
@@ -678,33 +760,34 @@ impl Compiler {
                     c.expression.ok_or("fact projection has no expression")?,
                     &mut renderer,
                 )?;
-                columns.push(format!("{value} AS {}", quote(&c.name)));
+                columns.push(value.aliased(&c.name));
             }
-            columns.push(format!(
-                "{}.{} AS {}",
-                quote(&alias),
-                quote(FACT),
-                quote(FACT)
-            ));
+            columns.push(Sql::column(&alias, FACT).aliased(FACT));
+            if self.fact_tags(input)?.is_some() {
+                columns.push(Sql::column(&alias, FACT_TAG).aliased(FACT_TAG));
+            }
             let predicates = conditions;
             let mut conditions = Vec::new();
             let mut windows = Vec::new();
             for condition in predicates {
-                let value = self.render(*condition, &mut renderer)?;
                 if self.contains(*condition, |node| {
                     matches!(node, ExpressionKind::Window { .. })
                 })? {
-                    windows.push(value);
+                    windows.push(*condition);
                 } else {
-                    conditions.push(value);
+                    conditions.push(*condition);
                 }
             }
             let mut tail = Vec::new();
             if !conditions.is_empty() {
-                tail.push(format!("WHERE {}", conditions.join(" AND ")));
+                tail.push(Clause::Where(
+                    self.render_predicates(&conditions, &mut renderer)?,
+                ));
             }
             if !windows.is_empty() {
-                tail.push(format!("QUALIFY {}", windows.join(" AND ")));
+                tail.push(Clause::Qualify(
+                    self.render_predicates(&windows, &mut renderer)?,
+                ));
             }
             self.select(columns, sql, &alias, &renderer, tail)?
         } else if let Plan::Cross { left, right, roles } = &p.plan {
@@ -725,36 +808,27 @@ impl Compiler {
             };
             let mut columns = Vec::new();
             for c in &selected {
-                columns.push(format!(
-                    "{} AS {}",
-                    self.render(
+                columns.push(
+                    sql!(self.render(
                         c.expression.ok_or("product field has no expression")?,
                         &mut renderer
-                    )?,
-                    quote(&c.name)
-                ));
+                    )?)
+                    .aliased(&c.name),
+                );
             }
-            let fact = quote(FACT);
-            let mut components = vec![
-                format!("{}.{fact}", quote(&l)),
-                format!("{}.{fact}", quote(&r)),
-            ];
+            let mut components = vec![Sql::column(&l, FACT), Sql::column(&r, FACT)];
             if !roles.is_empty() {
                 let roles = roles.iter().map(String::as_str).collect::<Vec<_>>();
                 components.push(literal(&tuple_role_tag(&roles).into())?);
             }
-            columns.push(format!(
-                "ARRAY_CONSTRUCT({}) AS {fact}",
-                components.join(", ")
-            ));
-            format!(
-                "SELECT\n  {}\nFROM {} AS {}\nCROSS JOIN {} AS {}",
-                columns.join(",\n  "),
-                self.cte(&ls, None),
-                quote(&l),
-                self.cte(&rs, None),
-                quote(&r)
-            )
+            columns.push(Sql::product(components).aliased(FACT));
+            let mut select = Select::new(columns);
+            select.from = Some(From::aliased(self.cte(&ls, None), &l));
+            select
+                .joins
+                .push(JoinClause::Cross(From::aliased(self.cte(&rs, None), &r)));
+            select.joins.extend(self.joins(&renderer)?);
+            self.finish_select(select)?
         } else {
             return Err(format!("cannot recover fact identity for {}", p.plan.name()).into());
         };
@@ -766,7 +840,7 @@ impl Compiler {
     /// Literal tags that start every fact key of a population, when they are
     /// known statically. A population with its own fact domain is keyed by
     /// `ARRAY_CONSTRUCT(tag, identity)` in `compile_facts`.
-    fn fact_tags(&mut self, plan: Id) -> Result<Option<BTreeSet<String>>> {
+    pub(super) fn fact_tags(&mut self, plan: Id) -> Result<Option<BTreeSet<String>>> {
         let relation = self.plan(plan)?;
         if let Some(domain) = relation.fact_domain {
             return Ok(Some(BTreeSet::from([self.fact_domain_label(domain)?])));
@@ -891,9 +965,10 @@ impl Compiler {
         inputs: &[Id],
         selected: &[Column],
         keep_fact: bool,
-    ) -> Result<String> {
+    ) -> Result<Query> {
         let mut branches = Vec::new();
         let variant = self.population_key_shape(plan)? == KeyShape::Variant;
+        let tag = self.fact_tags(plan)?.is_some();
         for id in inputs {
             let branch = self.plan(*id)?;
             let wanted = selected.iter().map(|c| c.name.clone()).collect();
@@ -904,72 +979,75 @@ impl Compiler {
                 if !branch.schema.iter().any(|v| v.name == c.name) {
                     return Err(format!("one_of branch has no column {}", c.name).into());
                 }
-                let mut value = format!("{}.{}", quote(&alias), quote(&c.name));
+                let mut value = Sql::column(&alias, &c.name);
                 if c.kind == StorageKind::Any {
-                    value = format!("TO_VARIANT({value})");
+                    value = Sql::value(ValueOp::Variant, [value]);
                 }
-                columns.push(format!("{value} AS {}", quote(&c.name)));
+                columns.push(value.aliased(&c.name));
             }
-            let identity = format!("{}.{}", quote(&alias), quote(FACT));
+            let identity = Sql::column(&alias, FACT);
             let identity = if variant {
-                format!("TO_VARIANT({identity})")
+                Sql::value(ValueOp::Variant, [identity])
             } else {
                 identity
             };
-            columns.push(format!("{identity} AS {}", quote(FACT)));
-            branches.push(format!(
-                "SELECT\n  {}\nFROM {} AS {}",
-                columns.join(",\n  "),
-                self.cte(&sql, None),
-                quote(&alias)
-            ));
+            columns.push(identity.aliased(FACT));
+            if tag {
+                columns.push(Sql::column(&alias, FACT_TAG).aliased(FACT_TAG));
+            }
+            let mut select = Select::new(columns);
+            select.from = Some(From::aliased(self.cte(&sql, None), &alias));
+            branches.push(select.query());
         }
         let alias = self.alias(plan, "u");
         // Branches with pairwise different literal key tags cannot share a
         // fact, and each one yields one row per fact: deduplication and the
         // conflict check below are no-ops, and a plain concatenation is equal.
         if self.disjoint_union(inputs)? {
-            let union = branches.join("\nUNION ALL\n");
+            let union = Query::union(branches, true);
             return Ok(if keep_fact {
                 union
             } else {
-                format!(
-                    "SELECT\n  {}\nFROM {} AS {}",
-                    Self::fact_columns(selected, &alias, false).join(",\n  "),
-                    self.cte(&union, None),
-                    quote(&alias)
-                )
+                let mut select = Select::new(Self::fact_columns(selected, &alias, false, false));
+                select.from = Some(From::aliased(self.cte(&union, None), &alias));
+                select.query()
             });
         }
         // DISTINCT includes the invisible identity, so equal displayed values
         // belonging to different facts remain separate. It is independent of
         // the consumer's choice of columns, including a zero-column count.
         let union = if branches.len() == 1 {
-            format!(
-                "SELECT DISTINCT\n  {}\nFROM {} AS {}",
-                Self::fact_columns(selected, &alias, true).join(",\n  "),
-                self.cte(&branches[0], None),
-                quote(&alias)
-            )
+            let mut select = Select::new(Self::fact_columns(selected, &alias, true, tag));
+            select.distinct = true;
+            select.from = Some(From::aliased(self.cte(&branches[0], None), &alias));
+            select.query()
         } else {
-            branches.join("\nUNION\n")
+            Query::union(branches, false)
         };
-        let mut columns = Self::fact_columns(selected, &alias, true);
-        columns.push(format!(
-            "COUNT(*) OVER (PARTITION BY {}.{}) AS {}",
-            quote(&alias),
-            quote(FACT),
-            quote(COUNT)
-        ));
-        let counted = format!(
-            "SELECT\n  {}\nFROM {} AS {}",
-            columns.join(",\n  "),
-            self.cte(&union, None),
-            quote(&alias)
+        let mut columns = Self::fact_columns(selected, &alias, true, tag);
+        columns.push(
+            sql!(
+                "COUNT(*) OVER (PARTITION BY ",
+                Sql::value(ValueOp::KeyList, [Sql::column(&alias, FACT)]),
+                ")"
+            )
+            .aliased(COUNT),
         );
+        let mut counted = Select::new(columns);
+        counted.from = Some(From::aliased(self.cte(&union, None), &alias));
+        let counted = counted.query();
         // Different requested values for one fact violate metric functionality.
         // A dynamic invalid numeric conversion raises a backend error rather
         // than picking an arbitrary row or silently discarding the fact.
-        Ok(format!("SELECT\n  {}\nFROM {} AS {}\nWHERE CASE WHEN {}.{} = 1 THEN 1 ELSE TO_DOUBLE('TypeQL one_of: conflicting metric values for one fact; variants=' || TO_VARCHAR({}.{})) END = 1", Self::fact_columns(selected, &alias, keep_fact).join(",\n  "), self.cte(&counted, None), quote(&alias), quote(&alias), quote(COUNT), quote(&alias), quote(COUNT)))
+        let mut select = Select::new(Self::fact_columns(
+            selected,
+            &alias,
+            keep_fact,
+            keep_fact && tag,
+        ));
+        select.from = Some(From::aliased(self.cte(&counted, None), &alias));
+        let count = Sql::column(&alias, COUNT);
+        select.clauses.push(Clause::Where(vec![sql!("CASE WHEN ", count, " = 1 THEN 1 ELSE TO_DOUBLE('TypeQL one_of: conflicting metric values for one fact; variants=' || TO_VARCHAR(", count, ")) END = 1")]));
+        Ok(select.query())
     }
 }

@@ -1,0 +1,4594 @@
+{
+  "01_bigint_basic": {
+    "columns": [
+      "id",
+      "is_larger_id",
+      "plus1",
+      "txt"
+    ],
+    "rows": [
+      [
+        "9007199254740993",
+        true,
+        "9007199254740994",
+        "9007199254740993"
+      ],
+      [
+        "9007199254740992",
+        false,
+        "9007199254740993",
+        "9007199254740992"
+      ],
+      [
+        1,
+        false,
+        "9223372036854775808",
+        "1"
+      ]
+    ]
+  },
+  "02_bigint_join_group": {
+    "columns": [
+      "bid",
+      "buyer",
+      "cnt",
+      "id",
+      "mn",
+      "mx",
+      "name",
+      "total"
+    ],
+    "rows": [
+      [
+        "9007199254740993",
+        "9007199254740993",
+        2,
+        "9007199254740993",
+        1,
+        "9007199254740993",
+        "higher",
+        "9007199254740994"
+      ],
+      [
+        "9007199254740992",
+        "9007199254740992",
+        1,
+        "9007199254740992",
+        "9007199254740992",
+        "9007199254740992",
+        "lower",
+        "9007199254740992"
+      ]
+    ]
+  },
+  "03_number_arith": {
+    "columns": [
+      "cmp",
+      "div",
+      "id",
+      "inv",
+      "kx",
+      "mix"
+    ],
+    "rows": [
+      [
+        true,
+        3.5,
+        1,
+        "0.14285714285714285714285714285714285714",
+        0.7,
+        7.1
+      ],
+      [
+        false,
+        0,
+        2,
+        null,
+        0,
+        0.2
+      ],
+      [
+        true,
+        1,
+        3,
+        0.5,
+        3,
+        3.5
+      ],
+      [
+        false,
+        "4503599627370496.5",
+        4,
+        "0.00000000000000011102230246251564171641152273077394015",
+        "900719925474099300000000000000000000",
+        "100009007199254740993"
+      ]
+    ]
+  },
+  "03a_unit_agg_on_rows": {
+    "columns": [
+      "avgk",
+      "cmp",
+      "div",
+      "id",
+      "inv",
+      "kx",
+      "mix",
+      "sumx"
+    ],
+    "rows": [
+      [
+        null,
+        true,
+        3.5,
+        1,
+        "0.14285714285714285714285714285714285714",
+        0.7,
+        7.1,
+        null
+      ],
+      [
+        null,
+        false,
+        0,
+        2,
+        null,
+        0,
+        0.2,
+        null
+      ],
+      [
+        null,
+        true,
+        1,
+        3,
+        0.5,
+        3,
+        3.5,
+        null
+      ],
+      [
+        null,
+        false,
+        "4503599627370496.5",
+        4,
+        "0.00000000000000011102230246251564171641152273077394015",
+        "900719925474099300000000000000000000",
+        "100009007199254740993",
+        null
+      ]
+    ]
+  },
+  "04_unit_totals": {
+    "columns": [
+      "avgk",
+      "avgx",
+      "cnt",
+      "cnt_none",
+      "min_none",
+      "sum_none",
+      "sumx",
+      "uniqk"
+    ],
+    "rows": [
+      [
+        "2251799813685249.500000",
+        "33333333333333333333.433333333333333333",
+        4,
+        null,
+        null,
+        null,
+        "100000000000000000000.3",
+        3
+      ]
+    ]
+  },
+  "05_union_numeric_widen": {
+    "columns": [
+      "id",
+      "pos",
+      "txt",
+      "x"
+    ],
+    "rows": [
+      [
+        1,
+        true,
+        "9223372036854775807",
+        "9223372036854775807"
+      ],
+      [
+        2,
+        true,
+        "0.00000000000000000001",
+        "1e-20"
+      ],
+      [
+        3,
+        true,
+        "0.1",
+        0.1
+      ],
+      [
+        4,
+        true,
+        "0.3333333333333333",
+        "0.3333333333333333"
+      ]
+    ]
+  },
+  "05b_numeric_text": {
+    "columns": [
+      "id",
+      "pos",
+      "txt",
+      "x"
+    ],
+    "rows": [
+      [
+        1,
+        true,
+        "123456789012",
+        123456789012
+      ],
+      [
+        2,
+        true,
+        "0.00000000000000000001",
+        "1e-20"
+      ],
+      [
+        3,
+        true,
+        "0.1",
+        0.1
+      ],
+      [
+        4,
+        true,
+        "0.3333333333333333",
+        "0.3333333333333333"
+      ]
+    ]
+  },
+  "06_strings": {
+    "columns": [
+      "co",
+      "empty",
+      "has_q",
+      "id",
+      "isnull",
+      "s",
+      "up"
+    ],
+    "rows": [
+      [
+        "it's \"q\"",
+        false,
+        true,
+        1,
+        false,
+        "it's \"q\"",
+        "IT'S \"Q\""
+      ],
+      [
+        "line1\nline2",
+        false,
+        false,
+        2,
+        false,
+        "line1\nline2",
+        "LINE1\nLINE2"
+      ],
+      [
+        "юникод ✓ 😀",
+        false,
+        false,
+        3,
+        false,
+        "юникод ✓ 😀",
+        "ЮНИКОД ✓ 😀"
+      ],
+      [
+        "",
+        true,
+        false,
+        4,
+        false,
+        "",
+        ""
+      ],
+      [
+        "<null>",
+        null,
+        null,
+        5,
+        true,
+        null,
+        null
+      ],
+      [
+        "back\\slash",
+        false,
+        false,
+        6,
+        false,
+        "back\\slash",
+        "BACK\\SLASH"
+      ],
+      [
+        "tab\there $$ x",
+        false,
+        false,
+        7,
+        false,
+        "tab\there $$ x",
+        "TAB\tHERE $$ X"
+      ]
+    ]
+  },
+  "07_time_trunc": {
+    "columns": [
+      "after",
+      "day",
+      "hour",
+      "id",
+      "month",
+      "notb",
+      "t",
+      "year"
+    ],
+    "rows": [
+      [
+        true,
+        "2024-03-31",
+        "2024-03-31T23:00:00.000000000Z",
+        1,
+        "2024-03-01",
+        false,
+        "2024-03-31T23:30:00.000000000Z",
+        "2024-01-01"
+      ],
+      [
+        false,
+        "2024-03-31",
+        "2024-03-31T21:00:00.000000000Z",
+        2,
+        "2024-03-01",
+        true,
+        "2024-04-01T00:30:00.000000000+03:00",
+        "2024-01-01"
+      ],
+      [
+        true,
+        "2024-12-31",
+        "2024-12-31T23:00:00.000000000Z",
+        3,
+        "2024-12-01",
+        true,
+        "2024-12-31T23:59:59.999000000Z",
+        "2024-01-01"
+      ]
+    ]
+  },
+  "07a_catalog_time_literal": {
+    "columns": [
+      "after",
+      "day",
+      "hour",
+      "id",
+      "month",
+      "notb",
+      "t",
+      "year"
+    ],
+    "rows": [
+      [
+        true,
+        "2024-03-31",
+        "2024-03-31T23:00:00.000000000Z",
+        1,
+        "2024-03-01",
+        false,
+        "2024-03-31T23:30:00.000000000Z",
+        "2024-01-01"
+      ],
+      [
+        false,
+        "2024-03-31",
+        "2024-03-31T21:00:00.000000000Z",
+        2,
+        "2024-03-01",
+        true,
+        "2024-03-31T21:30:00.000000000Z",
+        "2024-01-01"
+      ],
+      [
+        true,
+        "2024-12-31",
+        "2024-12-31T23:00:00.000000000Z",
+        3,
+        "2024-12-01",
+        true,
+        "2024-12-31T23:59:59.999000000Z",
+        "2024-01-01"
+      ]
+    ]
+  },
+  "08_time_identity": {
+    "columns": [
+      "cnt",
+      "day",
+      "t",
+      "txt"
+    ],
+    "rows": [
+      [
+        2,
+        "2024-03-31",
+        "2024-03-31T21:30:00.000000000Z",
+        "2024-03-31T21:30:00.000000000Z"
+      ],
+      [
+        1,
+        "2024-03-31",
+        "2024-03-31T23:30:00.000000000Z",
+        "2024-03-31T23:30:00.000000000Z"
+      ]
+    ]
+  },
+  "09_filter_chain_cast": {
+    "columns": [
+      "id",
+      "p"
+    ],
+    "rows": [
+      [
+        1,
+        "7"
+      ]
+    ]
+  },
+  "10_guard_via_join": {
+    "columns": [
+      "id",
+      "p"
+    ],
+    "rows": [
+      [
+        1,
+        "7"
+      ]
+    ]
+  },
+  "11_case_guard_cast": {
+    "columns": [
+      "id",
+      "tot",
+      "v"
+    ],
+    "rows": [
+      [
+        1,
+        10,
+        14
+      ],
+      [
+        2,
+        null,
+        -1
+      ],
+      [
+        3,
+        10,
+        6
+      ],
+      [
+        4,
+        null,
+        -1
+      ]
+    ]
+  },
+  "12_guarded_lookup_cast": {
+    "columns": [
+      "cnt",
+      "id",
+      "label"
+    ],
+    "rows": [
+      [
+        1,
+        1,
+        "seven"
+      ],
+      [
+        null,
+        2,
+        null
+      ],
+      [
+        1,
+        3,
+        "three"
+      ],
+      [
+        null,
+        4,
+        null
+      ]
+    ]
+  },
+  "13_guarded_lookup_min": {
+    "columns": [
+      "id",
+      "label"
+    ],
+    "rows": [
+      [
+        1,
+        "seven"
+      ],
+      [
+        2,
+        null
+      ],
+      [
+        3,
+        null
+      ]
+    ]
+  },
+  "14_tagged_agg_narrowed": {
+    "columns": [
+      "cnt",
+      "half",
+      "num",
+      "w"
+    ],
+    "rows": [
+      [
+        1,
+        3.5,
+        7,
+        1
+      ],
+      [
+        1,
+        4.5,
+        9,
+        2
+      ],
+      [
+        1,
+        "4503599627370496.500000",
+        "9007199254740993",
+        3
+      ],
+      [
+        1,
+        "4503599627370496.000000",
+        "9007199254740992",
+        4
+      ]
+    ]
+  },
+  "15_mixed_type_key": {
+    "columns": [
+      "cnt",
+      "nid",
+      "w"
+    ],
+    "rows": [
+      [
+        1,
+        "7",
+        1
+      ],
+      [
+        1,
+        "9",
+        2
+      ],
+      [
+        1,
+        "9007199254740993",
+        3
+      ],
+      [
+        1,
+        "9007199254740992",
+        4
+      ],
+      [
+        1,
+        "7",
+        10
+      ],
+      [
+        1,
+        "abc",
+        20
+      ],
+      [
+        1,
+        "",
+        30
+      ]
+    ]
+  },
+  "15b_mixed_type_key_numeric_text": {
+    "columns": [
+      "cnt",
+      "nid",
+      "w"
+    ],
+    "rows": [
+      [
+        1,
+        "7",
+        1
+      ],
+      [
+        1,
+        "9",
+        2
+      ],
+      [
+        1,
+        "9007199254740993",
+        3
+      ],
+      [
+        1,
+        "9007199254740992",
+        4
+      ],
+      [
+        1,
+        "7",
+        10
+      ],
+      [
+        1,
+        "07",
+        20
+      ]
+    ]
+  },
+  "16_product_key_image": {
+    "columns": [
+      "cnt",
+      "nid",
+      "src"
+    ],
+    "rows": [
+      [
+        1,
+        "7",
+        "number"
+      ],
+      [
+        1,
+        "9",
+        "number"
+      ],
+      [
+        1,
+        "9007199254740993",
+        "number"
+      ],
+      [
+        1,
+        "9007199254740992",
+        "number"
+      ],
+      [
+        1,
+        "abc",
+        "text"
+      ],
+      [
+        1,
+        "",
+        "text"
+      ],
+      [
+        1,
+        "7",
+        "text"
+      ]
+    ]
+  },
+  "17_one_of_identity": {
+    "columns": [
+      "actor",
+      "aid",
+      "cnt",
+      "email",
+      "is_bot",
+      "kind"
+    ],
+    "rows": [
+      [
+        42,
+        42,
+        1,
+        "u42",
+        false,
+        null
+      ],
+      [
+        42,
+        42,
+        2,
+        null,
+        true,
+        "b42"
+      ],
+      [
+        "9007199254740993",
+        "9007199254740993",
+        1,
+        "ubig",
+        false,
+        null
+      ]
+    ]
+  },
+  "18_one_of_union_rows": {
+    "columns": [
+      "email",
+      "is_bot",
+      "kind"
+    ],
+    "rows": [
+      [
+        "u42",
+        false,
+        null
+      ],
+      [
+        "ubig",
+        false,
+        null
+      ],
+      [
+        null,
+        true,
+        "b42"
+      ],
+      [
+        null,
+        true,
+        "bbig"
+      ]
+    ]
+  },
+  "18a_one_of_case_is": {
+    "columns": [
+      "aid",
+      "email",
+      "is_bot",
+      "kind"
+    ],
+    "rows": [
+      [
+        42,
+        "u42",
+        false,
+        null
+      ],
+      [
+        "9007199254740993",
+        "ubig",
+        false,
+        null
+      ],
+      [
+        42,
+        null,
+        true,
+        "b42"
+      ],
+      [
+        "9007199254740992",
+        null,
+        true,
+        "bbig"
+      ]
+    ]
+  },
+  "19_choose_identity": {
+    "columns": [
+      "actor",
+      "cnt",
+      "email",
+      "is_bot",
+      "kind"
+    ],
+    "rows": [
+      [
+        42,
+        1,
+        "u42",
+        false,
+        null
+      ],
+      [
+        42,
+        2,
+        null,
+        true,
+        "b42"
+      ],
+      [
+        "9007199254740993",
+        1,
+        "ubig",
+        false,
+        null
+      ]
+    ]
+  },
+  "20_tuple_null_component": {
+    "columns": [
+      "b",
+      "cnt",
+      "day",
+      "mx",
+      "tot"
+    ],
+    "rows": [
+      [
+        1,
+        2,
+        "d1",
+        10,
+        15
+      ],
+      [
+        null,
+        1,
+        "d1",
+        7,
+        7
+      ],
+      [
+        2,
+        2,
+        null,
+        1,
+        1
+      ],
+      [
+        null,
+        2,
+        null,
+        100,
+        100
+      ]
+    ]
+  },
+  "21_variant_key_int_vs_double": {
+    "columns": [
+      "cnt",
+      "v"
+    ],
+    "rows": [
+      [
+        3,
+        7
+      ],
+      [
+        1,
+        9
+      ],
+      [
+        1,
+        "9007199254740993"
+      ],
+      [
+        1,
+        "9007199254740992"
+      ],
+      [
+        1,
+        9.5
+      ]
+    ]
+  },
+  "21b_variant_tuple_int_vs_double": {
+    "columns": [
+      "cnt",
+      "isnum",
+      "v"
+    ],
+    "rows": [
+      [
+        1,
+        true,
+        7
+      ],
+      [
+        1,
+        true,
+        9
+      ],
+      [
+        1,
+        true,
+        "9007199254740993"
+      ],
+      [
+        1,
+        true,
+        "9007199254740992"
+      ],
+      [
+        2,
+        false,
+        7
+      ],
+      [
+        1,
+        false,
+        9.5
+      ]
+    ]
+  },
+  "22_int_vs_to_number": {
+    "columns": [
+      "diff",
+      "eq",
+      "id",
+      "pt",
+      "ptxt"
+    ],
+    "rows": [
+      [
+        1,
+        false,
+        1,
+        "27021597764222976",
+        "9007199254740992"
+      ],
+      [
+        0,
+        true,
+        2,
+        "27021597764222979",
+        "9007199254740993"
+      ],
+      [
+        0.9,
+        false,
+        3,
+        0.3,
+        "0.1"
+      ]
+    ]
+  },
+  "23_cube_all_vs_unit": {
+    "columns": [
+      "b",
+      "b_is_unit",
+      "buyer",
+      "cnt",
+      "day",
+      "dd",
+      "level",
+      "lvl",
+      "n",
+      "t",
+      "total"
+    ],
+    "rows": [
+      [
+        "all",
+        true,
+        "all",
+        4,
+        "all",
+        "all",
+        "",
+        "",
+        4,
+        116,
+        116
+      ],
+      [
+        "ann",
+        false,
+        "ann",
+        2,
+        "all",
+        "all",
+        "buyer",
+        "buyer",
+        2,
+        11,
+        11
+      ],
+      [
+        "all",
+        false,
+        "all",
+        1,
+        "all",
+        "all",
+        "buyer",
+        "buyer",
+        1,
+        5,
+        5
+      ],
+      [
+        "all",
+        true,
+        "all",
+        3,
+        "d1",
+        "d1",
+        "day",
+        "day",
+        3,
+        115,
+        115
+      ],
+      [
+        "all",
+        true,
+        "all",
+        1,
+        "d2",
+        "d2",
+        "day",
+        "day",
+        1,
+        1,
+        1
+      ],
+      [
+        "ann",
+        false,
+        "ann",
+        1,
+        "d1",
+        "d1",
+        "buyer,day",
+        "buyer,day",
+        1,
+        10,
+        10
+      ],
+      [
+        "ann",
+        false,
+        "ann",
+        1,
+        "d2",
+        "d2",
+        "buyer,day",
+        "buyer,day",
+        1,
+        1,
+        1
+      ],
+      [
+        "all",
+        false,
+        "all",
+        1,
+        "d1",
+        "d1",
+        "buyer,day",
+        "buyer,day",
+        1,
+        5,
+        5
+      ]
+    ]
+  },
+  "24_grand_total_empty": {
+    "columns": [
+      "buyer",
+      "level",
+      "n",
+      "t"
+    ],
+    "rows": [
+      [
+        "all",
+        "",
+        null,
+        null
+      ]
+    ]
+  },
+  "24a_one_of_case_branches": {
+    "columns": [
+      "lvl"
+    ],
+    "rows": [
+      [
+        ""
+      ]
+    ]
+  },
+  "25_vertical_split": {
+    "columns": [
+      "id",
+      "name",
+      "score"
+    ],
+    "rows": [
+      [
+        1,
+        "a",
+        5
+      ],
+      [
+        2,
+        "b",
+        null
+      ],
+      [
+        "9007199254740993",
+        "c",
+        7
+      ],
+      [
+        "9007199254740992",
+        "d",
+        null
+      ]
+    ]
+  },
+  "26_two_full_tables_refs": {
+    "columns": [
+      "bcity",
+      "bname",
+      "has",
+      "id"
+    ],
+    "rows": [
+      [
+        "y",
+        "a",
+        true,
+        10
+      ],
+      [
+        "y",
+        "a",
+        true,
+        11
+      ],
+      [
+        "x",
+        "c",
+        true,
+        12
+      ],
+      [
+        null,
+        null,
+        false,
+        13
+      ],
+      [
+        null,
+        null,
+        false,
+        14
+      ]
+    ]
+  },
+  "27_agg_over_agg": {
+    "columns": [
+      "ndeals",
+      "spent",
+      "users"
+    ],
+    "rows": [
+      [
+        1,
+        28,
+        3
+      ],
+      [
+        2,
+        3,
+        1
+      ]
+    ]
+  },
+  "27b_agg_by_ref_prop": {
+    "columns": [
+      "amt",
+      "avg_user_spent",
+      "city"
+    ],
+    "rows": [
+      [
+        7,
+        3.5,
+        "x"
+      ],
+      [
+        8,
+        8,
+        "y"
+      ]
+    ]
+  },
+  "28_windows_null": {
+    "columns": [
+      "id",
+      "prev",
+      "prev_all",
+      "rn"
+    ],
+    "rows": [
+      [
+        1,
+        1,
+        3,
+        2
+      ],
+      [
+        2,
+        3,
+        6,
+        3
+      ],
+      [
+        3,
+        null,
+        null,
+        1
+      ],
+      [
+        4,
+        null,
+        1,
+        null
+      ],
+      [
+        5,
+        null,
+        4,
+        null
+      ],
+      [
+        6,
+        "9007199254740992",
+        7,
+        2
+      ],
+      [
+        7,
+        null,
+        5,
+        1
+      ]
+    ]
+  },
+  "29_null_checks_case": {
+    "columns": [
+      "br",
+      "cmp",
+      "co",
+      "div",
+      "fnull",
+      "id",
+      "inlist",
+      "ne",
+      "notin",
+      "safe"
+    ],
+    "rows": [
+      [
+        "t",
+        "small",
+        0,
+        null,
+        false,
+        1,
+        true,
+        false,
+        false,
+        -1
+      ],
+      [
+        "f",
+        "big",
+        5,
+        2,
+        false,
+        2,
+        true,
+        true,
+        true,
+        2
+      ],
+      [
+        "null",
+        "small",
+        -7,
+        null,
+        true,
+        3,
+        false,
+        true,
+        true,
+        -1
+      ],
+      [
+        "t",
+        "small",
+        -7,
+        null,
+        false,
+        4,
+        true,
+        null,
+        false,
+        -1
+      ]
+    ]
+  },
+  "30_mixed_display_column": {
+    "columns": [
+      "nid",
+      "w"
+    ],
+    "rows": [
+      [
+        "7",
+        1
+      ],
+      [
+        "9",
+        2
+      ],
+      [
+        "9007199254740993",
+        3
+      ],
+      [
+        "9007199254740992",
+        4
+      ],
+      [
+        "7",
+        10
+      ],
+      [
+        "abc",
+        20
+      ],
+      [
+        "",
+        30
+      ]
+    ]
+  },
+  "31_number_to_string_canon": {
+    "columns": [
+      "half",
+      "id",
+      "is01",
+      "is2",
+      "n",
+      "txt"
+    ],
+    "rows": [
+      [
+        "0.05",
+        1,
+        true,
+        false,
+        1,
+        "0.1"
+      ],
+      [
+        "1",
+        2,
+        false,
+        true,
+        1,
+        "2"
+      ],
+      [
+        "0.0625",
+        3,
+        false,
+        false,
+        1,
+        "0.125"
+      ]
+    ]
+  },
+  "32_mixed_display_decimal": {
+    "columns": [
+      "f",
+      "v",
+      "w"
+    ],
+    "rows": [
+      [
+        "1.75",
+        "3.5",
+        1
+      ],
+      [
+        "2.25",
+        "4.5",
+        2
+      ],
+      [
+        "2251799813685248.25",
+        "4503599627370496.5",
+        3
+      ],
+      [
+        "2251799813685248",
+        "4503599627370496",
+        4
+      ],
+      [
+        "7",
+        "7",
+        10
+      ],
+      [
+        "abc",
+        "abc",
+        20
+      ],
+      [
+        "",
+        "",
+        30
+      ]
+    ]
+  },
+  "33_lookup_double_key_dup": {
+    "columns": [
+      "id",
+      "label"
+    ],
+    "rows": [
+      [
+        1,
+        "lower"
+      ],
+      [
+        2,
+        "higher"
+      ]
+    ]
+  },
+  "34_agg_null_groups": {
+    "columns": [
+      "avg_v",
+      "g",
+      "max_s",
+      "min_s",
+      "n",
+      "sum_v",
+      "uniq_b",
+      "uniq_v"
+    ],
+    "rows": [
+      [
+        null,
+        "allnull",
+        null,
+        null,
+        2,
+        null,
+        null,
+        null
+      ],
+      [
+        0,
+        "zeros",
+        "",
+        "",
+        2,
+        0,
+        1,
+        1
+      ],
+      [
+        3,
+        "mixed",
+        "b",
+        "a",
+        2,
+        3,
+        2,
+        1
+      ]
+    ]
+  },
+  "35_tuple_number_component": {
+    "columns": [
+      "g",
+      "k",
+      "n",
+      "x",
+      "x2",
+      "xs"
+    ],
+    "rows": [
+      [
+        "a",
+        "9007199254740993",
+        2,
+        0.5,
+        1,
+        "0.5"
+      ],
+      [
+        "a",
+        "9007199254740992",
+        1,
+        2.75,
+        5.5,
+        "2.75"
+      ],
+      [
+        "b",
+        1,
+        1,
+        "1e-7",
+        "2e-7",
+        "0.0000001"
+      ]
+    ]
+  },
+  "35b_tuple_number_bigint": {
+    "columns": [
+      "delta",
+      "eq",
+      "g",
+      "n",
+      "x"
+    ],
+    "rows": [
+      [
+        1,
+        true,
+        "a",
+        1,
+        "9007199254740993"
+      ],
+      [
+        0,
+        false,
+        "a",
+        1,
+        "9007199254740992"
+      ]
+    ]
+  },
+  "36_scalar_number_image": {
+    "columns": [
+      "delta",
+      "n",
+      "s",
+      "x"
+    ],
+    "rows": [
+      [
+        1,
+        1,
+        "9007199254740993",
+        "9007199254740993"
+      ],
+      [
+        0,
+        1,
+        "9007199254740992",
+        "9007199254740992"
+      ],
+      [
+        "-9007199254740991.9",
+        1,
+        "0.1",
+        0.1
+      ]
+    ]
+  },
+  "37_tagged_ref_chain": {
+    "columns": [
+      "ctitle",
+      "label",
+      "w"
+    ],
+    "rows": [
+      [
+        "first",
+        "seven",
+        1
+      ],
+      [
+        null,
+        "nine",
+        2
+      ],
+      [
+        null,
+        null,
+        3
+      ],
+      [
+        "second",
+        "lower",
+        4
+      ],
+      [
+        null,
+        null,
+        10
+      ],
+      [
+        null,
+        null,
+        20
+      ],
+      [
+        null,
+        null,
+        30
+      ]
+    ]
+  },
+  "38_agg_by_narrowed_ref": {
+    "columns": [
+      "cat",
+      "cnt",
+      "id",
+      "title",
+      "w"
+    ],
+    "rows": [
+      [
+        "c1",
+        1,
+        "c1",
+        "first",
+        1
+      ],
+      [
+        "c2",
+        1,
+        "c2",
+        "second",
+        4
+      ]
+    ]
+  },
+  "39_filter_case_tagged": {
+    "columns": [
+      "src",
+      "w"
+    ],
+    "rows": [
+      [
+        "number",
+        2
+      ],
+      [
+        "number",
+        3
+      ],
+      [
+        "number",
+        4
+      ],
+      [
+        "text",
+        10
+      ],
+      [
+        "text",
+        20
+      ]
+    ]
+  },
+  "40_uniq_tuples_refs": {
+    "columns": [
+      "n",
+      "u_b",
+      "u_ref",
+      "u_tuple"
+    ],
+    "rows": [
+      [
+        5,
+        1,
+        2,
+        3
+      ]
+    ]
+  },
+  "41_unit_vs_all_string": {
+    "columns": [
+      "amt",
+      "is_unit",
+      "k",
+      "n"
+    ],
+    "rows": [
+      [
+        1,
+        false,
+        "all",
+        1
+      ],
+      [
+        6,
+        true,
+        "all",
+        2
+      ],
+      [
+        8,
+        false,
+        "x",
+        1
+      ]
+    ]
+  },
+  "42_large_sums": {
+    "columns": [
+      "ak",
+      "mk",
+      "sk",
+      "sx",
+      "sxeq"
+    ],
+    "rows": [
+      [
+        "6148914691236517204.333333",
+        "92233720368547758070",
+        "18446744073709551613",
+        0.6,
+        true
+      ]
+    ]
+  },
+  "43_tuple_lookup_variant_numeric": {
+    "columns": [
+      "by_double",
+      "by_int",
+      "id"
+    ],
+    "rows": [
+      [
+        "seven",
+        "seven",
+        1
+      ],
+      [
+        "half",
+        null,
+        2
+      ],
+      [
+        "big",
+        "big",
+        3
+      ]
+    ]
+  },
+  "44_scalar_or_product": {
+    "columns": [
+      "id",
+      "isint",
+      "order",
+      "plus"
+    ],
+    "rows": [
+      [
+        1,
+        true,
+        null,
+        11
+      ],
+      [
+        2,
+        true,
+        null,
+        "9007199254740994"
+      ],
+      [
+        3,
+        false,
+        "o1",
+        null
+      ],
+      [
+        4,
+        false,
+        "o1",
+        null
+      ]
+    ]
+  },
+  "45_group_scalar_or_product": {
+    "columns": [
+      "n",
+      "num",
+      "nxt"
+    ],
+    "rows": [
+      [
+        2,
+        10,
+        11
+      ],
+      [
+        1,
+        "9007199254740993",
+        "9007199254740994"
+      ],
+      [
+        1,
+        "9007199254740992",
+        "9007199254740993"
+      ]
+    ]
+  },
+  "46_week_quarter": {
+    "columns": [
+      "day",
+      "dweek",
+      "id",
+      "minute",
+      "quarter",
+      "week"
+    ],
+    "rows": [
+      [
+        "2024-03-31",
+        "2024-03-25",
+        1,
+        "2024-03-31T12:00:00.000000000Z",
+        "2024-01-01",
+        "2024-03-25"
+      ],
+      [
+        "2024-04-01",
+        "2024-04-01",
+        2,
+        "2024-04-01T00:00:00.000000000Z",
+        "2024-04-01",
+        "2024-04-01"
+      ],
+      [
+        "2024-12-31",
+        "2024-12-30",
+        3,
+        "2024-12-31T23:59:00.000000000Z",
+        "2024-10-01",
+        "2024-12-30"
+      ],
+      [
+        "2024-04-01",
+        "2024-04-01",
+        4,
+        "2024-04-01T01:30:00.000000000Z",
+        "2024-04-01",
+        "2024-04-01"
+      ]
+    ]
+  },
+  "47_empty_catalog": {
+    "columns": [
+      "mx",
+      "n",
+      "s",
+      "u"
+    ],
+    "rows": [
+      [
+        null,
+        null,
+        null,
+        null
+      ]
+    ]
+  },
+  "48_window_tuple_partition": {
+    "columns": [
+      "id",
+      "prev",
+      "rn"
+    ],
+    "rows": [
+      [
+        1,
+        null,
+        1
+      ],
+      [
+        2,
+        1,
+        2
+      ],
+      [
+        3,
+        null,
+        1
+      ],
+      [
+        4,
+        3,
+        2
+      ],
+      [
+        5,
+        null,
+        1
+      ],
+      [
+        6,
+        5,
+        2
+      ]
+    ]
+  },
+  "49_bool_key_from_ref": {
+    "columns": [
+      "isbot",
+      "n",
+      "refs"
+    ],
+    "rows": [
+      [
+        false,
+        4,
+        2
+      ],
+      [
+        true,
+        2,
+        1
+      ]
+    ]
+  },
+  "50_group_by_day_offsets": {
+    "columns": [
+      "amt",
+      "day",
+      "month",
+      "n"
+    ],
+    "rows": [
+      [
+        5,
+        "2024-04-01",
+        "2024-04-01",
+        2
+      ],
+      [
+        10,
+        "2024-03-31",
+        "2024-03-01",
+        2
+      ]
+    ]
+  },
+  "probe_a01_proj": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        1.0,
+        "2026-01-03T01:00:00Z",
+        null,
+        4.0,
+        5.0,
+        "new"
+      ],
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        9007199254740993,
+        1.0,
+        2.0,
+        "paid"
+      ],
+      [
+        2.0,
+        "2026-01-03T05:00:00Z",
+        3.0,
+        9007199254740995,
+        3.0,
+        "new"
+      ],
+      [
+        4.0,
+        "2026-01-02T01:00:00Z",
+        3.0,
+        3.0,
+        0.0,
+        "paid"
+      ],
+      [
+        null,
+        "2026-01-01T23:00:00Z",
+        9007199254740992,
+        2.0,
+        1.0,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a02_chain3": {
+    "columns": [
+      "country",
+      "region"
+    ],
+    "rows": [
+      [
+        "DE",
+        "EU"
+      ],
+      [
+        "RU",
+        null
+      ],
+      [
+        "RU",
+        null
+      ],
+      [
+        null,
+        null
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a03_filter": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        9007199254740993,
+        1.0,
+        2.0,
+        "paid"
+      ],
+      [
+        4.0,
+        "2026-01-02T01:00:00Z",
+        3.0,
+        3.0,
+        0.0,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a04_filter_chain": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        9007199254740993,
+        1.0,
+        2.0,
+        "paid"
+      ],
+      [
+        4.0,
+        "2026-01-02T01:00:00Z",
+        3.0,
+        3.0,
+        0.0,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a05_filter_ref": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        9007199254740993,
+        1.0,
+        2.0,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a06_filter_ref2": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        9007199254740993,
+        1.0,
+        2.0,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a07_bigint_eq": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        9007199254740993,
+        1.0,
+        2.0,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a08_arith": {
+    "columns": [
+      "c",
+      "d",
+      "i",
+      "x"
+    ],
+    "rows": [
+      [
+        0.0,
+        5.25,
+        2.0,
+        14.5
+      ],
+      [
+        0.0,
+        null,
+        4.0,
+        4.0
+      ],
+      [
+        1.0,
+        0.2,
+        5.0,
+        11.0
+      ],
+      [
+        1.0,
+        0.666666667,
+        9007199254740996,
+        8.0
+      ],
+      [
+        null,
+        null,
+        3.0,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a09_str": {
+    "columns": [
+      "nm",
+      "up"
+    ],
+    "rows": [
+      [
+        "big",
+        "PAID"
+      ],
+      [
+        "big0",
+        null
+      ],
+      [
+        "small",
+        "NEW"
+      ],
+      [
+        "small",
+        "PAID"
+      ],
+      [
+        null,
+        "NEW"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a10_date": {
+    "columns": [
+      "day",
+      "h",
+      "month"
+    ],
+    "rows": [
+      [
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T11:00:00Z",
+        "2026-01-01T00:00:00Z"
+      ],
+      [
+        "2026-01-01T00:00:00Z",
+        "2026-01-02T00:00:00Z",
+        "2026-01-01T00:00:00Z"
+      ],
+      [
+        "2026-01-02T00:00:00Z",
+        "2026-01-02T02:00:00Z",
+        "2026-01-01T00:00:00Z"
+      ],
+      [
+        "2026-01-03T00:00:00Z",
+        "2026-01-03T02:00:00Z",
+        "2026-01-01T00:00:00Z"
+      ],
+      [
+        "2026-01-03T00:00:00Z",
+        "2026-01-03T06:00:00Z",
+        "2026-01-01T00:00:00Z"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a11_agg_scalar": {
+    "columns": [
+      "avg",
+      "n",
+      "status",
+      "total"
+    ],
+    "rows": [
+      [
+        1.5,
+        2.0,
+        "new",
+        3.0
+      ],
+      [
+        7.25,
+        2.0,
+        "paid",
+        14.5
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a12_agg_ref": {
+    "columns": [
+      "cnt",
+      "country",
+      "id",
+      "name",
+      "org",
+      "spent"
+    ],
+    "rows": [
+      [
+        1.0,
+        "DE",
+        9007199254740993,
+        "big",
+        10.0,
+        10.5
+      ],
+      [
+        1.0,
+        null,
+        9007199254740992,
+        "big0",
+        11.0,
+        null
+      ],
+      [
+        2.0,
+        "RU",
+        3.0,
+        "small",
+        null,
+        6.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a13_agg_tuple": {
+    "columns": [
+      "buyer",
+      "day",
+      "n",
+      "total"
+    ],
+    "rows": [
+      [
+        3.0,
+        "2026-01-02T00:00:00Z",
+        1.0,
+        4.0
+      ],
+      [
+        3.0,
+        "2026-01-03T00:00:00Z",
+        1.0,
+        2.0
+      ],
+      [
+        9007199254740992,
+        "2026-01-01T00:00:00Z",
+        1.0,
+        null
+      ],
+      [
+        9007199254740993,
+        "2026-01-01T00:00:00Z",
+        1.0,
+        10.5
+      ],
+      [
+        null,
+        "2026-01-03T00:00:00Z",
+        1.0,
+        1.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a14_agg_nokey": {
+    "columns": [
+      "share",
+      "tot"
+    ],
+    "rows": [
+      [
+        0.057142857,
+        17.5
+      ],
+      [
+        0.114285714,
+        17.5
+      ],
+      [
+        0.228571429,
+        17.5
+      ],
+      [
+        0.6,
+        17.5
+      ],
+      [
+        null,
+        17.5
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a15_agg_agg": {
+    "columns": [
+      "id",
+      "maxu",
+      "region",
+      "title",
+      "total"
+    ],
+    "rows": [
+      [
+        10.0,
+        10.5,
+        1.0,
+        "acme",
+        10.5
+      ],
+      [
+        11.0,
+        null,
+        null,
+        "orphan",
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a16_window": {
+    "columns": [
+      "prev",
+      "rn"
+    ],
+    "rows": [
+      [
+        4.0,
+        2.0
+      ],
+      [
+        null,
+        1.0
+      ],
+      [
+        null,
+        1.0
+      ],
+      [
+        null,
+        1.0
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a17_case": {
+    "columns": [
+      "c2",
+      "lbl"
+    ],
+    "rows": [
+      [
+        0.0,
+        "new"
+      ],
+      [
+        11.0,
+        "nostatus"
+      ],
+      [
+        20.0,
+        "big"
+      ],
+      [
+        null,
+        "new"
+      ],
+      [
+        null,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a18_inverse": {
+    "columns": [
+      "org",
+      "u"
+    ],
+    "rows": [
+      [
+        "acme",
+        null
+      ],
+      [
+        null,
+        "small"
+      ],
+      [
+        null,
+        null
+      ],
+      [
+        null,
+        null
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a19_value": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        1.0,
+        "2026-01-03T01:00:00Z",
+        null,
+        4.0,
+        5.0,
+        "new"
+      ],
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        "BIG",
+        1.0,
+        2.0,
+        "paid"
+      ],
+      [
+        2.0,
+        "2026-01-03T05:00:00Z",
+        "SMALL",
+        9007199254740995,
+        3.0,
+        "new"
+      ],
+      [
+        4.0,
+        "2026-01-02T01:00:00Z",
+        "SMALL",
+        3.0,
+        0.0,
+        "paid"
+      ],
+      [
+        null,
+        "2026-01-01T23:00:00Z",
+        "BIG0",
+        2.0,
+        1.0,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a20_image_str": {
+    "columns": [
+      "country",
+      "n",
+      "u"
+    ],
+    "rows": [
+      [
+        "DE",
+        1.0,
+        1.0
+      ],
+      [
+        "RU",
+        2.0,
+        1.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a21_agg_at": {
+    "columns": [
+      "buyer_total",
+      "day_cnt"
+    ],
+    "rows": [
+      [
+        10.5,
+        2.0
+      ],
+      [
+        6.0,
+        1.0
+      ],
+      [
+        6.0,
+        2.0
+      ],
+      [
+        null,
+        2.0
+      ],
+      [
+        null,
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a22_unit_total": {
+    "columns": [
+      "n",
+      "share",
+      "status"
+    ],
+    "rows": [
+      [
+        2.0,
+        0.4,
+        "new"
+      ],
+      [
+        2.0,
+        0.4,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a23_img_day": {
+    "columns": [
+      "day",
+      "n"
+    ],
+    "rows": [
+      [
+        "2026-01-01T00:00:00Z",
+        2.0
+      ],
+      [
+        "2026-01-02T00:00:00Z",
+        1.0
+      ],
+      [
+        "2026-01-03T00:00:00Z",
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_a24_tuple_int_num": {
+    "columns": [
+      "a",
+      "i",
+      "n",
+      "q"
+    ],
+    "rows": [
+      [
+        1.0,
+        4.0,
+        1.0,
+        5.0
+      ],
+      [
+        10.5,
+        1.0,
+        1.0,
+        2.0
+      ],
+      [
+        2.0,
+        9007199254740995,
+        1.0,
+        3.0
+      ],
+      [
+        4.0,
+        3.0,
+        1.0,
+        0.0
+      ],
+      [
+        null,
+        2.0,
+        1.0,
+        1.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b01_proj": {
+    "columns": [
+      "label",
+      "src",
+      "val"
+    ],
+    "rows": [
+      [
+        "n-big",
+        "number",
+        1.5
+      ],
+      [
+        "n7",
+        "number",
+        null
+      ],
+      [
+        "s7",
+        "text",
+        2.0
+      ],
+      [
+        "sx",
+        "text",
+        3.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b03_filter_lit": {
+    "columns": [
+      "label",
+      "val"
+    ],
+    "rows": [
+      [
+        "s7",
+        2.0
+      ],
+      [
+        "sx",
+        3.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b04_case_narrow": {
+    "columns": [
+      "x",
+      "y"
+    ],
+    "rows": [
+      [
+        0.0,
+        "7"
+      ],
+      [
+        0.0,
+        "X"
+      ],
+      [
+        8.0,
+        null
+      ],
+      [
+        9007199254740994,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b05_filter_case": {
+    "columns": [
+      "label"
+    ],
+    "rows": [
+      [
+        "n-big"
+      ],
+      [
+        "s7"
+      ],
+      [
+        "sx"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b06_bigint_filter": {
+    "columns": [
+      "label"
+    ],
+    "rows": [],
+    "match_columns_by_name": true
+  },
+  "probe_b07_agg_src": {
+    "columns": [
+      "n",
+      "src",
+      "total"
+    ],
+    "rows": [
+      [
+        2.0,
+        "number",
+        1.5
+      ],
+      [
+        2.0,
+        "text",
+        5.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b08_agg_native": {
+    "columns": [
+      "n",
+      "num"
+    ],
+    "rows": [
+      [
+        1.0,
+        7.0
+      ],
+      [
+        1.0,
+        9007199254740993
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b09_inverse_tuple": {
+    "columns": [
+      "peer",
+      "peer2"
+    ],
+    "rows": [
+      [
+        null,
+        "n-big"
+      ],
+      [
+        null,
+        "n7"
+      ],
+      [
+        null,
+        null
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b10_window": {
+    "columns": [
+      "rn"
+    ],
+    "rows": [
+      [
+        1.0
+      ],
+      [
+        1.0
+      ],
+      [
+        2.0
+      ],
+      [
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b11_filter_val_chain": {
+    "columns": [
+      "label"
+    ],
+    "rows": [
+      [
+        "s7"
+      ],
+      [
+        "sx"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b12_filter_val": {
+    "columns": [
+      "label",
+      "src"
+    ],
+    "rows": [
+      [
+        "s7",
+        "text"
+      ],
+      [
+        "sx",
+        "text"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_b13_agg_filtered": {
+    "columns": [
+      "s",
+      "src"
+    ],
+    "rows": [
+      [
+        1.5,
+        "number"
+      ],
+      [
+        5.0,
+        "text"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c01_proj": {
+    "columns": [
+      "country",
+      "email",
+      "id",
+      "score"
+    ],
+    "rows": [
+      [
+        "DE",
+        "A@x",
+        1.0,
+        0.5
+      ],
+      [
+        "RU",
+        "b@y",
+        9007199254740993,
+        3.0
+      ],
+      [
+        null,
+        null,
+        2.0,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c02_filter_left": {
+    "columns": [
+      "country",
+      "email",
+      "id",
+      "score"
+    ],
+    "rows": [
+      [
+        "DE",
+        "A@x",
+        1.0,
+        0.5
+      ],
+      [
+        "RU",
+        "b@y",
+        9007199254740993,
+        3.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c03_filter_score": {
+    "columns": [
+      "country",
+      "email",
+      "id",
+      "score"
+    ],
+    "rows": [
+      [
+        "RU",
+        "b@y",
+        9007199254740993,
+        3.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c04_deal_ref": {
+    "columns": [
+      "mail",
+      "sc"
+    ],
+    "rows": [
+      [
+        "a@x",
+        2.5
+      ],
+      [
+        "a@x",
+        5.0
+      ],
+      [
+        "b@y",
+        3.0
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c05_agg_by_email": {
+    "columns": [
+      "email",
+      "total"
+    ],
+    "rows": [
+      [
+        "A@x",
+        15.0
+      ],
+      [
+        "b@y",
+        1.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c06_user_agg": {
+    "columns": [
+      "country",
+      "email",
+      "id",
+      "score",
+      "spent"
+    ],
+    "rows": [
+      [
+        "DE",
+        "A@x",
+        1.0,
+        0.5,
+        15.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c07_window": {
+    "columns": [
+      "em",
+      "rn"
+    ],
+    "rows": [
+      [
+        "A@x",
+        1.0
+      ],
+      [
+        "b@y",
+        1.0
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_c08_agg_country_email": {
+    "columns": [
+      "c",
+      "e",
+      "s"
+    ],
+    "rows": [
+      [
+        "DE",
+        "A@x",
+        15.0
+      ],
+      [
+        "RU",
+        "b@y",
+        1.0
+      ],
+      [
+        null,
+        null,
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d01_proj": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id"
+    ],
+    "rows": [
+      [
+        1.0,
+        "2026-01-02T12:00:00Z",
+        "z",
+        4.0
+      ],
+      [
+        10.0,
+        "2026-01-01T10:00:00Z",
+        "1",
+        1.0
+      ],
+      [
+        2.0,
+        "2026-01-03T12:00:00Z",
+        "1",
+        5.0
+      ],
+      [
+        3.0,
+        "2026-01-01T11:00:00Z",
+        "1",
+        2.0
+      ],
+      [
+        7.0,
+        "2026-01-02T10:00:00Z",
+        "9007199254740993",
+        3.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d02_case_narrow": {
+    "columns": [
+      "p",
+      "who"
+    ],
+    "rows": [
+      [
+        0.0,
+        "u1"
+      ],
+      [
+        0.0,
+        "u1"
+      ],
+      [
+        0.0,
+        "ubig"
+      ],
+      [
+        5.0,
+        "BZ"
+      ],
+      [
+        6.0,
+        "B1"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d03_filter_isbot": {
+    "columns": [
+      "amount",
+      "pw"
+    ],
+    "rows": [
+      [
+        1.0,
+        5.0
+      ],
+      [
+        3.0,
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d06_value": {
+    "columns": [
+      "amount",
+      "buyer"
+    ],
+    "rows": [
+      [
+        1.0,
+        "bz"
+      ],
+      [
+        10.0,
+        "u1"
+      ],
+      [
+        2.0,
+        "u1"
+      ],
+      [
+        3.0,
+        "b1"
+      ],
+      [
+        7.0,
+        "ubig"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d07_window_union": {
+    "columns": [
+      "rn"
+    ],
+    "rows": [
+      [
+        1.0
+      ],
+      [
+        1.0
+      ],
+      [
+        1.0
+      ],
+      [
+        1.0
+      ],
+      [
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d08_filter_country": {
+    "columns": [
+      "amount"
+    ],
+    "rows": [
+      [
+        10.0
+      ],
+      [
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d09_agg_tuple_union_day": {
+    "columns": [
+      "buyer",
+      "day",
+      "total"
+    ],
+    "rows": [
+      [
+        "1",
+        "2026-01-01T00:00:00Z",
+        10.0
+      ],
+      [
+        "1",
+        "2026-01-01T00:00:00Z",
+        3.0
+      ],
+      [
+        "1",
+        "2026-01-03T00:00:00Z",
+        2.0
+      ],
+      [
+        "9007199254740993",
+        "2026-01-02T00:00:00Z",
+        7.0
+      ],
+      [
+        "z",
+        "2026-01-02T00:00:00Z",
+        1.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_d13_filter_then_agg": {
+    "columns": [
+      "day",
+      "s"
+    ],
+    "rows": [
+      [
+        "2026-01-01T00:00:00Z",
+        10.0
+      ],
+      [
+        "2026-01-02T00:00:00Z",
+        7.0
+      ],
+      [
+        "2026-01-03T00:00:00Z",
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_e_chain1": {
+    "columns": [
+      "anc"
+    ],
+    "rows": [
+      [
+        "n1"
+      ],
+      [
+        "n2"
+      ],
+      [
+        "n3"
+      ],
+      [
+        "n4"
+      ],
+      [
+        "n5"
+      ],
+      [
+        "n6"
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_e_chain2": {
+    "columns": [
+      "anc"
+    ],
+    "rows": [
+      [
+        "n1"
+      ],
+      [
+        "n2"
+      ],
+      [
+        "n3"
+      ],
+      [
+        "n4"
+      ],
+      [
+        "n5"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_e_chain3": {
+    "columns": [
+      "anc"
+    ],
+    "rows": [
+      [
+        "n1"
+      ],
+      [
+        "n2"
+      ],
+      [
+        "n3"
+      ],
+      [
+        "n4"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_e_chain4": {
+    "columns": [
+      "anc"
+    ],
+    "rows": [
+      [
+        "n1"
+      ],
+      [
+        "n2"
+      ],
+      [
+        "n3"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_e_chain5": {
+    "columns": [
+      "anc"
+    ],
+    "rows": [
+      [
+        "n1"
+      ],
+      [
+        "n2"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_e_chain6": {
+    "columns": [
+      "anc"
+    ],
+    "rows": [
+      [
+        "n1"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_acase1": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        10.0
+      ],
+      [
+        11.0
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_acase2": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        11.0
+      ],
+      [
+        11.0
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_acase3": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        11.0
+      ],
+      [
+        12.0
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_acase4": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        13
+      ],
+      [
+        11
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_acase5": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        14
+      ],
+      [
+        11
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_acase6": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        15
+      ],
+      [
+        11
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_arith1": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        0.0
+      ],
+      [
+        1.0
+      ],
+      [
+        2.0
+      ],
+      [
+        3.0
+      ],
+      [
+        5.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_arith3": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        -1.0
+      ],
+      [
+        0.0
+      ],
+      [
+        575.0
+      ],
+      [
+        63.0
+      ],
+      [
+        8.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_arith5": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        -1.0
+      ],
+      [
+        0.0
+      ],
+      [
+        109312229375.0
+      ],
+      [
+        15745023.0
+      ],
+      [
+        3968.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_arith7": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        -1.0
+      ],
+      [
+        0.0
+      ],
+      [
+        1.4278250813303688e+44
+      ],
+      [
+        247905749270528.03
+      ],
+      [
+        6.14572605213819e+28
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_rcase2_1": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "DE"
+      ],
+      [
+        "RU"
+      ],
+      [
+        "RU"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_rcase2_3": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "DE"
+      ],
+      [
+        "RU"
+      ],
+      [
+        "ru"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_rcase2_5": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "DE"
+      ],
+      [
+        "ru"
+      ],
+      [
+        "ru"
+      ],
+      [
+        null
+      ],
+      [
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_rcase2_7": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "DE"
+      ],
+      [
+        null
+      ],
+      [
+        "ru"
+      ],
+      [
+        null
+      ],
+      [
+        "ru"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_scase1": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        0.0
+      ],
+      [
+        1.0
+      ],
+      [
+        2.0
+      ],
+      [
+        3.0
+      ],
+      [
+        5.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_scase3": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        1.0
+      ],
+      [
+        2.0
+      ],
+      [
+        3.0
+      ],
+      [
+        4.0
+      ],
+      [
+        5.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_scase5": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        1.0
+      ],
+      [
+        3.0
+      ],
+      [
+        5.0
+      ],
+      [
+        6.0
+      ],
+      [
+        8.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_scase7": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        1.0
+      ],
+      [
+        3.0
+      ],
+      [
+        32.0
+      ],
+      [
+        5.0
+      ],
+      [
+        8.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_ucase1": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "bot"
+      ],
+      [
+        "bot"
+      ],
+      [
+        "u1"
+      ],
+      [
+        "u1"
+      ],
+      [
+        "ubig"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_ucase2": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "BOT"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "u1"
+      ],
+      [
+        "u1"
+      ],
+      [
+        "ubig"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_ucase3": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "BOT"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "u1"
+      ],
+      [
+        "u1"
+      ],
+      [
+        "ubig"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_ucase4": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "u1"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "ubig"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "u1"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_ucase5": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "u1"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "ubig"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "u1"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_f_ucase6": {
+    "columns": [
+      "x"
+    ],
+    "rows": [
+      [
+        "u1"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "ubig"
+      ],
+      [
+        "BOT"
+      ],
+      [
+        "u1"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_g01_cube2": {
+    "columns": [
+      "lvl",
+      "status",
+      "t"
+    ],
+    "rows": [
+      [
+        "",
+        "all",
+        17.5
+      ],
+      [
+        "status",
+        "new",
+        3.0
+      ],
+      [
+        "status",
+        "paid",
+        14.5
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_g02_cube_2axes": {
+    "columns": [
+      "day",
+      "level",
+      "n",
+      "status",
+      "total"
+    ],
+    "rows": [
+      [
+        "2026-01-01",
+        "d",
+        1.0,
+        "all",
+        10.5
+      ],
+      [
+        "2026-01-01",
+        "sd",
+        1.0,
+        "paid",
+        10.5
+      ],
+      [
+        "2026-01-02",
+        "d",
+        1.0,
+        "all",
+        4.0
+      ],
+      [
+        "2026-01-02",
+        "sd",
+        1.0,
+        "paid",
+        4.0
+      ],
+      [
+        "2026-01-03",
+        "d",
+        2.0,
+        "all",
+        3.0
+      ],
+      [
+        "2026-01-03",
+        "sd",
+        2.0,
+        "new",
+        3.0
+      ],
+      [
+        "all",
+        "s",
+        2.0,
+        "new",
+        3.0
+      ],
+      [
+        "all",
+        "s",
+        2.0,
+        "paid",
+        14.5
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_h01_proj": {
+    "columns": [
+      "hol",
+      "pl",
+      "tt"
+    ],
+    "rows": [
+      [
+        0.0,
+        "dime",
+        "empty"
+      ],
+      [
+        1.0,
+        "odd",
+        null
+      ],
+      [
+        1.0,
+        "three",
+        "Alpha"
+      ],
+      [
+        null,
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_h02_inv_num": {
+    "columns": [
+      "p3",
+      "tg"
+    ],
+    "rows": [
+      [
+        "dime",
+        null
+      ],
+      [
+        "three",
+        null
+      ],
+      [
+        null,
+        null
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_h03_agg_day": {
+    "columns": [
+      "d",
+      "holiday",
+      "n",
+      "q"
+    ],
+    "rows": [
+      [
+        "2026-01-01T00:00:00Z",
+        1.0,
+        2.0,
+        5.0
+      ],
+      [
+        "2026-01-02T00:00:00Z",
+        0.0,
+        1.0,
+        2.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_h04_agg_tag_filter": {
+    "columns": [
+      "code",
+      "q",
+      "title"
+    ],
+    "rows": [
+      [
+        "",
+        2.0,
+        "empty"
+      ],
+      [
+        "A",
+        3.0,
+        null
+      ],
+      [
+        "a",
+        1.0,
+        "Alpha"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_h05_img_num": {
+    "columns": [
+      "n",
+      "p"
+    ],
+    "rows": [
+      [
+        1.0,
+        0.1
+      ],
+      [
+        1.0,
+        0.3
+      ],
+      [
+        1.0,
+        0.3
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_h06_filter_bool": {
+    "columns": [
+      "day",
+      "id",
+      "price",
+      "q",
+      "tag"
+    ],
+    "rows": [
+      [
+        "2026-01-01T00:00:00Z",
+        1.0,
+        0.3,
+        1.0,
+        "a"
+      ],
+      [
+        "2026-01-01T00:00:00Z",
+        4.0,
+        0.3,
+        4.0,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_h07_uniq_bool": {
+    "columns": [
+      "hol",
+      "n",
+      "u"
+    ],
+    "rows": [
+      [
+        0.0,
+        1.0,
+        1.0
+      ],
+      [
+        1.0,
+        2.0,
+        1.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_i01_mix_cmp": {
+    "columns": [
+      "e1",
+      "e2",
+      "e3",
+      "e4",
+      "e5",
+      "e6"
+    ],
+    "rows": [
+      [
+        0.0,
+        0.0,
+        1.5,
+        0.5,
+        -8.5,
+        3.0
+      ],
+      [
+        0.0,
+        0.0,
+        3.5,
+        1.5,
+        -4.0,
+        9.0
+      ],
+      [
+        0.0,
+        0.0,
+        4.5,
+        2.0,
+        4.0,
+        12.0
+      ],
+      [
+        0.0,
+        1.0,
+        9007199254740996.0,
+        4503599627370498.0,
+        1.0,
+        27021597764222985
+      ],
+      [
+        null,
+        0.0,
+        2.5,
+        1.0,
+        null,
+        6.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_i02_inv_lit": {
+    "columns": [
+      "big",
+      "nm"
+    ],
+    "rows": [
+      [
+        "big",
+        "big"
+      ],
+      [
+        "big",
+        null
+      ],
+      [
+        "big",
+        null
+      ],
+      [
+        "big",
+        null
+      ],
+      [
+        "big",
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_i03_value_ref": {
+    "columns": [
+      "buyer",
+      "org"
+    ],
+    "rows": [
+      [
+        "BIG",
+        "acme"
+      ],
+      [
+        "BIG0",
+        "orphan"
+      ],
+      [
+        "SMALL",
+        null
+      ],
+      [
+        "SMALL",
+        null
+      ],
+      [
+        null,
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_i04_agg_by_value_ref": {
+    "columns": [
+      "b",
+      "country",
+      "id",
+      "n",
+      "name",
+      "org"
+    ],
+    "rows": [
+      [
+        "BIG",
+        "DE",
+        9007199254740993,
+        1.0,
+        "big",
+        10.0
+      ],
+      [
+        "BIG0",
+        null,
+        9007199254740992,
+        1.0,
+        "big0",
+        11.0
+      ],
+      [
+        "SMALL",
+        "RU",
+        3.0,
+        2.0,
+        "small",
+        null
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_i05_str_ops": {
+    "columns": [
+      "b",
+      "c",
+      "n",
+      "s"
+    ],
+    "rows": [
+      [
+        0.0,
+        "new",
+        1.0,
+        "SMALL"
+      ],
+      [
+        0.0,
+        "new",
+        1.0,
+        null
+      ],
+      [
+        1.0,
+        "none",
+        null,
+        "BIG0"
+      ],
+      [
+        1.0,
+        "paid",
+        0.0,
+        "BIG"
+      ],
+      [
+        1.0,
+        "paid",
+        0.0,
+        "SMALL"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_i06_filter_agg_ref": {
+    "columns": [
+      "amount",
+      "at",
+      "buyer",
+      "id",
+      "qty",
+      "status"
+    ],
+    "rows": [
+      [
+        10.5,
+        "2026-01-01T10:00:00Z",
+        9007199254740993,
+        1.0,
+        2.0,
+        "paid"
+      ],
+      [
+        2.0,
+        "2026-01-03T05:00:00Z",
+        3.0,
+        9007199254740995,
+        3.0,
+        "new"
+      ],
+      [
+        4.0,
+        "2026-01-02T01:00:00Z",
+        3.0,
+        3.0,
+        0.0,
+        "paid"
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "probe_t0": {
+    "columns": [
+      "amount",
+      "buyer",
+      "id"
+    ],
+    "rows": [
+      [
+        10.0,
+        1.0,
+        1.0
+      ],
+      [
+        5.0,
+        null,
+        2.0
+      ],
+      [
+        5.0,
+        null,
+        3.0
+      ]
+    ],
+    "match_columns_by_name": true
+  },
+  "real20b_defined_count": {
+    "columns": [
+      "category",
+      "observations"
+    ],
+    "rows": [
+      [
+        "a",
+        1
+      ],
+      [
+        "b",
+        1
+      ],
+      [
+        "c",
+        null
+      ]
+    ]
+  }
+}

@@ -96,7 +96,9 @@ fn a_table_of_another_set_in_from_is_an_error() {
 
 #[test]
 fn a_set_has_one_from() {
-    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}\nDeal:with_namespace(s:only{'id','amount'}):from{dwh.DEALS}");
+    let model = deals(
+        "User:from{dwh.USERS}\nDeal:from{dwh.DEALS}\nDeal:with_namespace(s:only{'id','amount'}):from{dwh.DEALS}",
+    );
     assert_errors(
         &model.rebuild(),
         &[
@@ -343,7 +345,9 @@ fn a_property_stored_in_two_tables_of_a_set_is_an_error() {
     );
     assert_errors(
         &model.rebuild(),
-        &["User.country: свойство хранится в нескольких таблицах (dwh.PROFILES, dwh.USERS); оставьте его в одной"],
+        &[
+            "User.country: свойство хранится в нескольких таблицах (dwh.PROFILES, dwh.USERS); оставьте его в одной",
+        ],
     );
 }
 
@@ -356,7 +360,9 @@ fn a_property_of_a_part_must_follow_from_its_filter_outside_the_part() {
     );
     assert_errors(
         &model.rebuild(),
-        &["User.verified: таблица dwh.EMAILS хранит только факты User, где email:is_not(nil); для остальных фактов значение не следует из фильтра"],
+        &[
+            "User.verified: таблица dwh.EMAILS хранит только факты User, где email:is_not(nil); для остальных фактов значение не следует из фильтра",
+        ],
     );
 }
 
@@ -556,12 +562,16 @@ fn rule_six_compares_literals_by_value_covers_every_base_and_counts_default() {
             &format!("{key}\nt.KIND=d.Deal:case{{{{buyer:is(d.User),1}},{{buyer:is(d.Bot),1.0}}}}"),
         )
         .rebuild(),
-        &["Deal.buyer: Bot | User имеют пересекающиеся ID; нужна колонка-различитель ветви или ключ, уникальный на объединении"],
+        &[
+            "Deal.buyer: Bot | User имеют пересекающиеся ID; нужна колонка-различитель ветви или ключ, уникальный на объединении",
+        ],
     );
     assert_errors(
         &buyers(
             "d.User|d.Bot|d.Admin",
-            &format!("{key}\nt.KIND=d.Deal:case{{{{buyer:is(d.User),'user'}},{{buyer:is(d.Bot),'bot'}}}}"),
+            &format!(
+                "{key}\nt.KIND=d.Deal:case{{{{buyer:is(d.User),'user'}},{{buyer:is(d.Bot),'bot'}}}}"
+            ),
         )
         .rebuild(),
         &["Deal.buyer: ветви case не покрывают Admin; добавьте ветвь для каждой базы объединения"],
@@ -719,7 +729,9 @@ return true
     )]);
     assert_errors(
         &model.rebuild(),
-        &["значение \"w\" колонки ID повторяется в записях каталога, а Kind.id объявлена inverse = true"],
+        &[
+            "значение \"w\" колонки ID повторяется в записях каталога, а Kind.id объявлена inverse = true",
+        ],
     );
 }
 
@@ -790,7 +802,9 @@ return true
     )]);
     assert_errors(
         &model.rebuild(),
-        &["Deal.amount: колонки таблицы определяют больше 256 значений, вывод остановлен на этом пределе; сократите формулы колонок или задайте :with_inverse"],
+        &[
+            "Deal.amount: колонки таблицы определяют больше 256 значений, вывод остановлен на этом пределе; сократите формулы колонок или задайте :with_inverse",
+        ],
     );
 }
 
@@ -820,7 +834,9 @@ return true
     )]);
     assert_errors(
         &model.rebuild(),
-        &["Sensor.stored_score: колонка SCORE хранит stored_score + parameter(); у сложения нет обратной, задайте :with_inverse"],
+        &[
+            "Sensor.stored_score: колонка SCORE хранит stored_score + parameter(); у сложения нет обратной, задайте :with_inverse",
+        ],
     );
 }
 
@@ -1154,7 +1170,9 @@ fn guarded_lookup_model(composite: bool, membership: bool, result: &str) -> Stri
     } else {
         "Entry.id.source:eq('number')"
     };
-    let columns = format!("local strings = Entry:filter(Entry.id.source:eq('text')):materialized_as{{database='db',table='STRINGS',key={{'ID'}}}}\n{text_columns}\nn.STRINGS = strings");
+    let columns = format!(
+        "local strings = Entry:filter(Entry.id.source:eq('text')):materialized_as{{database='db',table='STRINGS',key={{'ID'}}}}\n{text_columns}\nn.STRINGS = strings"
+    );
     GUARDED_LOOKUP
         .replace("TEXT_TYPE", text_type)
         .replace("NUMERIC_TEST", condition)
@@ -1167,8 +1185,11 @@ fn tagged_case_lookup_executes_inside_its_physical_part() {
     let mut failures = Vec::new();
     for composite in [false, true] {
         for membership in [false, true] {
-            let source = guarded_lookup_model(composite, membership,
-                "out.label = Entry:case{{is_numeric,Detail.id:inverse(Entry.id.native_id).label},default='text entry'}");
+            let source = guarded_lookup_model(
+                composite,
+                membership,
+                "out.label = Entry:case{{is_numeric,Detail.id:inverse(Entry.id.native_id).label},default='text entry'}",
+            );
             let model = Model::new(&[("demo/model.lua", &source)]);
             let report = model.rebuild();
             if report["errors"] != json!([]) {
@@ -1317,25 +1338,40 @@ local value = Entry.id.native_id
 RESULT
 "#;
     for (result, expected) in [
-        ("out.label=Detail.id:inverse(value).label; return out",
-         json!([{"label":"lower"},{"label":"higher"}])),
-        ("out.label=Detail.id:inverse(value).label; return Entry:filter(value:eq(9007199254740993)):with_namespace(tq.namespace('integer_out'))",
-         json!([{"label":"higher"}])),
-        ("local keys=value:image{'id'}; keys.total=Entry:count{by=value}; return keys",
-         json!([{"id":9007199254740992_i64,"total":1},{"id":9007199254740993_i64,"total":1}])),
+        (
+            "out.label=Detail.id:inverse(value).label; return out",
+            json!([{"label":"lower"},{"label":"higher"}]),
+        ),
+        (
+            "out.label=Detail.id:inverse(value).label; return Entry:filter(value:eq(9007199254740993)):with_namespace(tq.namespace('integer_out'))",
+            json!([{"label":"higher"}]),
+        ),
+        (
+            "local keys=value:image{'id'}; keys.total=Entry:count{by=value}; return keys",
+            json!([{"id":9007199254740992_i64,"total":1},{"id":9007199254740993_i64,"total":1}]),
+        ),
     ] {
         let source = NATIVES.replace("RESULT", result);
         let model = Model::new(&[("demo/model.lua", &source)]);
         assert_errors(&model.rebuild(), &[]);
         let sql = compile(&model);
-        assert!(!sql.contains("GET(ARRAY_CONSTRUCT") && !sql.contains(" AS DOUBLE)"), "{sql}");
-        assert_eq!(sql_execution::check(&json!({
+        assert!(
+            !sql.contains("GET(ARRAY_CONSTRUCT") && !sql.contains(" AS DOUBLE)"),
+            "{sql}"
+        );
+        assert_eq!(
+            sql_execution::check(
+                &json!({
             "tables":[
                 {"database":"db","name":"NUMBERS","fields":[{"name":"ID","kind":"integer"}],
                  "rows":[{"ID":9007199254740992_i64},{"ID":9007199254740993_i64}]},
                 {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"integer"},{"name":"LABEL","kind":"string"}],
                  "rows":[{"ID":9007199254740992_i64,"LABEL":"lower"},{"ID":9007199254740993_i64,"LABEL":"higher"}]}],
-            "queries":[{"name":result,"sql":sql,"parameters":[],"expected":expected}]}),false),1);
+            "queries":[{"name":result,"sql":sql,"parameters":[],"expected":expected}]}),
+                false
+            ),
+            1
+        );
     }
 }
 
@@ -1350,16 +1386,25 @@ local Entry = n.Entry
 local numeric = tq.product{source=tq.value(tq.String,'number'),native_id=tq.Integer}
 local textual = tq.product{source=tq.value(tq.String,'text'),native_id=tq.String}
 Entry:with_namespace(n):declare('id',numeric|textual,{inverse=true})
-Entry:with_namespace(n):declare('skip',tq.Bool|nil)
+Entry:with_namespace(n):declare('gate',tq.Integer|nil)
+n.Gate = tq.dimension()
+local Gate = n.Gate
+Gate:with_namespace(n):declare('id',tq.Integer,{inverse=true})
+Gate:with_namespace(n):declare('skip',tq.Bool|nil)
 n.Detail = tq.dimension()
 local Detail = n.Detail
 Detail:with_namespace(n):declare('id',tq.Integer,{inverse=true})
 Detail:with_namespace(n):declare('label',tq.String)
 local entries = Entry:materialized_as{database='db',table='ENTRIES',key={'ID'}}
 entries.ID = entries.id
-entries.SKIP = entries.skip
+entries.GATE = entries.gate
 n.ENTRIES = entries
 Entry:from{n.ENTRIES}
+local gates = Gate:materialized_as{database='db',table='GATES'}
+gates.ID = gates.id
+gates.SKIP = gates.skip
+n.GATES = gates
+Gate:from{n.GATES}
 local details = Detail:materialized_as{database='db',table='DETAILS'}
 details.ID = details.id
 details.LABEL = details.label
@@ -1367,31 +1412,294 @@ n.DETAILS = details
 Detail:from{n.DETAILS}
 local probe = Detail.id:inverse(Entry.id.native_id).label
 local out = Entry:with_namespace(tq.namespace('late_out'))
-out.label = Entry:case{{Entry.skip,'skipped'},{Entry.id.source:eq('text'),'text entry'},
+out.label = Entry:case{{Gate.id:inverse(Entry.gate).skip,'skipped'},{Entry.id.source:eq('text'),'text entry'},
     {probe:eq('seven'),probe},default='missing'}
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
-    assert!(
-        sql.lines().any(|line| line.contains(" ON CASE WHEN ")
-            && line.contains("IS NOT TRUE")
-            && line.contains(" AS NUMBER(38,0)")),
-        "{sql}"
-    );
+    let shape = sql_execution::query_profile(&sql);
+    assert_eq!(shape["computed_join_keys"], 0, "{sql}");
+    assert_eq!(shape["joins"], 2, "{sql}");
+    use sqlparser::{
+        ast::{visit_expressions, Expr, UnaryOperator, Value as SqlValue},
+        dialect::SnowflakeDialect,
+        parser::Parser,
+    };
+    use std::ops::ControlFlow;
+    let query = Parser::parse_sql(&SnowflakeDialect {}, &sql).unwrap();
+    let guarded = visit_expressions(&query, |expression| {
+        let Expr::Case {
+            conditions,
+            else_result,
+            ..
+        } = expression
+        else {
+            return ControlFlow::Continue(());
+        };
+        if else_result.as_deref().is_some_and(|default| {
+            !matches!(default, Expr::Cast { expr, .. }
+                if matches!(expr.as_ref(), Expr::Value(value) if value.value == SqlValue::Null))
+        }) {
+            return ControlFlow::Continue(());
+        }
+        for branch in conditions {
+            let integer_cast = matches!(&branch.result, Expr::Cast { data_type, .. }
+                if data_type.to_string().replace(' ', "") == "NUMBER(38,0)");
+            if !integer_cast {
+                continue;
+            }
+            let previous_branch = visit_expressions(&branch.condition, |test| {
+                if matches!(test, Expr::UnaryOp { op: UnaryOperator::Not, expr }
+                    if matches!(expr.as_ref(), Expr::Function(call)
+                        if call.name.to_string().eq_ignore_ascii_case("COALESCE")))
+                {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+            if previous_branch.is_break() {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    assert!(guarded.is_break(), "{sql}");
     assert_eq!(
         sql_execution::check(
             &json!({
         "tables":[
-            {"database":"db","name":"ENTRIES","fields":[{"name":"ID","kind":"any"},{"name":"SKIP","kind":"boolean"}],
-             "rows":[{"ID":[7,"number"]},{"ID":[9,"number"],"SKIP":false},{"ID":["not numeric","text"],"SKIP":false},
-                     {"ID":["still not numeric","text"],"SKIP":true}]},
+            {"database":"db","name":"ENTRIES","fields":[{"name":"ID","kind":"any"},{"name":"GATE","kind":"integer"}],
+             "rows":[{"ID":[7,"number"]},{"ID":[9,"number"],"GATE":1},{"ID":["not numeric","text"],"GATE":1},
+                     {"ID":["still not numeric","text"],"GATE":2}]},
+            {"database":"db","name":"GATES","fields":[{"name":"ID","kind":"integer"},{"name":"SKIP","kind":"boolean"}],
+             "rows":[{"ID":1,"SKIP":false},{"ID":2,"SKIP":true}]},
             {"database":"db","name":"DETAILS","fields":[{"name":"ID","kind":"number"},{"name":"LABEL","kind":"string"}],
              "rows":[{"ID":7,"LABEL":"seven"}]}],
         "queries":[{"name":"late CASE condition","sql":sql,"parameters":[],
             "expected":[{"label":"seven"},{"label":"missing"},{"label":"text entry"},{"label":"skipped"}]}]}),
             false
+        ),
+        1
+    );
+}
+
+#[test]
+fn lookup_of_a_stored_union_key_distinguishes_text_from_integer() {
+    let model = Model::new(&[
+        (
+            "demo/model.lua",
+            include_str!("../../../spec/snowflake_conformance/models/probe_f_ucase2.lua"),
+        ),
+        (
+            "probe_rows.lua",
+            include_str!("../../../spec/snowflake_conformance/probe_rows.lua"),
+        ),
+    ]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    let shape = sql_execution::query_profile(&sql);
+    assert_eq!(shape["computed_join_keys"], 0, "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[], "queries":[{
+                "name": "mixed stored key",
+                "sql": sql,
+                "parameters": [],
+                "expected": [{"x":"u1"},{"x":"BOT"},{"x":"ubig"},{"x":"BOT"},{"x":"u1"}]
+            }]}),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
+fn one_stored_product_column_recovers_the_reference_to_its_tagged_part() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"
+local tq = require('typeql')
+local n = tq.namespace('n')
+tq.use(n)
+tq.set_default_namespace(n)
+local dwh = tq.namespace('dwh')
+n.Entry = tq.dimension(); n.Event = tq.dimension()
+local Entry, Event = n.Entry, n.Event
+local numeric_key = tq.product{source = tq.value(tq.String, 'number'), native_id = tq.Integer}
+local text_key = tq.product{source = tq.value(tq.String, 'text'), native_id = tq.String}
+Entry:declare('id', numeric_key | text_key, {inverse = true})
+Entry:declare('label', tq.String)
+local Nums = Entry:filter(Entry.id.source:eq('number'))
+local a = Nums:materialized_as{database='fx', table='NUMBERS'}
+a.ID = a.id.native_id; a.LABEL = a.label
+dwh.NUMBERS = a
+local b = Entry:filter(Entry.id.source:eq('text')):materialized_as{database='fx', table='STRINGS'}
+b.ID = b.id.native_id; b.LABEL = b.label
+dwh.STRINGS = b
+Entry:from{dwh.NUMBERS, dwh.STRINGS}
+Event:declare('id', tq.Integer, {inverse = true})
+Event:declare('entry', Entry)
+local e = Event:materialized_as{database='fx', table='EVENTS'}
+e.ID = e.id; e.SRC = e.entry.id.source; e.EID = e.entry.id
+dwh.EVENTS = e
+Event:from{dwh.EVENTS}
+local v = Event:with_namespace(tq.file_namespace('o'))
+v.lbl = Event.entry.label
+v.src = Event.entry.id.source
+return v
+"#,
+    )]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    let shape = sql_execution::query_profile(&sql);
+    assert_eq!(shape["array_keys"], 0, "{sql}");
+    assert_eq!(shape["computed_join_keys"], 0, "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables":[
+                    {"database":"fx","name":"NUMBERS","fields":[{"name":"ID","kind":"integer"},{"name":"LABEL","kind":"string"}],
+                     "rows":[{"ID":7,"LABEL":"number seven"},{"ID":9007199254740992_i64,"LABEL":"lower"},
+                             {"ID":9007199254740993_i64,"LABEL":"higher"}]},
+                    {"database":"fx","name":"STRINGS","fields":[{"name":"ID","kind":"string"},{"name":"LABEL","kind":"string"}],
+                     "rows":[{"ID":"7","LABEL":"text seven"}]},
+                    {"database":"fx","name":"EVENTS","fields":[{"name":"ID","kind":"integer"},{"name":"SRC","kind":"string"},{"name":"EID","kind":"any"}],
+                     "rows":[{"ID":1,"SRC":"number","EID":[7,"number"]},
+                             {"ID":2,"SRC":"text","EID":["7","text"]},
+                             {"ID":3,"SRC":"number","EID":[9007199254740992_i64,"number"]},
+                             {"ID":4,"SRC":"number","EID":[9007199254740993_i64,"number"]}]}],
+                "queries":[{"name":"stored product reference","sql":sql,"parameters":[],
+                    "expected":[{"lbl":"number seven","src":"number"},{"lbl":"text seven","src":"text"},
+                                {"lbl":"lower","src":"number"},{"lbl":"higher","src":"number"}]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
+fn text_number_lookup_keeps_adjacent_big_integers_and_rejects_invalid_text_without_throwing() {
+    let source = r#"
+local tq = require('typeql')
+local n = tq.namespace('exact_text_number')
+tq.use(n)
+n.Entry = tq.dimension()
+n.Detail = tq.dimension()
+local Entry = n.Entry:with_namespace(n)
+local Detail = n.Detail:with_namespace(n)
+Entry:declare('id',tq.Integer,{inverse=true})
+Entry:declare('text',tq.String)
+Detail:declare('id',tq.Integer,{inverse=true})
+Detail:declare('label',tq.String)
+local entries = tq.catalog{schema=n.Entry, rows={
+  {ID=1,TEXT='9007199254740992'},{ID=2,TEXT='9007199254740993'},{ID=3,TEXT='abc'}
+}}
+entries.ID=Entry.id; entries.TEXT=Entry.text
+n.ENTRIES=entries
+n.Entry:from{n.ENTRIES}
+local details = tq.catalog{schema=n.Detail, rows={
+  {ID=9007199254740992,LABEL='lower'},{ID=9007199254740993,LABEL='higher'}
+}}
+details.ID=Detail.id; details.LABEL=Detail.label
+n.DETAILS=details
+n.Detail:from{n.DETAILS}
+local out = n.Entry:with_namespace(tq.namespace('exact_text_number.output'))
+out.id=Entry.id
+out.label=Detail.id:inverse(Entry.text:to_number()).label
+out.delta=Entry.text:to_number()-9007199254740992
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert!(
+        sql.contains("TRY_TO_DECFLOAT(") && !sql.contains("TO_DOUBLE("),
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::sql_metrics(&sql)["computed_join_keys"],
+        0,
+        "{sql}"
+    );
+    assert_eq!(sql_execution::query_profile(&sql)["joins"], 1, "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[], "queries":[{
+                "name":"text number lookup", "sql":sql, "parameters":[],
+                "expected":[{"id":1,"label":"lower","delta":0},{"id":2,"label":"higher","delta":1},
+                            {"id":3,"label":null,"delta":null}]
+            }]}),
+            false,
+        ),
+        1
+    );
+}
+
+#[test]
+fn catalogs_accept_typed_days_and_timestamps_and_totals_on_rows_are_null() {
+    let source = r#"
+local tq = require('typeql')
+local n = tq.namespace('typed_catalog')
+tq.use(n)
+n.Entry = tq.dimension()
+local Entry = n.Entry:with_namespace(n)
+Entry:declare('id',tq.Integer,{inverse=true})
+Entry:declare('day',tq.Day)
+Entry:declare('stamp',tq.Time)
+local entries=tq.catalog{schema=n.Entry,rows={
+  {ID=1,DAY=tq.value(tq.Day,'2026-03-01'),STAMP=tq.value(tq.Time,'2026-03-01T13:00:00Z')},
+  {ID=2,DAY=tq.value(tq.Day,'2026-03-02'),STAMP=tq.value(tq.Time,'2026-03-02T13:00:00Z')}
+}}
+entries.ID=Entry.id; entries.DAY=Entry.day; entries.STAMP=Entry.stamp
+n.ENTRIES=entries
+n.Entry:from{n.ENTRIES}
+local out = n.Entry:with_namespace(tq.namespace('typed_catalog.output'))
+out.id=Entry.id
+out.day=Entry.day
+out.stamp=Entry.stamp
+out.matches=Entry.stamp:to_day():eq(tq.value(tq.Day,'2026-03-01'))
+out.total=Entry.id:sum()
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert!(!sql.contains("SUM("), "{sql}");
+    assert!(
+        sql.contains("DATEADD('day', 1,") && !sql.contains("DATE_TRUNC("),
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[], "queries":[{
+                "name":"typed catalog", "sql":sql, "parameters":[],
+                "expected":[{"id":1,"day":"2026-03-01","stamp":"2026-03-01T13:00:00Z","matches":true,"total":null},
+                            {"id":2,"day":"2026-03-02","stamp":"2026-03-02T13:00:00Z","matches":false,"total":null}]
+            }]}),
+            false,
+        ),
+        1
+    );
+}
+
+#[test]
+fn count_defined_uses_a_key_of_the_unfiltered_population() {
+    let source =
+        include_str!("../../../spec/snowflake_conformance/models/real20b_defined_count.lua");
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables":[], "queries":[{
+                "name":"count defined", "sql":compile(&model), "parameters":[],
+                "expected":[{"category":"a","observations":1},{"category":"b","observations":1},
+                            {"category":"c","observations":null}]
+            }]}),
+            false,
         ),
         1
     );

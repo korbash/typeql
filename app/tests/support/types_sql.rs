@@ -143,8 +143,8 @@ return v
     execute(
         &model,
         json!([
-            {"id":1,"chosen":typed("TIMESTAMP_TZ","2024-01-01T00:00:00Z").to_string(),"mixed":"2024-01-01T00:00:00.000000000+00:00","dated":"2024-01-01"},
-            {"id":2,"chosen":typed("TIMESTAMP_TZ","2024-02-02T03:04:05Z").to_string(),"mixed":"2024-02-02T03:04:05.000000000+00:00","dated":"b"}
+            {"id":1,"chosen":"2024-01-01T00:00:00Z","mixed":"2024-01-01T00:00:00.000000000+00:00","dated":"2024-01-01"},
+            {"id":2,"chosen":"2024-02-02T03:04:05Z","mixed":"2024-02-02T03:04:05.000000000+00:00","dated":"b"}
         ]),
     );
 }
@@ -232,7 +232,7 @@ return v
     let types = types(&model);
     assert_eq!(
         [&types["negative"], &types["total"], &types["ratio"]],
-        ["Integer", "Integer | Null", "Number"]
+        ["Integer", "Null", "Number"]
     );
     let model = rows("local v = Row:with_namespace(out)\nv.u = -tq.unit\nreturn v");
     assert_eq!(
@@ -436,16 +436,24 @@ return v
         row
     };
     let (t, f) = (true, false);
-    // SQLite keeps no BOOLEAN inside a VARIANT, so Bool | Integer is checked
-    // by its compiled carrier test; Snowflake's TYPEOF names BOOLEAN.
+    // The discriminator preserves Boolean membership even though SQLite
+    // stores Boolean payloads as integers.
     let mixed = rows(
         "local v = Row:with_namespace(out)\nv.id = Row.id\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
     );
     assert_errors(&mixed.rebuild(), &[]);
     let sql = String::from_utf8(mixed.command(&["sql"]).stdout).unwrap();
     assert!(
-        sql.contains("TYPEOF(TO_VARIANT(") && sql.contains("'BOOLEAN'"),
+        !sql.contains("TYPEOF(") && sql.contains("'BOOLEAN'"),
         "{sql}"
+    );
+    execute_rows(
+        &mixed,
+        semantic_rows(),
+        json!([
+            {"id":1,"b":true}, {"id":2,"b":false}, {"id":3,"b":false},
+            {"id":4,"b":true}, {"id":5,"b":false},
+        ]),
     );
     execute_rows(
         &model,
@@ -508,8 +516,14 @@ fn comparisons_and_order_operations_are_model_type_errors() {
             "v.a = Deal:case{{Deal.flag, Deal.day}, default=Deal.amount}:gte(1)",
             ">= requires an ordered scalar type, got Day | Number",
         ),
-        ("v.a = Deal.flag:min()", "min requires an ordered scalar type, got Bool"),
-        ("v.a = Deal.buyer:max()", "max requires an ordered scalar type, got t.Row"),
+        (
+            "v.a = Deal.flag:min()",
+            "min requires an ordered scalar type, got Bool",
+        ),
+        (
+            "v.a = Deal.buyer:max()",
+            "max requires an ordered scalar type, got t.Row",
+        ),
         (
             "v.a = tq.tuple(Deal.amount, Deal.note):max()",
             "max requires an ordered scalar type, got (Number × String)",

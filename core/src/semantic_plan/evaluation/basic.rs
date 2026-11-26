@@ -147,6 +147,9 @@ impl Evaluator {
                 };
                 let (key, predicate, domain) = if let Some(index) = argument.input() {
                     let predicate = inputs.get(index).ok_or("filter lost its predicate")?;
+                    if matches!(predicate.value.r#type, StaticType::Set(_)) {
+                        return Err("filter expects a Bool metric; use D:is(S) to test membership in a dimension".into());
+                    }
                     let (_, dtype) = metric(predicate)?;
                     (
                         dtype.result.clone(),
@@ -326,6 +329,18 @@ impl Evaluator {
                     .ok_or("as_type expects a dimension")?;
             if !target_domain.covers(&super::super::domains::Domain::typed(source.clone()))? {
                 let name = target.subject_name()?;
+                if target == self.builtins.require("Integer")?
+                    && source.subtype(self.builtins.require("Number")?)?
+                    && matches!(
+                        receiver.formula.operation,
+                        Operation::Call {
+                            method: Method::ToNumber,
+                            ..
+                        }
+                    )
+                {
+                    return Err(format!("as_type cannot prove {name}; use :floor(), :ceil() or :round() to obtain an Integer").into());
+                }
                 return Err(format!(
                     "as_type cannot prove {name}; use a conversion or rounding operation"
                 )

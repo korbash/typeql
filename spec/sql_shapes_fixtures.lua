@@ -60,7 +60,7 @@ return {
       {id=3, qty=-3, rn=null, prev=null, vip=null},
       {id=4, qty=0, rn=1, prev=null, vip=null},
       {id=5, qty=5, rn=1, prev=null, vip=1},
-    }, shape=shape(5278, {windows=2, fact_joins=0, semi_joins=0},
+    }, shape=shape(7278, {windows=2, fact_joins=0, semi_joins=0},
       reads{shape_deals=1, shape_users=1, ['LEFT JOIN']=4})},
     -- A literal with a newline, a tab and \r\n keeps its bytes.
     {selector='sql.shapes.queries.notes', view='sql.shapes.ids', expected={
@@ -73,7 +73,7 @@ return {
     -- the stored BUYER_ID is joined once; dangling and null keys match no user.
     {selector='sql.shapes.queries.users', view='sql.shapes.users', expected={
       {id=1, n=2, total=11}, {id=2, n=1, total=7}, {id=42, n=null, total=null},
-    }, shape=shape(2174, {fact_joins=0}, reads{shape_deals=1, shape_users=1, ['LEFT JOIN']=1})},
+    }, shape=shape(2918, {fact_joins=0}, reads{shape_deals=1, shape_users=1, ['LEFT JOIN']=1})},
     {selector='sql.shapes.queries.orders', view='sql.shapes.orders', expected={
       {id=1, is_bot=false, is_user=true, nobuyer=false},
       {id=2, is_bot=true, is_user=false, nobuyer=false},
@@ -82,15 +82,15 @@ return {
       {id=5, is_bot=false, is_user=false, nobuyer=true},
       {id=6, is_bot=false, is_user=false, nobuyer=true},
       {id=7, is_bot=false, is_user=false, nobuyer=true},
-    }, shape=shape(3660, {semi_joins=0, fact_joins=0},
-      reads{shape_orders=1, shape_users=1, shape_bots=1, ['LEFT JOIN']=2, ['ON CASE WHEN']=2})},
+    }, shape=shape(4650, {semi_joins=0, fact_joins=0, computed_join_keys=0},
+      reads{shape_orders=1, shape_users=1, shape_bots=1, ['LEFT JOIN']=2})},
     -- The CARD part contradicts `kind = 'cash'`: it is not read.
     {selector='sql.shapes.queries.cash_big', view='sql.shapes.purchases', expected={
       {id=3, amount=16}, {id=5, amount=40},
-    }, shape=shape(752, {union_alls=0}, reads{shape_card=0, shape_cash=1, ['LEFT JOIN']=0})},
+    }, shape=shape(838, {union_alls=0}, reads{shape_card=0, shape_cash=1, ['LEFT JOIN']=0})},
     -- Every conjunct of a filter chain reaches each part's read.
     {selector='sql.shapes.queries.range', view='sql.shapes.purchases', expected={
       {id=1, amount=20}, {id=3, amount=16}, {id=4, amount=15},
-    }, shape=shape(1317, {union_alls=1}, {['>= 10)']=2, ['< 30)']=2})},
+    }, shape=shape(1525, {union_alls=1}, {['>= CAST(10 AS DECFLOAT))']=2, ['< CAST(30 AS DECFLOAT))']=2})},
   },
 }

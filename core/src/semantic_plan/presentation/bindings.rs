@@ -100,8 +100,17 @@ impl View<'_> {
             kind,
             nullable: plan.properties.nullable,
             unique: plan.unique,
+            stored_key: if expression.is_none()
+                && crate::sql::scalar::PhysicalType::logical(&dtype.result)?
+                    == crate::model::PhysicalType::Variant
+            {
+                stored_key(&dtype.result)?
+            } else {
+                None
+            },
             physical,
             expression,
+            physical_type: Some(crate::sql::scalar::PhysicalType::logical(&dtype.result)?),
             type_key: nominal_domain(&dtype.result)?,
             fact_key_column: None,
         })
@@ -190,7 +199,9 @@ impl View<'_> {
             unique: true,
             physical: None,
             expression: None,
+            physical_type: None,
             type_key: None,
+            stored_key: None,
             fact_key_column: None,
         });
         let rows = match source.storage {
@@ -757,6 +768,70 @@ impl View<'_> {
         leaves.insert(path.clone(), value);
         Ok(value)
     }
+}
+
+fn stored_key(dtype: &Type) -> Result<Option<model::StoredKey>> {
+    use crate::sets::Node;
+    use model::StoredKey;
+    let null = Type::builtin(super::super::identity::BuiltinKind::Null);
+    let dtype = dtype.without_null(&null)?;
+    let carrier = dtype.carrier();
+    if let Some(base) = nominal_domain(carrier)? {
+        return Ok(Some(StoredKey::Nominal(base)));
+    }
+    let alternatives = match carrier.set_node() {
+        Some(Node::Union { parts }) => parts.iter().map(Type::carrier).collect::<Vec<_>>(),
+        _ => vec![carrier],
+    };
+    if !alternatives
+        .iter()
+        .any(|alternative| alternative.has_product_type())
+    {
+        use super::super::identity::BuiltinKind;
+        use crate::sql::scalar::PhysicalType;
+        let unit_type = Type::builtin(BuiltinKind::Unit);
+        let unit = alternatives.contains(&&unit_type);
+        let kinds = alternatives
+            .iter()
+            .filter(|alternative| ***alternative != unit_type)
+            .map(|alternative| PhysicalType::logical(alternative))
+            .collect::<Result<BTreeSet<_>>>()?;
+        if (unit || kinds.len() > 1) && !kinds.contains(&PhysicalType::Variant) {
+            return Ok(Some(StoredKey::ScalarUnion {
+                kinds: kinds.into_iter().collect(),
+                unit,
+            }));
+        }
+        return Ok(Some(StoredKey::Scalar(PhysicalType::logical(&dtype)?)));
+    }
+    let mut roles = None;
+    for alternative in alternatives {
+        let Some(Node::Product { fields, .. }) = alternative.set_node() else {
+            return Ok(None);
+        };
+        let names = fields
+            .iter()
+            .map(|field| field.name.clone())
+            .collect::<Vec<_>>();
+        if roles.as_ref().is_some_and(|roles| *roles != names) {
+            return Ok(None);
+        }
+        roles = Some(names);
+    }
+    let [Some(left), Some(right)] = [
+        carrier.component("left", true, &null)?,
+        carrier.component("right", true, &null)?,
+    ] else {
+        return Ok(None);
+    };
+    let [Some(left), Some(right)] = [stored_key(&left)?, stored_key(&right)?] else {
+        return Ok(None);
+    };
+    Ok(Some(StoredKey::Product {
+        roles: roles.unwrap_or_default(),
+        left: Box::new(left),
+        right: Box::new(right),
+    }))
 }
 
 pub(super) fn nominal_domain(dtype: &Type) -> Result<Option<super::super::identity::BaseIdentity>> {

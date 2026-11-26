@@ -577,6 +577,7 @@ builtins! {
         SplitPart => "split_part", "String", 3, 3, SqlSyntax::Function;
         Contains => "contains", "Bool", 2, 2, SqlSyntax::Function;
         CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast("VARCHAR");
+        NumberText => "number_text", "String", 1, 1, SqlSyntax::Function;
         ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Function;
         ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Number;
         CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast("NUMBER");

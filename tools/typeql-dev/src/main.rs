@@ -5,6 +5,7 @@ mod diagnostics;
 mod gate;
 mod metrics;
 mod sdk_store;
+mod snowflake;
 use command::{cargo_environment, run};
 use std::{
     env, fs,
@@ -150,7 +151,8 @@ fn main() -> ExitCode {
             Some("check") => gate::check(sdk, true),
             Some("cache") => cache::prune(sdk).map_err(Into::into),
             Some("sdk") => sdk_store::run(sdk, &env::args().skip(2).collect::<Vec<_>>()),
-            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|sdk|cache|metrics".into()),
+            Some("snowflake") => snowflake::run(sdk, &env::args().skip(2).collect::<Vec<_>>()),
+            _ => Err("usage: cargo run --manifest-path tools/typeql-dev/Cargo.toml -- debug|build|zed|gate|check|package|sdk|cache|metrics|snowflake".into()),
         }
     })();
     match result {

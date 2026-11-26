@@ -29,7 +29,11 @@ pub(crate) fn method(method: Verb, kind: Kind, argument_count: usize) -> Option<
     let operation = match method {
         BasicMethod::Operation(operation) => operation,
         BasicMethod::Contains if kind == Kind::String => Operation::Call(ScalarCall::Contains),
-        BasicMethod::ToString if argument_count == 0 => Operation::Call(ScalarCall::CastString),
+        BasicMethod::ToString if argument_count == 0 => Operation::Call(if kind == Kind::Number {
+            ScalarCall::NumberText
+        } else {
+            ScalarCall::CastString
+        }),
         BasicMethod::ToString => Operation::Call(ScalarCall::ToVarchar),
         BasicMethod::ToNumber => Operation::Call(match kind {
             Kind::String => ScalarCall::ToNumber,
@@ -239,6 +243,7 @@ pub(crate) fn apply(
                 .into());
             }
             returns = types.require(result)?.clone();
+            nullable |= matches!(function, ScalarCall::ToNumber);
         }
     }
     if let Some(public) = public {

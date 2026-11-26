@@ -504,7 +504,7 @@ return out
     let fixture = json!({"tables":[],"queries":[{
         "name":"typed literal representations",
         "sql":sql,"parameters":query["parameters"],"expected":[
-            {"stamp":"2026-06-01T00:00:00Z","day":"2026-06-01T00:00:00Z","text":"2026-06-01","same":true,"same_day":true,"named":true,"classification":"match"}
+            {"stamp":"2026-06-01T00:00:00Z","day":"2026-06-01","text":"2026-06-01","same":true,"same_day":true,"named":true,"classification":"match"}
         ]
     }]});
     assert_eq!(sql_execution::check(&fixture, false), 1);
@@ -2493,14 +2493,10 @@ Item:with_namespace(ns:only{'id','value'}):from{tq.namespace('dwh').LEFT,tq.name
     let logical_cells_before = logical_cells(&model, "core::");
     assert!(!logical_cells_before.is_empty());
     let before = compile();
-    assert_eq!(
-        before["sql"]
-            .as_str()
-            .unwrap()
-            .matches("ARRAY_CONSTRUCT('read:")
-            .count(),
-        2
-    );
+    let before_sql = before["sql"].as_str().unwrap();
+    let shape = sql_execution::sql_metrics(before_sql);
+    assert_eq!(shape["union_alls"], 1, "{before_sql}");
+    assert_eq!(shape["array_values"], 0, "{before_sql}");
     let fixture = |query: &Value, value: i64| json!({"tables":[],"queries":[{"name":"two named finite supports","sql":query["sql"],"parameters":[],"expected":[{"id":"left/same","value":1},{"id":"right/same","value":value}]}]});
     assert_eq!(sql_execution::check(&fixture(&before, 2), false), 1);
     let second = model.save("demo/model.lua", &source.replace("VALUE=2", "VALUE=3"));
@@ -2869,10 +2865,9 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
             // Two relation joins and two rule-4 lookups of the stored keys.
             assert_eq!(sql.matches("LEFT JOIN").count(), 4, "{sql}");
         } else if name == "pullback" {
-            // Two metric joins and one lookup of the stored sensor key through
-            // the `from` of Sensor, shared by both metrics; the sensors table
-            // is read only for that lookup (rule 4: a dangling key gives null).
-            assert_eq!(sql.matches("LEFT JOIN").count(), 3, "{sql}");
+            // Two metric joins. They share the stored sensor key, and the
+            // sensors table is read once (rule 4: a dangling key gives null).
+            assert_eq!(sql.matches("LEFT JOIN").count(), 2, "{sql}");
             assert!(sql.contains("GROUP BY"), "{sql}");
             assert_eq!(sql.matches(r#""fixture"."sensors""#).count(), 1, "{sql}");
         }
@@ -2913,7 +2908,9 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
                 .unwrap();
             assert_eq!(flag["value"]["type"]["Base"]["Builtin"], "Bool", "{flag}");
             assert_eq!(flag["nullable"], false, "{flag}");
-            assert!(sql.contains("ARRAY_CONSTRUCT("), "{sql}");
+            let shape = sql_execution::query_profile(sql);
+            assert_eq!(shape["array_values"], 0, "{sql}");
+            assert_eq!(shape["computed_join_keys"], 0, "{sql}");
         }
     }
     let shared = compile(&first, &first_report, "sql.sample", "shared_union");

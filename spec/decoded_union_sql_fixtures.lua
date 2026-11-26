@@ -33,9 +33,9 @@ return function(empty)
         {id=3,buyer=42,is_bot=false,position=2},
       }},
       {selector='sql.decoded_union.mixed',expected={{label='42'},{label='42'},{label='43'},{label='0.125'}},shape={
-        contains={'TO_VARIANT("u5"."value") AS "value"', 'UNION', 'TO_VARIANT("u7"."value") AS "value"'},
+        metrics={array_values=0, unions=1}, excludes={'TYPEOF('},
       }},
-      {selector='sql.decoded_union.nullable_day',expected={{day='2024-01-01T00:00:00Z'},{day=null},{day=null}},shape={
+      {selector='sql.decoded_union.nullable_day',expected={{day='2024-01-01'},{day=null},{day=null}},shape={
         contains={' AS DATE)'},excludes={'TO_CHAR('},
       }},
       {selector='sql.decoded_union.mixed_day_union',expected={
@@ -55,24 +55,22 @@ return function(empty)
       }},
       {selector='sql.decoded_union.year_cube',expected={{year='2024',orders=3},{year='all',orders=3}}},
       {selector='sql.decoded_union.mixed_fact_union',expected={{facts=3}},shape={
-        contains={
-          'TO_VARIANT("u5"."__typeql_fact_identity") AS "__typeql_fact_identity"',
-          'TO_VARIANT("u9"."__typeql_fact_identity") AS "__typeql_fact_identity"',
-        },
+        contains={'PARTITION BY', 'IS NOT NULL'},
+        excludes={'ARRAY_CONSTRUCT(', 'TO_VARIANT('},
       }},
       {selector='sql.decoded_union.mixed_fact_case',expected={{facts=3}},shape={
-        contains={'THEN TO_VARIANT(CASE WHEN', 'ELSE TO_VARIANT("b3"."amount") END AS "__typeql_row_2"', 'THEN ARRAY_CONSTRUCT(', 'COUNT(DISTINCT "q2"."__typeql_row_2")'},
+        contains={'COUNT(DISTINCT ', 'IS NULL', 'COALESCE('},
+        excludes={'ARRAY_CONSTRUCT('},
       }},
       {selector='sql.decoded_union.canonical_amount',expected={
         {amount='all'}, {amount='42'}, {amount='0.125'},
       },shape={
-        contains={"WHEN 'DECIMAL' THEN", "WHEN TO_DOUBLE('NaN') THEN 'NaN'",
-          "WHEN TO_DOUBLE('inf') THEN 'inf'", "WHEN TO_DOUBLE('-inf') THEN '-inf'", 'RTRIM('},
+        contains={'RTRIM('}, excludes={'ARRAY_CONSTRUCT(', 'TYPEOF('},
       }},
       {selector='sql.decoded_union.canonical_ratio',expected={
         {ratio='summary',tenth='0.1'}, {ratio='21',tenth='other'}, {ratio='0.0625',tenth='other'},
       },shape={
-        contains={"WHEN 'INTEGER' THEN", "WHEN 'DECIMAL' THEN", ' / ', 'RTRIM(', "'TME'"},
+        contains={' / ', 'RTRIM('}, excludes={'ARRAY_CONSTRUCT(', 'TYPEOF('},
       }},
       {selector='sql.decoded_union.unit_equality',expected={
         {id=1,rolled=true}, {id=2,rolled=false}, {id=3,rolled=false},

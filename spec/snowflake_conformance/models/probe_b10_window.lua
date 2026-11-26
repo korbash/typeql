@@ -1,0 +1,25 @@
+local tq = require('typeql')
+local seed = require("probe_rows")
+local n = tq.namespace('n')
+tq.use(n)
+tq.set_default_namespace(n)
+local dwh = tq.namespace('dwh')
+n.Entry = tq.dimension()
+local Entry = n.Entry
+local numeric_key = tq.product{source = tq.value(tq.String, 'number'), native_id = tq.Integer}
+local text_key = tq.product{source = tq.value(tq.String, 'text'), native_id = tq.String}
+Entry:declare('id', numeric_key | text_key, {inverse = true})
+Entry:declare('val', tq.Number | nil)
+Entry:declare('label', tq.String)
+local is_numeric = Entry.id.source:eq('number')
+local Nums = Entry:filter(is_numeric)
+local a = tq.catalog{schema = Nums, rows = seed.NUMERIC_ENTRIES}
+a.ID = a.id.native_id; a.VAL = a.val; a.LABEL = a.label
+dwh.NUMBERS = a
+local b = tq.catalog{schema = Entry:filter(Entry.id.source:eq('text')), rows = seed.TEXT_ENTRIES}
+b.ID = b.id.native_id; b.VAL = b.val; b.LABEL = b.label
+dwh.STRINGS = b
+Entry:from{dwh.NUMBERS, dwh.STRINGS}
+local v = Entry:with_namespace(tq.file_namespace('o'))
+v.rn = Entry.val:row_number{order_by = Entry.val, partition_by = Entry.id.source}
+return v
