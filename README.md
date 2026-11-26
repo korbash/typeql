@@ -377,6 +377,10 @@ directory and a rename. After the queue moves `main` to that commit it runs
 into place, points `main` at it and prunes. A revision directory therefore
 always names a commit that reached `main`.
 
+The release executables embed the SHA-256 of `checksums.json` for their
+revision. The manifest authenticates `sdk.json`, Lua and Explorer assets.
+`SHA256SUMS` in the SDK store also covers the executables and editor files.
+
 Pruning keeps `main`, the five most recently promoted revisions (`--keep N`)
 and every revision pinned by a registered `typeql.lock`; stale staging entries
 are removed after a day. `typeql-dev sdk list`, `verify REVISION` and `prune`

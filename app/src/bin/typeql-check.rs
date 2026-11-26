@@ -21,6 +21,13 @@ fn main() {
             );
             return Ok(());
         }
+        if first == "--sdk-checksums" {
+            println!(
+                "{}",
+                typeql_lsp::workspace::Workspace::BUILD_CHECKSUMS.unwrap_or_default()
+            );
+            return Ok(());
+        }
         typeql_lsp::workspace::Workspace::verify_executable()?;
         if first == "--snowflake-native-timestamp" {
             return native_timestamp_fixture();
@@ -109,12 +116,24 @@ fn native_timestamp_fixture() -> Result<(), String> {
     let mut preview: serde_json::Value =
         serde_json::from_str(&input).map_err(|error| error.to_string())?;
     let compiled = preview["sql"].as_str().ok_or("missing fixture SQL")?;
-    let (before, after) = compiled
-        .split_once(r#""fixture"."native_clock""#)
-        .ok_or("fixture SQL does not read native_clock")?;
-    let compiled = format!(r#"{before}"native_clock"{after}"#);
-    // Use a native column without creating persistent objects or granting DDL.
-    let seed = r#""native_clock" AS (SELECT 1 AS "ID", CAST('2024-03-31 23:30:15.123456789' AS TIMESTAMP_NTZ) AS "MOMENT")"#;
+    let physical = r#""fixture"."native_clock""#;
+    if !compiled.contains(physical) {
+        return Err("fixture SQL does not read native_clock".into());
+    }
+    let compiled = compiled.replace(physical, r#""native_clock""#);
+    // Exercise all physical timestamp carriers without creating persistent
+    // objects. The seed vanishes unless SQL API applied the UTC session.
+    let seed = r#""native_clock" AS (
+  SELECT
+    1 AS "ID",
+    CAST('2024-03-31 23:30:15.123456789' AS TIMESTAMP_NTZ) AS "MOMENT",
+    CAST(TO_TIMESTAMP_TZ('2024-04-01T01:30:15.123456789+02:00') AS TIMESTAMP_LTZ) AS "LTZ",
+    TO_TIMESTAMP_TZ('2024-03-31T19:30:15.123456789-04:00') AS "TZ",
+    DATE '2024-03-31' AS "DAY",
+    '2024-04-01T01:30:15.123456789+02:00' AS "TEXT"
+  WHERE TO_CHAR(CURRENT_TIMESTAMP(), 'TZH:TZM') =
+        TO_CHAR(CONVERT_TIMEZONE('UTC', CURRENT_TIMESTAMP()), 'TZH:TZM')
+)"#;
     let sql = if let Some(rest) = compiled.strip_prefix("WITH\n") {
         format!("WITH {seed},\n{rest}")
     } else {

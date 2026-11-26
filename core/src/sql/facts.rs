@@ -8,9 +8,12 @@ pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
 pub(super) const FACT_TAG: &str = "__typeql_fact_tag";
 const COUNT: &str = "__typeql_fact_variants";
 
-fn tuple_role_tag(roles: &[&str]) -> String {
+pub(crate) fn tuple_role_tag<'a>(roles: impl IntoIterator<Item = &'a str>) -> String {
     // Role names are validated identifiers and cannot contain commas.
-    format!("tuple roles {}", roles.join(","))
+    format!(
+        "tuple roles {}",
+        roles.into_iter().collect::<Vec<_>>().join(",")
+    )
 }
 
 pub(super) fn has_fact_domain(plan: &Relation) -> bool {
@@ -127,7 +130,7 @@ impl Compiler {
                     arguments.push(self.graph.expressions.add(Expression {
                         meta: Default::default(),
                         kind: ExpressionKind::Literal {
-                            value: tuple_role_tag(&roles).into(),
+                            value: tuple_role_tag(roles).into(),
                         },
                     })?);
                     typed = true;
@@ -524,7 +527,7 @@ impl Compiler {
                     exact.push(self.graph.expressions.add(Expression {
                         meta: Default::default(),
                         kind: ExpressionKind::Literal {
-                            value: tuple_role_tag(&roles).into(),
+                            value: tuple_role_tag(roles).into(),
                         },
                     })?);
                 }
@@ -819,7 +822,7 @@ impl Compiler {
             let mut components = vec![Sql::column(&l, FACT), Sql::column(&r, FACT)];
             if !roles.is_empty() {
                 let roles = roles.iter().map(String::as_str).collect::<Vec<_>>();
-                components.push(literal(&tuple_role_tag(&roles).into())?);
+                components.push(literal(&tuple_role_tag(roles).into())?);
             }
             columns.push(Sql::product(components).aliased(FACT));
             let mut select = Select::new(columns);

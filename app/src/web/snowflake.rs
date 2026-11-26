@@ -474,10 +474,10 @@ impl Snowflake {
                 "parameters": {
                     "multi_statement_count": "1",
                     "query_tag": "typeql-explorer",
-                    "timezone": if self.config.timezone.is_empty() { "UTC" } else { &self.config.timezone },
+                    "timezone": "UTC",
                     "date_output_format": "YYYY-MM-DD",
                     "time_output_format": "HH24:MI:SS.FF9",
-                    "timestamp_ntz_output_format": "YYYY-MM-DD\"T\"HH24:MI:SS.FF9",
+                    "timestamp_ntz_output_format": "YYYY-MM-DD\"T\"HH24:MI:SS.FF9\"Z\"",
                     "timestamp_ltz_output_format": "YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM",
                     "timestamp_tz_output_format": "YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM"
                 }
@@ -755,8 +755,7 @@ mod tests {
             (status, body, Duration::ZERO)
         })
         .await;
-        let mut backend = mock.backend();
-        backend.config.timezone = "America/Los_Angeles".into();
+        let backend = mock.backend();
         let result = backend
             .query(
                 "DB".into(),
@@ -803,9 +802,10 @@ mod tests {
             json!({"1":{"type":"REAL","value":"1.25"}})
         );
         assert_eq!(calls[0].body["parameters"]["multi_statement_count"], "1");
+        assert_eq!(calls[0].body["parameters"]["timezone"], "UTC");
         assert_eq!(
-            calls[0].body["parameters"]["timezone"],
-            "America/Los_Angeles"
+            calls[0].body["parameters"]["timestamp_ntz_output_format"],
+            "YYYY-MM-DD\"T\"HH24:MI:SS.FF9\"Z\""
         );
     }
     #[tokio::test]

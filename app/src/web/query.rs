@@ -135,9 +135,19 @@ fn parameter(parameter: &Value, value: &Value) -> ApiResult<Parameter> {
                 {
                     return Err(error("ожидается ISO-дата"));
                 }
+                let value =
+                    if kind == "DateTime" && chrono::DateTime::parse_from_rfc3339(text).is_err() {
+                        match text.len() {
+                            10 => format!("{text}T00:00:00+00:00"),
+                            16 => format!("{text}:00+00:00"),
+                            _ => format!("{text}+00:00"),
+                        }
+                    } else {
+                        text.into()
+                    };
                 Ok(Parameter {
                     kind: "TEXT",
-                    value: text.into(),
+                    value,
                     cast: Some(if kind == "Date" {
                         "DATE"
                     } else {
@@ -346,7 +356,7 @@ mod tests {
         let values = json!({"n":"1.25","b":false,"d":"2026-09-01","a":"[\"u1\",null]"});
         assert_eq!(
             bind_sql(&p, &values).unwrap(),
-            "SELECT 1.25, FALSE, CAST('2026-09-01' AS TIMESTAMP_TZ), '[\"u1\",null]'"
+            "SELECT 1.25, FALSE, CAST('2026-09-01T00:00:00+00:00' AS TIMESTAMP_TZ), '[\"u1\",null]'"
         );
         for value in [
             json!("NaN"),
@@ -357,6 +367,29 @@ mod tests {
             let mut v = values.clone();
             v["n"] = value;
             assert!(bind_sql(&p, &v).is_err());
+        }
+    }
+
+    #[test]
+    fn datetime_bindings_carry_their_offset() {
+        let query =
+            json!({"sql":"SELECT :time","parameters":[{"name":"time","value_type":"DateTime"}]});
+        for (input, expected) in [
+            ("2026-09-01T12:30", "2026-09-01T12:30:00+00:00"),
+            (
+                "2026-09-01T12:30:10.123456789",
+                "2026-09-01T12:30:10.123456789+00:00",
+            ),
+            (
+                "2026-09-01T12:30:10.123456789-04:00",
+                "2026-09-01T12:30:10.123456789-04:00",
+            ),
+        ] {
+            let values = json!({"time":input});
+            assert_eq!(
+                bind_sql(&query, &values).unwrap(),
+                format!("SELECT CAST('{expected}' AS TIMESTAMP_TZ)")
+            );
         }
     }
 }

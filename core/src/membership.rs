@@ -112,14 +112,6 @@ pub(crate) fn typed_literal(
     value: &Datum,
     types: &Types,
 ) -> Result<(Type, Datum), crate::CoreError> {
-    let carrier = declared.carrier();
-    let carrier = match carrier.set_node() {
-        Some(Node::Literal { primitive, .. }) => primitive,
-        _ => carrier,
-    };
-    if !matches!(carrier, Type::Base(_)) {
-        return Err("value expects one scalar carrier".into());
-    }
     let name = declared.subject_name()?;
     // Strings are quoted as in Lua source; other values print as written.
     let shown = match value {
@@ -132,17 +124,9 @@ pub(crate) fn typed_literal(
             format!("invalid literal for {name}: {shown}"),
         ))
     };
-    let value = if *carrier == Type::builtin(BuiltinKind::Time) {
-        let stamp = value
-            .as_str()
-            .and_then(crate::temporal::normalize_timestamp)
-            .ok_or_else(invalid)?;
-        Datum::String(stamp)
-    } else {
-        value.clone()
-    };
+    let exact = declared.literal(value).map_err(|_| invalid())?;
     // An integer outside the 64-bit range has no exact Integer carrier.
-    if let Datum::Number(number) = &value {
+    if let Datum::Number(number) = value {
         let integral = declared.without_null(types.require("Null")?)?;
         if !integral.is_empty()?
             && integral.subtype(types.require("Integer")?)?
@@ -151,13 +135,16 @@ pub(crate) fn typed_literal(
             return Err(invalid());
         }
     }
-    if !accepts(declared, &value, types)? {
+    if !accepts(declared, value, types)? {
         return Err(invalid());
     }
-    let exact = if matches!(value, Datum::Null) {
-        types.require("Null")?.clone()
-    } else {
-        carrier.literal(&value)?
+    let value = match exact.set_node() {
+        Some(Node::Literal { primitive, value })
+            if *primitive == Type::builtin(BuiltinKind::Time) =>
+        {
+            value.clone()
+        }
+        _ => value.clone(),
     };
     Ok((exact, value))
 }

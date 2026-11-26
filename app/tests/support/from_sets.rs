@@ -12,22 +12,36 @@ fn native_timestamp_read_preserves_the_utc_instant_and_nanoseconds() {
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
-    assert_eq!(
-        sql.matches("DATE_PART('epoch_nanosecond'").count(),
-        1,
+    assert!(!sql.contains("DATE_PART('epoch_nanosecond'"), "{sql}");
+    let mut lines = sql.lines();
+    let read = lines.find(|line| line.contains(r#""fixture"."native_clock""#));
+    assert!(read.is_some(), "{sql}");
+    let condition = lines.next().expect("physical range filter");
+    assert!(
+        condition.trim_start().starts_with("WHERE")
+            && condition.contains(r#""MOMENT" >="#)
+            && condition.contains(r#""MOMENT" <"#),
         "{sql}"
     );
+    let instant = "2024-03-31T23:30:15.123456789Z";
     assert_eq!(
         sql_execution::check(
             &json!({
                 "tables": [{
                     "database": "fixture", "name": "native_clock",
                     "fields": [{"name": "ID", "kind": "integer"},
-                        {"name": "MOMENT", "kind": "datetime"}],
-                    "rows": [{"ID": 1, "MOMENT": "2024-03-31T23:30:15.123456789Z"}]
+                        {"name": "MOMENT", "kind": "datetime"}, {"name": "LTZ", "kind": "datetime"},
+                        {"name": "TZ", "kind": "datetime"}, {"name": "DAY", "kind": "date"},
+                        {"name": "TEXT", "kind": "string"}],
+                    "rows": [
+                        {"ID": 1, "MOMENT": instant, "LTZ": instant, "TZ": instant,
+                            "DAY": "2024-03-31", "TEXT": "2024-04-01T01:30:15.123456789+02:00"},
+                        {"ID": 2, "MOMENT": "2024-04-01T00:00:00Z", "LTZ": instant,
+                            "TZ": instant, "DAY": "2024-03-31", "TEXT": instant}
+                    ]
                 }],
                 "queries": [{"name": "native timestamp", "sql": sql, "parameters": query["parameters"],
-                    "expected": [[true, "2024-03-31", "2024-03-31T23:30:15.123456789Z"]]}]
+                    "expected": [[true, "2024-03-31", "2024-03-31", instant, instant, instant, instant]]}]
             }),
             false
         ),
@@ -36,8 +50,68 @@ fn native_timestamp_read_preserves_the_utc_instant_and_nanoseconds() {
 }
 
 #[test]
-fn filtered_metric_chain_reuses_shared_arithmetic_before_projection() {
-    let source = r#"
+fn historical_lookup_in_a_routed_value_reads_only_the_selected_part() {
+    let source =
+        include_str!("../../../spec/snowflake_conformance/models/45_routed_historical_rate.lua");
+    let physical = source
+        .replace("local catalog = true", "local catalog = false")
+        .replace(
+            "schema.Event:filter(event.at:gte(cutoff))",
+            "schema.Event:filter(event.id.route:eq(\"d\"):and_(event.at:gte(cutoff)))",
+        );
+    let model = Model::new(&[("demo/model.lua", &physical)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    let read_tables = sql
+        .match_indices(r#""fixture".""#)
+        .map(|(start, _)| {
+            sql[start..]
+                .strip_prefix(r#""fixture".""#)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        read_tables,
+        std::collections::BTreeSet::from(["DETAIL_D", "EVENT_D", "RATE"]),
+        "{sql}"
+    );
+    assert_eq!(sql.matches("LEFT JOIN").count(), 4, "{sql}");
+    let read = sql
+        .lines()
+        .find(|line| line.contains(r#"FROM "fixture"."EVENT_D""#))
+        .expect("selected physical table");
+    let start = sql.find(read).unwrap() + read.len();
+    assert!(
+        sql[start..]
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.trim_start().starts_with("WHERE")
+                && line.contains(r#""AT" >= TO_TIMESTAMP_TZ"#)),
+        "{sql}"
+    );
+    assert!(sql.len() < 7_000, "{} SQL bytes", sql.len());
+
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [], "queries": [{"name": "routed historical rate",
+                    "sql": query["sql"], "parameters": query["parameters"],
+                    "expected": [["d", 15], ["i", 9], ["j", 3]]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+const FILTERED_CHAIN: &str = r#"
 local tq = require('typeql')
 local data = tq.namespace('data')
 tq.use(data)
@@ -63,6 +137,10 @@ local out = report.Rows:with_namespace(report)
 out.value = metric
 return out
 "#;
+
+#[test]
+fn filtered_metric_chain_reuses_shared_arithmetic_before_projection() {
+    let source = FILTERED_CHAIN;
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
@@ -79,6 +157,49 @@ return out
                 }],
                 "queries": [{"name": "filtered metric chain", "sql": sql,
                     "parameters": query["parameters"], "expected": [[12]]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
+#[test]
+fn nested_reference_reuses_the_same_metric_graph() {
+    let source = FILTERED_CHAIN
+        .replace(
+            "Event:declare('amount', tq.Integer)",
+            "Event:declare('amount', tq.Integer)\nEvent:declare('previous', Event | nil)",
+        )
+        .replace(
+            "table.AMOUNT = table.amount",
+            "table.AMOUNT = table.amount\ntable.PREVIOUS_ID = table.previous.id",
+        )
+        .replace(
+            "return out",
+            "out.previous_value = Event.previous.phase_10\nreturn out",
+        );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let query = aggregate_sql(&model, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    assert!(sql.len() < 15_000, "generated {} SQL bytes", sql.len());
+    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [{
+                    "database": "fixture", "name": "events",
+                    "fields": [{"name": "ID", "kind": "integer"}, {"name": "AMOUNT", "kind": "integer"},
+                        {"name": "PREVIOUS_ID", "kind": "integer"}],
+                    "rows": [
+                        {"ID": 1, "AMOUNT": 1, "PREVIOUS_ID": 2},
+                        {"ID": 2, "AMOUNT": -1, "PREVIOUS_ID": null},
+                        {"ID": 3, "AMOUNT": 2, "PREVIOUS_ID": 9}
+                    ]
+                }],
+                "queries": [{"name": "optional reference metric", "sql": sql,
+                    "parameters": query["parameters"], "expected": [[-1024, 12], [null, 12]]}]
             }),
             false
         ),

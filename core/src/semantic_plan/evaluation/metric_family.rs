@@ -129,10 +129,26 @@ impl Evaluator {
                     Value::Error(cause) => cause,
                     _ => incompatible("compatibility is not proved"),
                 })?;
-            domains.push(domain);
+
+            domains.push((domain, Domain::declaration_cell(&formula)));
         }
-        for (index, a) in domains.iter().enumerate() {
-            for b in &domains[index + 1..] {
+        if domains.len() < 2 {
+            return Ok(());
+        }
+        let mut tested = Vec::with_capacity(domains.len());
+        for (mut domain, receiver) in domains {
+            if let Some(receiver) = receiver {
+                if let Some((_, predicate)) = Self::filter_inputs(receiver, fetch)? {
+                    if let Some((subject, _, bound)) = self.static_test(predicate, fetch)? {
+                        domain = domain
+                            .with_filter_test(crate::recoverability::term(&subject, fetch)?, bound);
+                    }
+                }
+            }
+            tested.push(domain);
+        }
+        for (index, a) in tested.iter().enumerate() {
+            for b in &tested[index + 1..] {
                 let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {

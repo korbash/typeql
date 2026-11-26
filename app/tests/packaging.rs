@@ -48,6 +48,18 @@ fn generated_package_has_no_native_lua_dependency_and_valid_checksums() {
         );
     }
     let binary = root.join(format!("bin/typeql{}", std::env::consts::EXE_SUFFIX));
+    let checksums = std::process::Command::new(&binary)
+        .arg("--sdk-checksums")
+        .output()
+        .unwrap();
+    assert!(checksums.status.success());
+    assert_eq!(
+        String::from_utf8(checksums.stdout).unwrap().trim(),
+        format!(
+            "{:x}",
+            Sha256::digest(fs::read(root.join("checksums.json")).unwrap())
+        )
+    );
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let mut command = if cfg!(target_os = "linux") {

@@ -16,9 +16,14 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-env-changed=TYPEQL_EMBEDDED_SDK_REVISION");
-    if let Ok(revision) = std::env::var("TYPEQL_EMBEDDED_SDK_REVISION") {
-        println!("cargo:rustc-env=TYPEQL_EMBEDDED_SDK_REVISION={revision}");
+    for key in [
+        "TYPEQL_EMBEDDED_SDK_REVISION",
+        "TYPEQL_EMBEDDED_SDK_CHECKSUMS",
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+        if let Ok(value) = std::env::var(key) {
+            println!("cargo:rustc-env={key}={value}");
+        }
     }
     let mut hash = Sha256::new();
     sources(std::path::Path::new("src"), &mut hash);

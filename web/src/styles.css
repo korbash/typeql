@@ -391,6 +391,11 @@ h1 {
   color:#509ee3;
   font-weight:600
 }
+.sql-session-note {
+  margin:0 16px 10px;
+  color:#46586a;
+  font-size:12px
+}
 .sql-pane {
   background:#fcfdff;
   padding:15px 0;

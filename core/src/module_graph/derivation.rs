@@ -232,20 +232,41 @@ impl Graph {
                     .ok_or("stored set must be a dimension")?,
             );
         }
-        for left in 0..parts.len() {
-            for right in left + 1..parts.len() {
-                let by_test = match (&tests[left], &tests[right]) {
-                    (Some((a, _, _, left)), Some((b, _, _, right))) => {
-                        a == b && left.disjoint(right)?
+        // Distinct literals of the same scalar test form disjoint parts.
+        // General bounds still use the semantic proof below.
+        let mut seen = std::collections::HashSet::new();
+        let distinct_literals = if let Some(Some((term, _, _, first))) = tests.first() {
+            if let Some(crate::sets::Node::Literal { primitive, .. }) = first.set_node() {
+                tests.iter().all(|test| {
+                    let Some((other, _, _, bound)) = test else {
+                        return false;
+                    };
+                    matches!(bound.set_node(),
+                        Some(crate::sets::Node::Literal { primitive: carrier, value })
+                        if term == other && carrier == primitive && seen.insert(value))
+                })
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !distinct_literals {
+            for left in 0..parts.len() {
+                for right in left + 1..parts.len() {
+                    let by_test = match (&tests[left], &tests[right]) {
+                        (Some((a, _, _, left)), Some((b, _, _, right))) => {
+                            a == b && left.disjoint(right)?
+                        }
+                        _ => false,
+                    };
+                    if !by_test && !domains[left].disjoint(&domains[right])? {
+                        return Err(format!(
+                            "{target_name}: не доказано, что части {} и {} не пересекаются",
+                            parts[left].name, parts[right].name
+                        )
+                        .into());
                     }
-                    _ => false,
-                };
-                if !by_test && !domains[left].disjoint(&domains[right])? {
-                    return Err(format!(
-                        "{target_name}: не доказано, что части {} и {} не пересекаются",
-                        parts[left].name, parts[right].name
-                    )
-                    .into());
                 }
             }
         }
@@ -254,7 +275,7 @@ impl Graph {
             let mut same = true;
             for test in &tests {
                 match test {
-                    Some((part, _, _, bound)) if part == tested => union = union.join(bound)?,
+                    Some((part, _, _, bound)) if part == tested => union = union.union(bound)?,
                     _ => same = false,
                 }
             }
@@ -803,33 +824,7 @@ fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Result<Vec<Cell
 
 /// `(receiver, predicate)` of `receiver:filter(predicate)`.
 fn filter_of(store: &crate::storage::Store, cell: &CellId) -> Result<Option<(CellId, CellId)>> {
-    let mut cell = *cell;
-    loop {
-        let formula = store
-            .cell_formula(&cell)?
-            .ok_or("missing stored set formula")?;
-        let inputs = formula
-            .inputs
-            .iter()
-            .filter_map(|input| match input {
-                CellInput::Cell(cell) => Some(*cell),
-                CellInput::Name(_) => None,
-            })
-            .collect::<Vec<_>>();
-        match (&formula.operation, inputs.as_slice()) {
-            (Operation::NamedValue { .. }, [selected]) => cell = *selected,
-            (
-                Operation::Call {
-                    method: crate::storage::cell_operation::Method::Filter,
-                    arguments,
-                },
-                [receiver, predicate],
-            ) if arguments.as_slice() == [crate::storage::cell_operation::Argument::Input(1)] => {
-                return Ok(Some((*receiver, *predicate)))
-            }
-            _ => return Ok(None),
-        }
-    }
+    crate::semantic_plan::evaluation::Evaluator::filter_inputs(*cell, &mut fetch(store))
 }
 
 impl crate::recoverability::Build for RecipeBuild<'_> {

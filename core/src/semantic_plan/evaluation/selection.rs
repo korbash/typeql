@@ -470,17 +470,18 @@ impl Evaluator {
             && !prepared_roles
         {
             wanted
-                .map(|name| super::super::product::projection_path(dtype, name, &null))
+                .map(|name| dtype.role_projection(name, &null))
                 .transpose()?
                 .flatten()
         } else {
             None
         };
-        let named_component = wanted
-            .map(|name| dtype.named_path(name, &null))
-            .transpose()?
-            .flatten()
-            .is_some();
+        let named_component = structural.as_ref().is_some_and(|projection| {
+            projection
+                .alternatives
+                .iter()
+                .any(|alternative| !alternative.roles.is_empty())
+        });
         if structural.is_some() && named_component {
             let mut result = formula.clone();
             result.inputs = vec![CellInput::Cell(receiver.clone())];

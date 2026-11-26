@@ -65,6 +65,7 @@
         </div>
         @if (sqlVisible()) {
           <div class="sql-pane" role="region" aria-label="SQL запроса" tabindex="0">
+            <p class="sql-session-note">Часовой пояс сессии Snowflake — UTC.</p>
             @for (line of sqlLines(); track $index) {
               <div class="sql-line"><span class="sql-gutter" aria-hidden="true">{{ $index + 1 }}</span><code>{{ line }}</code></div>
             }

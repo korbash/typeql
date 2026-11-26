@@ -38,6 +38,20 @@ fn main() {
         );
         return;
     }
+    if arguments
+        .get(1)
+        .is_some_and(|argument| argument == "--sdk-checksums")
+    {
+        println!(
+            "{}",
+            typeql_lsp::workspace::Workspace::BUILD_CHECKSUMS.unwrap_or_default()
+        );
+        return;
+    }
+    if let Err(error) = typeql_lsp::workspace::Workspace::verify_executable() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     // Worker invocations already belong to their parent's selected SDK.
     if arguments.get(1).map(String::as_str) == Some("worker") {
         let result = typeql_lsp::lua_worker::run(&arguments[2..]);

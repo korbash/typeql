@@ -131,9 +131,9 @@ WITH
 
 "__typeql_3_rows" AS (
   SELECT
-    "b3"."ID" AS "metric_id_2"
-  FROM "__typeql_1_read_18615d29e1b4" AS "b3"
-  WHERE (NOT COALESCE("b3"."ACTIVE", FALSE))
+    "b2"."ID" AS "metric_id_2"
+  FROM "__typeql_1_read_18615d29e1b4" AS "b2"
+  WHERE (NOT COALESCE("b2"."ACTIVE", FALSE))
 ),
 
 "__typeql_5_members" AS (
@@ -144,9 +144,10 @@ WITH
 
 "__typeql_6_rows" AS (
   SELECT
-    "b3"."ID" AS "metric_id_2"
-  FROM "__typeql_1_read_18615d29e1b4" AS "b3"
-  WHERE "b3"."ACTIVE"
+    "b2"."ID" AS "metric_id_2",
+    "b2"."MANAGER_ID" AS "metric_manager_id_3"
+  FROM "__typeql_1_read_18615d29e1b4" AS "b2"
+  WHERE "b2"."ACTIVE"
 ),
 
 "__typeql_8_members" AS (
@@ -161,11 +162,10 @@ WITH
     "member_2"."__value" AS "__typeql_src_2",
     "inverse_1"."NAME" AS "__typeql_src_3",
     "member_4"."__value" AS "__typeql_src_4"
-  FROM "__typeql_1_read_18615d29e1b4" AS "q1"
-  LEFT JOIN "__typeql_1_read_18615d29e1b4" AS "inverse_1" ON "q1"."MANAGER_ID" = "inverse_1"."ID"
+  FROM "__typeql_6_rows" AS "q1"
+  LEFT JOIN "__typeql_1_read_18615d29e1b4" AS "inverse_1" ON "q1"."metric_manager_id_3" = "inverse_1"."ID"
   LEFT JOIN "__typeql_5_members" AS "member_2" ON "inverse_1"."ID" = "member_2"."__value"
   LEFT JOIN "__typeql_8_members" AS "member_4" ON "inverse_1"."ID" = "member_4"."__value"
-  WHERE "q1"."ACTIVE"
 ),
 
 "__typeql_16_shared_expression" AS (

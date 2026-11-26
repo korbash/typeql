@@ -187,7 +187,7 @@ pub(crate) fn apply(
             let b_kind = b.value.dtype.storage_kind()?;
             crate::metrics::require_comparable(
                 (a_kind, &receiver.value.dtype),
-                (b_kind, &b.value.dtype),
+                (b.value.value_type.storage_kind()?, &b.value.value_type),
                 operator.as_str(),
                 types,
             )?;

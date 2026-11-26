@@ -242,7 +242,7 @@ impl Compiler {
     fn branch_value(
         &mut self,
         id: Id,
-        scope: &BranchScope,
+        scope: &BranchScope<'_>,
         memo: &mut HashMap<Id, Option<Id>>,
     ) -> Result<Option<Id>> {
         if let Some(value) = memo.get(&id) {
@@ -256,7 +256,7 @@ impl Compiler {
     fn branch_value_uncached(
         &mut self,
         id: Id,
-        scope: &BranchScope,
+        scope: &BranchScope<'_>,
         memo: &mut HashMap<Id, Option<Id>>,
     ) -> Result<Option<Id>> {
         let expression = self.expr(id)?;
@@ -372,14 +372,15 @@ impl Compiler {
                 }
             }
             ExpressionKind::InQuery { .. } | ExpressionKind::Coalesce { .. } => {
-                if let Some(tested) = self.tested_branch(id, scope.union, &scope.branches)? {
+                if let Some(tested) = self.tested_branch(id, scope.union, scope.branches)? {
                     return Ok(Some(boolean(self, tested == scope.index)?));
                 }
             }
             ExpressionKind::Case { branches, default } => {
                 let mut arms = Vec::new();
+                let mut selected_fallback = None;
                 for arm in branches {
-                    let when = match self.tested_branch(arm.when, scope.union, &scope.branches)? {
+                    let when = match self.tested_branch(arm.when, scope.union, scope.branches)? {
                         Some(tested) if tested != scope.index => continue,
                         Some(_) => None,
                         None => match self.branch_value(arm.when, scope, memo)? {
@@ -402,17 +403,20 @@ impl Compiler {
                         }
                         // Earlier arms may still hold for these rows.
                         None => {
-                            arms.push(crate::formula::Branch {
-                                when: boolean(self, true)?,
-                                then_value,
-                            });
+                            selected_fallback = Some(then_value);
                             break;
                         }
                         Some(when) => arms.push(crate::formula::Branch { when, then_value }),
                     }
                 }
-                let Some(default) = self.branch_value(*default, scope, memo)? else {
-                    return Ok(None);
+                let default = match selected_fallback {
+                    Some(value) => value,
+                    None => {
+                        let Some(value) = self.branch_value(*default, scope, memo)? else {
+                            return Ok(None);
+                        };
+                        value
+                    }
                 };
                 if arms.is_empty() {
                     return self.variant_arm(default, expression.meta.value_kind);
@@ -426,6 +430,42 @@ impl Compiler {
                 })?));
             }
             _ => {}
+        }
+        // Lookup target expressions belong to their own source. In
+        // particular, a target aggregate does not aggregate the current row.
+        let local = match &expression.kind {
+            ExpressionKind::MetricRelation {
+                parent,
+                value_source,
+                ..
+            } => Some((*parent, value_source.as_ref())),
+            ExpressionKind::InQuery {
+                value,
+                candidate_source,
+                ..
+            } => Some((*value, candidate_source.as_ref())),
+            _ => None,
+        };
+        if let Some((input, source)) = local {
+            if self.source_reads(source, scope)? {
+                return Ok(None);
+            }
+            let Some(value) = self.branch_value(input, scope, memo)? else {
+                return Ok(None);
+            };
+            if value == input {
+                return Ok(Some(id));
+            }
+            let mut kind = expression.kind;
+            match &mut kind {
+                ExpressionKind::MetricRelation { parent, .. }
+                | ExpressionKind::InQuery { value: parent, .. } => *parent = value,
+                _ => unreachable!(),
+            }
+            return Ok(Some(self.graph.expressions.add(Expression {
+                meta: expression.meta,
+                kind,
+            })?));
         }
         // Generic node: rewrite the children of this scope. Nested sources
         // (lookups, candidates) keep their own scope and must not read the
@@ -482,7 +522,7 @@ impl Compiler {
         })?))
     }
 
-    fn source_reads(&mut self, source: &Source, scope: &BranchScope) -> Result<bool> {
+    fn source_reads(&mut self, source: &Source, scope: &BranchScope<'_>) -> Result<bool> {
         Ok(match source {
             Source::Plan { id } => {
                 *id == scope.union || *id == scope.result || scope.branches.contains(id)
@@ -791,6 +831,7 @@ impl Compiler {
             .filter(|column| wanted.contains(&column.name))
             .cloned()
             .collect::<Vec<_>>();
+        let base_columns = selected.len();
         let mut renderer = Renderer::at(plan, alias.to_owned());
         let mut sequence = 0;
         for expression in self.unique(values)? {
@@ -810,8 +851,18 @@ impl Compiler {
                 ..Default::default()
             });
         }
-        let Some(sql) = self.branch_local(&result, &selected, filters, true)? else {
-            return Ok(None);
+        let sql = match self.branch_local(&result, &selected, filters, true)? {
+            Some(sql) => sql,
+            None if !filters.is_empty() && selected.len() > base_columns => {
+                let Some(sql) =
+                    self.branch_local(&result, &selected[..base_columns], filters, true)?
+                else {
+                    return Ok(None);
+                };
+                renderer.overrides.clear();
+                sql
+            }
+            None => return Ok(None),
         };
         for filter in filters {
             renderer
@@ -857,11 +908,40 @@ impl Compiler {
             let scope = BranchScope {
                 result: result.id,
                 union,
-                branches: branches.clone(),
+                branches: &branches,
                 index,
                 input: input.input,
             };
             let mut memo = HashMap::new();
+            let mut pushed = Vec::new();
+            let mut incomplete = false;
+            let mut empty = false;
+            let mut seen = HashSet::new();
+            'filters: for filter in filters {
+                for (key, term) in self.filter_terms(*filter)? {
+                    if !seen.insert(key) {
+                        continue;
+                    }
+                    let Some(term) = self.branch_value(term, &scope, &mut memo)? else {
+                        incomplete = true;
+                        continue;
+                    };
+                    match self.constant(term, 0)? {
+                        Some(crate::datum::Datum::Boolean(true)) => {}
+                        Some(crate::datum::Datum::Boolean(false) | crate::datum::Datum::Null) => {
+                            empty = true;
+                            break 'filters;
+                        }
+                        _ => pushed.push(term),
+                    }
+                }
+            }
+            if empty {
+                continue;
+            }
+            if incomplete {
+                return Ok(None);
+            }
             let mut values = Vec::new();
             for column in selected {
                 let value = column.expression.ok_or("result field has no expression")?;
@@ -884,43 +964,6 @@ impl Compiler {
                     predicates.push(identity);
                 }
             }
-            let mut pushed = Vec::new();
-            let mut empty = false;
-            // Each conjunct of each filter is decided on its own.
-            let mut conjuncts = Vec::new();
-            for filter in filters {
-                let Some(filter) = self.branch_value(*filter, &scope, &mut memo)? else {
-                    return Ok(None);
-                };
-                let mut pending = vec![filter];
-                while let Some(term) = pending.pop() {
-                    match self.expr(term)?.kind {
-                        ExpressionKind::Boolean {
-                            operator: Operator::And,
-                            left,
-                            right,
-                        } => pending.extend([right, left]),
-                        // An outer filter of a chain may repeat the inner one.
-                        _ => {
-                            if !conjuncts
-                                .iter()
-                                .any(|known| self.key(*known).ok() == self.key(term).ok())
-                            {
-                                conjuncts.push(term)
-                            }
-                        }
-                    }
-                }
-            }
-            for filter in conjuncts {
-                match self.constant(filter, 0)? {
-                    Some(crate::datum::Datum::Boolean(true)) => {}
-                    Some(crate::datum::Datum::Boolean(false) | crate::datum::Datum::Null) => {
-                        empty = true
-                    }
-                    _ => pushed.push(filter),
-                }
-            }
             // Only current-row fields can move to the physical read. A
             // populated outer scope may still supply fields to the old plan.
             for value in values.iter().chain(&predicates).chain(&pushed) {
@@ -930,30 +973,17 @@ impl Compiler {
                     return Ok(None);
                 }
             }
-            resolved.push((input, values, predicates, pushed, empty));
+            resolved.push((input, values, predicates, pushed));
         }
-        // A filter that holds in no branch keeps one branch with no rows: the
-        // result keeps its columns and types.
-        if resolved.iter().all(|branch| branch.4) {
-            resolved.truncate(1);
-            let never = self.graph.expressions.add(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Literal {
-                    value: false.into(),
-                },
-            })?;
-            if let Some(branch) = resolved.first_mut() {
-                branch.3 = vec![never];
-                branch.4 = false;
-            }
+        if resolved.is_empty() {
+            // The regular filter keeps the output layout, including the
+            // fields of a grouped aggregate over an empty input.
+            return Ok(None);
         }
         // Only a fully resolved union registers SQL views.
         let mut common_types: Vec<Option<PhysicalType>> = vec![None; selected.len()];
         let mut mixed = vec![false; selected.len()];
-        for (_, values, _, _, empty) in &resolved {
-            if *empty {
-                continue;
-            }
+        for (_, values, _, _) in &resolved {
             for (index, value) in values.iter().enumerate() {
                 if let Some(actual) = self.physical(*value)? {
                     let common = &mut common_types[index];
@@ -967,16 +997,13 @@ impl Compiler {
             }
         }
         let mut parts = Vec::new();
-        for (input, values, predicates, pushed, empty) in resolved {
-            if empty {
-                continue;
-            }
+        for (input, values, predicates, pushed) in resolved {
             let mut expressions = values.clone();
             expressions.extend(&input.conditions);
             expressions.extend(&predicates);
             expressions.extend(&pushed);
             let wanted = self.required(&expressions, input.input)?;
-            let sql = self.compile_plan(input.input, Some(wanted))?;
+            let mut sql = self.compile_plan(input.input, Some(wanted))?;
             let alias = self.alias(input.input, "b");
             let mut renderer = Renderer::at(input.input, alias.clone());
             let mut columns = Vec::new();
@@ -1006,6 +1033,14 @@ impl Compiler {
                 })?);
             }
             conditions.extend(pushed);
+            if !renderer.joins.is_empty() {
+                if let Some(filtered) =
+                    self.filter_time_read(input.input, &sql, &alias, &conditions)?
+                {
+                    sql = filtered;
+                    conditions.clear();
+                }
+            }
             let tail = if conditions.is_empty() {
                 Vec::new()
             } else {
@@ -1016,6 +1051,65 @@ impl Compiler {
             parts.push(self.select(columns, sql, &alias, &renderer, tail)?);
         }
         Ok(Some(Query::union(parts, true)))
+    }
+
+    fn filter_time_read(
+        &mut self,
+        input: Id,
+        read: &Query,
+        alias: &str,
+        predicates: &[Id],
+    ) -> Result<Option<Query>> {
+        let Plan::Table { table } = self.plan(input)?.plan else {
+            return Ok(None);
+        };
+        let mut has_range = false;
+        for &predicate in predicates {
+            if self.expression_properties(predicate)?
+                & (Self::STAGE | Self::FALLIBLE | Self::ARITHMETIC)
+                != 0
+                || self.contains(predicate, |node| {
+                    matches!(node, ExpressionKind::Field { plan, .. } if *plan != input)
+                        || matches!(
+                            node,
+                            ExpressionKind::Property { .. }
+                                | ExpressionKind::InQuery { .. }
+                                | ExpressionKind::MetricRelation { .. }
+                        )
+                })?
+            {
+                return Ok(None);
+            }
+            if let ExpressionKind::Compare {
+                operator:
+                    Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual,
+                left,
+                right,
+            } = self.expr(predicate)?.kind
+            {
+                for operand in [left, right] {
+                    let operand = match self.expr(operand)?.kind {
+                        ExpressionKind::Call { name, arguments }
+                            if name == "normalize_time_carrier" && arguments.len() == 1 =>
+                        {
+                            arguments[0]
+                        }
+                        _ => operand,
+                    };
+                    has_range |= matches!(self.expr(operand)?.kind, ExpressionKind::Field { plan, .. } if plan == input)
+                        && self.physical(operand)? == Some(PhysicalType::Timestamp);
+                }
+            }
+        }
+        if !has_range {
+            return Ok(None);
+        }
+        let mut renderer = Renderer::at(input, alias.to_owned());
+        let predicates = self.render_predicates(predicates, &mut renderer)?;
+        if !renderer.joins.is_empty() {
+            return Ok(None);
+        }
+        Ok(read.filter_table_read(table, alias, predicates))
     }
 
     /// `R:filter(p)` displayed without aggregates or windows: the filter is
@@ -1100,10 +1194,10 @@ impl Compiler {
     }
 }
 
-pub(super) struct BranchScope {
+struct BranchScope<'a> {
     result: Id,
     union: Id,
-    branches: Vec<Id>,
+    branches: &'a [Id],
     index: usize,
     input: Id,
 }

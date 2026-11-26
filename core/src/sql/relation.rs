@@ -246,22 +246,51 @@ impl Sql {
         }
     }
 
-    pub(super) fn replace_shared(&self, replace: &impl Fn(usize) -> Option<Sql>) -> Self {
+    /// A single selected arm with a NULL fallback can be materialized under
+    /// its existing condition. Alias and carrier annotations keep that scope.
+    pub(super) fn guarded_arm(&self) -> Option<(&Sql, &Sql)> {
         match self.0.as_ref() {
-            Expression::Shared(key, value) => {
-                replace(*key).unwrap_or_else(|| value.replace_shared(replace).shared(*key))
+            Expression::Alias { value, .. } | Expression::Shared(_, value) => value.guarded_arm(),
+            Expression::Value(ValueOp::Scalar(_), parts) => parts[0].guarded_arm(),
+            Expression::Value(ValueOp::Case, parts) => {
+                let [guard, value, fallback] = parts.as_slice() else {
+                    return None;
+                };
+                matches!(fallback.0.as_ref(), Expression::Value(ValueOp::Null, _))
+                    .then_some((guard, value))
             }
-            Expression::Alias { name, value } => value.replace_shared(replace).aliased(name),
-            Expression::GroupAggregate(value) => value.replace_shared(replace).group_aggregate(),
-            Expression::Sequence(values) => {
-                Self::concat(values.iter().map(|value| value.replace_shared(replace)))
-            }
-            Expression::Value(op, values) => Self::value(
-                *op,
-                values.iter().map(|value| value.replace_shared(replace)),
-            ),
-            _ => self.clone(),
+            _ => None,
         }
+    }
+
+    pub(super) fn replace_shared(&self, replace: &impl Fn(usize) -> Option<Sql>) -> Self {
+        fn visit(
+            sql: &Sql,
+            replace: &impl Fn(usize) -> Option<Sql>,
+            memo: &mut HashMap<*const Expression, Sql>,
+        ) -> Sql {
+            let node = Arc::as_ptr(&sql.0);
+            if let Some(known) = memo.get(&node) {
+                return known.clone();
+            }
+            let value = match sql.0.as_ref() {
+                Expression::Shared(key, value) => {
+                    replace(*key).unwrap_or_else(|| visit(value, replace, memo).shared(*key))
+                }
+                Expression::Alias { name, value } => visit(value, replace, memo).aliased(name),
+                Expression::GroupAggregate(value) => visit(value, replace, memo).group_aggregate(),
+                Expression::Sequence(values) => {
+                    Sql::concat(values.iter().map(|value| visit(value, replace, memo)))
+                }
+                Expression::Value(op, values) => {
+                    Sql::value(*op, values.iter().map(|value| visit(value, replace, memo)))
+                }
+                _ => sql.clone(),
+            };
+            memo.insert(node, value.clone());
+            value
+        }
+        visit(self, replace, &mut HashMap::new())
     }
 
     pub(super) fn all_columns(relation: &str) -> Self {
@@ -1002,6 +1031,63 @@ impl Query {
         node.hash(&mut hash);
         Self(Arc::new(node), hash.finish())
     }
+
+    /// A filtered reader may scan the table directly while other readers of
+    /// the same table keep their own population. This requires raw columns
+    /// throughout, since a decoded column may need an intermediate stage.
+    pub(super) fn filter_table_read(
+        &self,
+        table: String,
+        scope: &str,
+        mut predicates: Vec<Sql>,
+    ) -> Option<Self> {
+        let Node::Select(select) = self.0.as_ref() else {
+            return None;
+        };
+        if !select.joins.is_empty()
+            || select
+                .clauses
+                .iter()
+                .any(|clause| !matches!(clause, Clause::Where(_)))
+        {
+            return None;
+        }
+        let mut select = select.clone();
+        let from = select.from.as_mut()?;
+        let alias = from.alias.as_deref()?;
+        let columns = select
+            .projection
+            .iter()
+            .map(|column| match column.0.as_ref() {
+                Expression::Alias { name, value } => Some((name.as_str(), value.as_column()?)),
+                _ => None,
+            })
+            .collect::<Option<HashMap<_, _>>>()?;
+        for predicate in &mut predicates {
+            let mut direct = true;
+            predicate.visit_columns(&mut |column| {
+                direct &= column.relation == scope
+                    && columns
+                        .get(column.name.as_str())
+                        .is_some_and(|raw| raw.relation == alias);
+            });
+            if !direct {
+                return None;
+            }
+            predicate.map_columns(&|column| {
+                let raw = columns.get(column.name.as_str())?;
+                Some(Sql::column(alias, &raw.name))
+            });
+        }
+        from.relation = RelationRef::Table(table);
+        if let Some(Clause::Where(existing)) = select.clauses.first_mut() {
+            existing.extend(predicates);
+        } else {
+            select.clauses.push(Clause::Where(predicates));
+        }
+        Some(select.query())
+    }
+
     pub(super) fn map_ctes(&self, replace: &impl Fn(&str) -> Option<RelationRef>) -> Self {
         let rewrite = |from: &mut From| {
             if let RelationRef::Cte(name) = &from.relation {

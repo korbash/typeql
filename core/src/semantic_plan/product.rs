@@ -11,13 +11,9 @@ pub(crate) fn projection_path(
     name: &str,
     null: &Type,
 ) -> Result<Option<Vec<String>>> {
-    if let Some(path) = dtype.named_path(name, null)? {
-        return Ok(Some(path));
-    }
-    if matches!(name, "left" | "right") && dtype.component(name, false, null)?.is_some() {
-        return Ok(Some(vec![name.into()]));
-    }
-    Ok(None)
+    Ok(dtype
+        .role_projection(name, null)?
+        .and_then(|projection| projection.uniform_path().map(<[_]>::to_vec)))
 }
 
 /// Typed projection over one parent expression. The caller supplies a direct
@@ -47,6 +43,69 @@ pub(crate) fn project(
         }));
     }
     Ok((expression, dtype))
+}
+
+/// Select a role using the exact layout tag when alternatives place it in
+/// different positions.
+pub(crate) fn project_role(
+    expression: Expr,
+    dtype: &Type,
+    projection: super::types::FieldProjection,
+    null: &Type,
+) -> Result<(Expr, Type)> {
+    if let Some(path) = projection.uniform_path() {
+        let (expression, _) = project(expression, dtype, path, null)?;
+        return Ok((expression, projection.dtype));
+    }
+    if projection.alternatives.is_empty() {
+        return Ok((
+            Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Null {},
+            })),
+            projection.dtype,
+        ));
+    }
+    let tag = Expr::call("tuple_roles", vec![expression.clone()]);
+    let branches = projection
+        .alternatives
+        .into_iter()
+        .map(|alternative| {
+            let tag_value =
+                crate::sql::tuple_role_tag(alternative.roles.iter().map(String::as_str));
+            let when = Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Compare {
+                    operator: crate::formula::Operator::Equal,
+                    left: tag.clone(),
+                    right: Expr::Node(Box::new(Expression {
+                        meta: Metadata::default(),
+                        kind: ExpressionKind::Literal {
+                            value: tag_value.into(),
+                        },
+                    })),
+                },
+            }));
+            let (then_value, _) = project(
+                expression.clone(),
+                &alternative.input,
+                &alternative.path,
+                null,
+            )?;
+            Ok(crate::formula::Branch { when, then_value })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let expression = Expr::Node(Box::new(Expression {
+        meta: Metadata::default(),
+        kind: ExpressionKind::Case {
+            branches,
+            default: Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Null {},
+            })),
+        },
+    }));
+    Ok((expression, projection.dtype))
 }
 
 pub(crate) fn apply(names: Option<&[String]>, values: Vec<Operand>) -> Result<BinaryValue> {

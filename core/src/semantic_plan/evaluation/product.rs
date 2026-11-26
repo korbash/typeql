@@ -40,11 +40,12 @@ impl Evaluator {
         };
         let null = self.builtins.require("Null")?.to_owned();
         let name = member.name.as_deref().ok_or("projection has no name")?;
-        let path = super::super::product::projection_path(&result, name, &null)?
+        let projection = result
+            .role_projection(name, &null)?
             .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
         let expression = Expr::Input(cell.clone());
         let (expression, returns) =
-            super::super::product::project(expression, &result, &path, &null)?;
+            super::super::product::project_role(expression, &result, projection, &null)?;
         let nullable = !returns.disjoint(&null)?;
         properties.nullable = nullable;
         Completed::new(

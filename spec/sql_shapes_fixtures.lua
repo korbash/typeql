@@ -60,7 +60,7 @@ return {
       {id=3, qty=-3, rn=null, prev=null, vip=null},
       {id=4, qty=0, rn=1, prev=null, vip=null},
       {id=5, qty=5, rn=1, prev=null, vip=1},
-    }, shape=shape(4537, {windows=2, fact_joins=0, semi_joins=0},
+    }, shape=shape(4452, {windows=2, fact_joins=0, semi_joins=0},
       reads{shape_deals=1, shape_users=1, ['LEFT JOIN']=4})},
     -- A literal with a newline, a tab and \r\n keeps its bytes.
     {selector='sql.shapes.queries.notes', view='sql.shapes.ids', expected={

@@ -19,6 +19,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 pub(crate) struct Domain {
     upper: Type,
     source: Source,
+    filter_test: Option<(crate::recoverability::Term, Type)>,
 }
 
 pub(crate) enum Compatibility {
@@ -29,6 +30,17 @@ pub(crate) enum Compatibility {
 }
 
 impl Domain {
+    /// Exact independent root populations have distinct identities.
+    pub(crate) fn declared_root(&self) -> Option<&super::identity::NominalDeclKey> {
+        use super::identity::BaseIdentity;
+        match &self.source {
+            Source::Nominal {
+                domain: Type::Base(BaseIdentity::Declared(key)),
+            } => Some(key),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_image(&self) -> bool {
         matches!(self.source, Source::Image { .. })
     }
@@ -39,6 +51,7 @@ impl Domain {
                 domain: upper.clone(),
             },
             upper,
+            filter_test: None,
         }
     }
 
@@ -115,6 +128,7 @@ impl Domain {
         Ok(Self {
             source: keys.source(source)?,
             upper: upper.clone(),
+            filter_test: None,
         })
     }
 
@@ -152,13 +166,42 @@ impl Domain {
         Ok(self.upper.is_empty()? || disjoint(&self.source, &self.source)?)
     }
 
+    pub(crate) fn with_filter_test(
+        mut self,
+        term: crate::recoverability::Term,
+        bound: Type,
+    ) -> Self {
+        self.filter_test = Some((term, bound));
+        self
+    }
+
     pub(crate) fn compatibility(&self, other: &Self) -> Result<Compatibility> {
-        let ab = self.covers(other)?;
-        let ba = other.covers(self)?;
+        let mut typed_disjoint = false;
+        let mut ab = false;
+        let mut ba = false;
+        if let (
+            Source::Filter { input: a, .. },
+            Source::Filter { input: b, .. },
+            Some((subject_a, bound_a)),
+            Some((subject_b, bound_b)),
+        ) = (
+            &self.source,
+            &other.source,
+            &self.filter_test,
+            &other.filter_test,
+        ) {
+            if subject_a == subject_b && a.comparison_key()? == b.comparison_key()? {
+                ab = bound_b.subtype(bound_a)?;
+                ba = bound_a.subtype(bound_b)?;
+                typed_disjoint = bound_a.disjoint(bound_b)?;
+            }
+        }
+        let ab = ab || self.covers(other)?;
+        let ba = ba || other.covers(self)?;
         if ab && ba {
             return Ok(Compatibility::Equal);
         }
-        if ab || ba || self.disjoint(other)? {
+        if ab || ba || typed_disjoint || self.disjoint(other)? {
             return Ok(Compatibility::Compatible);
         }
         if self.has_facts_outside(other)?

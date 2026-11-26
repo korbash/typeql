@@ -248,13 +248,13 @@ local function robux()
       -- Parts whose source literal contradicts the filter are not read; the
       -- two withdrawal parts share one read of their table.
       {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape={
-        metrics={bytes=1087, variant_joins=0, fact_joins=0, union_alls=0},
+        metrics={bytes=1036, variant_joins=0, fact_joins=0, union_alls=0},
         counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=0,
           ['FROM "fixture"."gift_cards"']=0, ['_fact_key']=0, ["= 'gamepass'"]=0},
       }},
       -- Every conjunct of a filter chain reaches each part's rows.
       {selector='sql.robux.queries.range', view='sql.robux.output', expected=range, shape={
-        metrics={bytes=4053, variant_joins=0, fact_joins=0, union_alls=3},
+        metrics={bytes=3535, variant_joins=0, fact_joins=0, union_alls=3},
         counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=1,
           ['FROM "fixture"."gift_cards"']=1, ['_fact_key']=0,
           [filter]=4, ["< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=4},

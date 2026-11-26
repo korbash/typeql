@@ -23,6 +23,50 @@ pub struct Workspace {
     pub library: PathBuf,
     pub entrypoint: String,
 }
+#[derive(PartialEq, Eq)]
+struct SelectionStamp(Vec<Option<FileStamp>>);
+
+#[derive(PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    file: (u64, u64, i64, i64),
+}
+
+impl SelectionStamp {
+    fn read(workspace: &Workspace) -> Result<Self, String> {
+        let mut files = Vec::new();
+        for path in [
+            workspace.root.join("typeql.json"),
+            workspace.root.join("typeql.local.json"),
+            workspace.root.join("typeql.lock"),
+            workspace.library.join("sdk.json"),
+            workspace.library.join("checksums.json"),
+        ] {
+            let file = match fs::metadata(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    files.push(None);
+                    continue;
+                }
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            };
+            #[cfg(unix)]
+            use std::os::unix::fs::MetadataExt;
+            files.push(Some(FileStamp {
+                size: file.len(),
+                modified: file
+                    .modified()
+                    .map_err(|error| format!("{}: {error}", path.display()))?,
+                #[cfg(unix)]
+                file: (file.dev(), file.ino(), file.ctime(), file.ctime_nsec()),
+            }));
+        }
+        Ok(Self(files))
+    }
+}
+
 fn absolute(root: &Path, path: &Path) -> PathBuf {
     let joined = crate::web::settings::resolve(root, path);
     joined.canonicalize().unwrap_or(joined)
@@ -153,13 +197,14 @@ impl Workspace {
     }
 
     pub const BUILD_REVISION: Option<&'static str> = option_env!("TYPEQL_EMBEDDED_SDK_REVISION");
+    pub const BUILD_CHECKSUMS: Option<&'static str> = option_env!("TYPEQL_EMBEDDED_SDK_CHECKSUMS");
 
     pub fn verify(&self) -> Result<(), String> {
         use std::collections::HashSet;
         use std::sync::{Mutex, OnceLock};
 
         static LUA: OnceLock<Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
-        if let Some(revision) = self.verify_selection(Self::BUILD_REVISION)? {
+        if let Some(revision) = self.verify_current_selection()? {
             let mut verified = LUA.get_or_init(Mutex::default).lock().unwrap();
             let key = (self.library.clone(), revision);
             if !verified.contains(&key) {
@@ -170,13 +215,43 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn verify_selection(
+    /// Recheck the project selection if a descriptor or lock has changed.
+    /// An unchanged editor request only stats these paths.
+    pub(crate) fn verify_current_selection(&self) -> Result<Option<String>, String> {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+
+        type Cache = HashMap<(PathBuf, PathBuf), (SelectionStamp, Option<String>)>;
+        static SELECTIONS: OnceLock<Mutex<Cache>> = OnceLock::new();
+        let cache = SELECTIONS.get_or_init(Mutex::default);
+        let paths = (self.root.clone(), self.library.clone());
+        let stamp = SelectionStamp::read(self)?;
+        if let Some((known, revision)) = cache.lock().unwrap().get(&paths) {
+            if *known == stamp {
+                return Ok(revision.clone());
+            }
+        }
+        let revision = self.verify_selection(Self::BUILD_REVISION, Self::BUILD_CHECKSUMS)?;
+        if SelectionStamp::read(self)? == stamp {
+            cache
+                .lock()
+                .unwrap()
+                .insert(paths, (stamp, revision.clone()));
+        }
+        Ok(revision)
+    }
+
+    fn verify_selection(
         &self,
         executable_revision: Option<&str>,
+        checksum_digest: Option<&str>,
     ) -> Result<Option<String>, String> {
         self.verify_manifest_lock()?;
-        let (metadata, revision) =
-            Self::sdk_metadata(&self.library.join("sdk.json"), executable_revision)?;
+        let (metadata, revision) = Self::sdk_metadata(
+            &self.library.join("sdk.json"),
+            executable_revision,
+            checksum_digest,
+        )?;
         let lock = self.root.join("typeql.lock");
         let local = descriptor(&self.root.join("typeql.local.json"))?;
         if lock.is_file() && local.library.is_none() {
@@ -198,6 +273,7 @@ impl Workspace {
     fn sdk_metadata(
         path: &Path,
         executable_revision: Option<&str>,
+        checksum_digest: Option<&str>,
     ) -> Result<(serde_json::Value, Option<String>), String> {
         let bytes = fs::read(&path).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => format!("SDK manifest is missing: {}", path.display()),
@@ -231,6 +307,17 @@ impl Workspace {
             }
         }
 
+        let library = path
+            .parent()
+            .ok_or("SDK manifest has no parent directory")?;
+        if !development || library.join("checksums.json").is_file() {
+            let sums = Self::checksums(library, checksum_digest)?;
+            Self::check_asset(
+                "sdk.json",
+                &bytes,
+                sums.get("sdk.json").ok_or("Missing sdk.json checksum")?,
+            )?;
+        }
         let revision = (!development).then(|| metadata["revision"].as_str().unwrap().to_owned());
         Ok((metadata, revision))
     }
@@ -243,19 +330,44 @@ impl Workspace {
             .map(|root| root.join("sdk.json"))
             .filter(|path| path.is_file())
         {
-            Self::sdk_metadata(&manifest, Self::BUILD_REVISION)?;
+            Self::sdk_metadata(&manifest, Self::BUILD_REVISION, Self::BUILD_CHECKSUMS)?;
+        }
+        Ok(())
+    }
+
+    fn checksums(
+        library: &Path,
+        digest: Option<&str>,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        use sha2::{Digest, Sha256};
+        let expected = digest
+            .ok_or("SDK executable has no package checksum; reinstall the complete package")?;
+        let bytes = fs::read(library.join("checksums.json"))
+            .map_err(|error| format!("SDK checksums: {error}"))?;
+        if format!("{:x}", Sha256::digest(&bytes)) != expected {
+            return Err(
+                "SDK checksums do not match the executable; reinstall the complete package".into(),
+            );
+        }
+        serde_json::from_slice(&bytes).map_err(|error| format!("SDK checksums: {error}"))
+    }
+
+    fn check_asset(name: &str, bytes: &[u8], expected: &str) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+        if format!("{:x}", Sha256::digest(bytes)) != expected {
+            return Err(format!(
+                "SDK {name} checksum mismatch; reinstall the complete package"
+            ));
         }
         Ok(())
     }
 
     pub(crate) fn verify_assets(library: &Path, tree: &str) -> Result<(), String> {
-        use sha2::{Digest, Sha256};
-        let sums: std::collections::BTreeMap<String, String> = serde_json::from_slice(
-            &fs::read(library.join("checksums.json"))
-                .map_err(|error| format!("SDK checksums: {error}"))?,
-        )
-        .map_err(|error| format!("SDK checksums: {error}"))?;
-        for (name, expected) in sums {
+        Self::verify_asset_tree(library, tree, Self::BUILD_CHECKSUMS)
+    }
+
+    fn verify_asset_tree(library: &Path, tree: &str, digest: Option<&str>) -> Result<(), String> {
+        for (name, expected) in Self::checksums(library, digest)? {
             let relative = Path::new(&name);
             if relative.is_absolute()
                 || relative
@@ -264,15 +376,10 @@ impl Workspace {
             {
                 return Err("Invalid path in SDK checksums".into());
             }
-            if !relative.starts_with(tree) {
-                continue;
-            }
-            let bytes =
-                fs::read(library.join(relative)).map_err(|error| format!("SDK {name}: {error}"))?;
-            if format!("{:x}", Sha256::digest(bytes)) != expected {
-                return Err(format!(
-                    "SDK {name} checksum mismatch; reinstall the complete package"
-                ));
+            if relative.starts_with(tree) {
+                let bytes = fs::read(library.join(relative))
+                    .map_err(|error| format!("SDK {name}: {error}"))?;
+                Self::check_asset(&name, &bytes, &expected)?;
             }
         }
         Ok(())
@@ -509,19 +616,52 @@ mod tests {
         fs::write(root.join("lua/model.lua"), b"original").unwrap();
         fs::write(
             root.join("checksums.json"),
-            json!({"lua/model.lua":format!("{:x}",Sha256::digest(b"original"))}).to_string(),
+            json!({
+                "lua/model.lua": format!("{:x}", Sha256::digest(b"original")),
+                "sdk.json": format!("{:x}", Sha256::digest(fs::read(root.join("sdk.json")).unwrap()))
+            }).to_string(),
         )
         .unwrap();
         let workspace = Workspace::load(&root).unwrap();
-        workspace.verify_selection(Some("abc")).unwrap();
+        let original = fs::read(root.join("checksums.json")).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&original));
+        workspace
+            .verify_selection(Some("abc"), Some(&digest))
+            .unwrap();
+        let metadata_path = root.join("sdk.json");
+        let metadata = fs::read(&metadata_path).unwrap();
+        let mut changed: serde_json::Value = serde_json::from_slice(&metadata).unwrap();
+        changed["configuration"] = json!({"execution":{"max_rows": 99999}});
+        fs::write(&metadata_path, changed.to_string()).unwrap();
         assert_eq!(
-            workspace.verify_selection(Some("other")).unwrap_err(),
+            workspace
+                .verify_selection(Some("abc"), Some(&digest))
+                .unwrap_err(),
+            "SDK sdk.json checksum mismatch; reinstall the complete package"
+        );
+        fs::write(&metadata_path, metadata).unwrap();
+        fs::write(root.join("lua/model.lua"), b"other release").unwrap();
+        let mut other: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        other["lua/model.lua"] = format!("{:x}", Sha256::digest(b"other release")).into();
+        fs::write(root.join("checksums.json"), other.to_string()).unwrap();
+        assert_eq!(
+            workspace
+                .verify_selection(Some("abc"), Some(&digest))
+                .unwrap_err(),
+            "SDK checksums do not match the executable; reinstall the complete package"
+        );
+        fs::write(root.join("lua/model.lua"), b"original").unwrap();
+        fs::write(root.join("checksums.json"), original).unwrap();
+        assert_eq!(
+            workspace
+                .verify_selection(Some("other"), Some(&digest))
+                .unwrap_err(),
             "SDK executable revision does not match sdk.json; reinstall the complete package"
         );
-        Workspace::verify_assets(&root, "lua").unwrap();
+        Workspace::verify_asset_tree(&root, "lua", Some(&digest)).unwrap();
         fs::write(root.join("lua/model.lua"), b"mixed version").unwrap();
         assert_eq!(
-            Workspace::verify_assets(&root, "lua").unwrap_err(),
+            Workspace::verify_asset_tree(&root, "lua", Some(&digest)).unwrap_err(),
             "SDK lua/model.lua checksum mismatch; reinstall the complete package"
         );
         fs::write(root.join("lua/model.lua"), b"original").unwrap();
@@ -531,11 +671,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            workspace.verify_selection(Some("abc")).unwrap_err(),
+            workspace.verify_selection(Some("abc"), Some(&digest)).unwrap_err(),
             "Installed SDK does not match typeql.lock; install its pinned revision or select a development checkout in typeql.local.json"
         );
         fs::write(root.join("typeql.local.json"), r#"{"library":"."}"#).unwrap();
-        workspace.verify_selection(Some("abc")).unwrap();
+        workspace
+            .verify_selection(Some("abc"), Some(&digest))
+            .unwrap();
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -559,7 +701,7 @@ mod tests {
         // Without the flag, checksum verification must not be skipped.
         write_manifest(json!({"revision":"abc"}));
         assert_eq!(
-            workspace.verify_selection(Some("abc")).unwrap_err(),
+            workspace.verify_selection(Some("abc"), None).unwrap_err(),
             format!(
                 "SDK manifest {} has no development flag; reinstall the complete package",
                 manifest.display()
@@ -567,7 +709,7 @@ mod tests {
         );
         write_manifest(json!({"development":false}));
         assert_eq!(
-            workspace.verify_selection(Some("abc")).unwrap_err(),
+            workspace.verify_selection(Some("abc"), None).unwrap_err(),
             format!(
                 "SDK manifest {} has no revision; reinstall the complete package",
                 manifest.display()
@@ -575,13 +717,21 @@ mod tests {
         );
         // An installed package and a lock without revisions must not match.
         write_manifest(json!({"development":false,"revision":"abc"}));
+        use sha2::{Digest, Sha256};
+        let checksums =
+            json!({"sdk.json": format!("{:x}", Sha256::digest(fs::read(&manifest).unwrap()))})
+                .to_string();
+        fs::write(root.join("checksums.json"), &checksums).unwrap();
+        let digest = format!("{:x}", Sha256::digest(checksums));
         fs::write(
             root.join("typeql.lock"),
             json!({"version":env!("CARGO_PKG_VERSION")}).to_string(),
         )
         .unwrap();
         assert_eq!(
-            workspace.verify_selection(Some("abc")).unwrap_err(),
+            workspace
+                .verify_selection(Some("abc"), Some(&digest))
+                .unwrap_err(),
             "typeql.lock has no SDK revision; run typeql lock"
         );
         fs::write(
@@ -589,7 +739,9 @@ mod tests {
             json!({"version":env!("CARGO_PKG_VERSION"),"revision":"abc"}).to_string(),
         )
         .unwrap();
-        workspace.verify_selection(Some("abc")).unwrap();
+        workspace
+            .verify_selection(Some("abc"), Some(&digest))
+            .unwrap();
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

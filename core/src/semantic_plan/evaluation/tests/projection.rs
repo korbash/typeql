@@ -308,3 +308,63 @@ fn image_identity_is_the_tuple_of_its_covering_projections() {
     // A base dimension's facts are not key values.
     assert_eq!(identity(&cells, &item, &[("day".to_owned(), day)]), None);
 }
+
+#[test]
+fn a_named_role_selects_its_own_position_in_each_tuple_alternative() -> Result<()> {
+    let (types, item) = setup();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let plain = value(
+        &mut cells,
+        &rows,
+        &item,
+        &types["String"],
+        json!("plain"),
+        false,
+    );
+    let x = types["String"].literal(&"x".into())?;
+    let xv = value(&mut cells, &rows, &item, &x, json!("x"), false);
+    let y = types["String"].literal(&"y".into())?;
+    let yv = value(&mut cells, &rows, &item, &y, json!("y"), false);
+    let left = product(&mut e, &mut cells, &[plain, xv], Some(&["a", "tag"]));
+    let right = product(&mut e, &mut cells, &[yv, plain], Some(&["tag", "z"]));
+    let flag = super::application::field(
+        &mut cells,
+        &rows,
+        &item,
+        &types["Bool"],
+        "flag",
+        false,
+        false,
+    );
+    let case = CellFormula {
+        operation: Operation::Case,
+        inputs: [rows, flag, left, right]
+            .into_iter()
+            .map(CellInput::Cell)
+            .collect(),
+    };
+    let result = evaluate(&mut e, &case, &cells);
+    let chosen = insert(&mut cells, case, result);
+    let (projected, result) = projection(&mut e, &mut cells, &chosen, "tag");
+    let StaticType::Metric(dtype) = &result.r#type else {
+        panic!("{result:?}");
+    };
+    assert_eq!(dtype.result, x.join(&y)?);
+    let projected = insert(&mut cells, projected, result);
+    let graph = sql_fixture::dimension(&cells, &projected, "tag", |_, _| {
+        serde_json::from_value(
+            json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts",
+            "identity":"id","schema":[{"name":"id","kind":"number","physical":"id"},
+            {"name":"flag","kind":"boolean","physical":"flag"}]}),
+        )
+        .unwrap()
+    })?;
+    let sql = crate::sql::compile_graph(graph)?.sql;
+    assert!(
+        sql.contains("'x'") && sql.contains("'y'") && sql.contains(r#"AS "tag""#),
+        "{sql}"
+    );
+    Ok(())
+}

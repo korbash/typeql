@@ -53,6 +53,27 @@ fn metric_family_checks_cells_without_a_proven_domain() {
         "incompatible metric domains demo.value: compatibility is not proved"
     );
 }
+#[test]
+fn equality_cannot_treat_a_nominal_fact_as_its_numeric_lookup_key() {
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let reference = application::field(&mut cells, &rows, &item, &item, "related", false, false);
+    for method in [Method::Eq, Method::Ne] {
+        let formula = CellFormula {
+            operation: Operation::Call {
+                method,
+                arguments: vec![Syntax::Scalar(Datum::Integer(5))],
+            },
+            inputs: vec![CellInput::Cell(reference)],
+        };
+        let completed = evaluate(&mut evaluator, &formula, &cells);
+        assert!(matches!(completed.value, Value::Error(cause) if
+            cause.contains("incompatible metric types demo.Item and 5")));
+    }
+}
+
 fn file_selection(
     cells: &mut Cells,
     receiver: &CellId,

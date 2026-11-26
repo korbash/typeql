@@ -12,6 +12,7 @@ use std::{
 mod relation;
 mod branches;
 mod facts;
+pub(crate) use facts::tuple_role_tag;
 pub(crate) mod scalar;
 use facts::{has_fact_domain, KeyShape, FACT, KEY};
 use relation::{
@@ -460,14 +461,6 @@ fn read_column(table: &str, column: &Column, tag: Option<&str>) -> Result<Sql> {
         );
     }
     Ok(match column.physical_type {
-        // TIME values without an offset are UTC. Extracting the epoch from
-        // NTZ uses its wall clock directly; TZ/LTZ use their actual instant.
-        Some(PhysicalType::Timestamp) => sql!(
-            "TO_TIMESTAMP_TZ(DATE_PART('epoch_nanosecond', ",
-            raw,
-            "), 9)"
-        )
-        .typed(PhysicalType::Timestamp),
         Some(carrier) => raw.typed(carrier),
         None => raw,
     })
@@ -1436,18 +1429,55 @@ impl Compiler {
                 Clause::Group(_) | Clause::Having(_) | Clause::Qualify(_)
             )
         });
+        let mut guarded = HashMap::<usize, Option<Sql>>::new();
         if row_stage
             && order
                 .iter()
-                .any(|(key, _)| self.overflowable_shared.contains(key))
+                .any(|(key, _)| counts[key] > 1 && self.overflowable_shared.contains(key))
         {
             let mut memo = HashMap::new();
             for value in &select.projection {
                 required.extend(value.required_shared(&mut memo));
+                let arm = value.guarded_arm().map(|(guard, arm)| {
+                    let mut keys = arm.required_shared(&mut memo);
+                    guard.visit_shared(&mut HashSet::new(), &mut |key, _| {
+                        keys.remove(&key);
+                    });
+                    (guard, keys)
+                });
+                value.visit_shared(&mut HashSet::new(), &mut |key, _| {
+                    if counts[&key] == 1 || !self.overflowable_shared.contains(&key) {
+                        return;
+                    }
+                    let condition = arm
+                        .as_ref()
+                        .filter(|(_, keys)| keys.contains(&key))
+                        .map(|(guard, _)| (*guard).clone());
+                    guarded
+                        .entry(key)
+                        .and_modify(|known| {
+                            if *known != condition {
+                                *known = None;
+                            }
+                        })
+                        .or_insert(condition);
+                });
+            }
+            for clause in &select.clauses {
+                for expression in clause.expressions() {
+                    expression.visit_shared(&mut HashSet::new(), &mut |key, _| {
+                        guarded.remove(&key);
+                    });
+                }
             }
         }
+        // Arithmetic can overflow. A materialized value must be required on
+        // every row, or remain under the same guard at all of its uses.
         order.retain(|(key, _)| {
-            counts[key] > 1 && (!self.overflowable_shared.contains(key) || required.contains(key))
+            counts[key] > 1
+                && (!self.overflowable_shared.contains(key)
+                    || required.contains(key)
+                    || guarded.get(key).is_some_and(Option::is_some))
         });
         if order.is_empty() {
             return select.query();
@@ -1498,6 +1528,10 @@ impl Compiler {
             |column: &ColumnRef| names.get(column).map(|name| Sql::column(row_alias, name));
         let mut defined = HashMap::new();
         for (key, value) in order {
+            let value = match guarded.remove(&key).flatten() {
+                Some(guard) if !required.contains(&key) => Sql::case([(guard, value)], Sql::null()),
+                _ => value,
+            };
             let mut value = value.replace_shared(&|child| {
                 defined
                     .get(&child)
@@ -2095,7 +2129,7 @@ impl Compiler {
                     },
                 ..
             } => {
-                if let Some(property) = self.strict_inverse_property(branches, *default)? {
+                if let Some(property) = self.strict_nullable_property(branches, *default)? {
                     return self.render(property, r);
                 }
                 let mut parts = Vec::new();
@@ -2413,6 +2447,12 @@ impl Compiler {
             return Err("expected a scalar SQL call".into());
         };
         let name = name.as_str();
+        if name == "tuple_roles" {
+            let [value] = operands[..] else {
+                return Err("tuple_roles expects one value".into());
+            };
+            return self.render_tuple_roles(value, r);
+        }
         if name == crate::semantic_plan::membership::FACT_TAG {
             let [value] = operands[..] else {
                 return Err("fact_tag expects one value".into());
@@ -2725,6 +2765,20 @@ impl Compiler {
         })
     }
 
+    fn render_tuple_roles(&mut self, value: Id, renderer: &mut Renderer) -> Result<Sql> {
+        let key = self
+            .fact_key(value)?
+            .ok_or("tuple roles require a named product key")?;
+        let key = self.render(key, renderer)?;
+        Ok(Sql::value(
+            ValueOp::Field {
+                position: 2,
+                carrier: Some(PhysicalType::Text),
+            },
+            [key],
+        ))
+    }
+
     fn render_fact_tag(&mut self, key: Id, renderer: &mut Renderer) -> Result<Sql> {
         if let ExpressionKind::Call { name, arguments } = self.expr(key)?.kind {
             if name == KEY {
@@ -2815,20 +2869,17 @@ impl Compiler {
         } else {
             None
         };
-        // A statically known base has the same tag on both sides of the
-        // lookup, so its scalar identity is enough to recover the row.
+        // A statically known base has the same tag on both sides. Its
+        // exact identifier can be used even when an optional metric has
+        // guarded the identity with a CASE.
         if let (Some(exact), Some(FactDomain::Nominal(base))) = (typed, &plan.fact_domain) {
-            if let ExpressionKind::Call { name, arguments } = self.expr(exact)?.kind {
-                if name == KEY && arguments.get(1) == Some(parent) {
-                    let tag = self.expr(arguments[0])?.kind;
-                    if matches!(tag, ExpressionKind::Literal { value } if value == base.key()?.into())
-                    {
-                        if *field_name == identity {
-                            return self.render(*parent, r);
-                        }
-                        typed = None;
-                    }
+            if self.nominal_carrier(exact, *parent, &base.key()?)? {
+                if *field_name == identity
+                    && matches!(self.expr(exact)?.kind, ExpressionKind::Call { ref name, .. } if name == KEY)
+                {
+                    return self.render(*parent, r);
                 }
+                typed = None;
             }
         }
         let rendered = self.join_probe(typed.unwrap_or(*parent), r)?;
@@ -2838,6 +2889,50 @@ impl Compiler {
             identity
         };
         self.join_property(&plan, rendered, identity, field_name, meta.inner_join, r)
+    }
+
+    fn nominal_carrier(&self, key: Id, value: Id, tag: &str) -> Result<bool> {
+        let mut pending = vec![(key, value)];
+        let mut seen = HashSet::new();
+        while let Some((key, value)) = pending.pop() {
+            if !seen.insert((key, value)) {
+                continue;
+            }
+            match (&self.expression(key)?.kind, &self.expression(value)?.kind) {
+                (ExpressionKind::Null {}, ExpressionKind::Null {}) => {}
+                (ExpressionKind::Call { name, arguments }, _) if name == KEY => {
+                    let [key_tag, carrier] = arguments.as_slice() else {
+                        return Ok(false);
+                    };
+                    if *carrier != value
+                        || !matches!(&self.expression(*key_tag)?.kind,
+                            ExpressionKind::Literal { value: crate::datum::Datum::String(text) } if text == tag)
+                    {
+                        return Ok(false);
+                    }
+                }
+                (
+                    ExpressionKind::Case {
+                        branches: keys,
+                        default: key,
+                    },
+                    ExpressionKind::Case {
+                        branches: values,
+                        default: value,
+                    },
+                ) if keys.len() == values.len() => {
+                    pending.push((*key, *value));
+                    for (key, value) in keys.iter().zip(values) {
+                        if key.when != value.when {
+                            return Ok(false);
+                        }
+                        pending.push((key.then_value, value.then_value));
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// A lookup and the subsequent property read can use the same target
@@ -2952,7 +3047,7 @@ impl Compiler {
         Ok(Some((probe, target_key.name.clone())))
     }
 
-    fn strict_inverse_property(
+    fn strict_nullable_property(
         &mut self,
         branches: &[crate::formula::Branch],
         default: Id,
@@ -2976,12 +3071,25 @@ impl Compiler {
         else {
             return Ok(None);
         };
-        if self.key(value)? != self.key(parent)?
-            || self.direct_inverse(parent, &self.plan(target)?)?.is_none()
-        {
+        if self.key(value)? != self.key(parent)? {
             return Ok(None);
         }
-        Ok(Some(branch.then_value))
+        let plan = self.plan(target)?;
+        if self.direct_inverse(parent, &plan)?.is_some() {
+            return Ok(Some(branch.then_value));
+        }
+        // A strict scalar equality in a left lookup already propagates
+        // NULL from its probe. Use that proof for optional references.
+        if !property.meta.inner_join && !self.may_raise(parent)? {
+            if let (Some(FactDomain::Nominal(base)), Some(key)) =
+                (plan.fact_domain, self.fact_key(parent)?)
+            {
+                if self.nominal_carrier(key, parent, &base.key()?)? {
+                    return Ok(Some(branch.then_value));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn lookup_from_projection(&mut self, expression: Id) -> Result<bool> {

@@ -1153,13 +1153,45 @@ impl Graph {
                 others.push((key.clone(), recovery.target.cell(store)?));
             }
         }
-        for (key, (_, _, recovery)) in &declarations {
-            if failed_tables.contains_key(key) {
-                continue;
+        let mut populations = BTreeMap::new();
+        for (key, cell) in others {
+            if let Some(domain) = store.cell_dimension_domain(&cell)? {
+                populations.insert(key, (cell, domain));
             }
-            if let Some(error) = second_from(store, key, &recovery.target.cell(store)?, &others)? {
+        }
+        let mut roots = std::collections::HashMap::<_, Vec<_>>::new();
+        let mut derived = Vec::new();
+        for (key, (_, domain)) in &populations {
+            if let Some(root) = domain.declared_root() {
+                roots.entry(root).or_default().push((key, domain));
+            } else {
+                derived.push((key, domain));
+            }
+        }
+        for key in declarations.keys() {
+            let Some((target, domain)) = populations.get(key) else {
+                continue;
+            };
+            let mut duplicate = false;
+            if let Some(root) = domain.declared_root() {
+                duplicate = roots[root].len() > 1;
+                for (_, known) in &derived {
+                    if duplicate || domain.equivalent(known)? {
+                        duplicate = true;
+                        break;
+                    }
+                }
+            } else {
+                for (other_key, (_, known)) in &populations {
+                    if other_key != key && domain.equivalent(known)? {
+                        duplicate = true;
+                        break;
+                    }
+                }
+            }
+            if duplicate {
                 candidates.remove(key);
-                rejected.insert(key.clone(), error);
+                rejected.insert(key.clone(), second_from_error(store, target)?.into());
             }
         }
         // A second `from` and an independent failure of its properties are
@@ -1481,30 +1513,6 @@ fn recovery_identity(
         "{target}: from не восстанавливает идентичность: среди обещанных свойств нет тотальной инъективной метрики; объявите её с inverse = true"
     )
     .into())
-}
-
-/// Another `from` of the same set (reverse-sources.md «Восстановление»).
-fn second_from(
-    store: &crate::storage::Store,
-    key: &str,
-    target: &CellId,
-    others: &[(String, CellId)],
-) -> Result<Option<CoreError>> {
-    let Some(domain) = store.cell_dimension_domain(target)? else {
-        return Ok(None);
-    };
-    for (other_key, other) in others {
-        if other_key == key {
-            continue;
-        }
-        let Some(other_domain) = store.cell_dimension_domain(other)? else {
-            continue;
-        };
-        if domain.equivalent(&other_domain)? {
-            return Ok(Some(second_from_error(store, target)?.into()));
-        }
-    }
-    Ok(None)
 }
 
 fn second_from_error(store: &crate::storage::Store, target: &CellId) -> Result<String> {

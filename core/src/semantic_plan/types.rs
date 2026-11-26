@@ -435,7 +435,26 @@ impl Type {
         if self.is_unit_carrier() {
             return Err("Unit requires the tq.unit fact".into());
         }
+
+        let primitive = match self.carrier().set_node() {
+            Some(Node::Literal { primitive, .. }) => primitive,
+            _ => self.carrier(),
+        };
+        if value.is_null() {
+            return Ok(Self::builtin(BuiltinKind::Null));
+        }
+        if !matches!(primitive, Self::Base(_)) {
+            return Err("literal requires one scalar carrier".into());
+        }
         let value = match value {
+            Datum::String(value) if *primitive == Self::builtin(BuiltinKind::Time) => {
+                Datum::String(
+                    crate::temporal::normalize_timestamp(value).ok_or("invalid instant literal")?,
+                )
+            }
+            _ if *primitive == Self::builtin(BuiltinKind::Time) => {
+                return Err("invalid instant literal".into())
+            }
             Datum::Number(v) if !v.is_finite() => {
                 return Err("literal values must be finite".into());
             }
@@ -444,16 +463,20 @@ impl Type {
             {
                 Datum::Integer(*v as i64)
             }
-            Datum::String(_)
-            | Datum::Boolean(_)
-            | Datum::Null
-            | Datum::Integer(_)
-            | Datum::Unsigned(_)
-            | Datum::Number(_) => value.clone(),
+
+            Datum::Unsigned(value) => Datum::from(*value),
+            Datum::Number(v)
+                if v.fract() == 0. && *v >= i64::MAX as f64 && *v < u64::MAX as f64 =>
+            {
+                Datum::Unsigned(*v as u64)
+            }
+            Datum::String(_) | Datum::Boolean(_) | Datum::Integer(_) | Datum::Number(_) => {
+                value.clone()
+            }
             _ => return Err("unsupported fact literal".into()),
         };
         Ok(Node::Literal {
-            primitive: self.clone(),
+            primitive: primitive.clone(),
             value,
         }
         .into())
@@ -465,55 +488,224 @@ impl Type {
         internal: bool,
         null: &Self,
     ) -> Result<Option<Self>> {
+        let field = if internal {
+            Field::Side(side)
+        } else {
+            Field::Positional(side)
+        };
+        Ok(self
+            .project_field(field, null)?
+            .map(|projection| projection.dtype))
+    }
+
+    pub(crate) fn named_path(&self, name: &str, null: &Self) -> Result<Option<Vec<String>>> {
+        Ok(self
+            .project_field(Field::Named(name), null)?
+            .and_then(|projection| projection.uniform_path().map(<[_]>::to_vec)))
+    }
+
+    pub(crate) fn role_projection(
+        &self,
+        name: &str,
+        null: &Self,
+    ) -> Result<Option<FieldProjection>> {
+        if let Some(projection) = self.project_field(Field::Named(name), null)? {
+            return Ok(Some(projection));
+        }
+        if matches!(name, "left" | "right") {
+            return self.project_field(Field::Positional(name), null);
+        }
+        Ok(None)
+    }
+
+    fn project_field(&self, field: Field<'_>, null: &Self) -> Result<Option<FieldProjection>> {
+        // A simple product already is a rectangle. Keep ordinary tuple reads
+        // proportional to the length of the selected path.
         if let Some(Node::Product {
             left,
             right,
             fields,
         }) = self.set_node()
         {
-            if internal || fields.is_empty() {
-                return Ok(Some(if side == "left" { left } else { right }.clone()));
-            }
-        }
-        if self.subtype(null)? {
-            return Ok(Some(null.clone()));
-        }
-        let Some(Node::Union { parts }) = self.set_node() else {
-            return Ok(None);
-        };
-        let mut result = Self::empty();
-        for part in parts {
-            let Some(value) = part.component(side, internal, null)? else {
+            let Some(path) = field.path(fields) else {
                 return Ok(None);
             };
-            // Component alternatives are kept in normal form (§4.2).
-            result = result.join(&value)?;
+            let dtype = if left.is_empty()? || right.is_empty()? {
+                Self::empty()
+            } else {
+                project_pair(left, right, &path, null)?
+            };
+            let roles = fields.iter().map(|field| field.name.clone()).collect();
+            let alternatives = vec![ProjectionAlternative {
+                roles,
+                path,
+                input: self.clone(),
+            }];
+            return Ok(Some(FieldProjection {
+                dtype,
+                alternatives,
+            }));
         }
-        Ok(Some(result))
+        let Some(products) = self.product_alternatives(null)? else {
+            return Ok(None);
+        };
+        let mut dtype = if self.disjoint(null)? {
+            Self::empty()
+        } else {
+            null.clone()
+        };
+        let products = products
+            .into_iter()
+            .map(|(shape, rectangles)| {
+                let path = field.path(shape)?;
+                Some((shape, rectangles, path))
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(products) = products else {
+            return Ok(None);
+        };
+        // Most named products keep a role at the same position. There is no
+        // runtime layout test in that case, so avoid rebuilding a second
+        // union of every input rectangle just to describe its single path.
+        if let Some((shape, _, path)) = products.first() {
+            if products.iter().all(|(_, _, other)| other == path) {
+                for (_, rectangles, _) in &products {
+                    for Rectangle(left, right) in rectangles {
+                        dtype = dtype.join(&project_pair(left, right, path, null)?)?;
+                    }
+                }
+                return Ok(Some(FieldProjection {
+                    dtype,
+                    alternatives: vec![ProjectionAlternative {
+                        roles: shape.iter().map(|field| field.name.clone()).collect(),
+                        path: path.clone(),
+                        input: self.clone(),
+                    }],
+                }));
+            }
+        }
+        let mut alternatives = BTreeMap::<_, ProjectionAlternative>::new();
+        for (shape, rectangles, path) in products {
+            let mut input = Self::empty();
+            for rectangle in rectangles {
+                dtype = dtype.join(&project_pair(&rectangle.0, &rectangle.1, &path, null)?)?;
+                if matches!(field, Field::Named(_)) {
+                    input = input.join(&rectangle.rebuild(shape, null)?)?;
+                }
+            }
+            let roles = shape
+                .iter()
+                .map(|field| field.name.clone())
+                .collect::<Vec<_>>();
+            if let Some(alternative) = alternatives.get_mut(&roles) {
+                alternative.input = alternative.input.join(&input)?;
+            } else {
+                alternatives.insert(roles.clone(), ProjectionAlternative { roles, path, input });
+            }
+        }
+        if alternatives.is_empty() && matches!(field, Field::Named(_)) {
+            return Ok(None);
+        }
+        Ok(Some(FieldProjection {
+            dtype,
+            alternatives: alternatives.into_values().collect(),
+        }))
     }
 
-    pub(crate) fn named_path(&self, name: &str, null: &Self) -> Result<Option<Vec<String>>> {
-        match self.set_node() {
-            Some(Node::Product { fields, .. }) => Ok(fields
-                .iter()
-                .find(|field| field.name == name)
-                .map(|field| field.path.clone())),
-            Some(Node::Union { parts }) => {
-                let mut path = None;
-                for part in parts {
-                    if part.subtype(null)? {
-                        continue;
-                    }
-                    let value = part.named_path(name, null)?;
-                    if value.is_none() || path.is_some() && path != value {
-                        return Ok(None);
-                    }
-                    path = value;
-                }
-                Ok(path)
-            }
-            _ => Ok(None),
+    /// Keep the products and component values for which the role path passes.
+    pub(crate) fn restrict_projection(
+        &self,
+        roles: &[String],
+        bound: &Self,
+        null: &Self,
+    ) -> Result<Self> {
+        self.restrict_field(&[], roles, bound, null)
+    }
+
+    fn restrict_field(
+        &self,
+        sides: &[String],
+        roles: &[String],
+        bound: &Self,
+        null: &Self,
+    ) -> Result<Self> {
+        if sides.is_empty() && roles.is_empty() {
+            return self.restrict(bound);
         }
+        let Some(products) = self.product_alternatives(null)? else {
+            return Ok(self.clone());
+        };
+        let mut result = if !self.disjoint(null)? && null.subtype(bound)? {
+            null.clone()
+        } else {
+            Self::empty()
+        };
+        for (shape, rectangles) in products {
+            let path;
+            let (sides, roles) = if sides.is_empty() {
+                let (name, roles) = roles.split_first().expect("nonempty role path");
+                let Some(found) = Field::Named(name)
+                    .path(shape)
+                    .or_else(|| Field::Positional(name).path(shape))
+                else {
+                    return Ok(self.clone());
+                };
+                path = found;
+                (path.as_slice(), roles)
+            } else {
+                (sides, roles)
+            };
+            let (side, rest) = sides.split_first().ok_or("empty product field path")?;
+            for Rectangle(left, right) in rectangles {
+                let kept = if side == "left" {
+                    Rectangle(left.restrict_field(rest, roles, bound, null)?, right)
+                } else {
+                    Rectangle(left, right.restrict_field(rest, roles, bound, null)?)
+                };
+                if !kept.0.is_empty()? && !kept.1.is_empty()? {
+                    result = result.join(&kept.rebuild(shape, null)?)?;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn product_alternatives<'a>(&'a self, null: &Self) -> Result<Option<Vec<ProductTerm<'a>>>> {
+        let mut products = Vec::new();
+        for term in self.dnf(false) {
+            let Some((positive, negative)) = split_term(term) else {
+                continue;
+            };
+            if let Some(product) = product_rectangles(&positive, &negative, Type::restrict)? {
+                if !product.1.is_empty() {
+                    products.push(product);
+                }
+            } else if !positive.contains(&null) && possible_atoms(&positive, &negative)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(products))
+    }
+
+    pub(crate) fn restrict(&self, bound: &Self) -> Result<Self> {
+        if self.subtype(bound)? {
+            return Ok(self.clone());
+        }
+        if bound.subtype(self)? {
+            return Ok(bound.clone());
+        }
+        if self.disjoint(bound)? {
+            return Ok(Self::empty());
+        }
+        // Keep a finite union as a union of its possible alternatives.
+        for (alternatives, other) in [(self, bound), (bound, self)] {
+            if let Some(Node::Union { parts }) = alternatives.set_node() {
+                return parts
+                    .iter()
+                    .try_fold(Self::empty(), |acc, part| acc.join(&part.restrict(other)?));
+            }
+        }
+        self.intersection(bound)
     }
 
     pub(crate) fn named_product(&self, fields: &[(String, Self)]) -> Result<Self> {
@@ -591,6 +783,9 @@ impl Type {
     /// Union in normal form: an alternative included in another alternative
     /// is absorbed, so `Day | Time` is `Time` (§4.3).
     pub(crate) fn join(&self, other: &Self) -> Result<Self> {
+        if self.disjoint_literal_alternatives(other)? {
+            return self.union(other);
+        }
         if other.subtype(self)? {
             return Ok(self.clone());
         }
@@ -647,6 +842,58 @@ impl Type {
             }
         }
         Ok(joined)
+    }
+
+    /// Distinct literal values of one carrier cannot absorb one another.
+    /// The same proof applies to products distinguished by a literal side.
+    fn disjoint_literal_alternatives(&self, other: &Self) -> Result<bool> {
+        if ![self, other]
+            .iter()
+            .any(|value| matches!(value.set_node(), Some(Node::Union { .. })))
+        {
+            return Ok(false);
+        }
+        let parts = [self, other]
+            .into_iter()
+            .flat_map(|value| match value.set_node() {
+                Some(Node::Union { parts }) => parts.as_slice(),
+                _ => std::slice::from_ref(value),
+            })
+            .collect::<Vec<_>>();
+        for side in [None, Some(true), Some(false)] {
+            let mut known = None;
+            let mut literals = std::collections::HashSet::new();
+            let mut distinct = true;
+            for part in &parts {
+                let selected = match (side, part.set_node()) {
+                    (None, _) => *part,
+                    (Some(true), Some(Node::Product { left, .. })) => left,
+                    (Some(false), Some(Node::Product { right, .. })) => right,
+                    _ => {
+                        distinct = false;
+                        break;
+                    }
+                };
+                let Some(Node::Literal { primitive, value }) = selected.set_node() else {
+                    distinct = false;
+                    break;
+                };
+                if known.is_some_and(|carrier| carrier != primitive) || !literals.insert(value) {
+                    distinct = false;
+                    break;
+                }
+                known = Some(primitive);
+            }
+            if distinct {
+                for part in parts {
+                    if part.is_empty()? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Intersection in normal form: disjoint operands give `Empty` and an
@@ -733,6 +980,20 @@ impl Type {
     }
 
     pub(crate) fn is_empty(&self) -> Result<bool> {
+        match self.set_node() {
+            Some(Node::Product { left, right, .. }) => {
+                return Ok(left.is_empty()? || right.is_empty()?);
+            }
+            Some(Node::Union { parts }) => {
+                for part in parts {
+                    if !part.is_empty()? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
+            _ => {}
+        }
         for term in self.dnf(false) {
             if possible(term)? {
                 return Ok(false);
@@ -880,6 +1141,79 @@ impl From<Node<Type>> for Type {
 
 type Term<'a> = Vec<(&'a Type, bool)>;
 
+#[derive(Clone, Copy)]
+enum Field<'a> {
+    Named(&'a str),
+    Positional(&'a str),
+    Side(&'a str),
+}
+
+impl Field<'_> {
+    fn path(self, fields: &[Component<Type>]) -> Option<Vec<String>> {
+        match self {
+            Self::Named(name) => fields
+                .iter()
+                .find(|field| field.name == name)
+                .map(|field| field.path.clone()),
+            Self::Side(side) => Some(vec![side.into()]),
+            Self::Positional(side) if fields.is_empty() && matches!(side, "left" | "right") => {
+                Some(vec![side.into()])
+            }
+            Self::Positional(_) => None,
+        }
+    }
+}
+
+pub(crate) struct FieldProjection {
+    pub(crate) dtype: Type,
+    pub(crate) alternatives: Vec<ProjectionAlternative>,
+}
+
+impl FieldProjection {
+    pub(crate) fn uniform_path(&self) -> Option<&[String]> {
+        let first = &self.alternatives.first()?.path;
+        self.alternatives
+            .iter()
+            .all(|part| part.path == *first)
+            .then_some(first)
+    }
+}
+
+pub(crate) struct ProjectionAlternative {
+    pub(crate) roles: Vec<String>,
+    pub(crate) path: Vec<String>,
+    pub(crate) input: Type,
+}
+
+struct Rectangle(Type, Type);
+type ProductTerm<'a> = (&'a [Component<Type>], Vec<Rectangle>);
+
+fn project_pair(left: &Type, right: &Type, path: &[String], null: &Type) -> Result<Type> {
+    let (side, rest) = path.split_first().ok_or("empty product field path")?;
+    let value = if side == "left" { left } else { right };
+    rest.iter().try_fold(value.clone(), |value, side| {
+        value
+            .component(side, true, null)?
+            .ok_or_else(|| "invalid product field path".into())
+    })
+}
+
+impl Rectangle {
+    fn rebuild(self, shape: &[Component<Type>], null: &Type) -> Result<Type> {
+        let Self(left, right) = self;
+        let mut fields = shape.to_vec();
+        for field in &mut fields {
+            field.dtype = project_pair(&left, &right, &field.path, null)?;
+        }
+        Ok(Node::Product {
+            left,
+            right,
+            fields,
+        }
+        .into())
+    }
+}
+
 fn same_roles(left: &[Component<Type>], right: &[Component<Type>]) -> bool {
     left.iter()
         .map(|field| &field.name)
@@ -889,6 +1223,16 @@ fn same_roles(left: &[Component<Type>], right: &[Component<Type>]) -> bool {
 /// Whether the conjunction can have a fact. An opaque refinement represents an
 /// arbitrary subset of its parent. A possible fact is not evidence of existence.
 fn possible(term: Term<'_>) -> Result<bool> {
+    let Some((positive, negative)) = split_term(term) else {
+        return Ok(false);
+    };
+    if let Some((_, rectangles)) = product_rectangles(&positive, &negative, Type::intersection)? {
+        return Ok(!rectangles.is_empty());
+    }
+    possible_atoms(&positive, &negative)
+}
+
+fn split_term(term: Term<'_>) -> Option<(Vec<&Type>, Vec<&Type>)> {
     let (mut positive, mut negative) = (Vec::new(), Vec::new());
     for (dtype, negated) in term {
         let (own, other) = if negated {
@@ -897,34 +1241,108 @@ fn possible(term: Term<'_>) -> Result<bool> {
             (&mut positive, &negative)
         };
         if other.contains(&dtype) {
-            return Ok(false);
+            return None;
         }
         own.push(dtype);
     }
+    Some((positive, negative))
+}
+
+fn product_rectangles<'a>(
+    positive: &[&'a Type],
+    negative: &[&Type],
+    intersect: impl Fn(&Type, &Type) -> Result<Type>,
+) -> Result<Option<ProductTerm<'a>>> {
+    if negative.is_empty() {
+        if let [dtype] = positive {
+            if let Some(Node::Product {
+                left,
+                right,
+                fields,
+            }) = dtype.set_node()
+            {
+                let rectangles = if left.is_empty()? || right.is_empty()? {
+                    Vec::new()
+                } else {
+                    vec![Rectangle(left.clone(), right.clone())]
+                };
+                return Ok(Some((fields, rectangles)));
+            }
+        }
+    }
+    let Some(fields) = positive.iter().find_map(|dtype| match dtype.set_node() {
+        Some(Node::Product { fields, .. }) => Some(fields.as_slice()),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let (mut left, mut right) = (Type::any(), Type::any());
+    for dtype in positive.iter().copied() {
+        match dtype.set_node() {
+            Some(Node::Product {
+                left: l,
+                right: r,
+                fields: other,
+            }) if same_roles(fields, other) => {
+                left = intersect(&left, l)?;
+                right = intersect(&right, r)?;
+            }
+            _ if dtype.refinement_parent().is_some() => {}
+            _ => return Ok(Some((fields, Vec::new()))),
+        }
+    }
+    if left.is_empty()? || right.is_empty()? {
+        return Ok(Some((fields, Vec::new())));
+    }
+    let mut rectangles = vec![Rectangle(left, right)];
+    for dtype in negative {
+        let Some(Node::Product {
+            left,
+            right,
+            fields: other,
+        }) = dtype.set_node()
+        else {
+            continue;
+        };
+        if !same_roles(fields, other) {
+            continue;
+        }
+        let mut next = Vec::new();
+        let nl = left.negate();
+        let nr = right.negate();
+        for Rectangle(x, y) in rectangles {
+            // Exclude the rectangle in two disjoint pieces. The second
+            // piece only needs the part of x that wasn't emitted first.
+            let outside_x = intersect(&x, &nl)?;
+            if !outside_x.is_empty()? {
+                #[cfg(test)]
+                count_test_rectangles(1);
+                next.push(Rectangle(outside_x, y.clone()));
+            }
+            let outside_y = intersect(&y, &nr)?;
+            if !outside_y.is_empty()? {
+                let inside_x = intersect(&x, left)?;
+                if !inside_x.is_empty()? {
+                    #[cfg(test)]
+                    count_test_rectangles(1);
+                    next.push(Rectangle(inside_x, outside_y));
+                }
+            }
+        }
+        if next.is_empty() {
+            return Ok(Some((fields, next)));
+        }
+        rectangles = next;
+    }
+    Ok(Some((fields, rectangles)))
+}
+
+fn possible_atoms(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
     let mut atom = None;
     let mut literal: Option<(&Type, &Datum)> = None;
-    let mut product: Option<&[Component<Type>]> = None;
-    let (mut left, mut right) = (Type::any(), Type::any());
     for dtype in positive.iter().copied() {
         if dtype.refinement_parent().is_some() {
             continue;
-        }
-        if let Some(Node::Product {
-            left: l,
-            right: r,
-            fields,
-        }) = dtype.set_node()
-        {
-            if atom.is_some() || product.is_some_and(|previous| !same_roles(previous, fields)) {
-                return Ok(false);
-            }
-            product = Some(fields);
-            left = left.intersection(l)?;
-            right = right.intersection(r)?;
-            continue;
-        }
-        if product.is_some() {
-            return Ok(false);
         }
         let carrier = match dtype.set_node() {
             Some(Node::Literal { primitive, value }) => {
@@ -940,52 +1358,6 @@ fn possible(term: Term<'_>) -> Result<bool> {
             return Ok(false);
         }
         atom = Some(carrier);
-    }
-    if let Some(fields) = product {
-        if left.is_empty()? || right.is_empty()? {
-            return Ok(false);
-        }
-        let mut rectangles = vec![(left, right)];
-        for dtype in &negative {
-            let Some(Node::Product {
-                left,
-                right,
-                fields: other,
-            }) = dtype.set_node()
-            else {
-                continue;
-            };
-            if !same_roles(fields, other) {
-                continue;
-            }
-            let mut next = Vec::new();
-            let nl = left.negate();
-            let nr = right.negate();
-            for (x, y) in rectangles {
-                // Exclude the rectangle in two disjoint pieces. The second
-                // piece only needs the part of x that wasn't emitted first.
-                let outside_x = x.intersection(&nl)?;
-                if !outside_x.is_empty()? {
-                    #[cfg(test)]
-                    count_test_rectangles(1);
-                    next.push((outside_x, y.clone()));
-                }
-                let outside_y = y.intersection(&nr)?;
-                if !outside_y.is_empty()? {
-                    let inside_x = x.intersection(left)?;
-                    if !inside_x.is_empty()? {
-                        #[cfg(test)]
-                        count_test_rectangles(1);
-                        next.push((inside_x, outside_y));
-                    }
-                }
-            }
-            if next.is_empty() {
-                return Ok(false);
-            }
-            rectangles = next;
-        }
-        return Ok(true);
     }
     let Some(atom) = atom else { return Ok(true) };
     if negative.contains(&atom) {
@@ -1053,6 +1425,58 @@ fn product_subtraction_prunes_empty_rectangles_during_twenty_subtractions() -> R
     let count = TEST_RECTANGLES.with(|counter| counter.take());
     assert!(possible?);
     assert_eq!(count, Some(20));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn projection_and_field_restriction_use_the_same_product_difference() -> Result<()> {
+    let null = Type::builtin(BuiltinKind::Null);
+    let number = Type::builtin(BuiltinKind::Number);
+    let string = Type::builtin(BuiltinKind::String);
+    let one = number.literal(&1.into())?;
+    let two = number.literal(&2.into())?;
+    let pair = |a: &Type, b: &Type| {
+        a.product(b)
+            .named_product(&[("a".into(), a.clone()), ("b".into(), b.clone())])
+    };
+    let input = pair(&one.join(&two)?, &string)?;
+    let excluded = pair(&one, &string)?;
+    let by_tuple = input.intersection(&excluded.negate())?;
+    let by_field = input.restrict_projection(&["a".into()], &one.negate(), &null)?;
+    for narrower in [&by_tuple, &by_field] {
+        let projected = narrower.role_projection("a", &null)?.unwrap();
+        assert_eq!(projected.dtype, two);
+    }
+    let label = string.literal(&"kept".into())?;
+    let narrowed = by_tuple.restrict_projection(&["b".into()], &label, &null)?;
+    assert_eq!(narrowed.role_projection("b", &null)?.unwrap().dtype, label);
+    assert_eq!(narrowed.role_projection("a", &null)?.unwrap().dtype, two);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn literal_types_use_exact_canonical_values_and_the_base_carrier() -> Result<()> {
+    let number = Type::builtin(BuiltinKind::Number);
+    let integer = Type::refined(number.clone(), Predicate::Integer);
+    let decimal = number.literal(&Datum::Number(1.0))?;
+    let refined = integer.literal(&Datum::Integer(1))?;
+    let unsigned = number.literal(&Datum::Unsigned(1))?;
+    assert_eq!(decimal, refined);
+    assert_eq!(decimal, unsigned);
+    assert_eq!(
+        number.literal(&Datum::Number(2.0_f64.powi(63)))?,
+        number.literal(&Datum::Unsigned(1 << 63))?
+    );
+    assert!(!decimal.disjoint(&refined)?);
+    assert!(decimal.subtype(&integer)?);
+    assert!(decimal.disjoint(&number.literal(&Datum::Integer(2))?)?);
+    let time = Type::builtin(BuiltinKind::Time);
+    assert_eq!(
+        time.literal(&"2026-01-01".into())?,
+        time.literal(&"2025-12-31T23:00:00-01:00".into())?
+    );
     Ok(())
 }
 

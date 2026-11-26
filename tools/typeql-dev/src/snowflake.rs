@@ -25,7 +25,6 @@ impl Project {
             .env_remove("TYPEQL_ROOT")
             .env_remove("TYPEQL_PROJECT_MODULE")
             .env_remove("TYPEQL_LIBRARY_ROOT")
-            .env("TYPEQL_SNOWFLAKE_SESSION_TIMEZONE", "America/Los_Angeles")
             .env_remove("TYPEQL_STORE_FILE");
         command
     }

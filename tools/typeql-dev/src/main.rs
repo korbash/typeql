@@ -62,7 +62,9 @@ fn build(sdk: &Path, release: bool) -> Result<()> {
         .find_map(|name| env::var(name).ok().filter(|value| !value.is_empty()))
         {
             sdk_store::check_revision(&revision)?;
+            let package = RuntimeManifest::new(sdk, &revision)?;
             build.env("TYPEQL_EMBEDDED_SDK_REVISION", revision);
+            build.env("TYPEQL_EMBEDDED_SDK_CHECKSUMS", package.digest());
         }
     } else {
         build.args(["--bin", "typeql-lsp"]);
@@ -190,71 +192,94 @@ fn package(sdk: &Path) -> Result<()> {
     println!("{}", dest.display());
     Ok(())
 }
-/// Copies already-built artifacts into `dest` (which must not exist) and
-/// writes the stamped `sdk.json` and `checksums.json`. Builds nothing.
-fn write_package(sdk: &Path, dest: &Path, revision: &str) -> Result<()> {
-    for name in ["typeql", "typeql-check"] {
-        let output = Command::new(sdk.join(format!("bin/{name}{}", env::consts::EXE_SUFFIX)))
-            .arg("--sdk-revision")
-            .output()?;
-        if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != revision {
-            return Err(format!("SDK {name} was not built for revision {revision}").into());
+const RUNTIME_TREES: [&str; 2] = ["lua", "web/dist/explorer"];
+
+struct RuntimeManifest {
+    metadata: Vec<u8>,
+    checksums: Vec<u8>,
+}
+
+impl RuntimeManifest {
+    fn new(sdk: &Path, revision: &str) -> Result<Self> {
+        use sha2::{Digest, Sha256};
+        if !sdk.join("web/dist/explorer/browser/index.html").is_file() {
+            return Err("Build Angular assets before building a release package".into());
         }
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(sdk.join("sdk.json"))?)?;
+        metadata["development"] = false.into();
+        metadata["revision"] = revision.into();
+        metadata["platform"] = format!("{}-{}", env::consts::OS, env::consts::ARCH).into();
+        metadata["dependencies"] =
+            serde_json::json!(["platform dynamic libraries (inspect with ldd/otool/dumpbin)"]);
+        metadata.sort_all_objects();
+        let metadata = serde_json::to_vec_pretty(&metadata)?;
+        let mut manifest = std::collections::BTreeMap::new();
+        manifest.insert(
+            "sdk.json".to_owned(),
+            format!("{:x}", Sha256::digest(&metadata)),
+        );
+        for item in RUNTIME_TREES {
+            for path in package_files(sdk, item)? {
+                let rel = path.strip_prefix(sdk)?.to_string_lossy().replace('\\', "/");
+                manifest.insert(rel, format!("{:x}", Sha256::digest(fs::read(&path)?)));
+            }
+        }
+        Ok(Self {
+            metadata,
+            checksums: serde_json::to_vec_pretty(&manifest)?,
+        })
     }
-    if !sdk.join("web/dist/explorer/browser/index.html").is_file() {
-        return Err("Build Angular assets before packaging".into());
+
+    fn digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(&self.checksums))
+    }
+}
+
+fn package_files(sdk: &Path, item: &str) -> Result<Vec<PathBuf>> {
+    let path = sdk.join(item);
+    let mut files = Vec::new();
+    if path.is_file() {
+        files.push(path);
+    } else {
+        walk(&path, &mut files)?;
+    }
+    files.retain(|file| crate_package_file(file));
+    Ok(files)
+}
+
+/// The executable authenticates runtime resources. The store's SHA256SUMS
+/// additionally covers the executables and editor extension.
+fn write_package(sdk: &Path, dest: &Path, revision: &str) -> Result<()> {
+    let package = RuntimeManifest::new(sdk, revision)?;
+    let digest = package.digest();
+    for name in ["typeql", "typeql-check"] {
+        let binary = sdk.join(format!("bin/{name}{}", env::consts::EXE_SUFFIX));
+        for (flag, expected) in [("--sdk-revision", revision), ("--sdk-checksums", &digest)] {
+            let output = Command::new(&binary).arg(flag).output()?;
+            if !output.status.success()
+                || String::from_utf8_lossy(&output.stdout).trim() != expected
+            {
+                return Err(format!(
+                    "SDK {name} was not built for package revision {revision} ({flag})"
+                )
+                .into());
+            }
+        }
     }
     fs::create_dir_all(dest)?;
-    // Keep package manifests independent of directory enumeration order.
-    let mut manifest = std::collections::BTreeMap::new();
-    use sha2::{Digest, Sha256};
-    for item in [
-        "lua",
+    for item in RUNTIME_TREES.into_iter().chain([
         "bin",
-        "sdk.json",
-        "web/dist/explorer",
         "editors/zed/extension.wasm",
         "editors/zed/extension.toml",
-    ] {
-        let p = sdk.join(item);
-        let mut files = vec![];
-        if p.is_file() {
-            files.push(p)
-        } else {
-            walk(&p, &mut files)?;
-        }
-        for path in files {
-            if !crate_package_file(&path) {
-                continue;
-            }
-            let rel = path.strip_prefix(sdk)?;
-            copy(&path, &dest.join(rel))?;
-            manifest.insert(
-                rel.to_string_lossy().replace('\\', "/"),
-                serde_json::json!(format!("{:x}", Sha256::digest(fs::read(&path)?))),
-            );
+    ]) {
+        for path in package_files(sdk, item)? {
+            copy(&path, &dest.join(path.strip_prefix(sdk)?))?;
         }
     }
-    let mut metadata: serde_json::Value =
-        serde_json::from_slice(&fs::read(dest.join("sdk.json"))?)?;
-    metadata["development"] = serde_json::json!(false);
-    metadata["revision"] = serde_json::json!(revision);
-    metadata["platform"] = serde_json::json!(format!("{}-{}", env::consts::OS, env::consts::ARCH));
-    metadata["dependencies"] =
-        serde_json::json!(["platform dynamic libraries (inspect with ldd/otool/dumpbin)"]);
-    metadata.sort_all_objects();
-    fs::write(dest.join("sdk.json"), serde_json::to_vec_pretty(&metadata)?)?;
-    manifest.insert(
-        "sdk.json".into(),
-        serde_json::json!(format!(
-            "{:x}",
-            Sha256::digest(fs::read(dest.join("sdk.json"))?)
-        )),
-    );
-    fs::write(
-        dest.join("checksums.json"),
-        serde_json::to_vec_pretty(&manifest)?,
-    )?;
+    fs::write(dest.join("sdk.json"), package.metadata)?;
+    fs::write(dest.join("checksums.json"), package.checksums)?;
     Ok(())
 }
 

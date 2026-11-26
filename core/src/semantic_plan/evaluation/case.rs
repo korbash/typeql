@@ -3,7 +3,6 @@
 use super::*;
 use crate::formula::{Branch, ExpressionKind, Metadata};
 use crate::recoverability::{term, Term};
-use crate::sets::Node;
 
 pub(super) type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
 const CONDITION: &str =
@@ -32,106 +31,11 @@ fn either(left: &Type, right: &Type) -> Result<Type> {
     left.join(right)
 }
 
-fn restrict(dtype: &Type, bound: &Type) -> Result<Type> {
-    if dtype.subtype(bound)? {
-        return Ok(dtype.clone());
-    }
-    if bound.subtype(dtype)? {
-        return Ok(bound.clone());
-    }
-    if dtype.disjoint(bound)? {
-        return Ok(Type::empty());
-    }
-    // Distribute over the alternatives of either side, so a finite bound or
-    // value reduces to its possible alternatives instead of an intersection.
-    for (alternatives, other) in [(dtype, bound), (bound, dtype)] {
-        if let Some(Node::Union { parts }) = alternatives.set_node() {
-            return parts.iter().try_fold(Type::empty(), |acc, part| {
-                either(&acc, &restrict(part, other)?)
-            });
-        }
-    }
-    dtype.intersection(bound)
-}
-
 fn alternatives(source: Source) -> Vec<Source> {
     match source {
         Source::Union(parts) => parts,
         source => vec![source],
     }
-}
-
-/// Retain the product alternatives whose selected role can satisfy the bound.
-fn restrict_projection(dtype: &Type, path: &[String], bound: &Type) -> Result<Type> {
-    if path.is_empty() {
-        return restrict(dtype, bound);
-    }
-    if let Some(Node::Union { parts }) = dtype.set_node() {
-        return parts.iter().try_fold(Type::empty(), |kept, part| {
-            kept.join(&restrict_projection(part, path, bound)?)
-        });
-    }
-    let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-    if dtype.subtype(&null)? {
-        return restrict(dtype, bound);
-    }
-    let Some(role_path) = super::super::product::projection_path(dtype, &path[0], &null)? else {
-        return Ok(dtype.clone());
-    };
-    restrict_component(dtype, &role_path, &path[1..], bound, &null)
-}
-
-/// Rebuild a product alternative with the tested component's type. Named
-/// role metadata follows the updated layout, including flattened products.
-fn restrict_component(
-    dtype: &Type,
-    path: &[String],
-    roles: &[String],
-    bound: &Type,
-    null: &Type,
-) -> Result<Type> {
-    let Some((side, rest)) = path.split_first() else {
-        return restrict_projection(dtype, roles, bound);
-    };
-    let Some(Node::Product {
-        left,
-        right,
-        fields,
-    }) = dtype.set_node()
-    else {
-        return Ok(dtype.clone());
-    };
-    let (left, right) = if side == "left" {
-        (
-            restrict_component(left, rest, roles, bound, null)?,
-            right.clone(),
-        )
-    } else {
-        (
-            left.clone(),
-            restrict_component(right, rest, roles, bound, null)?,
-        )
-    };
-    if left.is_empty()? || right.is_empty()? {
-        return Ok(Type::empty());
-    }
-    let product = left.product(&right);
-    let mut fields = fields.clone();
-    for field in &mut fields {
-        let mut component = product.clone();
-        for side in &field.path {
-            component = component
-                .component(side, true, null)?
-                .ok_or("invalid product field path")?;
-        }
-        field.dtype = component;
-    }
-    Ok(Node::Product {
-        left,
-        right,
-        fields,
-    }
-    .into())
 }
 
 fn projection_relative_to(subject: &Term, parent: &Term, path: &mut Vec<String>) -> bool {
@@ -261,7 +165,7 @@ impl BranchBounds {
         let member = matched != test.negated;
         let current = self.types.get(&test.subject).unwrap_or(&test.subject_type);
         let bound = test.bound(matched)?;
-        let refined = restrict(current, &bound)?;
+        let refined = current.restrict(&bound)?;
         self.reachable = !refined.is_empty()?;
         if &refined != current {
             self.types.insert(test.subject, refined);
@@ -269,7 +173,8 @@ impl BranchBounds {
 
         for (cell, dtype, path) in &test.ancestors {
             let current = self.types.get(cell).unwrap_or(dtype);
-            let refined = restrict_projection(current, path, &bound)?;
+            let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+            let refined = current.restrict_projection(path, &bound, &null)?;
             self.reachable &= !refined.is_empty()?;
             if &refined != current {
                 self.types.insert(*cell, refined);
@@ -518,7 +423,7 @@ impl Evaluator {
             self.restrict_cell_result(&mut value, value_type(&inferred)?.clone())?;
         }
         if let Some(bound) = bounds.types.get(id) {
-            let narrowed = restrict(value_type(&value)?, bound)?;
+            let narrowed = value_type(&value)?.restrict(bound)?;
             self.restrict_cell_result(&mut value, narrowed)?;
             changed = true;
         }
@@ -757,13 +662,13 @@ impl Evaluator {
                 let bound = test.bound(*matched)?;
                 let dtype = value_type(&refined)?;
                 let narrower = if test.subject == value.cell {
-                    restrict(dtype, &bound)?
+                    dtype.restrict(&bound)?
                 } else if let Some((_, _, path)) = test
                     .ancestors
                     .iter()
                     .find(|(parent, _, _)| *parent == value.cell)
                 {
-                    restrict_projection(dtype, path, &bound)?
+                    dtype.restrict_projection(path, &bound, &null)?
                 } else {
                     continue;
                 };
@@ -780,6 +685,45 @@ impl Evaluator {
         };
         refined_plan.expression = Expr::Input(value.cell);
         Completed::new(refined.value, refined.r#type)
+    }
+
+    /// Outermost filter of a saved dimension, following object aliases.
+    pub(crate) fn filter_inputs(
+        mut cell: CellId,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<(CellId, CellId)>> {
+        loop {
+            let (formula, _) = fetch(&cell)?;
+            let mut inputs = formula.inputs.into_iter().filter_map(|input| match input {
+                CellInput::Cell(cell) => Some(cell),
+                CellInput::Name(_) => None,
+            });
+            match (
+                &formula.operation,
+                inputs.next(),
+                inputs.next(),
+                inputs.next(),
+            ) {
+                (
+                    Operation::NamedValue { .. } | Operation::PreparedFields(_),
+                    Some(selected),
+                    None,
+                    None,
+                ) => cell = selected,
+                (
+                    Operation::Call {
+                        method: Method::Filter,
+                        arguments,
+                    },
+                    Some(receiver),
+                    Some(predicate),
+                    None,
+                ) if arguments.as_slice() == [cell_operation::Argument::Input(1)] => {
+                    return Ok(Some((receiver, predicate)));
+                }
+                _ => return Ok(None),
+            }
+        }
     }
 
     /// The exact static range tested by a part's filter, if known.
@@ -803,7 +747,7 @@ impl Evaluator {
         if !test.dynamic.is_empty() || !test.target.subtype(&test.static_target)? {
             return Ok(None);
         }
-        let bound = restrict(&test.subject_type, &test.bound(true)?)?;
+        let bound = test.subject_type.restrict(&test.bound(true)?)?;
         Ok(Some((test.subject, test.subject_type, bound)))
     }
 
@@ -845,7 +789,11 @@ impl Evaluator {
                             wanted.as_ref().expect("requested term"),
                             &mut path,
                         ) {
-                            dtype = restrict_projection(&dtype, &path, &test.bound(true)?)?;
+                            dtype = dtype.restrict_projection(
+                                &path,
+                                &test.bound(true)?,
+                                self.builtins.require("Null")?,
+                            )?;
                         }
                     }
                 }
