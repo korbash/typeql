@@ -412,7 +412,10 @@ impl Store {
                 .iter()
                 .any(|input| matches!(input, Input::Name(key) if updated_names.contains(key)));
             let mut late_names = BTreeSet::new();
-            if substituted || name_changed || formula.operation.is_lookup() {
+            let fixed_member = matches!(&formula.operation, operation::Operation::Member(member)
+                if member.projection || member.scope.is_none());
+            let reselect = formula.operation.is_lookup() && !fixed_member;
+            if substituted || name_changed || reselect {
                 let selected = select(&formula, &updated_names)?;
                 let dependencies = selected
                     .inputs

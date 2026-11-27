@@ -358,6 +358,14 @@ pub(crate) struct Recovery {
     /// The recovered population: the read of the selected table that
     /// represents the target.
     pub population: BindingCell,
+    /// The proven covering partition of this recovery, in population order.
+    #[serde(default)]
+    pub parts: Vec<RecoveryPart>,
+    #[serde(default)]
+    pub discriminator: Option<RecoveryDiscriminator>,
+    /// A joined table whose stored domain covers the whole target.
+    #[serde(default)]
+    pub inner_join: bool,
     /// Selected tables: `namespace.name` to the binding key.
     pub sources: BTreeMap<String, String>,
     /// How each promised property is recovered (architecture §3.10
@@ -377,6 +385,25 @@ pub(crate) struct Recovery {
     /// «Несколько таблиц одного множества»).
     #[serde(default)]
     pub joins: Vec<Recovery>,
+    /// Declaration cells of properties held by nonprimary joined tables.
+    #[serde(default)]
+    pub property_sources: BTreeMap<CellId, usize>,
+}
+
+/// A branch of a proven partition. The population includes the row filter;
+/// the binding identifies the terminal read and tags its physical keys.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RecoveryPart {
+    pub population: BindingCell,
+    pub binding: String,
+    pub literals: Vec<Datum>,
+    pub bound: Option<Type>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RecoveryDiscriminator {
+    pub metric: CellId,
+    pub roles: Vec<String>,
 }
 
 /// The implementation of an inverse key `key` (a declared metric) through
@@ -734,9 +761,13 @@ impl Store {
         Ok(*recovery)
     }
 
-    pub(crate) fn physical_is_published(&self, binding: &str) -> Result<bool> {
+    fn physical_name(&self, binding: &str) -> Result<Option<(CellNameKey, CellName)>> {
         let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
-        let Some(candidate) = self.cell_get_name(&key)? else {
+        Ok(self.cell_get_name(&key)?.map(|name| (key, name)))
+    }
+
+    pub(crate) fn physical_is_published(&self, binding: &str) -> Result<bool> {
+        let Some((key, candidate)) = self.physical_name(binding)? else {
             return Ok(false);
         };
         Ok(
@@ -752,8 +783,7 @@ impl Store {
         &self,
         binding: &str,
     ) -> Result<Option<PhysicalBinding>> {
-        let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
-        let Some(candidate) = self.cell_get_name(&key)? else {
+        let Some((_, candidate)) = self.physical_name(binding)? else {
             return Ok(None);
         };
         if let Value::Error(cause) = self.cell_result_required(&candidate.cell)?.value {

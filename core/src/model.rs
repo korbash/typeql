@@ -148,7 +148,61 @@ pub enum Plan {
     },
     Union {
         branches: Vec<Id>,
+        /// Terminal read tags, in branch order, of a proven covering partition.
+        #[serde(default)]
+        partition: Vec<String>,
+        #[serde(default)]
+        active_parts: Option<Vec<usize>>,
     },
+}
+
+impl Relation {
+    /// Select physical members while preserving the full partition proof and
+    /// branch addresses used by membership tests and decoded expressions.
+    pub(crate) fn restrict_parts(
+        &self,
+        union: &Self,
+        selected: Vec<usize>,
+        next: Id,
+        expressions: &mut crate::formula::Expressions,
+    ) -> Result<Option<[Self; 2]>, crate::CoreError> {
+        let mut union = union.clone();
+        let Plan::Union {
+            partition,
+            active_parts,
+            ..
+        } = &mut union.plan
+        else {
+            return Ok(None);
+        };
+        if partition.is_empty()
+            || active_parts.as_ref().map_or(partition.len(), Vec::len) == selected.len()
+        {
+            return Ok(None);
+        }
+        *active_parts = Some(selected);
+        let previous = union.id;
+        union.id = next;
+        let mut result = self.clone();
+        result.id = next + 1;
+        result.plan = Plan::Result {
+            result_source: Source::relation(next),
+        };
+        let roots = result
+            .schema
+            .iter()
+            .filter_map(|column| column.expression)
+            .collect::<Vec<_>>();
+        let mut projected = expressions
+            .rebind_fields(&roots, previous, next)?
+            .into_iter();
+        for column in &mut result.schema {
+            if column.expression.is_some() {
+                column.expression = projected.next();
+            }
+        }
+        Ok(Some([union, result]))
+    }
 }
 
 impl Plan {

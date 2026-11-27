@@ -447,7 +447,7 @@ impl Compiler {
             }
             Plan::Cross { .. } => Ok(KeyShape::Array),
             Plan::Project { input, .. } => self.population_key_shape(input),
-            Plan::Union { branches } => {
+            Plan::Union { branches, .. } => {
                 let mut shape = KeyShape::Null;
                 for branch in branches {
                     shape = shape.common(self.population_key_shape(branch)?);
@@ -649,17 +649,22 @@ impl Compiler {
             .or_insert_with(|| format!("fact{next}"))
             .clone())
     }
-    fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool, keep_tag: bool) -> Vec<Sql> {
-        let mut columns = selected
+    fn fact_names(
+        selected: &[Column],
+        keep_fact: bool,
+        keep_tag: bool,
+    ) -> impl Iterator<Item = &str> {
+        selected
             .iter()
-            .map(|c| Sql::column(alias, &c.name).aliased(&c.name))
+            .map(|column| column.name.as_str())
+            .chain(keep_fact.then_some(FACT))
+            .chain(keep_tag.then_some(FACT_TAG))
+    }
+
+    fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool, keep_tag: bool) -> Vec<Sql> {
+        let mut columns = Self::fact_names(selected, keep_fact, keep_tag)
+            .map(|name| Sql::column(alias, name).aliased(name))
             .collect::<Vec<_>>();
-        if keep_fact {
-            columns.push(Sql::column(alias, FACT).aliased(FACT));
-        }
-        if keep_tag {
-            columns.push(Sql::column(alias, FACT_TAG).aliased(FACT_TAG));
-        }
         if columns.is_empty() {
             columns.push(Sql::from("1").aliased("__row"));
         }
@@ -744,7 +749,7 @@ impl Compiler {
             let mut select = Select::new(columns);
             select.from = Some(From::aliased(self.cte(&sql, None), &alias));
             select.query()
-        } else if let Plan::Union { branches } = &p.plan {
+        } else if let Plan::Union { branches, .. } = &p.plan {
             self.compile_fact_union(p.id, branches, &selected, true)?
         } else if let Plan::Project { input, conditions } = &p.plan {
             let input = *input;
@@ -850,7 +855,7 @@ impl Compiler {
         }
         match relation.plan {
             Plan::Project { input, .. } => self.fact_tags(input),
-            Plan::Union { branches } => {
+            Plan::Union { branches, .. } => {
                 let mut tags = BTreeSet::new();
                 for branch in branches {
                     let Some(branch) = self.fact_tags(branch)? else {
@@ -862,58 +867,6 @@ impl Compiler {
             }
             _ => Ok(None),
         }
-    }
-
-    /// Whether the fact rows of a population hold each fact at most once.
-    /// A terminal read has one distinct row identity per row; a projection
-    /// filters without multiplying rows.
-    fn unique_facts(&mut self, plan: Id) -> Result<bool> {
-        let relation = self.plan(plan)?;
-        Ok(match (&relation.fact_domain, relation.plan) {
-            (Some(FactDomain::PhysicalRead(_)), Plan::Table { .. } | Plan::Values { .. }) => {
-                relation.identity.as_deref() == Some(crate::model::READ_IDENTITY)
-            }
-            (None, Plan::Project { input, .. }) => self.unique_facts(input)?,
-            (None, Plan::Union { branches }) => self.disjoint_union(&branches)?,
-            _ => false,
-        })
-    }
-
-    /// Branches whose facts are unique and pairwise cannot share a fact:
-    /// they carry disjoint literal tags, or they filter one input by
-    /// provably disjoint literal sets of one column.
-    pub(super) fn disjoint_union(&mut self, branches: &[Id]) -> Result<bool> {
-        if let Some(&disjoint) = self.disjoint_unions.get(branches) {
-            return Ok(disjoint);
-        }
-        let disjoint = self.compute_disjoint_union(branches)?;
-        self.disjoint_unions.insert(branches.to_vec(), disjoint);
-        Ok(disjoint)
-    }
-
-    fn compute_disjoint_union(&mut self, branches: &[Id]) -> Result<bool> {
-        let mut tags = Vec::new();
-        for branch in branches {
-            if !self.unique_facts(*branch)? {
-                return Ok(false);
-            }
-            let Some(branch_tags) = self.fact_tags(*branch)? else {
-                return Ok(false);
-            };
-            tags.push(branch_tags);
-        }
-        let mut seen = HashSet::new();
-        if tags.iter().flatten().all(|tag| seen.insert(tag)) {
-            return Ok(true);
-        }
-        for (i, left) in branches.iter().enumerate() {
-            for (j, right) in branches.iter().enumerate().skip(i + 1) {
-                if !tags[i].is_disjoint(&tags[j]) && !self.disjoint_filters(*left, *right)? {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
     }
 
     /// `x:is(P)` where `x` is a fact of a disjoint union and `P` is exactly
@@ -935,7 +888,12 @@ impl Compiler {
         else {
             return Ok(None);
         };
-        let Plan::Union { branches } = self.plan(union)?.plan else {
+        let Plan::Union {
+            branches,
+            partition,
+            ..
+        } = self.plan(union)?.plan
+        else {
             return Ok(None);
         };
         // Only a whole population or one filter over it, exactly as a union
@@ -949,26 +907,13 @@ impl Compiler {
             } if **input == Source::relation(population) => Some(*dimension_filter),
             _ => return Ok(None),
         };
-        if name != FACT || candidate != FACT || !self.disjoint_union(&branches)? {
+        if name != FACT || candidate != FACT || partition.is_empty() {
             return Ok(None);
         }
-        for branch in &branches {
-            if let Plan::Project { input, conditions } = self.plan(*branch)?.plan {
+        for branch in branches {
+            if let Plan::Project { input, conditions } = self.plan(branch)?.plan {
                 if input == population && conditions == filter.into_iter().collect::<Vec<_>>() {
-                    // A tag shared with another branch does not identify it.
-                    let Some(tags) = self.fact_tags(*branch)? else {
-                        return Ok(None);
-                    };
-                    for other in &branches {
-                        if other != branch
-                            && self
-                                .fact_tags(*other)?
-                                .is_none_or(|other| !other.is_disjoint(&tags))
-                        {
-                            return Ok(None);
-                        }
-                    }
-                    return Ok(Some(tags));
+                    return self.fact_tags(input);
                 }
             }
         }
@@ -985,7 +930,21 @@ impl Compiler {
         let mut branches = Vec::new();
         let variant = self.population_key_shape(plan)? == KeyShape::Variant;
         let tag = self.fact_tags(plan)?.is_some();
-        for id in inputs {
+        let Plan::Union {
+            active_parts,
+            partition,
+            ..
+        } = self.plan(plan)?.plan
+        else {
+            unreachable!()
+        };
+        for (index, id) in inputs.iter().enumerate() {
+            if active_parts
+                .as_ref()
+                .is_some_and(|parts| !parts.contains(&index))
+            {
+                continue;
+            }
             let branch = self.plan(*id)?;
             let wanted = selected.iter().map(|c| c.name.clone()).collect();
             let sql = self.compile_facts(*id, wanted)?;
@@ -1015,11 +974,22 @@ impl Compiler {
             select.from = Some(From::aliased(self.cte(&sql, None), &alias));
             branches.push(select.query());
         }
+        if branches.is_empty() {
+            let mut columns = Self::fact_names(selected, keep_fact, keep_fact && tag)
+                .map(|name| Sql::null().aliased(name))
+                .collect::<Vec<_>>();
+            if columns.is_empty() {
+                columns.push(Sql::from("1").aliased("__row"));
+            }
+            let mut select = Select::new(columns);
+            select.clauses.push(Clause::Where(vec!["FALSE".into()]));
+            return Ok(select.query());
+        }
         let alias = self.alias(plan, "u");
         // Branches with pairwise different literal key tags cannot share a
         // fact, and each one yields one row per fact: deduplication and the
         // conflict check below are no-ops, and a plain concatenation is equal.
-        if self.disjoint_union(inputs)? {
+        if !partition.is_empty() {
             let union = Query::union(branches, true);
             return Ok(if keep_fact {
                 union

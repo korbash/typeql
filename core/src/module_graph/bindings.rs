@@ -427,6 +427,10 @@ impl Graph {
             tables: objects,
             lookups: vec![],
             joins: vec![],
+            parts: vec![],
+            discriminator: None,
+            inner_join: false,
+            property_sources: BTreeMap::new(),
         };
         let name = declaration.name(&key);
         // The same `from` again in one module: a set has one `from`.
@@ -472,7 +476,7 @@ impl Graph {
                     module: origin.declared_by.clone(),
                     name: format!("binding_from:{key}"),
                 };
-                let binding = CellNameKey::Project(ProjectName::Binding(key));
+                let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
                 // Reclaim this unchanged publication, or its rejection, from
                 // the retiring module.
                 for reclaimed in [binding, diagnostic] {
@@ -480,6 +484,7 @@ impl Graph {
                         store.cell_put_name(&reclaimed, &candidate)?;
                     }
                 }
+                store.retain_recovery_population(&key, &target)?;
                 return Ok(());
             }
         }
@@ -550,6 +555,9 @@ impl Graph {
             (BindingCell::named(key, "population"), derived.population),
             (BindingCell::named(key, "visible"), visible),
         ];
+        let parts = recovery_parts(&derived.parts, &mut slots, |index| {
+            BindingCell::named(key, &format!("part:{index}"))
+        });
         let mut lookups = Lookups::default();
         // Every promised property, in view order, wherever it is read.
         let mut derivations = Vec::new();
@@ -567,6 +575,7 @@ impl Graph {
             derivations.push(field);
         }
         let mut joins = Vec::new();
+        let mut property_sources = BTreeMap::new();
         for (index, join) in derived.joins.iter().enumerate() {
             let slot = |name: &str| BindingCell::named(key, &format!("join:{index}:{name}"));
             slots.push((slot("target"), target));
@@ -574,6 +583,13 @@ impl Graph {
             slots.push((slot("population"), join.population));
             let mut fields = Vec::new();
             for (field, implementation) in &join.fields {
+                if !identifying.contains(&field.field) {
+                    let (_, metric) = promised
+                        .iter()
+                        .find(|(name, _)| *name == field.field)
+                        .expect("join recovers a promised property");
+                    property_sources.insert(store.physical_declared_metric(metric)?, index);
+                }
                 let mut field = field.clone();
                 let cell = slot(&format!("field:{}", field.field));
                 field.cell = Some(cell.clone());
@@ -587,6 +603,10 @@ impl Graph {
                 identity: identity.clone(),
                 fact_value: fact_value.clone(),
                 population: slot("population"),
+                parts: vec![],
+                discriminator: None,
+                inner_join: join.inner,
+                property_sources: BTreeMap::new(),
                 sources: BTreeMap::from([(join.source.clone(), join.binding.clone())]),
                 fields,
                 tables: vec![],
@@ -621,6 +641,10 @@ impl Graph {
             tables: vec![],
             lookups,
             joins,
+            parts,
+            discriminator: derived.discriminator,
+            inner_join: false,
+            property_sources,
         };
         Ok(Ok((declaration, slots)))
     }
@@ -821,6 +845,8 @@ impl Graph {
             Err(_) => return Ok(Err(missing)),
         };
         // The key may be stored by a table joined by identity.
+        let parts = derived.parts;
+        let discriminator = derived.discriminator;
         let (population, derived) = match derived
             .joins
             .into_iter()
@@ -849,6 +875,9 @@ impl Graph {
             (slot_name("target_selection"), target_selection),
             (slot_name("population"), population),
         ];
+        let parts = recovery_parts(&parts, &mut slots, |index| {
+            slot_name(&format!("part:{index}"))
+        });
         let mut derivations = Vec::new();
         for (mut derivation, implementation) in derived {
             let field_slot = slot_name(&format!("field:{}", derivation.field));
@@ -881,6 +910,10 @@ impl Graph {
                 identity,
                 fact_value: vec![],
                 population: slot_name("population"),
+                parts,
+                discriminator,
+                inner_join: false,
+                property_sources: BTreeMap::new(),
                 sources: tables,
                 fields: derivations,
                 tables: recovery.tables.clone(),
@@ -1001,22 +1034,25 @@ impl Graph {
             inputs: vec![CellInput::Cell(target), CellInput::Cell(failure)],
         })?;
         crate::context::with(|c| {
-            let name = CellNameKey::Project(ProjectName::Binding(key));
+            let name = CellNameKey::Project(ProjectName::Binding(key.clone()));
             c.store.cell_check_export(&name, None)?;
+            let metadata = NameMetadata::new(
+                origin,
+                NameProvenance::PhysicalBinding {
+                    kind: crate::storage::bindings::BindingKind::Recovery,
+                    definition: site.location.clone(),
+                },
+            );
             c.store.cell_put_name(
                 &name,
                 &CellName {
                     source: None,
                     cell,
-                    metadata: NameMetadata::new(
-                        origin,
-                        NameProvenance::PhysicalBinding {
-                            kind: crate::storage::bindings::BindingKind::Recovery,
-                            definition: site.location.clone(),
-                        },
-                    ),
+                    metadata: metadata.clone(),
                 },
-            )
+            )?;
+            c.store
+                .save_recovery_population(&key, &target, &metadata, true)
         })
     }
 
@@ -1329,6 +1365,7 @@ impl Graph {
                     ),
                     inputs: vec![CellInput::Cell(target), CellInput::Cell(failure)],
                 })?;
+                store.save_recovery_population(&key, &target, &root.metadata, true)?;
                 store.cell_put_name(
                     &binding,
                     &CellName {
@@ -1345,6 +1382,7 @@ impl Graph {
                 )?;
             } else if let Some(error) = rejected.remove(&key) {
                 store.cell_delete_name(&binding)?;
+                store.drop_recovery_population(&key, &recovery.target.cell(store)?)?;
                 reject_recovery(store, name, root.metadata, &diagnostic, error)?;
             } else {
                 store.cell_delete_name(&diagnostic)?;
@@ -1363,6 +1401,27 @@ impl Graph {
         }
         Ok(())
     }
+}
+
+fn recovery_parts(
+    parts: &[super::derivation::DerivedPart],
+    slots: &mut Vec<(BindingCell, CellId)>,
+    mut slot: impl FnMut(usize) -> BindingCell,
+) -> Vec<crate::storage::bindings::RecoveryPart> {
+    parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let population = slot(index);
+            slots.push((population.clone(), part.population));
+            crate::storage::bindings::RecoveryPart {
+                population,
+                binding: part.binding.clone(),
+                literals: part.literals.clone(),
+                bound: part.bound.clone(),
+            }
+        })
+        .collect()
 }
 
 /// The properties `from` promises (semantics §5.4): every declared base
@@ -1602,6 +1661,7 @@ fn recovery_slots(recovery: &Recovery, key: &str) -> Vec<BindingCell> {
             recovery.target_selection.clone(),
             recovery.population.clone(),
         ]);
+        out.extend(recovery.parts.iter().map(|part| part.population.clone()));
         out.extend(
             recovery
                 .fields

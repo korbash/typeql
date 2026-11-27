@@ -663,6 +663,63 @@ impl Expressions {
     pub fn get(&self, id: usize) -> Option<&Expression> {
         self.nodes.get(&id)
     }
+    /// Rebind current-row fields to a projected population, leaving lookup
+    /// scopes and their plans intact.
+    pub(crate) fn rebind_fields(
+        &mut self,
+        roots: &[usize],
+        from: usize,
+        to: usize,
+    ) -> Result<Vec<usize>, crate::CoreError> {
+        use std::collections::{BTreeSet, HashMap};
+        let mut work = roots.to_vec();
+        let mut order = BTreeSet::new();
+        while let Some(id) = work.pop() {
+            if id == 0 || !order.insert(id) {
+                continue;
+            }
+            let node = self.get(id).ok_or("missing projected expression")?;
+            match &node.kind {
+                ExpressionKind::MetricRelation { parent, .. }
+                | ExpressionKind::InQuery { value: parent, .. } => work.push(*parent),
+                _ => node.visit_refs(
+                    &mut |child| {
+                        work.push(*child);
+                        Ok(())
+                    },
+                    &mut |_| Ok(()),
+                    &mut |_| Ok(()),
+                )?,
+            }
+        }
+        let mut mapped = HashMap::new();
+        for id in order {
+            let original = self.get(id).ok_or("missing projected expression")?.clone();
+            let mut replacement = original.clone();
+            let remap = |child| mapped.get(&child).copied().unwrap_or(child);
+            match &mut replacement.kind {
+                ExpressionKind::MetricRelation { parent, .. }
+                | ExpressionKind::InQuery { value: parent, .. } => *parent = remap(*parent),
+                _ => {
+                    replacement =
+                        replacement.try_map_refs(&mut |child| Ok(remap(child)), &mut Ok, &mut Ok)?
+                }
+            }
+            if let ExpressionKind::Field { plan, .. } = &mut replacement.kind {
+                if *plan == from {
+                    *plan = to;
+                }
+            }
+            if replacement != original {
+                mapped.insert(id, self.add(replacement)?);
+            }
+        }
+        Ok(roots
+            .iter()
+            .map(|id| mapped.get(id).copied().unwrap_or(*id))
+            .collect())
+    }
+
     pub fn add(&mut self, node: Expression) -> Result<usize, crate::CoreError> {
         node.validate()?;
         let id = self.next;

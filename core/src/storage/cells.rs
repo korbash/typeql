@@ -144,14 +144,14 @@ impl Name {
 impl Store {
     pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
         let id = formula.id()?;
-        if self.cell_formula(&id)?.is_some() {
+        if self.cell_has_formula(&id)? {
             return Ok(id);
         }
         // Inputs must already exist. Construction order is a topological order;
         // unresolved/self references cannot accidentally enter the cell graph.
         for input in &formula.inputs {
             if let Input::Cell(input) = input {
-                if self.cell_formula(input)?.is_none() {
+                if !self.cell_has_formula(input)? {
                     return Err(format!("unresolved formula input {}", input).into());
                 }
             }
@@ -174,6 +174,16 @@ impl Store {
         Ok(id)
     }
     pub(crate) fn cell_formula(&self, id: &CellId) -> Result<Option<Formula>> {
+        self.read_cell_formula(id, codec::read_formula)
+    }
+    pub(super) fn cell_has_formula(&self, id: &CellId) -> Result<bool> {
+        Ok(self.read_cell_formula(id, |_| Ok(()))?.is_some())
+    }
+    fn read_cell_formula<T>(
+        &self,
+        id: &CellId,
+        read: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
         let key = id.0;
         read!(self, tx, {
             let table = tx
@@ -182,11 +192,27 @@ impl Store {
             table
                 .get(&key)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| codec::read_formula(data.value()))
+                .map(|data| read(data.value()))
                 .transpose()
         })
     }
     pub(crate) fn cell_result(&self, id: &CellId) -> Result<Option<CellResult>> {
+        self.read_cell_result(id, codec::read_result)
+    }
+    pub(crate) fn cell_has_result(&self, id: &CellId) -> Result<bool> {
+        Ok(self.read_cell_result(id, |_| Ok(()))?.is_some())
+    }
+    fn cell_error(&self, id: &CellId) -> Result<Option<crate::error::SemanticError>> {
+        self.read_cell_result(id, codec::read_error)?
+            .ok_or_else(|| {
+                crate::CoreError::Internal(format!("invariant violated: cell {} has no result", id))
+            })
+    }
+    fn read_cell_result<T>(
+        &self,
+        id: &CellId,
+        read: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<Option<T>> {
         let key = id.0;
         read!(self, tx, {
             let table = tx
@@ -195,7 +221,7 @@ impl Store {
             table
                 .get(&key)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| codec::read_result(data.value()))
+                .map(|data| read(data.value()))
                 .transpose()
         })
     }

@@ -6,7 +6,7 @@ use super::*;
 use crate::lua_boundary::ScalarSyntax;
 use crate::recoverability::{term, Deriver, StoredColumn};
 use crate::semantic_plan::values::StaticType;
-use crate::storage::bindings::{columns, Contract, FieldDerivation};
+use crate::storage::bindings::{columns, Contract, FieldDerivation, RecoveryDiscriminator};
 use crate::storage::cell_operation::{Datum, Member};
 use crate::storage::CellInput;
 
@@ -19,6 +19,15 @@ pub(super) struct Derived {
     /// Other tables of the set joined by identity, each with the identity
     /// and the properties it alone stores.
     pub joins: Vec<DerivedJoin>,
+    pub parts: Vec<DerivedPart>,
+    pub discriminator: Option<RecoveryDiscriminator>,
+}
+
+pub(super) struct DerivedPart {
+    pub population: CellId,
+    pub binding: String,
+    pub literals: Vec<crate::datum::Datum>,
+    pub bound: Option<crate::semantic_plan::Type>,
 }
 
 /// A table of the set joined by identity (reverse-sources.md «Несколько
@@ -26,6 +35,7 @@ pub(super) struct Derived {
 pub(super) struct DerivedJoin {
     pub source: String,
     pub binding: String,
+    pub inner: bool,
     pub population: CellId,
     pub fields: Vec<(FieldDerivation, CellId)>,
 }
@@ -42,14 +52,7 @@ impl Derived {
 fn fetch(
     store: &crate::storage::Store,
 ) -> impl FnMut(&CellId) -> Result<(CellFormula, crate::semantic_plan::values::Completed)> + '_ {
-    move |id: &CellId| {
-        Ok((
-            store
-                .cell_formula(id)?
-                .ok_or("missing recovered field formula")?,
-            store.cell_result_required(id)?,
-        ))
-    }
+    move |id: &CellId| store.population_cell(id)
 }
 
 /// `Base.metric` for a declared metric, the presentation for a dimension.
@@ -91,6 +94,14 @@ struct Part {
 
 /// The promised properties derived from one table: each one or the
 /// premise it misses.
+struct PromisedProperty {
+    name: String,
+    term: crate::recoverability::Term,
+    domain: Option<crate::semantic_plan::Type>,
+    result: crate::semantic_plan::Type,
+    projection: Option<Vec<String>>,
+}
+
 struct PartDerived {
     population: CellId,
     fields: Vec<std::result::Result<(FieldDerivation, CellId), String>>,
@@ -147,6 +158,7 @@ impl Graph {
             .ok_or("from target must be a dimension")?;
         let mut whole = Vec::new();
         let mut parts = Vec::new();
+        let mut domains = Vec::new();
         for (name, binding) in sources {
             let Some(physical) = store.checked_physical_binding(binding)? else {
                 continue;
@@ -168,6 +180,7 @@ impl Graph {
                 whole.push(part);
             } else if target_domain.covers(&candidate)? {
                 parts.push(part);
+                domains.push(candidate);
             } else {
                 let stored = match store.cell_result_required(&part.domain)?.r#type {
                     StaticType::Set(dtype) => dtype.presentation()?,
@@ -192,28 +205,63 @@ impl Graph {
             )
             .into());
         }
+        let mut read_fetch = fetch(store);
+        let null =
+            crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let promised = target_fields
+            .iter()
+            .map(|(name, cell)| {
+                let (_, value) = read_fetch(cell)?;
+                let (domain, result) = match value.r#type {
+                    StaticType::Metric(dtype) => (Some(dtype.domain), dtype.result),
+                    StaticType::Set(dtype) => (None, dtype),
+                    _ => {
+                        return Err(
+                            format!("{target_name}.{name}: поле должно быть метрикой").into()
+                        )
+                    }
+                };
+                let projection = match &domain {
+                    Some(domain) => crate::storage::bindings::row_key::projection(
+                        domain,
+                        cell,
+                        &null,
+                        &mut read_fetch,
+                    )?,
+                    None => None,
+                };
+                Ok(PromisedProperty {
+                    name: name.clone(),
+                    term: term(cell, &mut read_fetch)?,
+                    domain,
+                    result,
+                    projection,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         if !whole.is_empty() {
             return self.derive_joined(
                 &target_name,
                 &target_domain,
                 target_fields,
+                &promised,
                 identity,
                 whole,
                 parts,
             );
         }
         // Rule 7 only proves a partition from filters of the target itself.
-        let mut read_fetch = fetch(store);
         let mut evaluator = cell_evaluator()?;
         let mut tests = Vec::new();
         for part in &parts {
             let mut test = None;
             if let Some((receiver, predicate)) = filter_of(store, &part.domain)? {
-                if store
-                    .cell_dimension_domain(&receiver)?
-                    .map(|receiver| target_domain.equivalent(&receiver))
-                    .transpose()?
-                    .unwrap_or(false)
+                if receiver == *target
+                    || store
+                        .cell_dimension_domain(&receiver)?
+                        .map(|receiver| target_domain.equivalent(&receiver))
+                        .transpose()?
+                        .unwrap_or(false)
                 {
                     if let Some((metric, entire, bound)) =
                         evaluator.static_test(predicate, &mut read_fetch)?
@@ -224,33 +272,46 @@ impl Graph {
             }
             tests.push(test);
         }
-        let mut domains = Vec::new();
-        for part in &parts {
-            domains.push(
-                store
-                    .cell_dimension_domain(&part.domain)?
-                    .ok_or("stored set must be a dimension")?,
-            );
-        }
-        // Distinct literals of the same scalar test form disjoint parts.
-        // General bounds still use the semantic proof below.
-        let mut seen = std::collections::HashSet::new();
-        let distinct_literals = if let Some(Some((term, _, _, first))) = tests.first() {
-            if let Some(crate::sets::Node::Literal { primitive, .. }) = first.set_node() {
-                tests.iter().all(|test| {
-                    let Some((other, _, _, bound)) = test else {
-                        return false;
-                    };
-                    matches!(bound.set_node(),
-                        Some(crate::sets::Node::Literal { primitive: carrier, value })
-                        if term == other && carrier == primitive && seen.insert(value))
+        // Compare finite bounds in one pass over their normalized literals.
+        let finite = |dtype: &crate::semantic_plan::Type| {
+            use crate::sets::Node;
+            let alternatives = match dtype.set_node() {
+                Some(Node::Union { parts }) => parts.as_slice(),
+                _ => std::slice::from_ref(dtype),
+            };
+            alternatives
+                .iter()
+                .map(|part| match part.set_node() {
+                    Some(Node::Literal { primitive, value }) => {
+                        Some((primitive.clone(), value.clone()))
+                    }
+                    _ => None,
                 })
-            } else {
-                false
-            }
-        } else {
-            false
+                .collect::<Option<Vec<_>>>()
         };
+        let literals = tests
+            .iter()
+            .map(|test| test.as_ref().and_then(|(_, _, _, bound)| finite(bound)))
+            .collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        let mut carrier = None;
+        let same_test = tests
+            .first()
+            .and_then(Option::as_ref)
+            .is_some_and(|(first, _, _, _)| {
+                tests
+                    .iter()
+                    .all(|test| test.as_ref().is_some_and(|(term, _, _, _)| term == first))
+            });
+        let distinct_literals = same_test
+            && literals.iter().all(|literals| {
+                literals.as_ref().is_some_and(|literals| {
+                    literals.iter().all(|(primitive, value)| {
+                        carrier.get_or_insert_with(|| primitive.clone()) == primitive
+                            && seen.insert(value)
+                    })
+                })
+            });
         if !distinct_literals {
             for left in 0..parts.len() {
                 for right in left + 1..parts.len() {
@@ -270,16 +331,20 @@ impl Graph {
                 }
             }
         }
-        let partition = if let Some(Some((tested, _, entire, _))) = tests.first() {
-            let mut union = crate::semantic_plan::Type::empty();
-            let mut same = true;
-            for test in &tests {
-                match test {
-                    Some((part, _, _, bound)) if part == tested => union = union.union(bound)?,
-                    _ => same = false,
+        let partition = if same_test {
+            let (_, _, entire, _) = tests[0].as_ref().expect("one static test");
+            match finite(entire).filter(|_| distinct_literals) {
+                Some(values) => values.iter().all(|(primitive, value)| {
+                    Some(primitive) == carrier.as_ref() && seen.contains(value)
+                }),
+                None => {
+                    let mut union = crate::semantic_plan::Type::empty();
+                    for test in tests.iter().flatten() {
+                        union = union.union(&test.3)?;
+                    }
+                    entire.subtype(&union)?
                 }
             }
-            same && entire.subtype(&union)?
         } else {
             false
         };
@@ -306,15 +371,30 @@ impl Graph {
             )
             .into());
         }
+        let discriminator = match tests.first() {
+            Some(Some((term, _, _, _))) if partition => {
+                use crate::recoverability::Term;
+                let mut cursor = term;
+                let mut roles = Vec::new();
+                while let Term::Project { parent, role } = cursor {
+                    roles.push(role.clone());
+                    cursor = parent;
+                }
+                roles.reverse();
+                match cursor {
+                    Term::Leaf(metric) => Some(RecoveryDiscriminator {
+                        metric: *metric,
+                        roles,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let premise = match tests.first() {
             Some(Some((_, tested, _, _))) if partition => {
                 let metric = metric_name(store, tested)?;
-                let mut literals = true;
-                for part in &parts {
-                    literals &= crate::recoverability::literal_part(&part.domain, &mut read_fetch)?
-                        .is_some();
-                }
-                let kind = if literals {
+                let kind = if literals.iter().all(Option::is_some) {
                     "литералам"
                 } else {
                     "типам значений"
@@ -330,7 +410,7 @@ impl Graph {
         let mut errors = Vec::new();
         for part in &parts {
             match self
-                .derive_part(&target_name, target_fields, part)
+                .derive_part(&target_name, &promised, part)
                 .and_then(PartDerived::complete)
             {
                 Ok(part) => derived.push(part),
@@ -412,6 +492,23 @@ impl Graph {
             population,
             fields,
             joins: vec![],
+            discriminator,
+            parts: parts
+                .into_iter()
+                .zip(derived)
+                .zip(literals)
+                .zip(tests)
+                .map(|(((part, (population, _)), literal), test)| DerivedPart {
+                    population,
+                    binding: part.binding,
+                    literals: literal
+                        .into_iter()
+                        .flatten()
+                        .map(|(_, value)| value)
+                        .collect(),
+                    bound: test.map(|(_, _, _, bound)| bound),
+                })
+                .collect(),
         })
     }
 
@@ -425,6 +522,7 @@ impl Graph {
         target_name: &str,
         target_domain: &crate::semantic_plan::domains::Domain,
         target_fields: &[(String, CellId)],
+        promised: &[PromisedProperty],
         identity: &[String],
         whole: Vec<Part>,
         parts: Vec<Part>,
@@ -433,7 +531,7 @@ impl Graph {
         let single = tables.len() == 1;
         let mut derived = Vec::new();
         for table in &tables {
-            derived.push(self.derive_part(target_name, target_fields, table)?);
+            derived.push(self.derive_part(target_name, promised, table)?);
         }
         if single {
             let (population, fields) = derived.pop().expect("one table").complete()?;
@@ -441,6 +539,8 @@ impl Graph {
                 population,
                 fields,
                 joins: vec![],
+                parts: vec![],
+                discriminator: None,
             });
         }
         let mut errors = Vec::new();
@@ -541,8 +641,8 @@ impl Graph {
         let mut assembled = assembled.into_iter();
         let (population, fields) = assembled.next().expect("a table of the whole target");
         let mut joins = Vec::new();
-        for (table, (population, fields)) in assembled.enumerate() {
-            let table = tables[table + 1];
+        for (index, (population, fields)) in assembled.enumerate() {
+            let table = tables[index + 1];
             if fields
                 .iter()
                 .all(|(field, _)| identity.contains(&field.field))
@@ -552,6 +652,7 @@ impl Graph {
             joins.push(DerivedJoin {
                 source: table.name.clone(),
                 binding: table.binding.clone(),
+                inner: index + 1 < whole.len(),
                 population,
                 fields,
             });
@@ -560,6 +661,8 @@ impl Graph {
             population,
             fields,
             joins,
+            parts: vec![],
+            discriminator: None,
         })
     }
 
@@ -616,7 +719,7 @@ impl Graph {
     fn derive_part(
         &self,
         target_name: &str,
-        target_fields: &[(String, CellId)],
+        promised: &[PromisedProperty],
         part: &Part,
     ) -> Result<PartDerived> {
         let store = &crate::context::current().store;
@@ -691,35 +794,21 @@ impl Graph {
         }
         let mut fields = Vec::new();
         let mut evaluator = cell_evaluator()?;
-        for (name, cell) in target_fields {
-            let (_, value) = read_fetch(cell)?;
-            // The fact of a union of bases is recovered as a reference to
-            // one of them (rules 4 and 6).
-            let (domain, result) = match value.r#type {
-                StaticType::Metric(dtype) => (Some(dtype.domain), dtype.result),
-                StaticType::Set(dtype) => (None, dtype),
-                _ => return Err(format!("{}: поле должно быть метрикой", subject(name)).into()),
-            };
+        let constraints = evaluator.filter_constraints(&part.domain, &mut read_fetch)?;
+        let null =
+            crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        for property in promised {
+            let PromisedProperty {
+                name,
+                term: requested,
+                domain,
+                result,
+                projection,
+            } = property;
             let result =
-                evaluator.filtered_value_type(&part.domain, cell, result, &mut read_fetch)?;
-            let requested = term(cell, &mut read_fetch)?;
-            // A role of a fact value is read from a column storing the same
-            // role, as a published metric or as the projection of the fact
-            // (rules 1 and 2): the row key infers it the same way.
-            let null = crate::semantic_plan::Type::builtin(
-                crate::semantic_plan::identity::BuiltinKind::Null,
-            );
+                evaluator.apply_filter_constraints(requested, result.clone(), &constraints)?;
             let mut role = None;
-            if let Some(path) = match &domain {
-                Some(domain) => crate::storage::bindings::row_key::projection(
-                    domain,
-                    cell,
-                    &null,
-                    &mut read_fetch,
-                )?,
-                None => None,
-            } {
-                let domain = domain.as_ref().expect("a metric field");
+            if let (Some(path), Some(domain)) = (projection, domain) {
                 for (column, member) in &members {
                     if crate::storage::bindings::row_key::projection(
                         domain,
@@ -727,7 +816,7 @@ impl Graph {
                         &null,
                         &mut read_fetch,
                     )?
-                    .is_some_and(|stored| stored == path)
+                    .is_some_and(|stored| &stored == path)
                     {
                         role = Some(column.clone());
                         break;
@@ -741,7 +830,7 @@ impl Graph {
             };
             let derivation = match role {
                 Some(column) => Ok((crate::recoverability::Recipe::Column { column }, vec![])),
-                None => deriver.derive(&subject(name), &requested, &result)?,
+                None => deriver.derive(&subject(name), requested, &result)?,
             };
             match derivation {
                 Ok((recipe, mut premises)) => {

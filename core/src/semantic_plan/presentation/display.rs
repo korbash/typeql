@@ -2,7 +2,7 @@
 use super::*;
 use crate::formula::{Branch, Operator};
 use crate::model::StorageKind;
-use crate::semantic_plan::{domains::Domain, identity::BuiltinKind};
+use crate::semantic_plan::identity::BuiltinKind;
 use crate::sets::Node;
 use crate::storage::bindings::columns;
 
@@ -228,38 +228,34 @@ impl View<'_> {
     fn reference_kind_uncached(&mut self, mut dtype: &Type) -> Result<Option<StorageKind>> {
         let store = self.physical;
         let day = self.day.clone();
-        let contracts = self.recoveries()?;
         loop {
-            let requested = Domain::typed(dtype.clone());
+            let source = Source::Nominal {
+                domain: dtype.clone(),
+            };
+            let key = source.population_key()?;
             let mut kind = None;
-            for binding in contracts {
-                let recovery = &binding.recovery;
-                let Some(domain) = binding.domain.as_ref() else {
-                    continue;
-                };
-                // A fact-valued recovery shows the key itself, not an identity.
-                if !requested.equivalent(domain)? || recovery.is_fact_value() {
-                    continue;
+            if let Some((_, recovery)) = store.selected_recovery(&key)? {
+                if !recovery.is_fact_value() {
+                    let selection = recovery.target_selection.cell(store)?;
+                    let (_, identity) = columns(store, &selection)?
+                        .into_iter()
+                        .find(|(name, _)| name == &recovery.identity)
+                        .ok_or("selected binding has no identity metric")?;
+                    let value = store.cell_result_required(&identity)?;
+                    let StaticType::Metric(identity) = value.r#type else {
+                        return Err("selected identity is not a metric".into());
+                    };
+                    // A selected identity may itself be a nominal fact. Its
+                    // encoded value is already carried by the reference.
+                    if bindings::nominal_domain(&identity.result)?.is_none() {
+                        kind = Some(
+                            identity
+                                .result
+                                .display_scalar_kind(day.as_ref())?
+                                .ok_or(DISPLAY_TYPE_ERROR)?,
+                        );
+                    }
                 }
-                let selection = recovery.target_selection.cell(store)?;
-                let (_, identity) = columns(store, &selection)?
-                    .into_iter()
-                    .find(|(name, _)| name == &recovery.identity)
-                    .ok_or("selected binding has no identity metric")?;
-                let value = store.cell_result_required(&identity)?;
-                let StaticType::Metric(identity) = value.r#type else {
-                    return Err("selected identity is not a metric".into());
-                };
-                // A selected identity may itself be a nominal fact. Its
-                // encoded value is already carried by the reference.
-                if bindings::nominal_domain(&identity.result)?.is_some() {
-                    continue;
-                }
-                let scalar = identity
-                    .result
-                    .display_scalar_kind(day.as_ref())?
-                    .ok_or(DISPLAY_TYPE_ERROR)?;
-                require_common_kind(&mut kind, scalar)?;
             }
             if kind.is_some() {
                 return Ok(kind);
@@ -339,12 +335,4 @@ impl View<'_> {
         })?;
         Ok((label, kind))
     }
-}
-
-fn require_common_kind(current: &mut Option<StorageKind>, other: StorageKind) -> Result<()> {
-    if current.is_some_and(|kind| kind != other) {
-        return Err(DISPLAY_TYPE_ERROR.into());
-    }
-    *current = Some(other);
-    Ok(())
 }

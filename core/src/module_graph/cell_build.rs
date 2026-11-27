@@ -38,7 +38,7 @@ pub(super) fn compose_current_names(
 }
 pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
     let id = crate::context::with(|c| c.store.cell_put(&formula))?;
-    if crate::context::with(|c| c.store.cell_result(&id))?.is_some() {
+    if crate::context::with(|c| c.store.cell_has_result(&id))? {
         return Ok(id);
     }
     let mut evaluator = cell_evaluator()?;
@@ -160,8 +160,15 @@ pub(crate) fn forget_sdk_types() {
     SDK_TYPES.with(|types| types.borrow_mut().take());
 }
 pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evaluator> {
+    let evaluator = |types| {
+        crate::semantic_plan::evaluation::Evaluator::new(types).map(|evaluator| {
+            evaluator.with_input_formula(|cell| {
+                crate::context::with(|context| context.store.cell_formula(cell))
+            })
+        })
+    };
     if let Some(types) = SDK_TYPES.with(|types| types.borrow().clone()) {
-        return crate::semantic_plan::evaluation::Evaluator::new(&types);
+        return evaluator(&types);
     }
     use crate::semantic_plan::{
         identity::{BaseIdentity, BuiltinKind},
@@ -197,7 +204,7 @@ pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evalu
         }
     }
     SDK_TYPES.with(|cached| *cached.borrow_mut() = Some(types.clone()));
-    crate::semantic_plan::evaluation::Evaluator::new(&types)
+    evaluator(&types)
 }
 #[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {

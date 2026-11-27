@@ -63,11 +63,7 @@ pub(crate) fn project(
         physical: store,
         day: evaluator.builtin("Day").cloned(),
         physical_columns: BTreeMap::new(),
-        recoveries: None,
-        recovery_by_population: HashMap::new(),
         reference_kinds: HashMap::new(),
-        failed_recovery_sources: None,
-        missing_physical_populations: BTreeSet::new(),
         complete_vertical_joins: BTreeSet::new(),
         discriminated_columns: BTreeMap::new(),
         active_bindings: BTreeSet::new(),
@@ -165,11 +161,7 @@ struct View<'a> {
     physical: &'a crate::storage::Store,
     day: Option<Type>,
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
-    recoveries: Option<Vec<bindings::RecoverySource>>,
-    recovery_by_population: HashMap<String, Vec<usize>>,
     reference_kinds: HashMap<String, Option<model::StorageKind>>,
-    failed_recovery_sources: Option<BTreeMap<String, String>>,
-    missing_physical_populations: BTreeSet<String>,
     complete_vertical_joins: BTreeSet<usize>,
     discriminated_columns: BTreeMap<(usize, String), usize>,
     active_bindings: BTreeSet<String>,
@@ -832,50 +824,89 @@ impl View<'_> {
             parent
         };
         self.independent(|view| {
-            let (source, key, value, asof, name) = match (&lookup, &view.decoder_scope) {
-                (Lookup::Inverse | Lookup::DiscriminatedInverse { .. }, Some((binding, scope))) => {
-                    let selected = view.physical.physical_inverse(binding, scope, function)?;
-                    let (source, key, value) = view.inverse_binding(selected)?;
-                    (source, key, value, None, "inverse")
+            let (mut source, mut key, mut value, asof, name, recovery) =
+                match (&lookup, &view.decoder_scope) {
+                    (
+                        Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
+                        Some((binding, scope)),
+                    ) => {
+                        let selected = view.physical.physical_inverse(binding, scope, function)?;
+                        let recovery = selected.recovery.clone();
+                        let (source, key, value) = view.inverse_binding(selected)?;
+                        (source, key, value, None, "inverse", Some(recovery))
+                    }
+                    _ => {
+                        let (formula, completed) = view.load(function)?;
+                        let Value::Metric(plan) = completed.value else {
+                            return Err("lookup input is not a metric".into());
+                        };
+                        let source = view.source(function, &formula, &plan.source)?;
+                        let (key, value, asof, name, recovery) = match lookup {
+                            Lookup::Asof { next } => (
+                                source.group_key().ok_or("asof lost its grouping key")?,
+                                view.cell(function)?,
+                                Some(if next {
+                                    crate::formula::AsofFallback::Next
+                                } else {
+                                    crate::formula::AsofFallback::None
+                                }),
+                                "asof",
+                                None,
+                            ),
+                            Lookup::Inverse | Lookup::DiscriminatedInverse { .. } => {
+                                let key = view.cell(function)?;
+                                let value = view.expression(
+                                    function,
+                                    &formula,
+                                    Expr::Node(Box::new(Expression {
+                                        meta: Metadata::default(),
+                                        kind: ExpressionKind::Field {
+                                            plan: plan.source.clone(),
+                                            name: model::FACT_IDENTITY.into(),
+                                        },
+                                    })),
+                                )?;
+                                (
+                                    key,
+                                    value,
+                                    None,
+                                    "inverse",
+                                    view.physical
+                                        .selected_recovery(
+                                            &view.source_key(&plan.source, &formula)?,
+                                        )?
+                                        .map(|(_, recovery)| recovery),
+                                )
+                            }
+                        };
+                        (source, key, value, asof, name, recovery)
+                    }
+                };
+            let mut plan = None;
+            if let Some(recovery) = recovery {
+                let probe = view.load(receiver)?.1.r#type;
+                let probe = match &probe {
+                    StaticType::Metric(metric) => Some(&metric.result),
+                    StaticType::Set(dtype) | StaticType::Literal(dtype) => Some(dtype),
+                    _ => None,
+                };
+                if let (Some(probe), Some(previous)) = (probe, source.plan()) {
+                    if let Some(selected) =
+                        view.restrict_inverse(&recovery, function, probe, Some(parent), &source)?
+                    {
+                        let projected =
+                            view.expressions
+                                .rebind_fields(&[key, value], previous, selected)?;
+                        key = projected[0];
+                        value = projected[1];
+                        source = model::Source::relation(selected);
+                        plan = Some(previous);
+                    }
                 }
-                _ => {
-                    let (formula, completed) = view.load(function)?;
-                    let Value::Metric(plan) = completed.value else {
-                        return Err("lookup input is not a metric".into());
-                    };
-                    let source = view.source(function, &formula, &plan.source)?;
-                    let (key, value, asof, name) = match lookup {
-                        Lookup::Asof { next } => (
-                            source.group_key().ok_or("asof lost its grouping key")?,
-                            view.cell(function)?,
-                            Some(if next {
-                                crate::formula::AsofFallback::Next
-                            } else {
-                                crate::formula::AsofFallback::None
-                            }),
-                            "asof",
-                        ),
-                        Lookup::Inverse | Lookup::DiscriminatedInverse { .. } => {
-                            let key = view.cell(function)?;
-                            let value = view.expression(
-                                function,
-                                &formula,
-                                Expr::Node(Box::new(Expression {
-                                    meta: Metadata::default(),
-                                    kind: ExpressionKind::Field {
-                                        plan: plan.source,
-                                        name: model::FACT_IDENTITY.into(),
-                                    },
-                                })),
-                            )?;
-                            (key, value, None, "inverse")
-                        }
-                    };
-                    (source, key, value, asof, name)
-                }
-            };
+            }
             view.allocate(Expression {
                 meta: Metadata {
+                    plan,
                     asof,
                     name: Some(name.into()),
                     ..Default::default()
@@ -1021,6 +1052,41 @@ impl View<'_> {
                 },
             });
         }
+        // A static part of an inverse is read with its requested metric. Keep
+        // the lookup nullable by projecting the metric on the target rows
+        // before joining, so the metric observes only an existing fact.
+        if let Some(inverse) = self.expressions.get(parent).cloned() {
+            if let (
+                Some(original),
+                ExpressionKind::MetricRelation {
+                    parent: probe,
+                    key,
+                    value_source,
+                    ..
+                },
+            ) = (inverse.meta.plan, inverse.kind)
+            {
+                let target = self.source(function, &function_formula, &function_source)?;
+                if matches!(target, model::Source::Plan { id } if id == original) {
+                    let restricted = value_source
+                        .plan()
+                        .expect("bound inverse has a result plan");
+                    let value = self.independent(|view| view.cell(function))?;
+                    let value = self
+                        .expressions
+                        .rebind_fields(&[value], original, restricted)?[0];
+                    return self.allocate(crate::formula::Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::MetricRelation {
+                            parent: probe,
+                            key,
+                            value,
+                            value_source,
+                        },
+                    });
+                }
+            }
+        }
         let pullback = Pullback {
             from: underlying.comparison_key()?,
             parent,
@@ -1045,12 +1111,7 @@ impl View<'_> {
         })
     }
     fn source_key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
-        use sha2::{Digest, Sha256};
-        let resolved = self.resolve_source(source, formula)?;
-        Ok(format!(
-            "owned:{:x}",
-            Sha256::digest(crate::storage::canonical_key(&resolved)?)
-        ))
+        super::values::population_key(source, formula, &mut self.fetch)
     }
     fn plan(&mut self, plan: model::Plan, identity: usize) -> usize {
         let id = self.plans.len() + 1;
@@ -1211,7 +1272,15 @@ impl View<'_> {
                     } else {
                         model::StorageKind::Any
                     };
-                    let id = self.plan(model::Plan::Union { branches }, identity);
+                    let partition = self.partition_tags(owner)?;
+                    let id = self.plan(
+                        model::Plan::Union {
+                            branches,
+                            partition,
+                            active_parts: None,
+                        },
+                        identity,
+                    );
                     let union = &mut self.plans[id - 1];
                     union.schema[0].kind = carrier_kind;
                     self.nominal_plans.insert(key, id);

@@ -137,15 +137,14 @@ impl Store {
         &self,
         cell: &CellId,
     ) -> Result<Option<crate::semantic_plan::domains::Domain>> {
-        let mut fetch = |id: &CellId| {
-            Ok((
-                self.cell_formula(id)?
-                    .ok_or("missing declaration domain formula")?,
-                self.cell_result_required(id)?,
-            ))
-        };
+        let mut fetch = |id: &CellId| self.population_cell(id);
         let (formula, value) = fetch(cell)?;
-        crate::semantic_plan::domains::Domain::dimension(&formula, &value, &mut fetch)
+        crate::semantic_plan::domains::Domain::dimension_with_formulas(
+            &formula,
+            &value,
+            &mut fetch,
+            Some(&|id| self.cell_formula(id)),
+        )
     }
 
     pub(crate) fn cell_display_value(
@@ -606,9 +605,128 @@ impl Store {
             DiagnosticSubject::Name(address.clone()),
         )?;
         if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
-            draft.stage(address.clone(), Some(name));
+            draft.stage(address.clone(), Some(name.clone()));
+        }
+        if kind == BindingKind::Recovery {
+            self.save_recovery_population(key, &root, &name.metadata, false)?;
         }
         self.stage_contract(&address, key, binding)
+    }
+
+    pub(crate) fn population_cell(&self, cell: &CellId) -> Result<(Formula, CellResult)> {
+        Ok((
+            self.cell_formula(cell)?
+                .ok_or("missing declaration domain formula")?,
+            self.cell_result_required(cell)?,
+        ))
+    }
+
+    fn recovery_population_key(&self, target: &CellId) -> Result<Option<String>> {
+        use crate::semantic_plan::values::{population_key, population_of};
+        let fetch = |cell: &CellId| self.population_cell(cell);
+        let (formula, value) = fetch(target)?;
+        population_of(value.value)
+            .map(|source| population_key(&source, &formula, fetch))
+            .transpose()
+    }
+
+    pub(crate) fn save_recovery_population(
+        &self,
+        binding: &str,
+        target: &CellId,
+        metadata: &NameMetadata,
+        failed: bool,
+    ) -> Result<()> {
+        let Some(key) = self.recovery_population_key(target)? else {
+            return Ok(());
+        };
+        let opposite = NameKey::Project(ProjectName::RecoveryPopulation {
+            key: key.clone(),
+            failed: !failed,
+        });
+        if self.recovery_population_binding(&opposite)?.as_deref() == Some(binding) {
+            self.cell_delete_name(&opposite)?;
+        }
+        self.cell_put_name(
+            &NameKey::Project(ProjectName::RecoveryPopulation { key, failed }),
+            &Name {
+                source: Some(NameKey::Project(ProjectName::Binding(binding.into()))),
+                cell: *target,
+                metadata: NameMetadata::new(
+                    metadata.owner_origin(),
+                    NameProvenance::ImplementationInput,
+                ),
+            },
+        )
+    }
+
+    pub(crate) fn drop_recovery_population(&self, binding: &str, target: &CellId) -> Result<()> {
+        let Some(key) = self.recovery_population_key(target)? else {
+            return Ok(());
+        };
+        for failed in [false, true] {
+            let population = NameKey::Project(ProjectName::RecoveryPopulation {
+                key: key.clone(),
+                failed,
+            });
+            if self.recovery_population_binding(&population)?.as_deref() == Some(binding) {
+                self.cell_delete_name(&population)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retain_recovery_population(&self, binding: &str, target: &CellId) -> Result<()> {
+        let Some(key) = self.recovery_population_key(target)? else {
+            return Ok(());
+        };
+        let source = NameKey::Project(ProjectName::Binding(binding.into()));
+        for failed in [false, true] {
+            let population = NameKey::Project(ProjectName::RecoveryPopulation {
+                key: key.clone(),
+                failed,
+            });
+            if let Some(stored) = self.cell_stored_name(&population)? {
+                if stored.source.as_ref() == Some(&source) {
+                    self.cell_put_name(&population, &stored)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn recovery_population_binding(&self, key: &NameKey) -> Result<Option<String>> {
+        match self.cell_get_name(key)? {
+            None => Ok(None),
+            Some(Name {
+                source: Some(NameKey::Project(ProjectName::Binding(binding))),
+                ..
+            }) => Ok(Some(binding)),
+            Some(_) => Err("recovery population has no binding".into()),
+        }
+    }
+
+    pub(crate) fn selected_recovery(
+        &self,
+        population: &str,
+    ) -> Result<Option<(String, super::super::bindings::Recovery)>> {
+        for failed in [false, true] {
+            let key = NameKey::Project(ProjectName::RecoveryPopulation {
+                key: population.into(),
+                failed,
+            });
+            let Some(binding) = self.recovery_population_binding(&key)? else {
+                continue;
+            };
+            let Some(contract) = self.checked_physical_binding(&binding)? else {
+                continue;
+            };
+            let Contract::Recovery(recovery) = contract.contract else {
+                return Err("population binding has no recovery contract".into());
+            };
+            return Ok(Some((binding, recovery)));
+        }
+        Ok(None)
     }
 
     /// Save `binding` under `key` with the Name at `address`.
@@ -686,39 +804,6 @@ impl Store {
             .into_iter()
             .filter_map(|(key, cause)| cause.is_none().then_some(key))
             .collect())
-    }
-
-    /// Recoveries declared over a failed source: their target and the
-    /// source's cause. They carry no physical contract.
-    pub(crate) fn failed_recoveries(&self) -> Result<Vec<(CellId, String)>> {
-        let mut failed = Vec::new();
-        for (address, name) in self.cell_name_prefix(NameKey::BINDING_PREFIX)? {
-            if !matches!(
-                name.metadata.provenance,
-                NameProvenance::PhysicalBinding {
-                    kind: super::super::bindings::BindingKind::Recovery,
-                    ..
-                }
-            ) || self.cell_declaration_retiring(name.metadata.owner(), &address)
-            {
-                continue;
-            }
-            let crate::semantic_plan::values::Value::Error(cause) =
-                self.cell_result_required(&name.cell)?.value
-            else {
-                continue;
-            };
-            if let Some(Formula {
-                operation: operation::Operation::Error(_),
-                inputs,
-            }) = self.cell_formula(&name.cell)?
-            {
-                if let Some(Input::Cell(target)) = inputs.first() {
-                    failed.push((*target, cause.into_message()));
-                }
-            }
-        }
-        Ok(failed)
     }
 
     pub(crate) fn cell_put_name(&self, key: &NameKey, value: &Name) -> Result<()> {
@@ -1302,10 +1387,7 @@ impl Store {
         origin: Option<NameOwner>,
         subject: DiagnosticSubject,
     ) -> Result<Option<NameKey>> {
-        if !matches!(
-            self.cell_result_required(cell)?.value,
-            crate::semantic_plan::values::Value::Error(_)
-        ) {
+        if self.cell_error(cell)?.is_none() {
             return Ok(None);
         }
         let origin = match origin {
@@ -1349,9 +1431,8 @@ impl Store {
         let mut cycle_metrics = BTreeSet::new();
         let mut pending = vec![cell.clone()];
         let mut seen = BTreeSet::new();
-        let cause = match self.cell_result_required(cell)?.value {
-            crate::semantic_plan::values::Value::Error(cause) => cause,
-            _ => return Ok(None),
+        let Some(cause) = self.cell_error(cell)? else {
+            return Ok(None);
         };
         // A nesting-depth error relates no cycle or base dimension, and its
         // cascade is as long as the chain: walking it per cell is quadratic.

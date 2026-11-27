@@ -683,7 +683,6 @@ struct Compiler {
     reuse_check: HashMap<Id, bool>,
     properties: HashMap<Id, u8>,
     property_visiting: HashSet<Id>,
-    disjoint_unions: HashMap<Vec<Id>, bool>,
     overflowable_shared: HashSet<usize>,
     physical_types: std::cell::RefCell<HashMap<Id, Option<PhysicalType>>>,
     unit_plan: Option<Id>,
@@ -838,7 +837,6 @@ impl Compiler {
             reuse_check: HashMap::new(),
             properties: HashMap::new(),
             property_visiting: HashSet::new(),
-            disjoint_unions: HashMap::new(),
             overflowable_shared: HashSet::new(),
             physical_types: Default::default(),
             unit_plan: None,
@@ -4297,7 +4295,7 @@ impl Compiler {
                     }
                     self.select(columns, sql, &alias, &renderer, tail)?
                 }
-                Plan::Union { branches } => {
+                Plan::Union { branches, .. } => {
                     self.compile_fact_union(p.id, branches, &selected, false)?
                 }
             }
@@ -5086,7 +5084,7 @@ impl Compiler {
                     self.parameter_plan(input, Some(wanted), c)?;
                 }
             }
-            Plan::Union { branches } => {
+            Plan::Union { branches, .. } => {
                 for branch in branches {
                     self.parameter_plan(branch, Some(names.iter().cloned().collect()), c)?;
                 }

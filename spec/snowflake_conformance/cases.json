@@ -2020,6 +2020,10 @@
     "columns": ["route", "value"],
     "rows": [["d", 15], ["i", 9], ["j", 3]]
   },
+  "46_partitioned_inverse": {
+    "columns": ["ref_id", "value"],
+    "rows": [[1, 31], [2, null], [3, null]]
+  },
   "probe_a01_proj": {
     "columns": [
       "amount",

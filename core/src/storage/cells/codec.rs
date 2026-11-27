@@ -101,6 +101,28 @@ pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
 pub(super) fn result(value: &CellResult) -> Result<Vec<u8>> {
     encode(&(&value.value, &value.r#type, &value.type_hash, value.depth))
 }
+pub(super) fn read_error(bytes: &[u8]) -> Result<Option<crate::error::SemanticError>> {
+    // The result is a four-element MessagePack array. Its first element
+    // is the Value enum, encoded as a map of one variant name to its payload.
+    let tag = match bytes {
+        [0x94, 0x81, marker @ 0xa0..=0xbf, body @ ..] => {
+            body.split_at_checked(usize::from(marker & 0x1f))
+        }
+        _ => None,
+    };
+    match tag {
+        Some((b"Error", payload)) => decode(payload).map(Some),
+        Some((
+            b"Metric" | b"Set" | b"Literal" | b"Namespace" | b"Callable" | b"Scope"
+            | b"Composition",
+            [_, ..],
+        )) => Ok(None),
+        _ => Err(crate::CoreError::Storage(
+            "storage decode: invalid result envelope".into(),
+        )),
+    }
+}
+
 pub(super) fn read_result(bytes: &[u8]) -> Result<CellResult> {
     let (value, r#type, type_hash, depth) = decode(bytes)?;
     Ok(CellResult {

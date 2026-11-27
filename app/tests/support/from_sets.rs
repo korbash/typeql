@@ -96,6 +96,72 @@ fn historical_lookup_in_a_routed_value_reads_only_the_selected_part() {
     );
 }
 
+#[test]
+fn inverse_reads_the_selected_part_for_a_computed_property() {
+    let source =
+        include_str!("../../../spec/snowflake_conformance/models/45_routed_historical_rate.lua");
+    let (model, _) = source
+        .split_once("local output = tq.file_namespace")
+        .expect("fixture output");
+    let model = format!(
+        "{model}\n{}",
+        r#"
+event.usd = usd
+schema.Ref = tq.dimension()
+local ref = schema.Ref:with_namespace(schema)
+ref:declare("id", tq.Integer, {inverse = true})
+ref:declare("native", tq.Integer | nil)
+local refs = table_for(schema.Ref, "REF", {
+  {ID = 1, NATIVE = 2}, {ID = 2, NATIVE = 99}, {ID = 3}, {ID = 4, NATIVE = 1},
+})
+refs.ID, refs.NATIVE = ref.id, ref.native
+tables.REF = refs
+ref:from{tables.REF}
+local key = tq.tuple{route = ref.id:literal("d", tq.String), native = ref.native}
+local view = schema.Ref:with_namespace(tq.file_namespace("output"))
+view.input = ref.id
+view.value = event.id:inverse(key):with_namespace(schema).usd
+return view
+"#
+    );
+    let physical = model.replace("local catalog = true", "local catalog = false");
+    let physical = Model::new(&[("demo/model.lua", &physical)]);
+    assert_errors(&physical.rebuild(), &[]);
+    let query = aggregate_sql(&physical, "demo/model.lua");
+    let sql = query["sql"].as_str().unwrap();
+    let shape = sql_execution::profile(sql);
+    let tables = shape
+        .table_reads()
+        .keys()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        tables,
+        std::collections::BTreeSet::from([
+            r#""fixture"."DETAIL_D""#,
+            r#""fixture"."EVENT_D""#,
+            r#""fixture"."RATE""#,
+            r#""fixture"."REF""#,
+        ]),
+        "{sql}"
+    );
+
+    let catalog = Model::new(&[("demo/model.lua", &model)]);
+    assert_errors(&catalog.rebuild(), &[]);
+    let query = aggregate_sql(&catalog, "demo/model.lua");
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [], "queries": [{"name": "routed inverse",
+                    "sql": query["sql"], "parameters": query["parameters"],
+                    "expected": [[1, 15], [2, null], [3, null], [4, null]]}]
+            }),
+            false
+        ),
+        1
+    );
+}
+
 const FILTERED_CHAIN: &str = r#"
 local tq = require('typeql')
 local data = tq.namespace('data')

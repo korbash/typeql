@@ -218,6 +218,14 @@ impl Expr {
     }
 }
 impl Source {
+    pub(crate) fn population_key(&self) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        Ok(format!(
+            "owned:{:x}",
+            Sha256::digest(crate::storage::canonical_key(self)?)
+        ))
+    }
+
     pub(super) fn declared_input(&self) -> Result<Option<&CellId>> {
         match self {
             Self::Input(id) => Ok(Some(id)),
@@ -348,6 +356,28 @@ pub(crate) fn forget_resolved_sources() {
 }
 /// Source input resolution walks immutable cells only. It may inspect transitive
 /// inputs, but that expansion never becomes the caller's saved result or edges.
+pub(crate) fn population_key(
+    source: &Source,
+    formula: &CellFormula,
+    fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+) -> Result<String> {
+    resolve_source(source, formula, fetch)?.population_key()
+}
+
+pub(crate) fn population_of(value: Value) -> Option<Source> {
+    match value {
+        Value::Set {
+            source: Some(source),
+            ..
+        } => Some(source),
+        Value::Set {
+            plan: SetPlan::Static(domain),
+            ..
+        } => Some(Source::Nominal { domain }),
+        _ => None,
+    }
+}
+
 pub(crate) fn resolve_source(
     source: &Source,
     formula: &CellFormula,

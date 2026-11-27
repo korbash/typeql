@@ -44,6 +44,7 @@ pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
 pub(crate) struct Evaluator {
     builtins: crate::temporal::Types,
     branches: case::BranchMemo,
+    input_formula: Option<fn(&CellId) -> Result<Option<CellFormula>>>,
 }
 struct Input {
     cell: CellId,
@@ -61,8 +62,17 @@ impl Evaluator {
         Ok(Self {
             builtins: types.clone(),
             branches: Default::default(),
+            input_formula: None,
         })
     }
+    pub(crate) fn with_input_formula(
+        mut self,
+        read: fn(&CellId) -> Result<Option<CellFormula>>,
+    ) -> Self {
+        self.input_formula = Some(read);
+        self
+    }
+
     pub(super) fn builtin(&self, name: &str) -> Option<&Type> {
         self.builtins.get(name)
     }

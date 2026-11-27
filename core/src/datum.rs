@@ -5,7 +5,7 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(untagged)]
 pub enum Datum {
     #[default]
@@ -17,6 +17,71 @@ pub enum Datum {
     String(String),
     List(Vec<Datum>),
     Record(BTreeMap<String, Datum>),
+}
+
+impl<'de> Deserialize<'de> for Datum {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{MapAccess, SeqAccess, Visitor};
+        struct ReadDatum;
+        impl<'de> Visitor<'de> for ReadDatum {
+            type Value = Datum;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a scalar, list or record")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Datum, E> {
+                Ok(Datum::Null)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Datum, E> {
+                Ok(Datum::Boolean(value))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Datum, E> {
+                Ok(Datum::Integer(value))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Datum, E> {
+                Ok(i64::try_from(value).map_or(Datum::Unsigned(value), Datum::Integer))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Datum, E> {
+                Ok(Datum::Number(value))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Datum, E> {
+                Ok(Datum::String(value.into()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Datum, E> {
+                Ok(Datum::String(value))
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, value: &[u8]) -> Result<Datum, E> {
+                std::str::from_utf8(value)
+                    .map(|text| Datum::String(text.into()))
+                    .map_err(E::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Datum, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = items.next_element()? {
+                    values.push(value);
+                }
+                Ok(Datum::List(values))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut items: A) -> Result<Datum, A::Error> {
+                let mut values = BTreeMap::new();
+                while let Some((key, value)) = items.next_entry()? {
+                    values.insert(key, value);
+                }
+                Ok(Datum::Record(values))
+            }
+        }
+        deserializer.deserialize_any(ReadDatum)
+    }
 }
 
 fn number_bits(value: f64) -> u64 {
@@ -186,6 +251,23 @@ impl Datum {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_numeric_carriers_keep_serde_number_order() {
+        let value: Datum =
+            serde_json::from_str(r#"{ "values": [1, 9223372036854775808, 1.0] }"#).unwrap();
+        assert_eq!(
+            value,
+            Datum::Record(BTreeMap::from([(
+                "values".into(),
+                Datum::List(vec![
+                    Datum::Integer(1),
+                    Datum::Unsigned(i64::MAX as u64 + 1),
+                    Datum::Number(1.0),
+                ])
+            ),]))
+        );
+    }
 
     #[test]
     fn storage_roundtrip_preserves_literal_carriers() {

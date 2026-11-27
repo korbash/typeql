@@ -38,8 +38,6 @@ impl LiteralKey {
     }
 }
 
-type Literals = BTreeMap<String, BTreeSet<LiteralKey>>;
-
 /// What a branch of a union reads: its input plan and the filter terms.
 struct BranchInput {
     input: Id,
@@ -57,126 +55,6 @@ impl Compiler {
         })
     }
 
-    /// `column = literal`, a disjunction of such terms over one column, or
-    /// `column IN (literals)`, where the column is a field of `input`.
-    fn literal_disjunction(
-        &mut self,
-        id: Id,
-        input: Id,
-    ) -> Result<Option<(String, BTreeSet<LiteralKey>)>> {
-        let literal = |c: &Self, id: Id| -> Result<Option<LiteralKey>> {
-            Ok(match c.expr(id)?.kind {
-                ExpressionKind::Literal { value } => LiteralKey::of(&value),
-                _ => None,
-            })
-        };
-        let column = |c: &Self, id: Id| -> Result<Option<String>> {
-            Ok(match c.expr(id)?.kind {
-                ExpressionKind::Field { plan, name } if plan == input && name != FACT => Some(name),
-                _ => None,
-            })
-        };
-        Ok(match self.expr(id)?.kind {
-            ExpressionKind::Compare {
-                operator: Operator::Equal,
-                left,
-                right,
-            } => {
-                let (field, value) = match (column(self, left)?, literal(self, right)?) {
-                    (Some(field), Some(value)) => (field, value),
-                    _ => match (column(self, right)?, literal(self, left)?) {
-                        (Some(field), Some(value)) => (field, value),
-                        _ => return Ok(None),
-                    },
-                };
-                Some((field, BTreeSet::from([value])))
-            }
-            ExpressionKind::In { value, candidates } => {
-                let Some(field) = column(self, value)? else {
-                    return Ok(None);
-                };
-                let mut values = BTreeSet::new();
-                for candidate in candidates {
-                    let Some(value) = literal(self, candidate)? else {
-                        return Ok(None);
-                    };
-                    values.insert(value);
-                }
-                Some((field, values))
-            }
-            ExpressionKind::Boolean {
-                operator: Operator::Or,
-                left,
-                right,
-            } => {
-                let (Some((a, mut left)), Some((b, right))) = (
-                    self.literal_disjunction(left, input)?,
-                    self.literal_disjunction(right, input)?,
-                ) else {
-                    return Ok(None);
-                };
-                if a != b {
-                    return Ok(None);
-                }
-                left.extend(right);
-                Some((a, left))
-            }
-            ExpressionKind::Coalesce { arguments } => match arguments.as_slice() {
-                [value, otherwise]
-                    if matches!(
-                        self.expr(*otherwise)?.kind,
-                        ExpressionKind::Literal {
-                            value: crate::datum::Datum::Boolean(false)
-                        }
-                    ) =>
-                {
-                    self.literal_disjunction(*value, input)?
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-    }
-
-    /// Columns that every row of a filtered branch has equal to one of a
-    /// finite set of literals. A null column satisfies no equality.
-    fn branch_literals(&mut self, branch: &BranchInput) -> Result<Literals> {
-        let mut pending = branch.conditions.clone();
-        let mut literals = Literals::new();
-        while let Some(condition) = pending.pop() {
-            if let ExpressionKind::Boolean {
-                operator: Operator::And,
-                left,
-                right,
-            } = self.expr(condition)?.kind
-            {
-                pending.extend([left, right]);
-                continue;
-            }
-            if let Some((column, values)) = self.literal_disjunction(condition, branch.input)? {
-                let entry = literals.entry(column).or_insert_with(|| values.clone());
-                *entry = entry.intersection(&values).cloned().collect();
-            }
-        }
-        Ok(literals)
-    }
-
-    /// Two filters over one input that restrict one column to disjoint
-    /// literal sets cannot select the same row.
-    pub(super) fn disjoint_filters(&mut self, left: Id, right: Id) -> Result<bool> {
-        let (left, right) = (self.branch_input(left)?, self.branch_input(right)?);
-        if left.input != right.input {
-            return Ok(false);
-        }
-        let (left, right) = (self.branch_literals(&left)?, self.branch_literals(&right)?);
-        Ok(left.iter().any(|(column, values)| {
-            right
-                .get(column)
-                .is_some_and(|other| values.is_disjoint(other))
-        }))
-    }
-
-    /// The union branch exactly tested by `x:is(P)`, as in `branch_membership`.
     fn tested_branch(&mut self, when: Id, union: Id, branches: &[Id]) -> Result<Option<usize>> {
         let when = match self.expr(when)?.kind {
             ExpressionKind::Coalesce { arguments } => match arguments.as_slice() {
@@ -876,6 +754,134 @@ impl Compiler {
     /// branch and concatenated. `filters` are predicates over the result
     /// columns moved into every branch; a branch whose filter is a constant
     /// false or null is dropped. `None` keeps the general plan.
+    fn part_predicates(
+        &mut self,
+        filters: &[Id],
+        scope: &BranchScope<'_>,
+        memo: &mut HashMap<Id, Option<Id>>,
+    ) -> Result<Option<(Vec<Id>, bool)>> {
+        use crate::datum::Datum;
+        let mut pushed = Vec::new();
+        let mut incomplete = false;
+        let mut seen = HashSet::new();
+        for filter in filters {
+            for (key, term) in self.filter_terms(*filter)? {
+                if !seen.insert(key) {
+                    continue;
+                }
+                let Some(term) = self.branch_value(term, scope, memo)? else {
+                    incomplete = true;
+                    continue;
+                };
+                match self.constant(term, 0)? {
+                    Some(Datum::Boolean(true)) => {}
+                    Some(Datum::Boolean(false) | Datum::Null) => return Ok(None),
+                    _ => pushed.push(term),
+                }
+            }
+        }
+        Ok(Some((pushed, incomplete)))
+    }
+
+    fn restrict_filtered_population(
+        &mut self,
+        entries: &[Entry],
+        source: &Source,
+        result: &Relation,
+        filters: &[Id],
+    ) -> Result<Option<Query>> {
+        let Plan::Result {
+            result_source: Source::Plan { id: union },
+        } = result.plan
+        else {
+            return Ok(None);
+        };
+        let plan = self.plan(union)?;
+        let Plan::Union {
+            branches,
+            partition,
+            active_parts,
+        } = &plan.plan
+        else {
+            return Ok(None);
+        };
+        if partition.is_empty() {
+            return Ok(None);
+        }
+        let mut active = Vec::new();
+        for (index, branch) in branches.iter().enumerate() {
+            if active_parts
+                .as_ref()
+                .is_some_and(|parts| !parts.contains(&index))
+            {
+                continue;
+            }
+            let scope = BranchScope {
+                result: result.id,
+                union,
+                branches,
+                index,
+                input: self.branch_input(*branch)?.input,
+            };
+            if self
+                .part_predicates(filters, &scope, &mut HashMap::new())?
+                .is_some()
+            {
+                active.push(index);
+            }
+        }
+        let next = self.plans.keys().max().copied().unwrap_or(0) + 1;
+        let Some(plans) =
+            result.restrict_parts(&plan, active, next, &mut self.graph.expressions)?
+        else {
+            return Ok(None);
+        };
+        let from = result.id;
+        let to = plans[1].id;
+        self.plans.extend(
+            plans
+                .into_iter()
+                .map(|plan| (plan.id, std::sync::Arc::new(plan))),
+        );
+        let expressions = entries
+            .iter()
+            .map(|entry| entry.expression)
+            .collect::<Vec<_>>();
+        let expressions = self
+            .graph
+            .expressions
+            .rebind_fields(&expressions, from, to)?;
+        let entries = entries
+            .iter()
+            .zip(expressions)
+            .map(|(entry, expression)| Entry {
+                name: entry.name.clone(),
+                expression,
+            })
+            .collect();
+        let mut keys = Vec::new();
+        let mut input = source;
+        while let Source::Filter {
+            input: previous,
+            key,
+            ..
+        } = input
+        {
+            keys.push(key.clone());
+            input = previous;
+        }
+        let filters = self.graph.expressions.rebind_fields(filters, from, to)?;
+        let source = filters.into_iter().zip(keys.into_iter().rev()).fold(
+            Source::relation(to),
+            |input, (dimension_filter, key)| Source::Filter {
+                input: Box::new(input),
+                dimension_filter,
+                key,
+            },
+        );
+        Ok(Some(self.compile_entries(entries, source)?))
+    }
+
     pub(super) fn branch_local(
         &mut self,
         result: &Relation,
@@ -889,9 +895,13 @@ impl Compiler {
         else {
             return Ok(None);
         };
-        let branches = match self.plan(union)?.plan {
-            Plan::Union { branches } if self.disjoint_union(&branches)? => branches,
-            Plan::Project { .. } | Plan::Table { .. } if allow_single => vec![union],
+        let (branches, active_parts) = match self.plan(union)?.plan {
+            Plan::Union {
+                branches,
+                partition,
+                active_parts,
+            } if !partition.is_empty() => (branches, active_parts),
+            Plan::Project { .. } | Plan::Table { .. } if allow_single => (vec![union], None),
             _ => return Ok(None),
         };
         let identity = result
@@ -901,6 +911,12 @@ impl Compiler {
             .and_then(|column| column.expression);
         let mut resolved = Vec::new();
         for (index, branch) in branches.iter().enumerate() {
+            if active_parts
+                .as_ref()
+                .is_some_and(|parts| !parts.contains(&index))
+            {
+                continue;
+            }
             let input = self.branch_input(*branch)?;
             if self.plan(input.input)?.fact_domain.is_none() {
                 return Ok(None);
@@ -913,32 +929,10 @@ impl Compiler {
                 input: input.input,
             };
             let mut memo = HashMap::new();
-            let mut pushed = Vec::new();
-            let mut incomplete = false;
-            let mut empty = false;
-            let mut seen = HashSet::new();
-            'filters: for filter in filters {
-                for (key, term) in self.filter_terms(*filter)? {
-                    if !seen.insert(key) {
-                        continue;
-                    }
-                    let Some(term) = self.branch_value(term, &scope, &mut memo)? else {
-                        incomplete = true;
-                        continue;
-                    };
-                    match self.constant(term, 0)? {
-                        Some(crate::datum::Datum::Boolean(true)) => {}
-                        Some(crate::datum::Datum::Boolean(false) | crate::datum::Datum::Null) => {
-                            empty = true;
-                            break 'filters;
-                        }
-                        _ => pushed.push(term),
-                    }
-                }
-            }
-            if empty {
+            let Some((pushed, incomplete)) = self.part_predicates(filters, &scope, &mut memo)?
+            else {
                 continue;
-            }
+            };
             if incomplete {
                 return Ok(None);
             }
@@ -1138,6 +1132,7 @@ impl Compiler {
         let Source::Plan { id } = input else {
             return Ok(None);
         };
+        let result = self.plan(*id)?;
         let blocked = |node: &ExpressionKind| {
             matches!(
                 node,
@@ -1154,10 +1149,9 @@ impl Compiler {
             .chain(filters.iter().copied())
         {
             if self.contains(value, blocked)? {
-                return Ok(None);
+                return self.restrict_filtered_population(entries, source, &result, &filters);
             }
         }
-        let result = self.plan(*id)?;
         if !matches!(result.plan, Plan::Result { .. }) {
             return Ok(None);
         }
@@ -1179,7 +1173,7 @@ impl Compiler {
             stage
         } else {
             let Some(sql) = self.branch_local(&result, &selected, &filters, false)? else {
-                return Ok(None);
+                return self.restrict_filtered_population(entries, source, &result, &filters);
             };
             (sql, Renderer::at(*id, alias.clone()))
         };

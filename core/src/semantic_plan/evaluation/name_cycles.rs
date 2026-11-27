@@ -15,10 +15,15 @@ enum Node {
 #[derive(Default)]
 struct Search {
     next: usize,
-    marks: BTreeMap<Node, (usize, usize)>,
-    active: BTreeSet<Node>,
+    marks: BTreeMap<Node, Mark>,
     stack: Vec<Node>,
     components: Vec<BTreeSet<Node>>,
+}
+
+struct Mark {
+    index: usize,
+    low: usize,
+    active: bool,
 }
 impl Evaluator {
     fn cycle_metric(
@@ -26,7 +31,6 @@ impl Evaluator {
         cell: &CellId,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Option<Node>> {
-        let (formula, value) = fetch(cell)?;
         let Some((namespace, name)) = key.member() else {
             return Ok(None);
         };
@@ -34,20 +38,23 @@ impl Evaluator {
             Some(domain.to_string())
         } else if let Some(dtype) = Self::metric_shape(cell, &mut *fetch)? {
             Some(dtype.domain.hash()?)
-        } else if let StaticType::Set(dtype) = value.r#type {
-            Some(dtype.hash()?)
-        } else if let Some(condition) = formula.operation.condition() {
-            condition
-                .metrics()
-                .into_iter()
-                .find(|metric| {
-                    key.member().is_some_and(|(namespace, name)| {
-                        namespace == &metric.namespace && name == metric.name
-                    })
-                })
-                .map(|metric| metric.domain)
         } else {
-            None
+            let (formula, value) = fetch(cell)?;
+            if let StaticType::Set(dtype) = value.r#type {
+                Some(dtype.hash()?)
+            } else if let Some(condition) = formula.operation.condition() {
+                condition
+                    .metrics()
+                    .into_iter()
+                    .find(|metric| {
+                        key.member().is_some_and(|(namespace, name)| {
+                            namespace == &metric.namespace && name == metric.name
+                        })
+                    })
+                    .map(|metric| metric.domain)
+            } else {
+                None
+            }
         };
         Ok(domain.map(|domain| Node::Metric {
             key: MetricKey {
@@ -65,7 +72,7 @@ impl Evaluator {
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Vec<Node>> {
-        let mut out = BTreeSet::new();
+        let mut out = Vec::new();
         match node {
             Node::Metric { binding, cell, .. } => {
                 // The diagnostic shape is independent of the original address:
@@ -76,28 +83,40 @@ impl Evaluator {
                     .filter_map(|binding| binding.source)
                     .collect::<BTreeSet<_>>();
                 if sources.is_empty() {
-                    out.insert(Node::Cell(cell.clone()));
+                    out.push(Node::Cell(*cell));
                 } else {
                     for source in sources {
                         for binding in name(&source)? {
                             if let Some(node) = Self::cycle_metric(&source, &binding.cell, fetch)? {
-                                out.insert(node);
+                                out.push(node);
                             }
                         }
                     }
                 }
             }
             Node::Cell(cell) => {
-                let (mut formula, _) = fetch(cell)?;
+                let mut formula = match self
+                    .input_formula
+                    .map(|read| read(cell))
+                    .transpose()?
+                    .flatten()
+                {
+                    Some(formula) => formula,
+                    None => fetch(cell)?.0,
+                };
+                let fixed_member = matches!(&formula.operation, Operation::Member(member)
+                    if member.projection || member.scope.is_none());
                 if formula.operation.is_lookup() {
                     formula.operation.set_condition(None);
                     if let Some(CellInput::Cell(receiver)) = formula.inputs.first() {
-                        out.insert(Node::Cell(receiver.clone()));
+                        out.push(Node::Cell(*receiver));
                     }
-                    let selected = self.select_candidates(&formula, &mut *name, &mut *fetch)?;
-                    for (key, cell) in selected.names {
-                        if let Some(node) = Self::cycle_metric(&key, &cell, fetch)? {
-                            out.insert(node);
+                    if !fixed_member {
+                        let selected = self.select_candidates(&formula, &mut *name, &mut *fetch)?;
+                        for (key, cell) in selected.names {
+                            if let Some(node) = Self::cycle_metric(&key, &cell, fetch)? {
+                                out.push(node);
+                            }
                         }
                     }
                 } else {
@@ -111,7 +130,9 @@ impl Evaluator {
                 }
             }
         }
-        Ok(out.into_iter().collect())
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
     }
     // Diagnostic witness order uses semantic MetricKeys, never Cell hashes
     // (which themselves contain the rejection condition being constructed).
@@ -161,37 +182,48 @@ impl Evaluator {
         {
             let index = search.next;
             search.next += 1;
-            search.marks.insert(node.clone(), (index, index));
-            search.active.insert(node.clone());
+            search.marks.insert(
+                node.clone(),
+                Mark {
+                    index,
+                    low: index,
+                    active: true,
+                },
+            );
             search.stack.push(node.clone());
-            for next in evaluator.cycle_neighbors(&node, name, fetch)? {
-                if !search.marks.contains_key(&next) {
-                    visit(evaluator, next.clone(), name, fetch, search)?;
-                    let low = search.marks[&next].1;
-                    search.marks.get_mut(&node).unwrap().1 = search.marks[&node].1.min(low);
-                } else if search.active.contains(&next) {
-                    let low = search.marks[&next].0;
-                    search.marks.get_mut(&node).unwrap().1 = search.marks[&node].1.min(low);
+            let neighbors = evaluator.cycle_neighbors(&node, name, fetch)?;
+            let self_loop = neighbors.contains(&node);
+            let mut low = index;
+            for next in neighbors {
+                match search.marks.get(&next) {
+                    Some(mark) if mark.active => low = low.min(mark.index),
+                    Some(_) => {}
+                    None => {
+                        visit(evaluator, next.clone(), name, fetch, search)?;
+                        low = low.min(search.marks[&next].low);
+                    }
                 }
             }
-            if search.marks[&node].0 == search.marks[&node].1 {
+            search.marks.get_mut(&node).unwrap().low = low;
+            if low == index {
+                if !self_loop && search.stack.last() == Some(&node) {
+                    search.stack.pop();
+                    search.marks.get_mut(&node).unwrap().active = false;
+                    return Ok(());
+                }
                 let mut component = BTreeSet::new();
                 loop {
                     let entry = search.stack.pop().ok_or("missing active name-cycle node")?;
-                    search.active.remove(&entry);
+                    search.marks.get_mut(&entry).unwrap().active = false;
                     let end = entry == node;
                     component.insert(entry);
                     if end {
                         break;
                     }
                 }
-                if (component.len() > 1
-                    || evaluator
-                        .cycle_neighbors(&node, name, fetch)?
-                        .contains(&node))
-                    && component
-                        .iter()
-                        .any(|node| matches!(node, Node::Metric { .. }))
+                if component
+                    .iter()
+                    .any(|node| matches!(node, Node::Metric { .. }))
                 {
                     search.components.push(component);
                 }

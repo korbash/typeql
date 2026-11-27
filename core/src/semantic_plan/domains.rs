@@ -15,6 +15,7 @@ use crate::{
 use std::{cell::RefCell, collections::BTreeMap};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
+type FormulaReader<'a> = &'a dyn Fn(&CellId) -> Result<Option<CellFormula>>;
 
 pub(crate) struct Domain {
     upper: Type,
@@ -68,6 +69,15 @@ impl Domain {
         value: &Completed,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
     ) -> Result<Option<Self>> {
+        Self::dimension_with_formulas(formula, value, fetch, None)
+    }
+
+    pub(crate) fn dimension_with_formulas(
+        formula: &CellFormula,
+        value: &Completed,
+        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        read_formula: Option<FormulaReader<'_>>,
+    ) -> Result<Option<Self>> {
         let StaticType::Set(upper) = &value.r#type else {
             return Ok(None);
         };
@@ -78,7 +88,7 @@ impl Domain {
         else {
             return Ok(Some(Self::typed(upper.clone())));
         };
-        Self::resolve(upper, source, formula, fetch).map(Some)
+        Self::resolve(upper, source, formula, fetch, read_formula).map(Some)
     }
 
     pub(crate) fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
@@ -108,7 +118,7 @@ impl Domain {
         let (StaticType::Metric(dtype), Value::Metric(plan)) = (&value.r#type, &value.value) else {
             return Ok(None);
         };
-        Self::resolve(&dtype.domain, &plan.source, formula, fetch).map(Some)
+        Self::resolve(&dtype.domain, &plan.source, formula, fetch, None).map(Some)
     }
 
     fn resolve(
@@ -116,6 +126,7 @@ impl Domain {
         source: &Source,
         formula: &CellFormula,
         fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        read_formula: Option<FormulaReader<'_>>,
     ) -> Result<Self> {
         let source = resolve_source(source, formula, &mut *fetch)?;
         if !source.dynamic_population(true) {
@@ -123,6 +134,7 @@ impl Domain {
         }
         let mut keys = PopulationKeys {
             fetch,
+            read_formula,
             memo: BTreeMap::new(),
         };
         Ok(Self {
@@ -452,6 +464,7 @@ pub(super) fn is_group_key(
     };
     let mut keys = PopulationKeys {
         fetch,
+        read_formula: None,
         memo: BTreeMap::new(),
     };
     let key = keys.expression(key.clone())?;
@@ -464,39 +477,100 @@ pub(super) fn is_group_key(
 /// used in this temporary Source are comparison tokens, never graph inputs.
 struct PopulationKeys<'a, F> {
     fetch: &'a mut F,
+    read_formula: Option<FormulaReader<'a>>,
     memo: BTreeMap<CellId, CellId>,
 }
 
 impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F> {
     fn cell(&mut self, id: CellId) -> Result<CellId> {
+        self.cell_key(id, false)?
+            .ok_or("missing population input".into())
+    }
+
+    fn cell_key(&mut self, id: CellId, skip_scope: bool) -> Result<Option<CellId>> {
         if let Some(key) = self.memo.get(&id) {
-            return Ok(key.clone());
+            return Ok(Some(*key));
         }
-        let (formula, value) = (self.fetch)(&id)?;
+        let formula = self
+            .read_formula
+            .map(|read| read(&id))
+            .transpose()?
+            .flatten();
+        let (formula, value) = match formula {
+            Some(formula) => (formula, None),
+            None => {
+                let (formula, value) = (self.fetch)(&id)?;
+                (formula, Some(value))
+            }
+        };
+        let scope = matches!(formula.operation, Operation::Scope(_));
+        if skip_scope && scope {
+            return Ok(None);
+        }
+        let key = self.canonical_cell(id, formula, value)?;
+        if !scope {
+            self.memo.insert(id, key);
+        }
+        Ok(Some(key))
+    }
+
+    fn canonical_cell(
+        &mut self,
+        id: CellId,
+        formula: CellFormula,
+        value: Option<Completed>,
+    ) -> Result<CellId> {
+        // A declared property is identified by its precise declaration key.
+        // Its result type supplies inference premises, not a second identity
+        // for the predicate that reads that property.
+        if let Operation::SourceField { key, .. } = &formula.operation {
+            return Ok(CellId::digest(&crate::storage::canonical_key(key)?));
+        }
         let mut inputs = Vec::new();
         for input in formula.inputs {
             let CellInput::Cell(input) = input else {
                 continue;
             };
-            if formula.operation.is_lookup()
-                && matches!((self.fetch)(&input)?.0.operation, Operation::Scope(_))
-            {
-                continue;
+            if let Some(key) = self.cell_key(input, formula.operation.is_lookup())? {
+                inputs.push(key);
             }
-            inputs.push(self.cell(input)?);
         }
-        let key = if matches!(formula.operation, Operation::NamedValue { .. }) && inputs.len() == 1
+        if matches!(formula.operation, Operation::NamedValue { .. }) && inputs.len() == 1 {
+            return Ok(inputs[0]);
+        }
+        // Most predicate nodes are formulas on facts. Only operations
+        // that can return a set need its completed type for the nominal key.
+        let known_nonset = matches!(
+            formula.operation,
+            Operation::Formula { .. }
+                | Operation::DisplayFormula
+                | Operation::LiftLiteral
+                | Operation::Scope(_)
+                | Operation::Binary { .. }
+                | Operation::Unary(_)
+                | Operation::Case
+                | Operation::Product { .. }
+                | Operation::Member(_)
+                | Operation::Interface(_)
+                | Operation::Literal(_)
+                | Operation::TypedLiteral { .. }
+        );
+        let value = match value {
+            Some(value) => Some(value),
+            None if known_nonset => None,
+            None => Some((self.fetch)(&id)?.1),
+        };
+        let key = if let Some(Completed {
+            r#type: StaticType::Set(dtype),
+            value:
+                Value::Set {
+                    source: None | Some(Source::Nominal { .. }),
+                    ..
+                },
+            ..
+        }) = value
         {
-            inputs.pop().unwrap()
-        } else if let (
-            StaticType::Set(dtype),
-            Value::Set {
-                source: None | Some(Source::Nominal { .. }),
-                ..
-            },
-        ) = (&value.r#type, &value.value)
-        {
-            Domain::typed(dtype.clone()).key()?
+            Domain::typed(dtype).key()?
         } else {
             // Lexical resolution inputs are preconditions, not population identity.
             let operation = match formula.operation {
@@ -519,7 +593,6 @@ impl<F: FnMut(&CellId) -> Result<(CellFormula, Completed)>> PopulationKeys<'_, F
             };
             CellId::digest(&crate::storage::canonical_key(&(operation, inputs))?)
         };
-        self.memo.insert(id, key.clone());
         Ok(key)
     }
 

@@ -481,6 +481,7 @@ impl Evaluator {
     fn case_membership(
         &mut self,
         condition: &Input,
+        expand_ancestors: bool,
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<Membership>> {
         let Operation::Call {
@@ -496,7 +497,7 @@ impl Evaluator {
         let mut ancestors = Vec::new();
         let mut path = Vec::new();
         let mut projection = subject.formula.clone();
-        while let Operation::Member(member) = &projection.operation {
+        while let (true, Operation::Member(member)) = (expand_ancestors, &projection.operation) {
             let (true, Some(role), Some(CellInput::Cell(parent))) =
                 (member.projection, &member.name, projection.inputs.first())
             else {
@@ -614,6 +615,7 @@ impl Evaluator {
         &mut self,
         condition: &Input,
         matched: bool,
+        expand_ancestors: bool,
         fetch: &mut Fetch<'_>,
     ) -> Result<Vec<Membership>> {
         if matched
@@ -627,12 +629,12 @@ impl Evaluator {
         {
             let mut tests = Vec::new();
             for input in self.check_inputs(&condition.formula, &mut &mut *fetch)? {
-                tests.extend(self.matching_tests(&input, true, fetch)?);
+                tests.extend(self.matching_tests(&input, true, expand_ancestors, fetch)?);
             }
             return Ok(tests);
         }
         Ok(self
-            .case_membership(condition, fetch)?
+            .case_membership(condition, expand_ancestors, fetch)?
             .into_iter()
             .collect())
     }
@@ -658,7 +660,7 @@ impl Evaluator {
             if !matched && !value_type(&condition.value)?.disjoint(&null)? {
                 continue;
             }
-            for test in self.matching_tests(condition, *matched, fetch)? {
+            for test in self.matching_tests(condition, *matched, true, fetch)? {
                 let bound = test.bound(*matched)?;
                 let dtype = value_type(&refined)?;
                 let narrower = if test.subject == value.cell {
@@ -739,6 +741,7 @@ impl Evaluator {
                 formula,
                 value,
             },
+            false,
             fetch,
         )?
         else {
@@ -757,11 +760,23 @@ impl Evaluator {
         &mut self,
         domain: &CellId,
         value: &CellId,
-        mut dtype: Type,
+        dtype: Type,
         fetch: &mut Fetch<'_>,
     ) -> Result<Type> {
+        let constraints = self.filter_constraints(domain, fetch)?;
+        if constraints.is_empty() {
+            return Ok(dtype);
+        }
+        self.apply_filter_constraints(&term(value, fetch)?, dtype, &constraints)
+    }
+
+    pub(crate) fn filter_constraints(
+        &mut self,
+        domain: &CellId,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Vec<(Term, Type)>> {
         let mut current = *domain;
-        let mut wanted = None;
+        let mut constraints = Vec::new();
         loop {
             let (formula, _) = fetch(&current)?;
             match (&formula.operation, formula.inputs.as_slice()) {
@@ -773,37 +788,38 @@ impl Evaluator {
                     [CellInput::Cell(parent), CellInput::Cell(condition)],
                 ) => {
                     current = *parent;
-                    let (formula, condition_value) = fetch(condition)?;
+                    let (formula, value) = fetch(condition)?;
                     let condition = Input {
                         cell: *condition,
                         formula,
-                        value: condition_value,
+                        value,
                     };
-                    for test in self.matching_tests(&condition, true, fetch)? {
-                        if wanted.is_none() {
-                            wanted = Some(term(value, fetch)?);
-                        }
-                        let mut path = Vec::new();
-                        if projection_relative_to(
-                            &term(&test.subject, fetch)?,
-                            wanted.as_ref().expect("requested term"),
-                            &mut path,
-                        ) {
-                            dtype = dtype.restrict_projection(
-                                &path,
-                                &test.bound(true)?,
-                                self.builtins.require("Null")?,
-                            )?;
-                        }
+                    for test in self.matching_tests(&condition, true, false, fetch)? {
+                        constraints.push((term(&test.subject, fetch)?, test.bound(true)?));
                     }
                 }
                 (
                     Operation::NamedValue { .. } | Operation::PreparedFields(_),
                     [CellInput::Cell(parent), ..],
                 ) => current = *parent,
-                _ => return Ok(dtype),
+                _ => return Ok(constraints),
             }
         }
+    }
+
+    pub(crate) fn apply_filter_constraints(
+        &self,
+        wanted: &Term,
+        mut dtype: Type,
+        constraints: &[(Term, Type)],
+    ) -> Result<Type> {
+        for (tested, bound) in constraints {
+            let mut path = Vec::new();
+            if projection_relative_to(tested, wanted, &mut path) {
+                dtype = dtype.restrict_projection(&path, bound, self.builtins.require("Null")?)?;
+            }
+        }
+        Ok(dtype)
     }
 
     fn case_value(
@@ -929,7 +945,7 @@ impl Evaluator {
                 }
             );
             let total = key.disjoint(&null)?;
-            for test in self.matching_tests(condition, true, fetch)? {
+            for test in self.matching_tests(condition, true, true, fetch)? {
                 branch.assume(&test, true)?;
                 if !compound && total {
                     remaining.assume(&test, false)?;

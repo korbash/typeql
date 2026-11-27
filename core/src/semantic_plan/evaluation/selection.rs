@@ -182,7 +182,12 @@ impl Evaluator {
         if let Operation::SourceField { key, .. } = &mut base.operation {
             if let Some(CellInput::Cell(domain)) = base.inputs.first() {
                 let (formula, value) = fetch(domain)?;
-                if let Some(domain) = Domain::dimension(&formula, &value, &mut fetch)? {
+                if let Some(domain) = Domain::dimension_with_formulas(
+                    &formula,
+                    &value,
+                    &mut fetch,
+                    self.input_formula.as_ref().map(|read| read as &_),
+                )? {
                     key.domain = domain.key()?;
                 }
             }
@@ -456,7 +461,12 @@ impl Evaluator {
         };
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let nonnull = dtype.without_null(&null)?;
-        let exact_receiver = match Domain::dimension(&receiver_formula, &value, &mut fetch)? {
+        let exact_receiver = match Domain::dimension_with_formulas(
+            &receiver_formula,
+            &value,
+            &mut fetch,
+            self.input_formula.as_ref().map(|read| read as &_),
+        )? {
             Some(domain) => domain.nonnull(nonnull),
             None => Domain::typed(nonnull),
         };
@@ -565,7 +575,12 @@ impl Evaluator {
                 // type. Preserve the original Error without inventing a result type.
                 let result = dtype.result;
                 let id = cells.len() + 1;
-                let semantic_id = self.metric_identity(&cell, &mut fetch)?;
+                let semantic_id =
+                    if matches!(candidate_formula.operation, Operation::Formula { .. }) {
+                        self.metric_identity(&cell, &mut fetch)?
+                    } else {
+                        cell
+                    };
                 declarations.push(Declaration {
                     id,
                     result,

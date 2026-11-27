@@ -104,7 +104,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 65; // Persisted refinement operation and constant-key recipes.
+const SCHEMA_VERSION: u32 = 66; // Saved recovery population and partition decisions.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 41; // Nullable numeric parsing and typed catalog literals.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
