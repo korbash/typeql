@@ -170,6 +170,12 @@ impl std::fmt::Display for ParameterType {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct ProductField {
+    pub position: usize,
+    pub keyed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
 pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
@@ -188,7 +194,11 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value_type: Option<ParameterType>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub value_kind: Option<StorageKind>,
+    pub(crate) physical_type: Option<crate::model::PhysicalType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) product_field: Option<ProductField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) display_kinds: Vec<StorageKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metric_type: Option<StorageKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -292,7 +302,9 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             dimension_filter: None,
             description: None,
             value_type: None,
-            value_kind: None,
+            physical_type: None,
+            product_field: None,
+            display_kinds: Vec::new(),
             metric_type: None,
             negated: false,
             ordered_case: false,
@@ -332,7 +344,9 @@ impl<E, P, S> Metadata<E, P, S> {
             dimension_filter: self.dimension_filter.map(&mut *expression).transpose()?,
             description: self.description,
             value_type: self.value_type,
-            value_kind: self.value_kind,
+            physical_type: self.physical_type,
+            product_field: self.product_field,
+            display_kinds: self.display_kinds,
             metric_type: self.metric_type,
             negated: self.negated,
             ordered_case: self.ordered_case,

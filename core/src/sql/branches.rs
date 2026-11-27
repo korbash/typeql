@@ -277,7 +277,7 @@ impl Compiler {
                     };
                     match when {
                         None if arms.is_empty() => {
-                            return self.variant_arm(then_value, expression.meta.value_kind);
+                            return self.variant_arm(then_value, expression.meta.physical_type);
                         }
                         // Earlier arms may still hold for these rows.
                         None => {
@@ -297,7 +297,7 @@ impl Compiler {
                     }
                 };
                 if arms.is_empty() {
-                    return self.variant_arm(default, expression.meta.value_kind);
+                    return self.variant_arm(default, expression.meta.physical_type);
                 }
                 return Ok(Some(self.graph.expressions.add(Expression {
                     meta: expression.meta.clone(),
@@ -386,8 +386,8 @@ impl Compiler {
         if failed {
             return Ok(None);
         }
-        if let ExpressionKind::Call { name, arguments } = &kind {
-            if let Some(value) = self.tuple_slot(name, arguments)? {
+        if let ExpressionKind::Call { arguments, .. } = &kind {
+            if let Some(value) = self.tuple_slot(&expression.meta, arguments)? {
                 return Ok(Some(value));
             }
         }
@@ -414,8 +414,8 @@ impl Compiler {
 
     /// A case of mixed carriers renders each arm as VARIANT; keep that for
     /// the selected arm so all branches share one column type.
-    fn variant_arm(&mut self, value: Id, kind: Option<StorageKind>) -> Result<Option<Id>> {
-        if kind != Some(StorageKind::Any) {
+    fn variant_arm(&mut self, value: Id, kind: Option<PhysicalType>) -> Result<Option<Id>> {
+        if kind != Some(PhysicalType::Variant) {
             return Ok(Some(value));
         }
         Ok(Some(self.graph.expressions.add(Expression {
@@ -430,30 +430,16 @@ impl Compiler {
     /// A tuple constructed in the same row exposes its component directly.
     /// Materializing it as VARIANT and extracting it again loses numeric
     /// precision and is unnecessary for both the carrier and the fact key.
-    pub(super) fn tuple_slot(&mut self, name: &str, arguments: &[Id]) -> Result<Option<Id>> {
-        let index = if name.starts_with("tuple_left_") {
-            0
-        } else if name.starts_with("tuple_right_") {
-            1
-        } else if name.starts_with("tuple_element_") {
-            let Some(&index) = arguments.get(1) else {
-                return Ok(None);
-            };
-            let ExpressionKind::Literal { value } = self.expr(index)?.kind else {
-                return Ok(None);
-            };
-            match value {
-                crate::datum::Datum::Integer(index) => match usize::try_from(index) {
-                    Ok(index) => index,
-                    Err(_) => return Ok(None),
-                },
-                crate::datum::Datum::Unsigned(index) => match usize::try_from(index) {
-                    Ok(index) => index,
-                    Err(_) => return Ok(None),
-                },
-                _ => return Ok(None),
-            }
-        } else {
+    pub(super) fn tuple_slot(
+        &mut self,
+        meta: &crate::formula::Metadata,
+        arguments: &[Id],
+    ) -> Result<Option<Id>> {
+        let Some(crate::formula::ProductField {
+            position: index,
+            keyed,
+        }) = meta.product_field
+        else {
             return Ok(None);
         };
         let Some(&tuple) = arguments.first() else {
@@ -472,8 +458,9 @@ impl Compiler {
                 arguments.get(index).copied()
             }
             ExpressionKind::Field { plan, name: column }
-                if !name.contains("_keyed_")
-                    && PhysicalType::from_projection(name.rsplit('_').next().unwrap_or(""))
+                if !keyed
+                    && meta
+                        .physical_type
                         .is_some_and(|kind| kind != PhysicalType::Variant) =>
             {
                 self.tuple_column_slot(plan, &column, index)?
@@ -516,7 +503,7 @@ impl Compiler {
         let Some(&component) = arguments.get(index) else {
             return Ok(None);
         };
-        let physical = self.physical(component)?;
+        let physical = self.scalar_carrier(component)?;
         let Some(physical) = physical.filter(|physical| *physical != PhysicalType::Variant) else {
             return Ok(None);
         };
@@ -559,7 +546,8 @@ impl Compiler {
             Some(Datum::Null) => Some(None),
             _ => None,
         };
-        Ok(match self.expr(id)?.kind {
+        let expression = self.expr(id)?;
+        Ok(match expression.kind {
             ExpressionKind::Literal { value } => Some(value),
             ExpressionKind::Null {} => Some(Datum::Null),
             ExpressionKind::Call { name, arguments }
@@ -568,7 +556,7 @@ impl Compiler {
                 let [argument] = arguments.as_slice() else {
                     return Ok(None);
                 };
-                let Some((tag, value)) = self.known_variant_tag(*argument)? else {
+                let Some((tag, value)) = self.statically_tagged(*argument)? else {
                     return Ok(None);
                 };
                 if self.may_be_null(value)? {
@@ -579,8 +567,8 @@ impl Compiler {
                     Some(Datum::Boolean(tag == "ARRAY"))
                 }
             }
-            ExpressionKind::Call { name, arguments } => {
-                match self.tuple_slot(&name, &arguments)? {
+            ExpressionKind::Call { arguments, .. } => {
+                match self.tuple_slot(&expression.meta, &arguments)? {
                     Some(role) => self.constant(role, depth + 1)?,
                     None => None,
                 }
@@ -664,7 +652,7 @@ impl Compiler {
             if !seen.insert(id) {
                 continue;
             }
-            let stage = self.expression_properties(id)? & Self::STAGE != 0;
+            let stage = self.expression_properties(id)?.flags & Self::STAGE != 0;
             if stage {
                 // An arm of a case cannot be materialized on its own.
                 if !matches!(self.expr(id)?.kind, ExpressionKind::Case { .. }) {
@@ -680,13 +668,15 @@ impl Compiler {
                     .get(*id)
                     .is_some_and(|expr| match &expr.kind {
                         ExpressionKind::Case { .. } => expr.meta.ordered_case,
-                        ExpressionKind::Call { name, .. } => name.starts_with("tuple_"),
+                        ExpressionKind::Call { name, .. } => {
+                            expr.meta.product_field.is_some() || name == "tuple_roles"
+                        }
                         _ => false,
                     })
             });
             if !useful {
                 for node in nodes {
-                    if self.lookup_from_projection(node)? {
+                    if self.lookup_through_projection(node)? {
                         useful = true;
                         break;
                     }
@@ -946,7 +936,7 @@ impl Compiler {
             }
             let mut predicates = Vec::new();
             for condition in &input.conditions {
-                if self.expression_properties(*condition)? & Self::WINDOW != 0 {
+                if self.expression_properties(*condition)?.flags & Self::WINDOW != 0 {
                     return Ok(None);
                 }
             }
@@ -979,7 +969,7 @@ impl Compiler {
         let mut mixed = vec![false; selected.len()];
         for (_, values, _, _) in &resolved {
             for (index, value) in values.iter().enumerate() {
-                if let Some(actual) = self.physical(*value)? {
+                if let Some(actual) = self.scalar_carrier(*value)? {
                     let common = &mut common_types[index];
                     if let Some(previous) = *common {
                         mixed[index] |= previous != actual;
@@ -1004,10 +994,10 @@ impl Compiler {
             for (index, (column, value)) in selected.iter().zip(&values).enumerate() {
                 let mut sql = self.render(*value, &mut renderer)?;
                 if let (true, Some(target)) = (mixed[index], common_types[index]) {
-                    let source = self.physical(*value)?;
+                    let source = self.scalar_carrier(*value)?;
                     sql = match source {
                         Some(source) => convert(&sql, source, target, CastPolicy::Exact)?,
-                        None => sql!("CAST(", sql, " AS ", target.name(), ")"),
+                        None => convert(&sql, PhysicalType::Variant, target, CastPolicy::Try)?,
                     };
                 }
                 columns.push(sql.aliased(&column.name));
@@ -1059,7 +1049,7 @@ impl Compiler {
         };
         let mut has_range = false;
         for &predicate in predicates {
-            if self.expression_properties(predicate)?
+            if self.expression_properties(predicate)?.flags
                 & (Self::STAGE | Self::FALLIBLE | Self::ARITHMETIC)
                 != 0
                 || self.contains(predicate, |node| {
@@ -1091,7 +1081,7 @@ impl Compiler {
                         _ => operand,
                     };
                     has_range |= matches!(self.expr(operand)?.kind, ExpressionKind::Field { plan, .. } if plan == input)
-                        && self.physical(operand)? == Some(PhysicalType::Timestamp);
+                        && self.scalar_carrier(operand)? == Some(PhysicalType::Timestamp);
                 }
             }
         }

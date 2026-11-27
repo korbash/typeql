@@ -79,9 +79,12 @@ impl View<'_> {
             raw
         };
         self.allocate(Expression {
-            meta: Default::default(),
+            meta: crate::formula::Metadata {
+                physical_type: Some(carrier),
+                ..Default::default()
+            },
             kind: ExpressionKind::Call {
-                name: format!("selected_key_{}", carrier.projection()),
+                name: "selected_key".into(),
                 arguments: vec![guard, raw],
             },
         })
@@ -916,7 +919,7 @@ fn stored_key(dtype: &Type) -> Result<Option<model::StoredKey>> {
         let kinds = alternatives
             .iter()
             .filter(|alternative| ***alternative != unit_type)
-            .map(|alternative| PhysicalType::logical(alternative))
+            .map(|alternative| PhysicalType::logical(*alternative))
             .collect::<Result<BTreeSet<_>>>()?;
         if (unit || kinds.len() > 1) && !kinds.contains(&PhysicalType::Variant) {
             return Ok(Some(StoredKey::ScalarUnion {

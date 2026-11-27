@@ -25,7 +25,27 @@ fn row_dependencies_visit_each_edge_once_across_shared_roots() {
     }
     let mut compiler = Compiler::new(Graph {
         expressions,
-        plans: vec![],
+        plans: vec![Relation {
+            id: 1,
+            plan: Plan::Values { rows: vec![] },
+            name: "Quantities".into(),
+            schema: vec![Column {
+                name: "qty".into(),
+                kind: StorageKind::Number,
+                nullable: false,
+                unique: false,
+                physical: None,
+                expression: None,
+                physical_type: Some(PhysicalType::Int),
+                stored_key: None,
+                type_key: None,
+                fact_key_column: None,
+                raw_probe: None,
+            }],
+            identity: None,
+            fact_domain: None,
+            row_key: None,
+        }],
         entries: vec![],
         source: Source::Unit,
     });
@@ -41,7 +61,7 @@ fn row_dependencies_visit_each_edge_once_across_shared_roots() {
         BTreeSet::from(["qty".into()])
     );
     assert_eq!(
-        compiler.expression_properties(root).unwrap(),
+        compiler.expression_properties(root).unwrap().flags,
         Compiler::ARITHMETIC
     );
     assert_eq!(compiler.properties.len(), 65);

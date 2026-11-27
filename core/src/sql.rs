@@ -14,12 +14,12 @@ mod branches;
 mod facts;
 pub(crate) use facts::tuple_role_tag;
 pub(crate) mod scalar;
-use facts::{has_fact_domain, KeyShape, FACT, KEY};
+use facts::{has_fact_domain, FACT, KEY};
 use relation::{
     Clause, ColumnRef, From, Guard, GuardTest, JoinClause, JoinKey, JoinOperand, JoinSql, Query,
     RelationRef, Select, Sql, SqlPart, ValueOp,
 };
-use scalar::{convert, CastPolicy, Conversion, PhysicalType};
+use scalar::{convert, guarded, typed_null, CastPolicy, Conversion, PhysicalType};
 
 type Id = usize;
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -72,7 +72,7 @@ fn literal(value: &crate::datum::Datum) -> Result<Sql> {
             // Use a fixed-point literal when it fits NUMBER, and retain the
             // decimal digits with DECFLOAT only outside that range.
             if decimal.bytes().filter(u8::is_ascii_digit).count() > 38 {
-                return Ok(sql!("TO_DECFLOAT(", literal(&decimal.into())?, ")").typed(P::Decimal));
+                return Ok(scalar::decimal_literal(&literal(&decimal.into())?));
             }
             if !decimal.contains('.') {
                 decimal.push_str(".0");
@@ -85,11 +85,7 @@ fn literal(value: &crate::datum::Datum) -> Result<Sql> {
         ),
         _ => return Err("unsupported SQL literal type".into()),
     };
-    Ok(Sql::from(text).typed(physical))
-}
-
-fn sql_type(kind: StorageKind) -> Result<&'static str> {
-    Ok(PhysicalType::storage(kind)?.name())
+    Ok(Sql::from(text).typed_nullable(physical, false))
 }
 
 fn timestamp_text(value: &Sql, format: Option<&Sql>) -> Sql {
@@ -133,171 +129,6 @@ fn timestamp_text(value: &Sql, format: Option<&Sql>) -> Sql {
     sql!("TO_TIMESTAMP_TZ(", input, ")")
 }
 
-fn decimal_double(value: &Sql) -> Sql {
-    // Snowflake's positional format can round small DOUBLEs to zero and can
-    // switch to scientific notation for large ones. TME is its text-minimal
-    // scientific format. Move the decimal point without rounding its digits.
-    let value = sql!("TO_DOUBLE(", value, ")");
-    let scientific = sql!("TO_CHAR(", value, ", 'TME')");
-    let mantissa = sql!("SPLIT_PART(", scientific, ", 'E', 1)");
-    let digits = sql!("REPLACE(LTRIM(", mantissa, ", '-'), '.', '')");
-    let point = sql!(
-        "(1 + CAST(SPLIT_PART(",
-        scientific,
-        ", 'E', 2) AS INTEGER))"
-    );
-    let sign = sql!("CASE WHEN ", value, " < 0 THEN '-' ELSE '' END");
-    sql!(
-        "CASE ",
-        value,
-        " WHEN TO_DOUBLE('NaN') THEN 'NaN' WHEN TO_DOUBLE('inf') THEN 'inf' WHEN TO_DOUBLE('-inf') THEN '-inf' ELSE (",
-        sign,
-        " || ",
-        place_decimal_point(&digits, &point),
-        ") END"
-    )
-}
-
-fn decimal_fixed(value: &Sql) -> Sql {
-    // Snowflake keeps the scale of NUMBER when converting to VARCHAR, e.g.
-    // 42.00::NUMBER(10,2) displays as 42.00 and AVG may display 1.500000.
-    // Strip the fractional padding while preserving integers such as 420.
-    let text = sql!("TO_VARCHAR(", value, ")");
-    sql!(
-        "CASE WHEN ",
-        text,
-        " LIKE '%.%' THEN RTRIM(RTRIM(",
-        text,
-        ", '0'), '.') ELSE ",
-        text,
-        " END"
-    )
-}
-
-fn decimal_variant(value: &Sql) -> Sql {
-    // VARIANT can serialize a fixed-point value with an exponent. Casting the
-    // whole value to NUMBER would apply one fixed scale and could round it.
-    // Only the integer coefficient is converted to NUMBER(38,0), while the
-    // original scale is retained separately in the decimal-point position.
-    let scientific = sql!("UPPER(TO_VARCHAR(", value, "))");
-    let mantissa = sql!("SPLIT_PART(", scientific, ", 'E', 1)");
-    let unsigned = sql!("LTRIM(", mantissa, ", '-')");
-    let original = sql!("REPLACE(", unsigned, ", '.', '')");
-    let coefficient = sql!("TO_VARCHAR(TO_NUMBER(", original, ", 38, 0))");
-    let digits = sql!("RTRIM(", coefficient, ", '0')");
-    let point = sql!(
-        "(LENGTH(SPLIT_PART(",
-        unsigned,
-        ", '.', 1)) + CAST(SPLIT_PART(",
-        scientific,
-        ", 'E', 2) AS INTEGER) - LENGTH(",
-        original,
-        ") + LENGTH(",
-        coefficient,
-        "))"
-    );
-    let sign = sql!("CASE WHEN ", mantissa, " LIKE '-%' THEN '-' ELSE '' END");
-    let scientific = sql!(
-        "CASE WHEN ",
-        digits,
-        " = '' THEN '0' ELSE (",
-        sign,
-        " || ",
-        place_decimal_point(&digits, &point),
-        ") END"
-    );
-    sql!(
-        "CASE WHEN UPPER(TO_VARCHAR(",
-        value,
-        ")) LIKE '%E%' THEN ",
-        scientific,
-        " ELSE ",
-        decimal_fixed(value),
-        " END"
-    )
-}
-
-fn place_decimal_point(digits: &Sql, point: &Sql) -> Sql {
-    sql!(
-        "CASE WHEN ",
-        point,
-        " <= 0 THEN '0.' || REPEAT('0', -",
-        point,
-        ") || ",
-        digits,
-        " WHEN ",
-        point,
-        " >= LENGTH(",
-        digits,
-        ") THEN ",
-        digits,
-        " || REPEAT('0', ",
-        point,
-        " - LENGTH(",
-        digits,
-        ")) ELSE SUBSTR(",
-        digits,
-        ", 1, ",
-        point,
-        ") || '.' || SUBSTR(",
-        digits,
-        ", ",
-        point,
-        " + 1) END"
-    )
-}
-
-fn display_date(value: &Sql) -> Sql {
-    // Snowflake can convert a TIMESTAMP to DATE after it is extracted from
-    // VARIANT. Converting a VARIANT that contains a TIMESTAMP directly fails.
-    let variant = sql!("TO_VARIANT(", value, ")");
-    sql!(
-        "CASE WHEN TYPEOF(",
-        variant,
-        ") IN ('TIMESTAMP_NTZ', 'TIMESTAMP_LTZ', 'TIMESTAMP_TZ') THEN CAST(TO_TIMESTAMP_TZ(",
-        variant,
-        ") AS DATE) ELSE CAST(",
-        value,
-        " AS DATE) END"
-    )
-}
-
-fn display_text(value: &Sql, kind: StorageKind) -> Result<Sql> {
-    Ok(match kind {
-        StorageKind::String => sql!("TO_VARCHAR(", value, ")"),
-        StorageKind::Number => sql!(
-            "CASE TYPEOF(TO_VARIANT(",
-            value,
-            ")) WHEN 'DOUBLE' THEN ",
-            decimal_double(value),
-            " WHEN 'DECIMAL' THEN ",
-            decimal_variant(value),
-            " WHEN 'DECFLOAT' THEN ",
-            decimal_variant(value),
-            " ELSE ",
-            decimal_fixed(value),
-            " END"
-        ),
-        StorageKind::Boolean => sql!(
-            "CASE WHEN ",
-            value,
-            " IS NULL THEN NULL WHEN CAST(",
-            value,
-            " AS BOOLEAN) THEN 'true' ELSE 'false' END"
-        ),
-        StorageKind::Date => sql!("TO_CHAR(", display_date(value), ", 'YYYY-MM-DD')"),
-        StorageKind::DateTime => {
-            sql!(
-                r###"TO_CHAR(CONVERT_TIMEZONE('UTC', CAST("###,
-                value,
-                r###" AS TIMESTAMP_TZ)), 'YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM')"###
-            )
-        }
-        StorageKind::Time => sql!("TO_CHAR(CAST(", value, " AS TIME), 'HH24:MI:SS.FF9')"),
-        _ => return Err(format!("no canonical display text for {kind}").into()),
-    })
-}
-
 fn scalar_display_text(value: &Sql, kinds: &[StorageKind]) -> Result<Sql> {
     let mask = kinds.iter().fold(0, |mask, kind| {
         mask | match kind {
@@ -312,59 +143,6 @@ fn scalar_display_text(value: &Sql, kinds: &[StorageKind]) -> Result<Sql> {
     Ok(Sql::value(ValueOp::Display(mask), [value.clone()]))
 }
 
-fn display_physical(value: &Sql, mask: u8) -> Result<Sql> {
-    let mut sql = sql!("CASE TYPEOF(TO_VARIANT(", value, "))");
-    for (kind, sql_type) in [
-        (StorageKind::Boolean, "BOOLEAN"),
-        (StorageKind::Date, "DATE"),
-        (StorageKind::Time, "TIME"),
-    ] {
-        if mask
-            & match kind {
-                StorageKind::Date => 1,
-                StorageKind::Boolean => 4,
-                _ => 8,
-            }
-            != 0
-        {
-            sql.push(sql!(
-                " WHEN '",
-                sql_type,
-                "' THEN ",
-                display_text(value, kind)?
-            ));
-        }
-    }
-    // A Day can be represented physically as a timestamp. The possible
-    // static result types tell us whether that carrier represents a date.
-    let timestamp = if mask & 2 != 0 {
-        Some(StorageKind::DateTime)
-    } else if mask & 1 != 0 {
-        Some(StorageKind::Date)
-    } else {
-        None
-    };
-    if let Some(kind) = timestamp {
-        let text = display_text(value, kind)?;
-        for storage in ["TIMESTAMP_NTZ", "TIMESTAMP_LTZ", "TIMESTAMP_TZ"] {
-            sql.push(sql!(" WHEN '", storage, "' THEN ", text));
-        }
-    }
-    if mask & 16 != 0 {
-        sql.push(sql!(
-            " WHEN 'DOUBLE' THEN ",
-            decimal_double(value),
-            " WHEN 'DECIMAL' THEN ",
-            decimal_variant(value),
-            " WHEN 'DECFLOAT' THEN ",
-            decimal_variant(value),
-            " WHEN 'INTEGER' THEN ",
-            decimal_fixed(value)
-        ));
-    }
-    sql.push(sql!(" ELSE TO_VARCHAR(", value, ") END"));
-    Ok(sql)
-}
 /// Indents every line of `sql` that starts outside a quoted literal or
 /// identifier; text inside `'...'` and `"..."` (newlines, tabs, `\r`) is kept
 /// byte for byte.
@@ -392,8 +170,8 @@ fn indent(sql: &str) -> String {
     result
 }
 
-fn variant_carrier(kind: Option<StorageKind>, value: Sql) -> Sql {
-    if kind == Some(StorageKind::Any) {
+fn variant_carrier(kind: Option<PhysicalType>, value: Sql) -> Sql {
+    if kind == Some(PhysicalType::Variant) {
         Sql::value(ValueOp::Variant, [value])
     } else {
         value
@@ -411,7 +189,7 @@ fn decimal_operand(value: &Sql, source: Option<PhysicalType>) -> Result<Sql> {
         value,
         PhysicalType::Variant,
         PhysicalType::Decimal,
-        CastPolicy::Proven,
+        CastPolicy::Try,
     )
 }
 
@@ -420,7 +198,7 @@ fn decode_stored(value: Sql, layout: &crate::model::StoredKey, tag: Option<Sql>)
     use PhysicalType as P;
     Ok(match layout {
         StoredKey::Scalar(P::Variant) | StoredKey::Nominal(_) => value,
-        StoredKey::Scalar(carrier) => convert(&value, P::Variant, *carrier, CastPolicy::Proven)?,
+        StoredKey::Scalar(carrier) => convert(&value, P::Variant, *carrier, CastPolicy::Try)?,
         StoredKey::ScalarUnion { kinds, unit } => {
             let mask = kinds
                 .iter()
@@ -461,7 +239,7 @@ fn read_column(table: &str, column: &Column, tag: Option<&str>) -> Result<Sql> {
         );
     }
     Ok(match column.physical_type {
-        Some(carrier) => raw.typed(carrier),
+        Some(carrier) => raw.typed_nullable(carrier, column.nullable),
         None => raw,
     })
 }
@@ -473,19 +251,19 @@ fn catalog_value(column: &Column, value: &crate::datum::Datum) -> Result<Sql> {
                 column.kind,
                 StorageKind::Date | StorageKind::DateTime | StorageKind::Time
             ) {
-            Ok(sql!(
-                "CAST(",
-                literal(value)?,
-                " AS ",
-                sql_type(column.kind)?,
-                ")"
-            ))
+            let target = PhysicalType::logical(column.kind)?;
+            convert(
+                &literal(value)?,
+                PhysicalType::Text,
+                target,
+                CastPolicy::Try,
+            )
         } else {
             literal(value)
         };
     };
     if value.is_null() {
-        return Ok(sql!("CAST(NULL AS ", target.name(), ")").typed(target));
+        return Ok(typed_null(target));
     }
     if target == PhysicalType::Decimal {
         return Ok(literal(value)?.typed(target));
@@ -505,7 +283,7 @@ fn catalog_value(column: &Column, value: &crate::datum::Datum) -> Result<Sql> {
             &literal(value)?,
             PhysicalType::Text,
             target,
-            CastPolicy::Proven,
+            CastPolicy::Try,
         );
     }
     if target == PhysicalType::Variant {
@@ -662,6 +440,13 @@ impl Renderer {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct ExpressionProperties {
+    flags: u8,
+    carrier: Option<PhysicalType>,
+    nullable: bool,
+}
+
 struct Compiler {
     graph: Graph,
     required_fields: HashMap<(Id, Vec<Id>), BTreeSet<String>>,
@@ -679,12 +464,10 @@ struct Compiler {
     compiling: HashSet<(Id, String)>,
     fact_domains: HashMap<FactDomain, String>,
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
-    fact_shapes: HashMap<Id, Option<KeyShape>>,
     reuse_check: HashMap<Id, bool>,
-    properties: HashMap<Id, u8>,
+    properties: HashMap<Id, ExpressionProperties>,
     property_visiting: HashSet<Id>,
     overflowable_shared: HashSet<usize>,
-    physical_types: std::cell::RefCell<HashMap<Id, Option<PhysicalType>>>,
     unit_plan: Option<Id>,
     reads: BTreeMap<String, PhysicalRead>,
 }
@@ -692,7 +475,7 @@ impl Compiler {
     /// Conservative query-local test. Reads have already crossed the typed
     /// binding boundary. These operations may still reject a value at runtime.
     fn may_raise(&mut self, id: Id) -> Result<bool> {
-        Ok(self.expression_properties(id)? & Self::FALLIBLE != 0)
+        Ok(self.expression_properties(id)?.flags & Self::FALLIBLE != 0)
     }
 
     const FALLIBLE: u8 = 1;
@@ -700,15 +483,15 @@ impl Compiler {
     const ARITHMETIC: u8 = 4;
     const WINDOW: u8 = 8;
 
-    fn expression_properties(&mut self, id: Id) -> Result<u8> {
+    fn expression_properties(&mut self, id: Id) -> Result<ExpressionProperties> {
         if let Some(&properties) = self.properties.get(&id) {
             return Ok(properties);
         }
         if !self.property_visiting.insert(id) {
             return Err("cyclic SQL expression graph".into());
         }
-        let kind = &self.expression(id)?.kind;
-        let mut properties = match kind {
+        let expression = self.expr(id)?;
+        let mut flags = match &expression.kind {
             ExpressionKind::Aggregate { .. }
             | ExpressionKind::Group { .. }
             | ExpressionKind::Top { .. }
@@ -717,19 +500,24 @@ impl Compiler {
             ExpressionKind::Binary { .. } => Self::ARITHMETIC,
             _ => 0,
         };
-        if self.can_raise(kind) {
-            properties |= Self::FALLIBLE;
+        if self.can_raise(&expression) {
+            flags |= Self::FALLIBLE;
         }
         for child in self.children(id)? {
-            properties |= self.expression_properties(child)?;
+            flags |= self.expression_properties(child)?.flags;
         }
+        let properties = ExpressionProperties {
+            flags,
+            carrier: self.infer_carrier(&expression)?,
+            nullable: self.infer_nullability(&expression)?,
+        };
         self.property_visiting.remove(&id);
         self.properties.insert(id, properties);
         Ok(properties)
     }
 
-    fn can_raise(&self, kind: &ExpressionKind) -> bool {
-        match kind {
+    fn can_raise(&mut self, expression: &Expression) -> bool {
+        match &expression.kind {
             ExpressionKind::Call { name, arguments } => {
                 if matches!(
                     name.as_str(),
@@ -744,22 +532,22 @@ impl Compiler {
                 {
                     return false;
                 }
-                if let Some(numeric) = name.strip_prefix("cast_refined_") {
-                    let target = PhysicalType::from_projection(numeric);
+                let target = match (
+                    name.as_str(),
+                    ScalarCall::from_name(name).map(ScalarCall::syntax),
+                ) {
+                    ("scalar_refinement", _) => expression.meta.physical_type,
+                    (_, Some(SqlSyntax::Cast(target))) => Some(target),
+                    _ => None,
+                };
+                if let Some(target) = target {
                     let source = arguments
                         .first()
-                        .and_then(|id| self.physical(*id).ok().flatten());
-                    return match (source, target) {
-                        (Some(source), Some(target)) => {
-                            source.conversion(target) != Conversion::Exact
-                        }
-                        _ => true,
-                    };
+                        .and_then(|id| self.scalar_carrier(*id).ok().flatten());
+                    return source
+                        .is_none_or(|source| source.conversion(target) != Conversion::Exact);
                 }
-                name.starts_with("tuple_left_")
-                    || name.starts_with("tuple_right_")
-                    || name.starts_with("tuple_element_")
-                    || name.starts_with("cast_")
+                expression.meta.product_field.is_some()
                     || matches!(
                         name.as_str(),
                         "to_double" | "to_date" | "to_timestamp" | "to_timestamp_tz" | "to_time"
@@ -833,12 +621,10 @@ impl Compiler {
             compiling: HashSet::new(),
             fact_domains: HashMap::new(),
             fact_dependencies: HashMap::new(),
-            fact_shapes: HashMap::new(),
             reuse_check: HashMap::new(),
             properties: HashMap::new(),
             property_visiting: HashSet::new(),
             overflowable_shared: HashSet::new(),
-            physical_types: Default::default(),
             unit_plan: None,
             reads: BTreeMap::new(),
         }
@@ -982,28 +768,6 @@ impl Compiler {
         }
         Ok(())
     }
-    /// Whether a rendered value can be SQL NULL. Only bound non-null
-    /// columns, fact keys and non-null literals are known to be present.
-    fn may_be_null(&mut self, id: Id) -> Result<bool> {
-        Ok(match self.expr(id)?.kind {
-            ExpressionKind::Field { name, .. } if name == KEY || name == FACT => false,
-            ExpressionKind::Field { plan, name } => self
-                .plan(plan)?
-                .schema
-                .iter()
-                .find(|column| column.name == name)
-                .is_none_or(|column| column.nullable),
-            ExpressionKind::Literal { value } => value.is_null(),
-            ExpressionKind::Unit {} => false,
-            // A fact key is null exactly when its carrier is null.
-            ExpressionKind::Call { name, arguments } if name == KEY => match arguments.get(1) {
-                Some(&carrier) => self.may_be_null(carrier)?,
-                None => false,
-            },
-            ExpressionKind::Call { name, .. } => name != "tuple",
-            _ => true,
-        })
-    }
     fn contains(&self, id: Id, matches: impl Fn(&ExpressionKind) -> bool) -> Result<bool> {
         let mut nodes = Vec::new();
         self.walk(id, &mut nodes)?;
@@ -1118,17 +882,11 @@ impl Compiler {
         let mut names = BTreeSet::new();
         let mut flat_uses = HashMap::new();
         for &id in &nodes {
-            let ExpressionKind::Call { name, arguments } = &self.expression(id)?.kind else {
+            let expression = self.expr(id)?;
+            let ExpressionKind::Call { arguments, .. } = expression.kind else {
                 continue;
             };
-            if !(name.starts_with("tuple_left_")
-                || name.starts_with("tuple_right_")
-                || name.starts_with("tuple_element_"))
-            {
-                continue;
-            }
-            let (name, arguments) = (name.clone(), arguments.clone());
-            let Some(slot) = self.tuple_slot(&name, &arguments)? else {
+            let Some(slot) = self.tuple_slot(&expression.meta, &arguments)? else {
                 continue;
             };
             if let ExpressionKind::Field { plan: owner, name } = &self.expression(slot)?.kind {
@@ -1144,14 +902,12 @@ impl Compiler {
             let mut all_projected = true;
             for parent in parents {
                 all_flat &= flat_uses.get(&parent) == Some(&child);
+                let expression = self.expression(parent)?;
                 all_projected &= matches!(
-                    &self.expression(parent)?.kind,
-                    ExpressionKind::Call { name, arguments }
+                    &expression.kind,
+                    ExpressionKind::Call { arguments, .. }
                         if arguments.first() == Some(&child)
-                            && !name.contains("_keyed_")
-                            && (name.starts_with("tuple_left_")
-                                || name.starts_with("tuple_right_")
-                                || name.starts_with("tuple_element_"))
+                            && expression.meta.product_field.is_some_and(|field| !field.keyed)
                 );
             }
             uses.insert(child, (all_flat, all_projected));
@@ -1552,196 +1308,9 @@ impl Compiler {
     }
 }
 impl Compiler {
-    fn physical(&self, id: Id) -> Result<Option<PhysicalType>> {
-        if let Some(carrier) = self.physical_types.borrow().get(&id).copied() {
-            return Ok(carrier);
-        }
-        let carrier = self.physical_uncached(id)?;
-        self.physical_types.borrow_mut().insert(id, carrier);
-        Ok(carrier)
-    }
-
-    fn physical_uncached(&self, id: Id) -> Result<Option<PhysicalType>> {
-        use crate::datum::Datum;
-        use ExpressionKind::*;
-        use PhysicalType as P;
-        let expression = self.expr(id)?;
-        if expression.meta.value_kind == Some(StorageKind::Any) {
-            return Ok(Some(P::Variant));
-        }
-        let typed_column = |plan, name: &str| {
-            Ok::<_, crate::CoreError>(
-                self.plan(plan)?
-                    .schema
-                    .iter()
-                    .find(|column| column.name == name)
-                    .and_then(|column| column.physical_type),
-            )
-        };
-        Ok(match expression.kind {
-            Field { plan, name } => typed_column(plan, &name)?,
-            Property { name, .. } => match expression.meta.target_plan {
-                Some(plan) => typed_column(plan, &name)?,
-                None => None,
-            },
-            MetricRelation { value, .. } => self.physical(value)?,
-            KeyedValue { carrier, .. } => self.physical(carrier)?,
-            Parameter { .. } => {
-                use crate::formula::ParameterCarrier;
-                match expression
-                    .meta
-                    .value_type
-                    .as_ref()
-                    .map(|value| &value.carrier)
-                {
-                    Some(ParameterCarrier::Sdk(name)) if name == "Integer" => Some(P::Int),
-                    Some(ParameterCarrier::Sdk(name))
-                        if matches!(
-                            name.as_str(),
-                            "Date" | "Day" | "Week" | "Month" | "Quarter" | "Year"
-                        ) =>
-                    {
-                        Some(P::Date)
-                    }
-                    _ => expression.meta.value_kind.map(P::storage).transpose()?,
-                }
-            }
-            Literal {
-                value: Datum::Boolean(_),
-            }
-            | Compare { .. }
-            | Boolean { .. }
-            | NullCheck { .. }
-            | In { .. }
-            | InQuery { .. } => Some(P::Bool),
-            Literal {
-                value: Datum::Integer(_) | Datum::Unsigned(_),
-            } => Some(P::Int),
-            Literal {
-                value: Datum::Number(_),
-            } => Some(P::Decimal),
-            Literal {
-                value: Datum::String(_),
-            } => Some(P::Text),
-            Unit {} => Some(P::Variant),
-            Null {} | Literal { value: Datum::Null } => None,
-            Case { branches, default } => self.common_physical(
-                branches
-                    .iter()
-                    .map(|branch| branch.then_value)
-                    .chain([default]),
-            )?,
-            Coalesce { arguments } => self.common_physical(arguments)?,
-            Binary {
-                operator: Operator::Divide,
-                ..
-            } => Some(P::Decimal),
-            Binary { left, right, .. } => self.common_physical([left, right])?,
-            Call { name, .. } if name.starts_with("tuple_") => {
-                let kind = name.rsplit('_').next().unwrap_or("");
-                P::from_projection(kind)
-            }
-            Call { name, .. } if name.starts_with("selected_key_") => name
-                .strip_prefix("selected_key_")
-                .and_then(P::from_projection),
-            Call { name, arguments } => match name.as_str() {
-                "normalize_time_carrier" => self.physical(arguments[0])?.map(|source| {
-                    if source == P::Date {
-                        P::Timestamp
-                    } else {
-                        source
-                    }
-                }),
-                "to_number" | "cast_number" | "lookup_number" => Some(P::Decimal),
-                name if name.starts_with("cast_refined_") => name
-                    .strip_prefix("cast_refined_")
-                    .and_then(P::from_projection),
-                "to_double" => Some(P::Double),
-                "cast_string" | "number_text" | "to_varchar" | "lookup_text" => Some(P::Text),
-                "cast_date" | "to_date" | "utc_week" => Some(P::Date),
-                "to_timestamp" | "cast_timestamp" | "to_timestamp_tz" | "utc_date" => {
-                    Some(P::Timestamp)
-                }
-                "utc_period_day" | "utc_period_week" | "utc_period_month"
-                | "utc_period_quarter" | "utc_period_year" | "period_day" | "period_week"
-                | "period_month" | "period_quarter" | "period_year" => Some(P::Date),
-                "utc_period_second" | "utc_period_minute" | "utc_period_hour" | "period_second"
-                | "period_minute" | "period_hour" => Some(P::Timestamp),
-                "tuple" | "to_variant" | KEY => Some(P::Variant),
-                _ => ScalarCall::from_name(&name).and_then(|call| {
-                    // The scalar operation table is also the result contract
-                    // for a value carried into a tuple or a union.
-                    match call.signature().1 {
-                        "Bool" => Some(P::Bool),
-                        "Number" => Some(P::Decimal),
-                        "String" => Some(P::Text),
-                        "Date" => Some(P::Date),
-                        "Time" => Some(P::Timestamp),
-                        "TimeOfDay" => Some(P::Time),
-                        _ => None,
-                    }
-                }),
-            },
-            Aggregate {
-                name: crate::formula::Aggregate::Count | crate::formula::Aggregate::Uniq,
-                ..
-            } => Some(P::Int),
-            Aggregate {
-                name: crate::formula::Aggregate::Avg,
-                ..
-            } => Some(P::Decimal),
-            Aggregate { metric, .. } => self.physical(metric)?,
-            _ => None,
-        })
-    }
-
-    fn common_physical(
-        &self,
-        values: impl IntoIterator<Item = Id>,
-    ) -> Result<Option<PhysicalType>> {
-        let mut common: Option<PhysicalType> = None;
-        for id in values {
-            if let Some(value) = self.physical(id)? {
-                common = Some(common.map_or(value, |previous| previous.common(value)));
-            }
-        }
-        Ok(common)
-    }
-
-    fn known_variant_tag(&self, mut value: Id) -> Result<Option<(&'static str, Id)>> {
-        loop {
-            match self.expr(value)?.kind {
-                ExpressionKind::Call { name, arguments } if name == "to_variant" => {
-                    let [carrier] = arguments.as_slice() else {
-                        return Ok(None);
-                    };
-                    value = *carrier;
-                }
-                ExpressionKind::Call { name, .. } if name == "tuple" || name == KEY => {
-                    return Ok(Some(("ARRAY", value)));
-                }
-                ExpressionKind::Unit {} => return Ok(Some(("ARRAY", value))),
-                _ => break,
-            }
-        }
-        use PhysicalType::*;
-        let tag = match self.physical(value)? {
-            Some(Bool) => "BOOLEAN",
-            Some(Int) => "INTEGER",
-            Some(Decimal) => "DECFLOAT",
-            Some(Double) => "DOUBLE",
-            Some(Text) => "VARCHAR",
-            Some(Date) => "DATE",
-            Some(Timestamp) => "TIMESTAMP_TZ",
-            Some(Time) => "TIME",
-            Some(Variant) | None => return Ok(None),
-        };
-        Ok(Some((tag, value)))
-    }
-
     fn scalar_pair(&mut self, left: Id, right: Id, r: &mut Renderer) -> Result<(Sql, Sql)> {
-        let left_type = self.physical(left)?;
-        let right_type = self.physical(right)?;
+        let left_type = self.scalar_carrier(left)?;
+        let right_type = self.scalar_carrier(right)?;
         let left = self.render(left, r)?;
         let right = self.render(right, r)?;
         let widen_integer = |value: &Sql| {
@@ -1881,7 +1450,7 @@ impl Compiler {
                 | ExpressionKind::Coalesce { .. }
                 | ExpressionKind::Binary { .. }
         ) && !self.may_raise(id)?
-            && self.expression_properties(id)? & Self::STAGE == 0;
+            && self.expression_properties(id)?.flags & Self::STAGE == 0;
         self.reuse_check.insert(id, share);
         Ok(share)
     }
@@ -1895,12 +1464,12 @@ impl Compiler {
             }
         }
         let value = self.render_value(id, r)?;
-        let value = match self.physical(id)? {
-            Some(carrier) => value.typed(carrier),
+        let value = match self.scalar_carrier(id)? {
+            Some(carrier) => value.typed_nullable(carrier, self.may_be_null(id)?),
             None => value,
         };
         if share {
-            if self.expression_properties(id)? & Self::ARITHMETIC != 0 {
+            if self.expression_properties(id)?.flags & Self::ARITHMETIC != 0 {
                 self.overflowable_shared.insert(key);
             }
             let value = value.shared(key);
@@ -2008,10 +1577,10 @@ impl Compiler {
                     ExpressionKind::Literal { value } if value.as_f64().is_some_and(|v| v != 0.0)
                 );
                 let dividend = self.render(*left, r)?;
-                let dividend = match self.physical(*left)? {
+                let dividend = match self.scalar_carrier(*left)? {
                     // Fixed-point division in Snowflake otherwise rounds an
                     // integral or fixed-point column to as few as six places.
-                    Some(PhysicalType::Decimal) => sql!("CAST(", dividend, " AS DECFLOAT)"),
+                    Some(PhysicalType::Decimal) => scalar::decimal_dividend(&dividend),
                     source => decimal_operand(&dividend, source)?,
                 };
                 sql!(
@@ -2114,7 +1683,7 @@ impl Compiler {
                         let guard = r.guard.as_deref().expect("coalesce argument guard");
                         rendered = Sql::case([(guard.fragment(), rendered)], Sql::null());
                     }
-                    values.push(variant_carrier(meta.value_kind, rendered));
+                    values.push(variant_carrier(meta.physical_type, rendered));
                     r.guard = outer.clone();
                 }
                 Sql::value(ValueOp::Coalesce, values)
@@ -2151,7 +1720,7 @@ impl Compiler {
                         selected: true,
                     }));
                     let then_value =
-                        variant_carrier(meta.value_kind, self.render(b.then_value, r)?);
+                        variant_carrier(meta.physical_type, self.render(b.then_value, r)?);
                     parts.push((when.clone(), then_value));
                     r.guard = pending;
                     r.guard = Some(r.when(GuardTest::Branch {
@@ -2159,7 +1728,7 @@ impl Compiler {
                         selected: false,
                     }));
                 }
-                let otherwise = variant_carrier(meta.value_kind, self.render(otherwise, r)?);
+                let otherwise = variant_carrier(meta.physical_type, self.render(otherwise, r)?);
                 r.guard = outer;
                 if parts.is_empty() {
                     otherwise
@@ -2183,22 +1752,15 @@ impl Compiler {
                 if ids.len() == 1
                     && matches!(self.expr(ids[0])?.kind, ExpressionKind::Parameter { .. })
                 {
-                    let kind = meta
-                        .value_kind
-                        .ok_or("set parameter has no SQL value kind")?;
-                    let parameter_type = self.expr(ids[0])?.meta.value_type;
-                    let target = if parameter_type.as_ref().is_some_and(|value| {
-                        matches!(&value.carrier, crate::formula::ParameterCarrier::Sdk(name) if name == "Integer")
-                    }) {
-                        PhysicalType::Int
-                    } else {
-                        PhysicalType::storage(kind)?
-                    };
+                    let target = self
+                        .scalar_carrier(ids[0])?
+                        .or(meta.physical_type)
+                        .ok_or("set parameter has no SQL carrier")?;
                     let value_sql = convert(
                         &"value".into(),
                         PhysicalType::Variant,
                         target,
-                        CastPolicy::Proven,
+                        CastPolicy::Try,
                     )?;
                     let mut set = Select::new(vec![value_sql.aliased("__value")]);
                     set.distinct = true;
@@ -2303,7 +1865,7 @@ impl Compiler {
                 } else {
                     *metric
                 };
-                let physical = self.physical(value)?;
+                let physical = self.scalar_carrier(value)?;
                 let value = self.render(value, r)?;
                 let aggregate = match name {
                     Aggregate::Avg if physical == Some(PhysicalType::Int) => {
@@ -2460,7 +2022,7 @@ impl Compiler {
                 .ok_or("fact_tag expects a fact-valued value")?;
             return self.render_fact_tag(key, r);
         }
-        if let Some(slot) = self.tuple_slot(name, operands)? {
+        if let Some(slot) = self.tuple_slot(&e.meta, operands)? {
             // An aggregate stage may already have materialized the tuple
             // under an alias. Its original inputs then belong to the past stage.
             let reads_flat_column = matches!(
@@ -2474,7 +2036,7 @@ impl Compiler {
         }
         if matches!(name, "typeof" | "is_array") {
             if let [argument] = operands.as_slice() {
-                if let Some((tag, value)) = self.known_variant_tag(*argument)? {
+                if let Some((tag, value)) = self.statically_tagged(*argument)? {
                     let result = if name == "typeof" {
                         literal(&tag.into())?
                     } else if tag == "ARRAY" {
@@ -2502,14 +2064,17 @@ impl Compiler {
                 crate::CoreError::Invalid(format!("SQL call {name} has no argument {}", i + 1))
             })
         };
-        if let Some(kind) = name.strip_prefix("display_text_") {
-            let kind = StorageKind::from_name(kind).ok_or("unsupported display scalar kind")?;
-            return scalar_display_text(arg(0)?, &[kind]);
+        if name == "display_scalar" {
+            return scalar_display_text(arg(0)?, &e.meta.display_kinds);
         }
+        let current_guard = r.guard.clone();
+        let cast_policy = current_guard
+            .as_deref()
+            .map_or(CastPolicy::Try, CastPolicy::Guarded);
         let syntax = ScalarCall::from_name(name).map_or(SqlSyntax::Function, ScalarCall::syntax);
         if name == "normalize_time_carrier" {
             let value = arg(0)?;
-            return if self.physical(operands[0])? == Some(PhysicalType::Date) {
+            return if self.scalar_carrier(operands[0])? == Some(PhysicalType::Date) {
                 convert(
                     value,
                     PhysicalType::Date,
@@ -2526,84 +2091,98 @@ impl Compiler {
         if matches!(name, "lookup_number" | "lookup_text") {
             let value = arg(0)?;
             let kind = value.clone().type_name();
-            return Ok(if name == "lookup_number" {
-                let exact = convert(
-                    value,
-                    PhysicalType::Variant,
-                    PhysicalType::Decimal,
-                    CastPolicy::Proven,
-                )?;
+            return if name == "lookup_number" {
+                let exact = guarded(sql!(kind, " IN ('INTEGER', 'DECIMAL', 'DECFLOAT')"));
                 let finite = convert(
                     value,
                     PhysicalType::Variant,
                     PhysicalType::Decimal,
-                    CastPolicy::Nullable,
+                    CastPolicy::Try,
                 )?;
-                sql!(
-                    "CASE WHEN ",
-                    kind,
-                    " IN ('INTEGER', 'DECIMAL', 'DECFLOAT') THEN ",
-                    exact,
-                    " WHEN ",
-                    kind,
-                    " = 'DOUBLE' THEN ",
-                    finite,
-                    " END"
-                )
+                Ok(Sql::value(
+                    ValueOp::Coalesce,
+                    [
+                        convert(
+                            value,
+                            PhysicalType::Variant,
+                            PhysicalType::Decimal,
+                            CastPolicy::Guarded(&exact),
+                        )?,
+                        Sql::case([(sql!(kind, " = 'DOUBLE'"), finite)], Sql::null()),
+                    ],
+                ))
             } else {
-                let text = convert(
+                let text = guarded(sql!(kind, " = 'VARCHAR'"));
+                let payload = convert(
                     value,
                     PhysicalType::Variant,
                     PhysicalType::Text,
-                    CastPolicy::Proven,
+                    CastPolicy::Exact,
                 )?;
-                sql!("CASE WHEN ", kind, " = 'VARCHAR' THEN ", text, " END")
-            });
+                Ok(Sql::case([(text.fragment(), payload)], Sql::null()))
+            };
         }
-        if let Some(kind) = name.strip_prefix("cast_refined_") {
-            let target =
-                PhysicalType::from_projection(kind).ok_or("invalid refined SQL carrier")?;
-            let source = self.physical(operands[0])?.unwrap_or(PhysicalType::Variant);
-            return convert(arg(0)?, source, target, CastPolicy::Proven);
+        if name == "scalar_refinement" {
+            let target = e.meta.physical_type.ok_or("invalid refined SQL carrier")?;
+            let source = self
+                .scalar_carrier(operands[0])?
+                .unwrap_or(PhysicalType::Variant);
+            let policy = if source == PhysicalType::Decimal && target == PhysicalType::Int {
+                CastPolicy::RefinedInteger(current_guard.as_deref())
+            } else {
+                cast_policy
+            };
+            return convert(arg(0)?, source, target, policy);
         }
-        if let Some(kind) = name.strip_prefix("selected_key_") {
-            let target = PhysicalType::from_projection(kind).ok_or("invalid branch key carrier")?;
+        if name == "selected_key" {
+            let target = e.meta.physical_type.ok_or("invalid branch key carrier")?;
+            let condition = arg(0)?.clone();
+            let guard = guarded(condition.clone());
             let payload = convert(
                 arg(1)?,
                 PhysicalType::Variant,
                 target,
-                CastPolicy::Discriminated,
+                CastPolicy::Guarded(&guard),
             )?;
-            return Ok(Sql::case([(arg(0)?.clone(), payload)], Sql::null()));
+            return Ok(
+                if PhysicalType::Variant.conversion(target) == Conversion::Exact {
+                    Sql::case([(condition, payload)], Sql::null())
+                } else {
+                    payload
+                },
+            );
         }
         Ok(match syntax {
             SqlSyntax::Cast(target) => {
-                if target == "NUMBER" && self.physical(operands[0])? == Some(PhysicalType::Bool) {
-                    return convert(
-                        arg(0)?,
-                        PhysicalType::Bool,
-                        PhysicalType::Int,
-                        CastPolicy::Exact,
-                    );
+                if target == PhysicalType::Date {
+                    if let ExpressionKind::Literal { value } = self.expr(operands[0])?.kind {
+                        if let Some(date) = scalar::date_literal(arg(0)?, &value) {
+                            return Ok(date);
+                        }
+                    }
                 }
-                let target = match target {
-                    "VARCHAR" => PhysicalType::Text,
-                    "NUMBER" => PhysicalType::Decimal,
-                    "BOOLEAN" => PhysicalType::Bool,
-                    "DATE" => PhysicalType::Date,
-                    "TIME" => PhysicalType::Time,
-                    "TIMESTAMP_TZ" => PhysicalType::Timestamp,
-                    _ => return Err(format!("unsupported cast target {target}").into()),
+                let source = self
+                    .scalar_carrier(operands[0])?
+                    .unwrap_or(PhysicalType::Variant);
+                let target = if target == PhysicalType::Decimal && source == PhysicalType::Bool {
+                    PhysicalType::Int
+                } else {
+                    target
                 };
-                convert(arg(0)?, PhysicalType::Variant, target, CastPolicy::Proven)?
+                let policy = if matches!(
+                    (source, target),
+                    (
+                        PhysicalType::Timestamp,
+                        PhysicalType::Date | PhysicalType::Time
+                    )
+                ) {
+                    CastPolicy::Explicit
+                } else {
+                    cast_policy
+                };
+                convert(arg(0)?, source, target, policy)?
             }
-            SqlSyntax::Number if args.len() == 1 => convert(
-                arg(0)?,
-                PhysicalType::Text,
-                PhysicalType::Decimal,
-                CastPolicy::Nullable,
-            )?,
-            SqlSyntax::Number => sql!("TRY_TO_DECFLOAT(", args.join(", "), ")"),
+            SqlSyntax::Number => scalar::parse_number(arg(0)?, args.get(1))?,
             SqlSyntax::Timestamp => {
                 if let [argument] = operands.as_slice() {
                     if let ExpressionKind::Literal { value } = self.expr(*argument)?.kind {
@@ -2633,17 +2212,23 @@ impl Compiler {
             ),
             SqlSyntax::UtcWeek => {
                 let utc = sql!("CONVERT_TIMEZONE('UTC', ", arg(0)?, ")");
-                sql!(
-                    "CAST(DATEADD('day', 1 - DAYOFWEEKISO(",
+                let date = sql!(
+                    "DATEADD('day', 1 - DAYOFWEEKISO(",
                     utc,
                     "), DATE_TRUNC('day', ",
                     utc,
-                    ")) AS DATE)"
-                )
+                    "))"
+                );
+                convert(
+                    &date,
+                    PhysicalType::Timestamp,
+                    PhysicalType::Date,
+                    CastPolicy::Explicit,
+                )?
             }
             SqlSyntax::AddSeconds => {
                 let input = arg(0)?;
-                let utc = if self.physical(operands[0])? == Some(PhysicalType::Date) {
+                let utc = if self.scalar_carrier(operands[0])? == Some(PhysicalType::Date) {
                     convert(
                         input,
                         PhysicalType::Date,
@@ -2653,13 +2238,14 @@ impl Compiler {
                 } else {
                     sql!("CONVERT_TIMEZONE('UTC', ", input, ")")
                 };
-                sql!(
-                    "DATEADD('nanosecond', CAST((",
-                    arg(1)?,
-                    " * 1000000000) AS NUMBER(38,0)), ",
-                    utc,
-                    ")"
-                )
+                let nanos = sql!("(", arg(1)?, " * 1000000000)");
+                let nanos = convert(
+                    &nanos,
+                    PhysicalType::Decimal,
+                    PhysicalType::Int,
+                    CastPolicy::Explicit,
+                )?;
+                sql!("DATEADD('nanosecond', ", nanos, ", ", utc, ")")
             }
             SqlSyntax::AddMonths => sql!(
                 "DATEADD('month', ",
@@ -2687,56 +2273,29 @@ impl Compiler {
                 arg(0)?,
                 PhysicalType::Variant,
                 PhysicalType::Text,
-                CastPolicy::Proven,
+                CastPolicy::Try,
             )?,
             _ if name == "to_variant" => Sql::value(ValueOp::Variant, [arg(0)?.clone()]),
             _ if name == "typeof" => arg(0)?.clone().type_name(),
             _ if name == "is_array" => Sql::value(ValueOp::IsProduct, [arg(0)?.clone()]),
-            _ if name.starts_with("display_scalar_text_") => {
-                let kinds = name["display_scalar_text_".len()..]
-                    .split('_')
-                    .map(StorageKind::from_name)
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or("unsupported compound display scalar kinds")?;
-                scalar_display_text(arg(0)?, &kinds)?
-            }
-            _ if name == "display_date" => convert(
-                arg(0)?,
-                PhysicalType::Variant,
-                PhysicalType::Date,
-                CastPolicy::Proven,
-            )?,
-            _ if name.starts_with("tuple_left_")
-                || name.starts_with("tuple_right_")
-                || name.starts_with("tuple_element_") =>
-            {
-                let (position, kind) = if let Some(kind) = name.strip_prefix("tuple_left_") {
-                    (0, kind)
-                } else if let Some(kind) = name.strip_prefix("tuple_element_") {
-                    let ExpressionKind::Literal { value } = self.expr(operands[1])?.kind else {
-                        return Err("product projection index must be literal".into());
-                    };
-                    (
-                        match value {
-                            crate::datum::Datum::Integer(value) => usize::try_from(value),
-                            crate::datum::Datum::Unsigned(value) => usize::try_from(value),
-                            _ => return Err("invalid product projection index".into()),
-                        }
-                        .map_err(|_| "invalid product projection index")?,
-                        kind,
-                    )
+            _ if name == "display_date" => {
+                let source = self
+                    .scalar_carrier(operands[0])?
+                    .unwrap_or(PhysicalType::Variant);
+                let policy = if source == PhysicalType::Timestamp {
+                    CastPolicy::Explicit
                 } else {
-                    (1, name.strip_prefix("tuple_right_").unwrap())
+                    cast_policy
                 };
-                let kind = kind.strip_prefix("keyed_").unwrap_or(kind);
-                Sql::value(
-                    ValueOp::Field {
-                        position,
-                        carrier: PhysicalType::from_projection(kind),
-                    },
-                    [arg(0)?.clone()],
-                )
+                convert(arg(0)?, source, PhysicalType::Date, policy)?
             }
+            _ if e.meta.product_field.is_some() => Sql::value(
+                ValueOp::Field {
+                    position: e.meta.product_field.unwrap().position,
+                    carrier: e.meta.physical_type,
+                },
+                [arg(0)?.clone()],
+            ),
             _ if name.starts_with("utc_period_") || name.starts_with("period_") => {
                 let (unit, value) = if let Some(unit) = name.strip_prefix("utc_period_") {
                     (unit, sql!("CONVERT_TIMEZONE('UTC', ", arg(0)?, ")"))
@@ -2745,7 +2304,12 @@ impl Compiler {
                 };
                 let truncated = sql!("DATE_TRUNC(", literal(&unit.into())?, ", ", value, ")");
                 if matches!(unit, "year" | "quarter" | "month" | "week" | "day") {
-                    sql!("CAST(", truncated, " AS DATE)")
+                    convert(
+                        &truncated,
+                        PhysicalType::Timestamp,
+                        PhysicalType::Date,
+                        CastPolicy::Explicit,
+                    )?
                 } else {
                     truncated
                 }
@@ -3090,7 +2654,7 @@ impl Compiler {
         Ok(None)
     }
 
-    fn lookup_from_projection(&mut self, expression: Id) -> Result<bool> {
+    fn lookup_through_projection(&mut self, expression: Id) -> Result<bool> {
         let expression = self.expr(expression)?;
         let ExpressionKind::Property { parent, .. } = expression.kind else {
             return Ok(false);
@@ -3419,11 +2983,11 @@ impl Compiler {
     /// A stored mixed carrier is decoded only for the matching physical kind.
     fn comparison_keys(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
         use PhysicalType::{Decimal, Int, Text, Variant};
-        let conversions = match (self.physical(left)?, self.physical(right)?) {
-            (Some(Int), Some(Decimal)) => [Some("cast_refined_number"), None],
-            (Some(Decimal), Some(Int)) => [None, Some("cast_refined_number")],
-            (Some(Variant), Some(Int)) => [Some("lookup_number"), Some("cast_refined_number")],
-            (Some(Int), Some(Variant)) => [Some("cast_refined_number"), Some("lookup_number")],
+        let conversions = match (self.scalar_carrier(left)?, self.scalar_carrier(right)?) {
+            (Some(Int), Some(Decimal)) => [Some("scalar_refinement"), None],
+            (Some(Decimal), Some(Int)) => [None, Some("scalar_refinement")],
+            (Some(Variant), Some(Int)) => [Some("lookup_number"), Some("scalar_refinement")],
+            (Some(Int), Some(Variant)) => [Some("scalar_refinement"), Some("lookup_number")],
             (Some(Variant), Some(Decimal)) => [Some("lookup_number"), None],
             (Some(Decimal), Some(Variant)) => [None, Some("lookup_number")],
             (Some(Variant), Some(Text)) => [Some("lookup_text"), None],
@@ -3432,12 +2996,16 @@ impl Compiler {
         };
         let mut cast = |id, name: Option<&str>| {
             name.map_or(Ok(id), |name| {
-                self.graph.expressions.add(Expression {
-                    meta: Default::default(),
-                    kind: ExpressionKind::Call {
-                        name: name.into(),
-                        arguments: vec![id],
-                    },
+                self.graph.expressions.add(if name == "scalar_refinement" {
+                    scalar::refinement(id, Decimal)
+                } else {
+                    Expression {
+                        meta: Default::default(),
+                        kind: ExpressionKind::Call {
+                            name: name.into(),
+                            arguments: vec![id],
+                        },
+                    }
                 })
             })
         };
@@ -3726,7 +3294,7 @@ impl Compiler {
         let mut leaves = Vec::new();
         for (probe, target) in pairs {
             let (Some(probe_type), Some(target_type)) =
-                (self.physical(probe)?, self.physical(target)?)
+                (self.scalar_carrier(probe)?, self.scalar_carrier(target)?)
             else {
                 return Ok(None);
             };
@@ -4159,12 +3727,8 @@ impl Compiler {
                         for c in &selected {
                             let physical = c
                                 .physical_type
-                                .map_or_else(|| PhysicalType::storage(c.kind), Ok)?;
-                            columns.push(
-                                sql!("CAST(NULL AS ", physical.name(), ")")
-                                    .typed(physical)
-                                    .aliased(&c.name),
-                            );
+                                .map_or_else(|| PhysicalType::logical(c.kind), Ok)?;
+                            columns.push(typed_null(physical).typed(physical).aliased(&c.name));
                         }
                         if columns.is_empty() {
                             columns.push(Sql::from("1").aliased("__row"));
@@ -4276,7 +3840,7 @@ impl Compiler {
                     let mut conditions = Vec::new();
                     let mut windows = Vec::new();
                     for condition in predicates {
-                        if self.expression_properties(*condition)? & Self::WINDOW != 0 {
+                        if self.expression_properties(*condition)?.flags & Self::WINDOW != 0 {
                             windows.push(*condition)
                         } else {
                             conditions.push(*condition)

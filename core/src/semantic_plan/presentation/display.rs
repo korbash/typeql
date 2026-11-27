@@ -177,7 +177,7 @@ impl View<'_> {
     }
 
     fn display_text(&mut self, carrier: usize, kind: StorageKind) -> Result<usize> {
-        self.display_call(&format!("display_text_{kind}"), carrier)
+        self.display_scalar(carrier, vec![kind])
     }
 
     fn display_mixed_text(
@@ -185,12 +185,24 @@ impl View<'_> {
         carrier: usize,
         kinds: &BTreeSet<StorageKind>,
     ) -> Result<usize> {
-        let suffix = kinds
-            .iter()
-            .map(|kind| kind.as_str())
-            .collect::<Vec<_>>()
-            .join("_");
-        self.display_call(&format!("display_scalar_text_{suffix}"), carrier)
+        self.display_scalar(carrier, kinds.iter().copied().collect())
+    }
+
+    fn display_scalar(
+        &mut self,
+        argument: usize,
+        display_kinds: Vec<StorageKind>,
+    ) -> Result<usize> {
+        self.allocate(Expression {
+            meta: crate::formula::Metadata {
+                display_kinds,
+                ..Default::default()
+            },
+            kind: ExpressionKind::Call {
+                name: "display_scalar".into(),
+                arguments: vec![argument],
+            },
+        })
     }
 
     fn display_call(&mut self, name: &str, argument: usize) -> Result<usize> {

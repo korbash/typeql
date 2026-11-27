@@ -32,12 +32,18 @@ pub(crate) fn project(
         dtype = dtype
             .component(side, true, null)?
             .ok_or("not a product component")?;
-        let kind = crate::sql::scalar::PhysicalType::logical(&dtype)?.projection();
-        let keyed = if dtype.needs_fact_key() { "keyed_" } else { "" };
+        let physical_type = crate::sql::scalar::PhysicalType::logical(&dtype)?;
         expression = Expr::Node(Box::new(Expression {
-            meta: Metadata::default(),
+            meta: Metadata {
+                physical_type: Some(physical_type),
+                product_field: Some(crate::formula::ProductField {
+                    position: usize::from(side == "right"),
+                    keyed: dtype.needs_fact_key(),
+                }),
+                ..Metadata::default()
+            },
             kind: ExpressionKind::Call {
-                name: format!("tuple_{side}_{keyed}{kind}"),
+                name: "product_field".into(),
                 arguments: vec![expression],
             },
         }));

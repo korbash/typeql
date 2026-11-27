@@ -4,7 +4,11 @@ use super::{
     Select, Sql, ValueOp,
 };
 use crate::{
-    sql::{literal, scalar::cast_scalar, CastPolicy, PhysicalType, Result},
+    sql::{
+        literal,
+        scalar::{cast_scalar, typed_null as null_of, CastMode},
+        PhysicalType, Result,
+    },
     CoreError,
 };
 use std::{
@@ -92,24 +96,6 @@ fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::Internal(message.into())
 }
 
-fn null_of(physical: PhysicalType) -> Sql {
-    sql!("CAST(NULL AS ", physical.name(), ")")
-}
-
-fn kind_name(physical: PhysicalType) -> &'static str {
-    match physical {
-        PhysicalType::Bool => "BOOLEAN",
-        PhysicalType::Int => "INTEGER",
-        PhysicalType::Decimal => "DECFLOAT",
-        PhysicalType::Double => "DOUBLE",
-        PhysicalType::Text => "VARCHAR",
-        PhysicalType::Date => "DATE",
-        PhysicalType::Timestamp => "TIMESTAMP_TZ",
-        PhysicalType::Time => "TIME",
-        PhysicalType::Variant => "VARIANT",
-    }
-}
-
 fn stored_payload(
     input: &Sql,
     tag: &Sql,
@@ -117,7 +103,7 @@ fn stored_payload(
     mixed_integers: bool,
 ) -> Result<(Sql, Sql)> {
     use PhysicalType::*;
-    let label = literal(&kind_name(physical).into())?;
+    let label = literal(&physical.variant_tag().into())?;
     let condition = match physical {
         Int => sql!(tag, " IN ('INTEGER', 'DECIMAL')"),
         Decimal if !mixed_integers => sql!(tag, " IN ('DECFLOAT', 'DECIMAL', 'INTEGER')"),
@@ -129,7 +115,7 @@ fn stored_payload(
     };
     let cast = match physical {
         Text => sql!("TO_VARCHAR(", input, ")"),
-        _ => cast_scalar(input, Variant, physical, CastPolicy::Proven),
+        _ => cast_scalar(input, Variant, physical, CastMode::Guarded),
     };
     Ok((condition, cast))
 }
@@ -190,7 +176,7 @@ fn align_leaves(mut values: BTreeMap<Slot, Sql>, target: &BTreeSet<Slot>) -> BTr
             continue;
         }
         if let Some(value) = values.remove(&narrower) {
-            let cast = cast_scalar(&value, from, to, CastPolicy::Exact);
+            let cast = cast_scalar(&value, from, to, CastMode::Exact);
             let value = if let Some(other) = values.remove(slot) {
                 coalesce(vec![other, cast])
             } else {
@@ -204,8 +190,8 @@ fn align_leaves(mut values: BTreeMap<Slot, Sql>, target: &BTreeSet<Slot>) -> BTr
             if let Some(previous) = values.get_mut(&tag) {
                 *previous = scalar_case(
                     [(
-                        sql!(&*previous, " = '", kind_name(from), "'"),
-                        sql!("'", kind_name(to), "'"),
+                        sql!(&*previous, " = '", from.variant_tag(), "'"),
+                        sql!("'", to.variant_tag(), "'"),
                     )],
                     previous.clone(),
                 );
@@ -302,7 +288,7 @@ impl Value {
                                         if source == physical {
                                             value
                                         } else {
-                                            cast_scalar(&value, source, physical, CastPolicy::Exact)
+                                            cast_scalar(&value, source, physical, CastMode::Exact)
                                         }
                                     })
                                     .collect(),
@@ -332,7 +318,7 @@ impl Value {
                 let tag = scalar_case(
                     [(
                         null_test(&value, true),
-                        literal(&kind_name(physical).into())?,
+                        literal(&physical.variant_tag().into())?,
                     )],
                     Sql::null(),
                 );
@@ -344,10 +330,20 @@ impl Value {
         }
     }
 
-    fn cast(self, source: PhysicalType, target: PhysicalType, policy: CastPolicy) -> Result<Self> {
+    fn cast(
+        self,
+        source: PhysicalType,
+        target: PhysicalType,
+        mode: CastMode,
+        guard: Option<&Sql>,
+    ) -> Result<Self> {
         if matches!(self, Self::Null) {
             return Ok(Self::Null);
         }
+        let protect = |value: Sql| match guard {
+            Some(test) => scalar_case([(test.clone(), value)], Sql::null()),
+            None => value,
+        };
         match self {
             Self::Scalar(value, physical) => {
                 let source = physical.unwrap_or(source);
@@ -356,9 +352,9 @@ impl Value {
                 } else if source == PhysicalType::Variant && target == PhysicalType::Text {
                     sql!("TO_VARCHAR(", value, ")")
                 } else {
-                    cast_scalar(&value, source, target, policy)
+                    cast_scalar(&value, source, target, mode)
                 };
-                Ok(Self::Scalar(value, Some(target)))
+                Ok(Self::Scalar(protect(value), Some(target)))
             }
             Self::Flat(slots) => {
                 // A refinement selects the compatible payload. Explicit conversions
@@ -370,22 +366,19 @@ impl Value {
                     };
                     if !slot.path.is_empty()
                         || !(physical == target
-                            || policy == CastPolicy::Discriminated
                             || physical.common(target) != PhysicalType::Variant
-                            || matches!(
-                                (physical, target),
-                                (PhysicalType::Decimal, PhysicalType::Int)
-                            ))
+                            || mode == CastMode::RefineInteger
+                                && (physical, target) == (PhysicalType::Decimal, PhysicalType::Int))
                     {
                         continue;
                     }
                     values.push(if physical == target {
                         value.clone()
                     } else {
-                        cast_scalar(value, physical, target, policy)
+                        cast_scalar(value, physical, target, mode)
                     });
                 }
-                Ok(Self::Scalar(coalesce(values), Some(target)))
+                Ok(Self::Scalar(protect(coalesce(values)), Some(target)))
             }
             Self::Null => unreachable!(),
         }
@@ -406,7 +399,7 @@ impl Value {
                 let value = match (self, physical) {
                     (Self::Null, Some(physical)) => null_of(*physical),
                     (Self::Scalar(value, Some(from)), Some(to)) if from != *to => {
-                        cast_scalar(&value, from, *to, CastPolicy::Exact)
+                        cast_scalar(&value, from, *to, CastMode::Exact)
                     }
                     (value, _) => value.scalar()?,
                 };
@@ -504,7 +497,7 @@ fn physical_type(value: Value) -> Result<Sql> {
             Ok(scalar_case(
                 [(
                     null_test(&value, true),
-                    literal(&kind_name(physical).into())?,
+                    literal(&physical.variant_tag().into())?,
                 )],
                 Sql::null(),
             ))
@@ -628,18 +621,18 @@ fn union_scalar_equality(union: &Value, scalar: &Value) -> Option<Sql> {
         let value = if carrier == common {
             value.clone()
         } else {
-            cast_scalar(value, carrier, common, CastPolicy::Exact)
+            cast_scalar(value, carrier, common, CastMode::Exact)
         };
         let probe = if *probe_type == common {
             probe.clone()
         } else {
-            cast_scalar(probe, *probe_type, common, CastPolicy::Exact)
+            cast_scalar(probe, *probe_type, common, CastMode::Exact)
         };
         matches.push(sql!(
             "(",
             tag,
             " = '",
-            kind_name(carrier),
+            carrier.variant_tag(),
             "' AND ",
             value,
             " = ",
@@ -676,14 +669,20 @@ fn distinct(value: Value) -> Sql {
                 // Snowflake COUNT DISTINCT over several columns skips rows
                 // containing NULL in any argument. Preserve present tuples
                 // with null leaves by counting the null flag and a typed fill.
-                let fill = match slot.physical() {
-                    PhysicalType::Bool => "FALSE",
-                    PhysicalType::Int | PhysicalType::Double | PhysicalType::Decimal => "0",
-                    PhysicalType::Text => "''",
-                    PhysicalType::Date => "CAST('1970-01-01' AS DATE)",
-                    PhysicalType::Timestamp => "TO_TIMESTAMP_TZ('1970-01-01T00:00:00+00:00')",
-                    PhysicalType::Time => "CAST('00:00:00' AS TIME)",
-                    PhysicalType::Variant => "TO_VARIANT(FALSE)",
+                let fill: Sql = match slot.physical() {
+                    PhysicalType::Bool => "FALSE".into(),
+                    PhysicalType::Int | PhysicalType::Double | PhysicalType::Decimal => "0".into(),
+                    PhysicalType::Text => "''".into(),
+                    PhysicalType::Date => {
+                        super::super::scalar::temporal_fill(PhysicalType::Date, "'1970-01-01'")
+                    }
+                    PhysicalType::Timestamp => {
+                        "TO_TIMESTAMP_TZ('1970-01-01T00:00:00+00:00')".into()
+                    }
+                    PhysicalType::Time => {
+                        super::super::scalar::temporal_fill(PhysicalType::Time, "'00:00:00'")
+                    }
+                    PhysicalType::Variant => "TO_VARIANT(FALSE)".into(),
                 };
                 arguments.push(null_test(&value, false));
                 arguments.push(sql!("COALESCE(", value, ", ", fill, ")"));
@@ -760,7 +759,10 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
     let scalar = |sql, physical| Ok(Value::Scalar(sql, Some(physical)));
     match op {
         ValueOp::Null => Ok(Value::Null),
-        ValueOp::Scalar(physical) => Ok(match get(0)? {
+        ValueOp::TypedNull(physical) => scalar(Sql::value(op, []), physical),
+        ValueOp::Scalar {
+            carrier: physical, ..
+        } => Ok(match get(0)? {
             Value::Scalar(value, existing) => Value::Scalar(value, existing.or(Some(physical))),
             value => value,
         }),
@@ -796,7 +798,9 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                 let value = sql!("GET(", value, ", ", position, ")");
                 let value = Value::Scalar(value, Some(PhysicalType::Variant));
                 match carrier {
-                    Some(carrier) => value.cast(PhysicalType::Variant, carrier, CastPolicy::Proven),
+                    Some(carrier) => {
+                        value.cast(PhysicalType::Variant, carrier, CastMode::Try, None)
+                    }
                     None => Ok(value),
                 }
             }
@@ -818,7 +822,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                 let value = Value::Flat(parts);
                 match carrier {
                     Some(carrier) if carrier != PhysicalType::Variant => {
-                        value.cast(PhysicalType::Variant, carrier, CastPolicy::Proven)
+                        value.cast(PhysicalType::Variant, carrier, CastMode::Try, None)
                     }
                     _ => Ok(value),
                 }
@@ -993,7 +997,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                 if mask & (1 << (physical as u8)) == 0 {
                     continue;
                 }
-                let label = literal(&kind_name(physical).into())?;
+                let label = literal(&physical.variant_tag().into())?;
                 let (condition, cast) =
                     stored_payload(&input, &tag, physical, mask & (1 << (Int as u8)) != 0)?;
                 tags.push((condition.clone(), label));
@@ -1006,27 +1010,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             Ok(Value::Flat(slots))
         }
         ValueOp::Display(mask) => {
-            let format = |value: &Sql, physical: PhysicalType| {
-                use PhysicalType::*;
-                Ok::<_, CoreError>(match physical {
-                    Int => sql!("TO_VARCHAR(", value, ")"),
-                    Decimal => crate::sql::decimal_variant(value),
-                    Double => crate::sql::decimal_double(value),
-                    Text => value.clone(),
-                    Bool => crate::sql::display_text(value, crate::model::StorageKind::Boolean)?,
-                    Date => sql!("TO_CHAR(", value, ", 'YYYY-MM-DD')"),
-                    Timestamp => crate::sql::display_text(
-                        value,
-                        if mask & 2 != 0 {
-                            crate::model::StorageKind::DateTime
-                        } else {
-                            crate::model::StorageKind::Date
-                        },
-                    )?,
-                    Time => crate::sql::display_text(value, crate::model::StorageKind::Time)?,
-                    Variant => crate::sql::display_physical(value, mask)?,
-                })
-            };
+            let format = |value: &Sql, physical| crate::sql::scalar::display(value, physical, mask);
             let sql = match get(0)? {
                 Value::Flat(slots) => {
                     let tag = slots.get(&Slot::tag()).cloned().unwrap_or_else(Sql::null);
@@ -1039,8 +1023,8 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                             if !slot.path.is_empty() {
                                 return None;
                             }
-                            Some(literal(&kind_name(physical).into()).and_then(|kind| {
-                                Ok((sql!("(", tag, " = ", kind, ")"), format(value, physical)?))
+                            Some(literal(&physical.variant_tag().into()).and_then(|kind| {
+                                Ok((sql!("(", tag, " = ", kind, ")"), format(value, physical)))
                             }))
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -1051,7 +1035,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                     }
                 }
                 Value::Scalar(value, physical) => {
-                    format(&value, physical.unwrap_or(PhysicalType::Variant))?
+                    format(&value, physical.unwrap_or(PhysicalType::Variant))
                 }
                 Value::Null => Sql::null(),
             };
@@ -1116,8 +1100,11 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
         ValueOp::Cast {
             source,
             target,
-            policy,
-        } => get(0)?.cast(source, target, policy),
+            mode,
+        } => {
+            let guard = args.get(1).map(|_| get(1)?.scalar()).transpose()?;
+            get(0)?.cast(source, target, mode, guard.as_ref())
+        }
     }
 }
 

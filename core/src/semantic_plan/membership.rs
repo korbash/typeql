@@ -211,7 +211,7 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
                 .find(|p| &p.target == target)
                 .ok_or("membership target has no logical population")?;
             let meta = Metadata {
-                value_kind: Some(population.kind),
+                physical_type: crate::sql::scalar::PhysicalType::logical(population.kind).ok(),
                 ..Default::default()
             };
             let value = raw.clone();
@@ -329,7 +329,7 @@ pub(crate) fn parameter(
     name: &str,
     description: &str,
     value_type: crate::formula::ParameterType,
-    value_kind: crate::storage_kind::StorageKind,
+    physical_type: crate::sql::scalar::PhysicalType,
 ) -> Result<Expr> {
     if name.is_empty()
         || !name
@@ -346,7 +346,7 @@ pub(crate) fn parameter(
         meta: Metadata {
             description: Some(description.into()),
             value_type: Some(value_type),
-            value_kind: Some(value_kind),
+            physical_type: Some(physical_type),
             ..Default::default()
         },
         kind: ExpressionKind::Parameter { name: name.into() },

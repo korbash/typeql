@@ -273,7 +273,7 @@ impl View<'_> {
                 let target = PhysicalType::logical(dtype)?;
                 let source = PhysicalType::logical(&original.result)?;
                 if source != target && target != PhysicalType::Variant && !dtype.is_empty()? {
-                    result = self.refine_carrier(result, target)?;
+                    result = self.allocate(crate::sql::scalar::refinement(result, target))?;
                 }
             }
         }
@@ -324,7 +324,10 @@ impl View<'_> {
         let null = Type::builtin(super::identity::BuiltinKind::Null);
         let dtype = dtype.without_null(&null)?;
         if dtype.storage_kind()? == model::StorageKind::Number {
-            return self.refine_carrier(value, crate::sql::scalar::PhysicalType::logical(&dtype)?);
+            return self.allocate(crate::sql::scalar::refinement(
+                value,
+                crate::sql::scalar::PhysicalType::logical(&dtype)?,
+            ));
         }
         let mut kinds = BTreeSet::new();
         let parts = match dtype.set_node() {
@@ -367,27 +370,13 @@ impl View<'_> {
             }
         }
         if kinds.len() > 1 {
-            node.meta.value_kind = Some(model::StorageKind::Any);
+            node.meta.physical_type = Some(model::PhysicalType::Variant);
         }
         if self.expressions.get(value) == Some(&node) {
             Ok(value)
         } else {
             self.allocate(node)
         }
-    }
-
-    fn refine_carrier(
-        &mut self,
-        value: usize,
-        physical: crate::sql::scalar::PhysicalType,
-    ) -> Result<usize> {
-        self.allocate(Expression {
-            meta: Default::default(),
-            kind: ExpressionKind::Call {
-                name: format!("cast_refined_{}", physical.projection()),
-                arguments: vec![value],
-            },
-        })
     }
 
     fn expression(

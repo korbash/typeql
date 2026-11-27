@@ -63,7 +63,11 @@ pub(super) enum Expression {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum ValueOp {
     Null,
-    Scalar(PhysicalType),
+    TypedNull(PhysicalType),
+    Scalar {
+        carrier: PhysicalType,
+        nullable: bool,
+    },
     MovablePredicate,
     WindowResult,
     Product,
@@ -100,7 +104,7 @@ pub(super) enum ValueOp {
     Cast {
         source: PhysicalType,
         target: PhysicalType,
-        policy: super::CastPolicy,
+        mode: super::scalar::CastMode,
     },
 }
 
@@ -148,7 +152,11 @@ impl Sql {
     }
 
     pub(super) fn typed(self, carrier: PhysicalType) -> Self {
-        Sql::value(ValueOp::Scalar(carrier), [self])
+        self.typed_nullable(carrier, true)
+    }
+
+    pub(super) fn typed_nullable(self, carrier: PhysicalType, nullable: bool) -> Self {
+        Sql::value(ValueOp::Scalar { carrier, nullable }, [self])
     }
 
     pub(super) fn column(relation: &str, name: &str) -> Self {
@@ -185,7 +193,7 @@ impl Sql {
                 required
             }
             Expression::Alias { value, .. } => value.required_shared(memo),
-            Expression::Value(ValueOp::Scalar(_), parts) => parts[0].required_shared(memo),
+            Expression::Value(ValueOp::Scalar { .. }, parts) => parts[0].required_shared(memo),
             Expression::Value(ValueOp::Case, parts) => {
                 let mut common = parts.last().unwrap().required_shared(memo);
                 for arm in parts.chunks_exact(2) {
@@ -251,7 +259,7 @@ impl Sql {
     pub(super) fn guarded_arm(&self) -> Option<(&Sql, &Sql)> {
         match self.0.as_ref() {
             Expression::Alias { value, .. } | Expression::Shared(_, value) => value.guarded_arm(),
-            Expression::Value(ValueOp::Scalar(_), parts) => parts[0].guarded_arm(),
+            Expression::Value(ValueOp::Scalar { .. }, parts) => parts[0].guarded_arm(),
             Expression::Value(ValueOp::Case, parts) => {
                 let [guard, value, fallback] = parts.as_slice() else {
                     return None;
@@ -355,7 +363,7 @@ impl Sql {
 
     pub(super) fn literal_syntax(&self) -> Option<&str> {
         match self.0.as_ref() {
-            Expression::Value(ValueOp::Scalar(_) | ValueOp::MovablePredicate, operands) => {
+            Expression::Value(ValueOp::Scalar { .. } | ValueOp::MovablePredicate, operands) => {
                 operands[0].literal_syntax()
             }
             Expression::Value(ValueOp::Null, _) => Some("NULL"),
@@ -370,30 +378,27 @@ impl Sql {
         }
     }
 
+    pub(super) fn is_literal_null(&self) -> bool {
+        matches!(
+            self.0.as_ref(),
+            Expression::Value(ValueOp::Null | ValueOp::TypedNull(_), _)
+        )
+    }
+
     pub(super) fn is_nonnull_literal(&self) -> bool {
         self.literal_syntax()
             .is_some_and(|literal| literal != "NULL")
     }
 
     fn static_term(&self) -> bool {
-        if self.literal_syntax().is_some() {
-            return true;
-        }
-        match self.0.as_ref() {
-            Expression::Sequence(parts) => {
-                matches!(parts.as_slice(), [head, name, tail]
-                    if matches!(head.0.as_ref(), Expression::Syntax(text) if text == "CAST(NULL AS ")
-                    && matches!(name.0.as_ref(), Expression::Syntax(_))
-                    && matches!(tail.0.as_ref(), Expression::Syntax(text) if text == ")"))
-            }
-            _ => false,
-        }
+        self.literal_syntax().is_some()
+            || matches!(self.0.as_ref(), Expression::Value(ValueOp::TypedNull(_), _))
     }
 
     pub(super) fn as_column(&self) -> Option<&ColumnRef> {
         match self.0.as_ref() {
             Expression::Column(column) => Some(column),
-            Expression::Value(ValueOp::Scalar(_), operands) => operands[0].as_column(),
+            Expression::Value(ValueOp::Scalar { .. }, operands) => operands[0].as_column(),
             _ => None,
         }
     }
@@ -521,7 +526,8 @@ impl fmt::Display for Sql {
 fn print_value(operation: ValueOp, parts: &[Sql], out: &mut fmt::Formatter<'_>) -> fmt::Result {
     match operation {
         ValueOp::Null => out.write_str("NULL"),
-        ValueOp::Scalar(_) | ValueOp::MovablePredicate | ValueOp::WindowResult => {
+        ValueOp::TypedNull(target) => super::scalar::print_null(target, out),
+        ValueOp::Scalar { .. } | ValueOp::MovablePredicate | ValueOp::WindowResult => {
             fmt::Display::fmt(&parts[0], out)
         }
         // Relational normalization eliminates logical value operations.

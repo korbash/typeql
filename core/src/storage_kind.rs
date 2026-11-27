@@ -29,22 +29,6 @@ pub enum StorageKind {
 }
 
 impl StorageKind {
-    pub(crate) fn from_name(name: &str) -> Option<Self> {
-        [
-            Self::Any,
-            Self::Null,
-            Self::Boolean,
-            Self::Number,
-            Self::String,
-            Self::Date,
-            Self::DateTime,
-            Self::Time,
-            Self::Record,
-        ]
-        .into_iter()
-        .find(|kind| kind.as_str() == name)
-    }
-
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Unknown => "",

@@ -418,7 +418,7 @@ pub fn builtin_method_construction(
 #[derive(Clone, Copy)]
 pub(crate) enum SqlSyntax {
     Function,
-    Cast(&'static str),
+    Cast(crate::model::PhysicalType),
     Number,
     Timestamp,
     ConvertTimezone,
@@ -576,15 +576,15 @@ builtins! {
         RegexpLike => "regexp_like", "Bool", 2, 3, SqlSyntax::Function;
         SplitPart => "split_part", "String", 3, 3, SqlSyntax::Function;
         Contains => "contains", "Bool", 2, 2, SqlSyntax::Function;
-        CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast("VARCHAR");
+        CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Text);
         NumberText => "number_text", "String", 1, 1, SqlSyntax::Function;
         ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Function;
         ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Number;
-        CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast("NUMBER");
-        CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast("BOOLEAN");
-        CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast("DATE");
-        CastTime => "cast_time", "TimeOfDay", 1, 1, SqlSyntax::Cast("TIME");
-        CastTimestamp => "cast_timestamp", "Time", 1, 1, SqlSyntax::Cast("TIMESTAMP_TZ");
+        CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Decimal);
+        CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Bool);
+        CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Date);
+        CastTime => "cast_time", "TimeOfDay", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Time);
+        CastTimestamp => "cast_timestamp", "Time", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Timestamp);
         ToDate => "to_date", "Date", 1, 2, SqlSyntax::Function;
         ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Function;
         ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Timestamp;
