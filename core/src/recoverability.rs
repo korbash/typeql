@@ -118,6 +118,7 @@ pub(crate) fn term(cell: &CellId, fetch: &mut Fetch) -> Result<Term> {
 type Terms = HashMap<CellId, Rc<Term>>;
 
 fn term_at(cell: &CellId, fetch: &mut Fetch, terms: &mut Terms, depth: usize) -> Result<Rc<Term>> {
+    crate::interrupt::check()?;
     if depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
         return Ok(Rc::new(Term::Leaf(*cell)));
     }

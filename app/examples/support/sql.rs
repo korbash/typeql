@@ -845,8 +845,9 @@ fn bag(rows: &[Json], dates: bool) -> BTreeMap<String, usize> {
     result
 }
 #[derive(Default)]
-struct Profile {
+pub struct Profile {
     joins: usize,
+    shapes: BTreeMap<String, usize>,
     ctes: usize,
     casts: usize,
     type_checks: usize,
@@ -900,11 +901,128 @@ fn equality_width(predicate: &Expr) -> usize {
 }
 
 impl Profile {
+    pub fn table_reads(&self) -> &BTreeMap<String, usize> {
+        &self.table_reads
+    }
+
+    pub fn occurrences(&self, key: &str) -> usize {
+        if key == "join:fact" {
+            return self.fact_joins;
+        }
+        if let Some(table) = key.strip_prefix("table:") {
+            self.table_reads.get(table)
+        } else {
+            self.shapes.get(key)
+        }
+        .copied()
+        .unwrap_or_default()
+    }
+
+    fn count(&mut self, prefix: &str, name: &str) {
+        *self.shapes.entry(format!("{prefix}:{name}")).or_default() += 1;
+    }
+
+    fn filter(&mut self, select: &Select, predicate: &Expr) {
+        for from in &select.from {
+            let TableFactor::Table { name, .. } = &from.relation else {
+                continue;
+            };
+            if name.0.len() == 1 {
+                continue;
+            }
+            let _ = visit_expressions(predicate, |node| {
+                if let Expr::BinaryOp { left, op, right } = node {
+                    if let Expr::CompoundIdentifier(parts) = left.as_ref() {
+                        if let Some(column) = parts.last() {
+                            self.count("read_predicate", &format!("{name}:{}:{op}", column.value));
+                            if let Expr::Function(function) = right.as_ref() {
+                                self.count(
+                                    "read_predicate",
+                                    &format!("{name}:{}:{op}:{}", column.value, function.name),
+                                );
+                            }
+                        }
+                    }
+                }
+                ControlFlow::<()>::Continue(())
+            });
+        }
+        let mut parameters = BTreeSet::new();
+        let mut literals = BTreeSet::new();
+        let mut cases = 0;
+        let _ = visit_expressions(predicate, |node| {
+            match node {
+                Expr::Value(value) => match &value.value {
+                    Value::Placeholder(value) => {
+                        parameters.insert(value.to_owned());
+                    }
+                    Value::SingleQuotedString(value) => {
+                        literals.insert(value.to_owned());
+                    }
+                    _ => {}
+                },
+                Expr::Case { .. } => cases += 1,
+                _ => {}
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        for parameter in &parameters {
+            for literal in &literals {
+                self.count("filter_literal", &format!("{parameter}:{literal}"));
+            }
+            if parameters.len() > 1 {
+                self.count("shared_filter_parameter", parameter);
+            }
+        }
+        for literal in literals {
+            self.count("filter", &literal);
+            if cases > 0 {
+                self.count("filter_with_case", &literal);
+            }
+        }
+    }
+
     fn set(&mut self, relation: &SetExpr) {
         match relation {
             SetExpr::Select(select) => {
+                if let Some(predicate) = &select.selection {
+                    self.count("clause", "where");
+                    self.filter(select, predicate);
+                }
+                if matches!(&select.group_by, GroupByExpr::Expressions(expressions, _) if !expressions.is_empty())
+                {
+                    self.count("clause", "group_by");
+                    if matches!(&select.group_by, GroupByExpr::Expressions(expressions, _) if expressions.iter().any(|expr| matches!(expr, Expr::GroupingSets(_))))
+                    {
+                        self.count("clause", "grouping_sets");
+                    }
+                }
+                if select.distinct.is_some() {
+                    self.count("clause", "distinct");
+                }
+                for item in &select.projection {
+                    if let SelectItem::ExprWithAlias { alias, expr } = item {
+                        self.count("alias", &alias.value);
+                        if let Expr::CompoundIdentifier(parts) = expr {
+                            if let Some(column) = parts.last() {
+                                self.count("projection", &column.value);
+                            }
+                        }
+                    }
+                }
                 for join in select.from.iter().flat_map(|from| &from.joins) {
                     self.joins += 1;
+                    self.count("join", "all");
+                    match join.join_operator {
+                        JoinOperator::Left(_) | JoinOperator::LeftOuter(_) => {
+                            self.count("join", "left")
+                        }
+                        JoinOperator::Inner(_) | JoinOperator::Join(_) => {
+                            self.count("join", "inner")
+                        }
+                        JoinOperator::CrossJoin(_) => self.count("join", "cross"),
+                        _ => {}
+                    }
                     let constraint = match &join.join_operator {
                         JoinOperator::Join(constraint)
                         | JoinOperator::Inner(constraint)
@@ -948,8 +1066,20 @@ impl Profile {
                 right,
             } => {
                 if *op == SetOperator::Union {
+                    self.count("set", "union");
                     match set_quantifier {
-                        SetQuantifier::All => self.union_alls += 1,
+                        SetQuantifier::All => {
+                            self.union_alls += 1;
+                            self.count("set", "union_all");
+                            let mut branch = right.as_ref();
+                            while let SetExpr::SetOperation { right, .. } = branch {
+                                branch = right;
+                            }
+                            if matches!(branch, SetExpr::Select(select) if select.from.iter().any(|from| !from.joins.is_empty()))
+                            {
+                                self.count("join", "final_union_part");
+                            }
+                        }
                         _ => self.unions += 1,
                     }
                 }
@@ -965,14 +1095,154 @@ impl Visitor for Profile {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-        self.ctes += query.with.as_ref().map_or(0, |with| with.cte_tables.len());
+        if let Some(with) = &query.with {
+            self.ctes += with.cte_tables.len();
+            for cte in &with.cte_tables {
+                if cte.alias.name.value.ends_with("_members") {
+                    self.count("stage", "members");
+                }
+                if cte.alias.name.value.ends_with("_candidates") {
+                    self.count("stage", "candidates");
+                }
+            }
+        }
+        if let Some(order) = &query.order_by {
+            if let OrderByKind::Expressions(terms) = &order.kind {
+                for term in terms {
+                    if term.options.sort == Some(OrderBySort::Asc)
+                        && term.options.nulls_first == Some(false)
+                    {
+                        self.count("ordering", "asc_nulls_last");
+                    }
+                }
+            }
+        }
         self.set(&query.body);
         ControlFlow::Continue(())
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         match expr {
+            Expr::Identifier(column) => self.count("column", &column.value),
+            Expr::CompoundIdentifier(columns) => {
+                if let Some(column) = columns.last() {
+                    self.count("column", &column.value);
+                }
+            }
+            Expr::Cast {
+                expr, data_type, ..
+            } => {
+                self.count("cast", &data_type.to_string());
+                if let Expr::Function(function) = expr.as_ref() {
+                    self.count("cast_input", &format!("{data_type}:{}", function.name));
+                }
+                if matches!(expr.as_ref(), Expr::Value(value) if value.value == Value::Null) {
+                    self.count("cast_null", &data_type.to_string());
+                }
+            }
+            Expr::Function(function) => {
+                let name = function.name.to_string().to_ascii_uppercase();
+                self.count("function", &name);
+                if matches!(
+                    name.as_str(),
+                    "GET" | "LAG" | "ARRAY_CONSTRUCT" | "DATE_PART" | "DATEADD"
+                ) {
+                    let operands = args(function);
+                    match (name.as_str(), operands.as_slice()) {
+                        ("GET", [Expr::Function(first), ..])
+                            if first.name.to_string() == "ARRAY_CONSTRUCT" =>
+                        {
+                            self.count("function", "GET_ARRAY")
+                        }
+                        ("DATE_PART", [Expr::Value(value), ..]) => {
+                            if let Value::SingleQuotedString(part) = &value.value {
+                                self.count("date_part", part);
+                            }
+                        }
+                        ("DATEADD", [Expr::Value(unit), offset, ..]) => {
+                            if let Value::SingleQuotedString(unit) = &unit.value {
+                                self.count("date_add", &format!("{unit}:{offset}"));
+                            }
+                        }
+                        ("LAG", [_, offset]) if function.over.is_some() => {
+                            self.count("lag_offset", &offset.to_string())
+                        }
+                        ("ARRAY_CONSTRUCT", [Expr::Identifier(column), ..])
+                            if column.value.starts_with("read_") =>
+                        {
+                            self.count("function", "PACK_READ")
+                        }
+                        _ => {}
+                    }
+                }
+                if function.over.is_some() {
+                    self.count("window", &name);
+                }
+                if let Some(WindowType::WindowSpec(spec)) = &function.over {
+                    if !spec.partition_by.is_empty() {
+                        self.count("clause", "partition_by");
+                        self.count("partition", &name);
+                    }
+                    for term in &spec.order_by {
+                        if term.options.sort == Some(OrderBySort::Asc)
+                            && term.options.nulls_first == Some(false)
+                        {
+                            self.count("ordering", "asc_nulls_last");
+                        }
+                    }
+                }
+                if let ("COUNT", FunctionArguments::List(list)) = (name.as_str(), &function.args) {
+                    if list.duplicate_treatment == Some(DuplicateTreatment::Distinct) {
+                        self.count("function", "COUNT_DISTINCT");
+                    }
+                    if matches!(&list.args[..], [FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(value)))]
+                        if matches!(&value.value, Value::Number(text, _) if text == "1"))
+                    {
+                        self.count("function", "COUNT_ONE");
+                    }
+                }
+            }
+            Expr::IsNull(_) => self.count("predicate", "is_null"),
+            Expr::IsNotNull(operand) => {
+                self.count("predicate", "is_not_null");
+                if let Expr::CompoundIdentifier(parts) = operand.as_ref() {
+                    if let Some(column) = parts.last() {
+                        self.count("not_null_column", &column.value);
+                    }
+                }
+            }
+            Expr::Case { .. } => self.count("expression", "case"),
+            Expr::Trim { .. } => self.count("function", "TRIM"),
+            Expr::Value(value) => match &value.value {
+                Value::SingleQuotedString(value)
+                    if value.contains("TypeQL one_of: conflicting") =>
+                {
+                    self.count("diagnostic", "one_of");
+                }
+                Value::Boolean(value) => {
+                    self.count("literal", if *value { "true" } else { "false" })
+                }
+                Value::Null => self.count("literal", "null"),
+                Value::SingleQuotedString(value) => self.count("string", value),
+                _ => {}
+            },
+            Expr::BinaryOp { op, right, .. } => {
+                // The SQL parser accepts the same literal syntax on both
+                // sides of the manifest assertion.
+                let right = match right.as_ref() {
+                    Expr::Nested(inner) => inner.as_ref(),
+                    other => other,
+                };
+                self.count("operator", &op.to_string());
+                if matches!(right, Expr::Value(_) | Expr::Function(_)) {
+                    self.count("rhs", &format!("{op} {right}"));
+                }
+            }
+            _ => {}
+        }
+        match expr {
             Expr::InSubquery { .. } => self.semi_joins += 1,
+            Expr::Exists { .. } => self.count("predicate", "exists"),
             Expr::Cast { .. } => self.casts += 1,
             Expr::Function(function)
                 if function.name.to_string().eq_ignore_ascii_case("TYPEOF") =>
@@ -1008,6 +1278,7 @@ impl Visitor for Profile {
                     ))
                 {
                     self.service_windows += 1;
+                    self.count("window", "service");
                 }
             }
             Expr::Function(function)
@@ -1031,7 +1302,7 @@ impl Visitor for Profile {
     }
 }
 
-fn profile(sql: &str) -> Profile {
+pub fn profile(sql: &str) -> Profile {
     let mut profile = Profile::default();
     let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).expect("SQL profile parse");
     let _ = statements.visit(&mut profile);
@@ -1245,9 +1516,17 @@ pub fn query_profile(sql: &str) -> Json {
 
 /// Size and structural profile of compiled SQL.
 pub fn sql_metrics(sql: &str) -> BTreeMap<&'static str, usize> {
-    let profile = profile(sql);
+    profile_metrics(sql, &profile(sql))
+}
+
+fn profile_metrics(sql: &str, profile: &Profile) -> BTreeMap<&'static str, usize> {
     BTreeMap::from([
         ("bytes", sql.len()),
+        ("joins", profile.joins),
+        ("ctes", profile.ctes),
+        ("casts", profile.casts),
+        ("type_checks", profile.type_checks),
+        ("reads", profile.table_reads.values().sum()),
         ("array_values", profile.arrays),
         ("max_line", sql.lines().map(str::len).max().unwrap_or(0)),
         ("computed_join_keys", profile.computed_join_keys),
@@ -1318,11 +1597,16 @@ fn check_expression_shape(name: &Json, shape: &Json, sql: &str) {
     }
 }
 
+#[cfg(test)]
 fn check_shape(query: &Json, sql: &str) {
+    check_profile(query, sql, &profile(sql));
+}
+
+fn check_profile(query: &Json, sql: &str, parsed: &Profile) {
     let name = &query["name"];
     let shape = &query["shape"];
     check_expression_shape(name, shape, sql);
-    let metrics = sql_metrics(sql);
+    let metrics = profile_metrics(sql, parsed);
     println!(
         "sql-metrics {} {}",
         name.as_str().unwrap_or_default(),
@@ -1332,6 +1616,22 @@ fn check_shape(query: &Json, sql: &str) {
             .collect::<Vec<_>>()
             .join(" ")
     );
+    println!(
+        "sql-table-reads {} {}",
+        name.as_str().unwrap_or_default(),
+        json!(parsed.table_reads())
+    );
+    for (key, expected) in shape["structure"].as_object().into_iter().flatten() {
+        let actual = parsed.occurrences(key) as u64;
+        if let Some(minimum) = expected["min"].as_u64() {
+            assert!(
+                actual >= minimum,
+                "{name}: {key} has {actual}, expected at least {minimum}\n{sql}"
+            );
+        } else {
+            assert_eq!(Some(actual), expected.as_u64(), "{name}: {key}\n{sql}");
+        }
+    }
     if let Some(limit) = shape["max_bytes"].as_u64() {
         assert!(
             sql.len() as u64 <= limit,
@@ -1347,13 +1647,6 @@ fn check_shape(query: &Json, sql: &str) {
             Some(*actual as u64),
             expected.as_u64(),
             "{name}: SQL metric {metric}\n{sql}"
-        );
-    }
-    for (fragment, expected) in shape["counts"].as_object().into_iter().flatten() {
-        assert_eq!(
-            Some(sql.matches(fragment.as_str()).count() as u64),
-            expected.as_u64(),
-            "{name}: occurrences of {fragment:?}\n{sql}"
         );
     }
     for property in ["contains", "excludes"] {
@@ -1489,29 +1782,32 @@ pub fn check(group: &Json, dates: bool) -> usize {
                 .as_str()
                 .expect("expected saved SQL compilation to fail");
             assert!(error.contains(expected), "{}: {error}", q["name"]);
+            println!(
+                "sql-metrics {} expected_compile_error",
+                q["name"].as_str().unwrap_or_default()
+            );
             continue;
         }
         let compiled = q["sql"].as_str().expect("missing fixture SQL");
+        let parsed = profile(compiled);
         if q.get("selector").is_some() {
-            let profile = profile(compiled);
             assert_eq!(
-                profile.computed_join_keys, 0,
+                parsed.computed_join_keys, 0,
                 "{}: computed JOIN key",
                 q["name"]
             );
-            assert_eq!(profile.arrays, 0, "{}: packed internal value", q["name"]);
+            assert_eq!(parsed.arrays, 0, "{}: packed internal value", q["name"]);
             validate_grouped_projections(compiled);
         }
         // Generated SQL joins CTEs; it has no subqueries in conditions.
-        for subquery in ["IN (SELECT", "EXISTS ("] {
-            assert!(
-                !compiled.contains(subquery),
-                "{}: generated SQL contains {subquery:?}\n{compiled}",
-                q["name"]
-            );
-        }
+        assert_eq!(
+            parsed.semi_joins + parsed.occurrences("predicate:exists"),
+            0,
+            "{}: generated SQL contains a conditional subquery\n{compiled}",
+            q["name"]
+        );
+        check_profile(q, compiled, &parsed);
         if q["shape"].is_object() {
-            check_shape(q, compiled);
             if q.get("expected").is_none() && q.get("expected_error").is_none() {
                 validated_query(compiled);
                 continue;
@@ -1619,6 +1915,11 @@ mod tests {
         let metrics = sql_metrics(sql);
         let expected = BTreeMap::from([
             ("bytes", sql.len()),
+            ("joins", 2),
+            ("ctes", 1),
+            ("casts", 0),
+            ("type_checks", 0),
+            ("reads", 0),
             ("array_values", 0),
             ("computed_join_keys", 0),
             ("max_line", 83),
@@ -1633,7 +1934,7 @@ mod tests {
         assert_eq!(metrics, expected);
         let numbered = "SELECT ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(\"t\".\"x\") ORDER BY NULL) FROM \"t\"";
         assert_eq!(sql_metrics(numbered)["service_windows"], 1);
-        let query = json!({"name":"q","shape":{"max_bytes":sql.len(),"metrics":{"variant_joins":2},"counts":{"UNION":2}}});
+        let query = json!({"name":"q","shape":{"max_bytes":sql.len(),"metrics":{"variant_joins":2},"structure":{"set:union":2,"join:left":2,"clause:where":1}}});
         check_shape(&query, sql);
     }
 

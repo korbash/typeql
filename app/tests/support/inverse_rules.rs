@@ -166,7 +166,10 @@ fn a_key_with_an_explicit_inverse_stays_a_row_key() {
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
-    assert!(!sql.contains("ROW_NUMBER()"), "{sql}");
+    assert!(
+        sql_execution::profile(&sql).occurrences("function:ROW_NUMBER") == 0,
+        "{sql}"
+    );
     let fixture = deals_fixture(
         &sql,
         json!([{"name":"CODE","kind":"string"},{"name":"AMOUNT","kind":"number"}]),

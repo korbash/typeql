@@ -198,21 +198,17 @@ fn observe_code_execution(lua: &Lua, module: &Table, sources: Rc<Sources>) -> ml
 /// The count is deterministic: the same saved sources stop at the same place.
 pub(crate) const LUA_INSTRUCTION_BUDGET: u64 = 1 << 30;
 const BUDGET_STEP: u32 = 1024;
-/// Wall time one module execution may take, excluding the modules it requires.
-/// Instructions bound pure Lua loops deterministically; time also bounds work
-/// that costs few instructions, such as resuming coroutines.
-const LUA_TIME_BUDGET_SECONDS: u64 = 60;
 /// Lua heap of one worker: every executed module and the SDK state.
 const LUA_MEMORY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 const RESTRICTED_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 /// Room above the limit in which a stopped module still unwinds and reports.
 const MEMORY_HEADROOM_BYTES: usize = 64 * 1024 * 1024;
-fn time_budget() -> u64 {
-    std::env::var("TYPEQL_LUA_TIME_BUDGET_SECONDS")
+fn instruction_budget() -> u64 {
+    std::env::var("TYPEQL_LUA_INSTRUCTION_BUDGET")
         .ok()
         .and_then(|value| value.parse().ok())
-        .filter(|seconds| (1..=600).contains(seconds))
-        .unwrap_or(LUA_TIME_BUDGET_SECONDS)
+        .filter(|instructions| *instructions >= u64::from(BUDGET_STEP))
+        .unwrap_or(LUA_INSTRUCTION_BUDGET)
 }
 fn memory_limit(restricted: bool) -> usize {
     std::env::var("TYPEQL_LSP_MEMORY_LIMIT_BYTES")
@@ -227,13 +223,11 @@ fn memory_limit(restricted: bool) -> usize {
 }
 struct Frame {
     instructions: u64,
-    time: std::time::Duration,
-    resumed: Instant,
 }
 #[derive(Default)]
 struct Budget {
     /// Remaining budgets of each active module execution, innermost last.
-    /// Only the innermost one runs; the outer ones wait without spending time.
+    /// Only the innermost module spends instructions.
     active: Vec<Frame>,
     /// The innermost execution exhausted its budget. Sticky until it leaves,
     /// so a protected call cannot resume the module.
@@ -246,7 +240,7 @@ fn install_execution_budget(
     memory: usize,
 ) -> mlua::Result<()> {
     let budget = Rc::new(RefCell::new(Budget::default()));
-    let seconds = time_budget();
+    let instructions = instruction_budget();
     let state = budget.clone();
     lua.set_global_hook(
         mlua::HookTriggers::new().every_nth_instruction(BUDGET_STEP),
@@ -264,9 +258,7 @@ fn install_execution_budget(
             };
             frame.instructions = frame.instructions.saturating_sub(BUDGET_STEP.into());
             let cause = if frame.instructions == 0 {
-                format!("Lua execution budget of {LUA_INSTRUCTION_BUDGET} instructions exhausted")
-            } else if frame.resumed.elapsed() >= frame.time {
-                format!("Lua execution time budget of {seconds} s exhausted")
+                format!("Lua execution budget of {instructions} instructions exhausted")
             } else if lua.used_memory() > memory && {
                 // Garbage is not a reason to stop: only live data counts.
                 lua.gc_collect()?;
@@ -290,15 +282,7 @@ fn install_execution_budget(
         "budget_enter",
         lua.create_function(move |_, ()| {
             let mut budget = state.borrow_mut();
-            let now = Instant::now();
-            if let Some(outer) = budget.active.last_mut() {
-                outer.time = outer.time.saturating_sub(now - outer.resumed);
-            }
-            budget.active.push(Frame {
-                instructions: LUA_INSTRUCTION_BUDGET,
-                time: std::time::Duration::from_secs(seconds),
-                resumed: now,
-            });
+            budget.active.push(Frame { instructions });
             Ok(budget.active.len())
         })?,
     )?;
@@ -307,9 +291,6 @@ fn install_execution_budget(
         lua.create_function(move |lua, depth: usize| {
             let mut budget = budget.borrow_mut();
             budget.active.truncate(depth.saturating_sub(1));
-            if let Some(outer) = budget.active.last_mut() {
-                outer.resumed = Instant::now();
-            }
             let exhausted = budget.exhausted.take();
             if exhausted.is_some() {
                 // The stopped module's data is garbage now; the next module

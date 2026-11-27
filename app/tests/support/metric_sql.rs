@@ -163,8 +163,9 @@ return out
     assert_eq!(report["errors"], json!([]), "{report}");
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap_or_else(|| panic!("{query}"));
-    assert_eq!(sql.matches("SUM(").count(), 1, "{sql}");
-    assert_eq!(sql.matches("AVG(").count(), 1, "{sql}");
+    let shape = sql_execution::profile(sql);
+    assert_eq!(shape.occurrences("function:SUM"), 1, "{sql}");
+    assert_eq!(shape.occurrences("function:AVG"), 1, "{sql}");
     let uses = |dependent: &str, dependency: &str| {
         let stage = |operation: &str| {
             sql.strip_prefix("WITH\n")

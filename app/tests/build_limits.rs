@@ -190,16 +190,15 @@ fn indexing_a_typeql_object_by_a_number_stops_the_module_where_it_happens() {
     );
 }
 
-/// 4.4: resumes of a coroutine cost little Lua but much time; the time
-/// budget stops the module where it runs.
+/// 4.4: coroutine resumes spend the module instruction budget.
 #[test]
-fn a_coroutine_loop_exhausts_the_time_budget_where_it_stops() {
+fn a_coroutine_loop_exhausts_the_instruction_budget_where_it_stops() {
     assert_eq!(
         single(
-            "local co=coroutine.wrap(function() while true do coroutine.yield() end end) for i=1,1e10 do co() end",
-            &[("TYPEQL_LUA_TIME_BUDGET_SECONDS", "1")]
+            "local co=coroutine.wrap(function() while true do coroutine.yield() end end) for i=1,1e6 do co() end",
+            &[("TYPEQL_LUA_INSTRUCTION_BUDGET", "16384")]
         ),
-        ["demo/model.lua:4: Lua execution time budget of 1 s exhausted"]
+        ["demo/model.lua:4: Lua execution budget of 16384 instructions exhausted"]
     );
 }
 
@@ -246,7 +245,7 @@ fn a_busy_owner_stops_when_asked() {
             "demo/model.lua",
             &format!("{ITEM}local co=coroutine.wrap(function() while true do coroutine.yield() end end) for i=1,1e12 do co() end\nreturn ns.Item\n"),
         )],
-        &[("TYPEQL_LUA_TIME_BUDGET_SECONDS", "600")],
+        &[("TYPEQL_LUA_INSTRUCTION_BUDGET", "1099511627776")],
     );
     let mut command = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"));
     command
@@ -255,7 +254,7 @@ fn a_busy_owner_stops_when_asked() {
         .env("TYPEQL_SELECTED_LAUNCHER", "test")
         .env("TYPEQL_EXPLORER_AUTOSTART", "0")
         .env("TYPEQL_EDITOR_BRIDGE", "0")
-        .env("TYPEQL_LUA_TIME_BUDGET_SECONDS", "600")
+        .env("TYPEQL_LUA_INSTRUCTION_BUDGET", "1099511627776")
         .env_remove("TYPEQL_ROOT")
         .env_remove("TYPEQL_STORE_FILE")
         .stdout(std::process::Stdio::null())

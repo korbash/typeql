@@ -106,11 +106,12 @@ fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
+    let shape = sql_execution::profile(&sql);
     // A read row is identified by its key columns only; unused columns are
     // never read.
-    assert!(!sql.contains("ROW_NUMBER()"), "{sql}");
-    assert!(!sql.contains("ARRAY_CONSTRUCT(\"read_"), "{sql}");
-    assert!(!sql.contains("RAW_FLAG"), "{sql}");
+    assert!(shape.occurrences("function:ROW_NUMBER") == 0, "{sql}");
+    assert!(shape.occurrences("function:PACK_READ") == 0, "{sql}");
+    assert!(shape.occurrences("column:RAW_FLAG") == 0, "{sql}");
     // A dangling BUYER_ID is outside the image of User.id: the buyer is null.
     let fixture = json!({"tables":[
         {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"}],
@@ -377,8 +378,9 @@ fn daily_table_is_keyed_by_day_and_country_and_from_recovers_the_image_and_reven
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
-    assert!(!sql.contains("ROW_NUMBER()"), "{sql}");
-    assert!(!sql.contains("ARRAY_CONSTRUCT(\"read_"), "{sql}");
+    let shape = sql_execution::profile(&sql);
+    assert!(shape.occurrences("function:ROW_NUMBER") == 0, "{sql}");
+    assert!(shape.occurrences("function:PACK_READ") == 0, "{sql}");
     let fixture = json!({"tables":[
         {"database":"dwh","name":"DAILY_REVENUE","fields":[{"name":"DAY","kind":"date"},
          {"name":"COUNTRY","kind":"string"},{"name":"REVENUE","kind":"number"}],
@@ -496,7 +498,10 @@ fn renaming_a_column_changes_sql_but_no_logical_cell_without_rerunning_from() {
     let before = logical(&model);
     assert!(!before.is_empty());
     let sql = compile(&model);
-    assert!(sql.contains("\"AMOUNT\""), "{sql}");
+    assert!(
+        sql_execution::profile(&sql).occurrences("column:AMOUNT") > 0,
+        "{sql}"
+    );
     let renamed = DEALS_STORAGE
         .replace("EXTRA", "")
         .replace("AFTER", "")
@@ -505,8 +510,9 @@ fn renaming_a_column_changes_sql_but_no_logical_cell_without_rerunning_from() {
     assert_eq!(report["errors"], json!([]), "{report}");
     assert_eq!(logical(&model), before);
     let sql = compile(&model);
-    assert!(sql.contains("\"AMOUNT_RUB\""), "{sql}");
-    assert!(!sql.contains("\"AMOUNT\""), "{sql}");
+    let shape = sql_execution::profile(&sql);
+    assert!(shape.occurrences("column:AMOUNT_RUB") > 0, "{sql}");
+    assert!(shape.occurrences("column:AMOUNT") == 0, "{sql}");
 }
 
 #[test]
@@ -550,7 +556,10 @@ fn a_catalog_is_a_table_keyed_by_the_record_number() {
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
-    assert!(!sql.contains("ROW_NUMBER()"), "{sql}");
+    assert!(
+        sql_execution::profile(&sql).occurrences("function:ROW_NUMBER") == 0,
+        "{sql}"
+    );
     let fixture = json!({"tables":[],
         "queries":[{"name":"catalog kinds","sql":sql,"parameters":[],"expected":[
             {"id":"worker","title":"Worker","enabled":false},

@@ -190,8 +190,9 @@ fn a_daily_image_is_recovered_by_its_key_without_an_identity() {
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
-    assert!(!sql.contains("ROW_NUMBER()"), "{sql}");
-    assert!(!sql.contains("ARRAY_CONSTRUCT(\"read_"), "{sql}");
+    let shape = sql_execution::profile(&sql);
+    assert!(shape.occurrences("function:ROW_NUMBER") == 0, "{sql}");
+    assert!(shape.occurrences("function:PACK_READ") == 0, "{sql}");
     // Revenue is read from the table; the deal count is computed and joined
     // to the recovered facts by the key value (day, country).
     let fixture = json!({"tables":[

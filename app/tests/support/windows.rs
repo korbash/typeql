@@ -130,8 +130,12 @@ return count
     let only = aggregate_sql(&model, "demo/filtered.lua");
     let count = aggregate_sql(&model, "demo/count.lua");
     let sql = only["sql"].as_str().unwrap();
-    assert!(sql.contains("ROW_NUMBER() OVER (PARTITION BY"), "{sql}");
-    assert!(sql.contains("LAG(") && sql.contains(", 2) OVER"), "{sql}");
+    let shape = sql_execution::profile(sql);
+    assert!(shape.occurrences("partition:ROW_NUMBER") > 0, "{sql}");
+    assert!(
+        shape.occurrences("function:LAG") > 0 && shape.occurrences("lag_offset:2") > 0,
+        "{sql}"
+    );
     let fixture = json!({"tables":window_tables(),"queries":[
         {"name":"nullable and offset windows","sql":all["sql"],"parameters":all["parameters"],"expected":[
             {"id":1,"position":1,"previous":null,"two_back":null},
@@ -274,12 +278,16 @@ fn saved_group_and_cube_windows_order_population_keys() {
     let plain = aggregate_sql(&model, "demo/plain.lua");
     let grouped_sql = grouped["sql"].as_str().unwrap();
     assert!(grouped_cte_count(grouped_sql) > 0, "{grouped_sql}");
-    assert!(grouped_sql.contains("LAG("), "{grouped_sql}");
+    assert!(
+        sql_execution::profile(grouped_sql).occurrences("function:LAG") > 0,
+        "{grouped_sql}"
+    );
     assert_sql_groups_projected_lookups(plain["sql"].as_str().unwrap());
     let cube = aggregate_sql(&model, "demo/cube.lua");
     let sql = cube["sql"].as_str().unwrap();
+    let shape = sql_execution::profile(sql);
     assert!(
-        sql.contains("LAG(") && sql.contains("PARTITION BY"),
+        shape.occurrences("function:LAG") > 0 && shape.occurrences("partition:LAG") > 0,
         "{sql}"
     );
     let cube_rows = [

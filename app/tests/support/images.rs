@@ -372,7 +372,11 @@ fn narrowed_image_roles_and_product_fields_are_sql_scalars() {
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
-    assert!(sql.contains("TRIM(") && !sql.contains("GET("), "{sql}");
+    let shape = sql_execution::profile(sql);
+    assert!(
+        shape.occurrences("function:TRIM") > 0 && shape.occurrences("function:GET") == 0,
+        "{sql}"
+    );
     assert_eq!(
         sql_execution::check(
             &json!({
@@ -850,7 +854,11 @@ fn cube_levels_with_the_same_observations_share_grouping_sets() {
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
-    assert_eq!(sql.matches("GROUPING SETS").count(), 1, "{sql}");
+    assert_eq!(
+        sql_execution::profile(sql).occurrences("clause:grouping_sets"),
+        1,
+        "{sql}"
+    );
     sql_execution::validate_grouped_projections(sql);
     let manifest: Value = serde_json::from_str(include_str!(
         "../../../spec/snowflake_conformance/cases.json"

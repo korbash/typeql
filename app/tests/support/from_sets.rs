@@ -12,17 +12,12 @@ fn native_timestamp_read_preserves_the_utc_instant_and_nanoseconds() {
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
-    assert!(!sql.contains("DATE_PART('epoch_nanosecond'"), "{sql}");
-    let mut lines = sql.lines();
-    let read = lines.find(|line| line.contains(r#""fixture"."native_clock""#));
-    assert!(read.is_some(), "{sql}");
-    let condition = lines.next().expect("physical range filter");
-    assert!(
-        condition.trim_start().starts_with("WHERE")
-            && condition.contains(r#""MOMENT" >="#)
-            && condition.contains(r#""MOMENT" <"#),
-        "{sql}"
-    );
+    let shape = sql_execution::profile(sql);
+    assert_eq!(shape.occurrences("date_part:epoch_nanosecond"), 0, "{sql}");
+    for operator in [">=", "<"] {
+        let key = format!(r#"read_predicate:"fixture"."native_clock":MOMENT:{operator}"#);
+        assert!(shape.occurrences(&key) > 0, "{sql}");
+    }
     let instant = "2024-03-31T23:30:15.123456789Z";
     assert_eq!(
         sql_execution::check(
@@ -63,34 +58,24 @@ fn historical_lookup_in_a_routed_value_reads_only_the_selected_part() {
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
-    let read_tables = sql
-        .match_indices(r#""fixture".""#)
-        .map(|(start, _)| {
-            sql[start..]
-                .strip_prefix(r#""fixture".""#)
-                .unwrap()
-                .split('"')
-                .next()
-                .unwrap()
-        })
+    let shape = sql_execution::profile(sql);
+    let read_tables = shape
+        .table_reads()
+        .keys()
+        .map(String::as_str)
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
         read_tables,
-        std::collections::BTreeSet::from(["DETAIL_D", "EVENT_D", "RATE"]),
+        std::collections::BTreeSet::from([
+            r#""fixture"."DETAIL_D""#,
+            r#""fixture"."EVENT_D""#,
+            r#""fixture"."RATE""#
+        ]),
         "{sql}"
     );
-    assert_eq!(sql.matches("LEFT JOIN").count(), 4, "{sql}");
-    let read = sql
-        .lines()
-        .find(|line| line.contains(r#"FROM "fixture"."EVENT_D""#))
-        .expect("selected physical table");
-    let start = sql.find(read).unwrap() + read.len();
+    assert_eq!(shape.occurrences("join:left"), 4, "{sql}");
     assert!(
-        sql[start..]
-            .lines()
-            .nth(1)
-            .is_some_and(|line| line.trim_start().starts_with("WHERE")
-                && line.contains(r#""AT" >= TO_TIMESTAMP_TZ"#)),
+        shape.occurrences(r#"read_predicate:"fixture"."EVENT_D":AT:>=:TO_TIMESTAMP_TZ"#) > 0,
         "{sql}"
     );
     assert!(sql.len() < 7_000, "{} SQL bytes", sql.len());
@@ -184,7 +169,11 @@ fn nested_reference_reuses_the_same_metric_graph() {
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
     assert!(sql.len() < 15_000, "generated {} SQL bytes", sql.len());
-    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
+    assert_eq!(
+        sql_execution::profile(sql).occurrences("join:left"),
+        1,
+        "{sql}"
+    );
     assert_eq!(
         sql_execution::check(
             &json!({
@@ -214,17 +203,22 @@ fn typed_union_parameters_compare_payloads_of_the_same_kind() {
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
-    for (parameter, other, kind) in [
-        (":native_key", ":numeric_key", "'VARCHAR'"),
-        (":numeric_key", ":native_key", "'INTEGER'"),
-    ] {
-        let where_clause = sql
-            .lines()
-            .find(|line| line.trim_start().starts_with("WHERE") && line.contains(parameter))
-            .unwrap_or_else(|| panic!("{sql}"));
-        assert!(where_clause.contains(kind), "{sql}");
-        assert!(!where_clause.contains(other), "{sql}");
-        assert!(!where_clause.contains("'VARIANT'"), "{sql}");
+    let shape = sql_execution::profile(sql);
+    for (parameter, kind) in [(":native_key", "VARCHAR"), (":numeric_key", "INTEGER")] {
+        assert!(
+            shape.occurrences(&format!("filter_literal:{parameter}:{kind}")) > 0,
+            "{sql}"
+        );
+        assert_eq!(
+            shape.occurrences(&format!("filter_literal:{parameter}:VARIANT")),
+            0,
+            "{sql}"
+        );
+        assert_eq!(
+            shape.occurrences(&format!("shared_filter_parameter:{parameter}")),
+            0,
+            "{sql}"
+        );
     }
     for (text, number, expected) in [
         ("alpha", json!(7), json!([["text alpha"], ["number seven"]])),
@@ -258,8 +252,9 @@ fn incompatible_parameter_kind_does_not_coerce_a_typed_part() {
     assert_errors(&model.rebuild(), &[]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
-    assert_eq!(sql.matches(" = :only_text").count(), 1, "{sql}");
-    assert!(!sql.contains("TYPEOF("), "{sql}");
+    let shape = sql_execution::profile(sql);
+    assert_eq!(shape.occurrences("rhs:= :only_text"), 1, "{sql}");
+    assert!(shape.occurrences("function:TYPEOF") == 0, "{sql}");
     assert_eq!(
         sql_execution::check(
             &json!({
@@ -1164,8 +1159,9 @@ fn a_cube_table_recovers_the_cube() {
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
-    assert!(sql.contains("FROM \"db\".\"CUBE\""), "{sql}");
-    assert!(!sql.contains("\"DEALS\""), "{sql}");
+    let shape = sql_execution::profile(&sql);
+    assert!(shape.occurrences("table:\"db\".\"CUBE\"") > 0, "{sql}");
+    assert!(shape.occurrences(r#"table:"db"."DEALS""#) == 0, "{sql}");
     let fixture = json!({"tables":[{"database":"db","name":"CUBE","fields":[
         {"name":"LEVEL","kind":"string"},{"name":"COUNTRY","kind":"string"},
         {"name":"REVENUE","kind":"number"}],
@@ -1310,7 +1306,10 @@ return Actor:with_namespace(shown)
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let sql = compile(&model);
-    assert!(sql.contains("\"dwh\".\"ACTORS\""), "{sql}");
+    assert!(
+        sql_execution::profile(&sql).occurrences("table:\"dwh\".\"ACTORS\"") > 0,
+        "{sql}"
+    );
     let fixture = json!({"tables":[
         {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"}],
          "rows":[{"USER_ID":42},{"USER_ID":5}]},
@@ -1377,7 +1376,10 @@ return out
             continue;
         }
         let sql = compile(&model);
-        assert!(sql.contains("UNION ALL"), "{sql}");
+        assert!(
+            sql_execution::profile(&sql).occurrences("set:union_all") > 0,
+            "{sql}"
+        );
         assert_eq!(
             sql_execution::check(
                 &json!({"tables":[
@@ -1466,10 +1468,11 @@ fn tagged_case_lookup_executes_inside_its_physical_part() {
                 continue;
             }
             let sql = compile(&model);
-            if sql.contains("TYPEOF")
-                || sql.contains("GET(ARRAY_CONSTRUCT")
-                || sql.contains(" AS DOUBLE)")
-                || sql.rsplit("UNION ALL").next().unwrap().contains(" JOIN ")
+            let shape = sql_execution::profile(&sql);
+            if shape.occurrences("function:TYPEOF") > 0
+                || shape.occurrences("function:GET_ARRAY") > 0
+                || shape.occurrences("cast:DOUBLE") > 0
+                || shape.occurrences("join:final_union_part") > 0
             {
                 failures.push(format!("{composite}/{membership}: {sql}"));
                 continue;
@@ -1532,9 +1535,12 @@ out.label = Entry:case{{is_numeric,Detail.id:inverse(numbers.id.native_id).label
     let model = Model::new(&[("demo/model.lua", &source)]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
-    assert_eq!(sql.matches(r#""db"."NUMBERS""#).count(), 1, "{sql}");
+    let shape = sql_execution::profile(&sql);
+    assert_eq!(shape.occurrences("table:\"db\".\"NUMBERS\""), 1, "{sql}");
     assert!(
-        !sql.contains("DISTINCT") && !sql.contains("_members") && !sql.contains("GET("),
+        shape.occurrences("clause:distinct") == 0
+            && shape.occurrences("stage:members") == 0
+            && shape.occurrences("function:GET") == 0,
         "{sql}"
     );
 }
@@ -1555,12 +1561,13 @@ groups.label = groups.detail.label
     let model = Model::new(&[("demo/model.lua", &source)]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
+    let shape = sql_execution::profile(&sql);
     assert!(
-        sql.contains("GROUP BY") && sql.contains("UNION ALL"),
+        shape.occurrences("clause:group_by") > 0 && shape.occurrences("set:union_all") > 0,
         "{sql}"
     );
     assert!(
-        !sql.contains("GET(ARRAY_CONSTRUCT") && !sql.contains(" AS DOUBLE)"),
+        shape.occurrences("function:GET_ARRAY") == 0 && shape.occurrences("cast:DOUBLE") == 0,
         "{sql}"
     );
     assert_eq!(
@@ -1624,8 +1631,9 @@ RESULT
         let model = Model::new(&[("demo/model.lua", &source)]);
         assert_errors(&model.rebuild(), &[]);
         let sql = compile(&model);
+        let shape = sql_execution::profile(&sql);
         assert!(
-            !sql.contains("GET(ARRAY_CONSTRUCT") && !sql.contains(" AS DOUBLE)"),
+            shape.occurrences("function:GET_ARRAY") == 0 && shape.occurrences("cast:DOUBLE") == 0,
             "{sql}"
         );
         assert_eq!(
@@ -1929,8 +1937,10 @@ return out
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
+    let shape = sql_execution::profile(&sql);
     assert!(
-        sql.contains("TRY_TO_DECFLOAT(") && !sql.contains("TO_DOUBLE("),
+        shape.occurrences("function:TRY_TO_DECFLOAT") > 0
+            && shape.occurrences("function:TO_DOUBLE") == 0,
         "{sql}"
     );
     assert_eq!(
@@ -1981,9 +1991,10 @@ return out
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
-    assert!(!sql.contains("SUM("), "{sql}");
+    let shape = sql_execution::profile(&sql);
+    assert!(shape.occurrences("function:SUM") == 0, "{sql}");
     assert!(
-        sql.contains("DATEADD('day', 1,") && !sql.contains("DATE_TRUNC("),
+        shape.occurrences("date_add:day:1") > 0 && shape.occurrences("function:DATE_TRUNC") == 0,
         "{sql}"
     );
     assert_eq!(
@@ -2113,8 +2124,9 @@ return User
     )]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
-    assert_eq!(sql.matches("INNER JOIN").count(), 1, "{sql}");
-    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
+    let shape = sql_execution::profile(&sql);
+    assert_eq!(shape.occurrences("join:inner"), 1, "{sql}");
+    assert_eq!(shape.occurrences("join:left"), 1, "{sql}");
     assert_eq!(
         sql_execution::check(
             &json!({
@@ -2165,13 +2177,16 @@ return report
     )]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
-    let boundaries = sql
-        .lines()
-        .filter(|line| line.trim_start().starts_with("WHERE") && line.contains("2024-05-10"));
-    let mut count = 0;
-    for line in boundaries {
-        count += 1;
-        assert!(!line.contains("CASE WHEN"), "{line}");
+    let shape = sql_execution::profile(&sql);
+    for boundary in ["2024-05-10T10:00:00Z", "2024-05-10T11:00:00Z"] {
+        assert!(
+            shape.occurrences(&format!("filter:{boundary}")) > 0,
+            "{sql}"
+        );
+        assert_eq!(
+            shape.occurrences(&format!("filter_with_case:{boundary}")),
+            0,
+            "{sql}"
+        );
     }
-    assert!(count > 0, "{sql}");
 }

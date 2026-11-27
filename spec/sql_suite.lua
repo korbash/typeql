@@ -125,12 +125,12 @@ local function three_sources()
     return {
       max_bytes=max_bytes,
       metrics={variant_joins=0, fact_joins=0, semi_joins=0, windows=0, service_windows=0, unions=0, union_alls=2},
-      counts={
-        ["ARRAY_CONSTRUCT('read:"]=0,
-        ['ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(']=0,
-        ['COUNT(*) OVER']=0,
-        ['_candidates"']=0,
-        ['TypeQL one_of: conflicting']=0,
+      structure={
+        ['function:ARRAY_CONSTRUCT']=0,
+        ['window:service']=0,
+        ['window:COUNT']=0,
+        ['stage:candidates']=0,
+        ['diagnostic:one_of']=0,
       },
     }
   end
@@ -208,17 +208,17 @@ local function robux()
     ranked('superpass', 'p1', 2, 1, 1, 4.99 / -5.01),
     ranked('giftcard', 'g1', 4, 2, 2, 6 / -4),
   }
-  local filter = ">= TO_TIMESTAMP_TZ('2026-01-02T00:00:00Z')"
+  local filter = "rhs:>= TO_TIMESTAMP_TZ('2026-01-02T00:00:00Z')"
   local function shape(max_bytes, filters)
     return {
       max_bytes=max_bytes,
       metrics={variant_joins=0, fact_joins=0, semi_joins=0, windows=0, service_windows=0, unions=0, union_alls=3},
-      counts={
-        ["ARRAY_CONSTRUCT('read:"]=0,
-        ['COUNT(*) OVER']=0,
-        ['_candidates"']=0,
-        ['W_NOTE']=0, ['W_WALLET']=0, ['MONTHS']=0, ['CODE']=0,
-        ['TypeQL one_of: conflicting']=0,
+      structure={
+        ['function:ARRAY_CONSTRUCT']=0,
+        ['window:COUNT']=0,
+        ['stage:candidates']=0,
+        ['column:W_NOTE']=0, ['column:W_WALLET']=0, ['column:MONTHS']=0, ['column:CODE']=0,
+        ['diagnostic:one_of']=0,
         [filter]=filters,
       },
     }
@@ -249,28 +249,28 @@ local function robux()
       -- two withdrawal parts share one read of their table.
       {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape={
         metrics={bytes=1036, variant_joins=0, fact_joins=0, union_alls=0},
-        counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=0,
-          ['FROM "fixture"."gift_cards"']=0, ['_fact_key']=0, ["= 'gamepass'"]=0},
+        structure={['table:"fixture"."back_withdrawals"']=1, ['table:"fixture"."superpasses"']=0,
+          ['table:"fixture"."gift_cards"']=0, ['column:_fact_key']=0, ["rhs:= 'gamepass'"]=0},
       }},
       -- Every conjunct of a filter chain reaches each part's rows.
       {selector='sql.robux.queries.range', view='sql.robux.output', expected=range, shape={
         metrics={bytes=3535, variant_joins=0, fact_joins=0, union_alls=3},
-        counts={['FROM "fixture"."back_withdrawals"']=1, ['FROM "fixture"."superpasses"']=1,
-          ['FROM "fixture"."gift_cards"']=1, ['_fact_key']=0,
-          [filter]=4, ["< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=4},
+        structure={['table:"fixture"."back_withdrawals"']=1, ['table:"fixture"."superpasses"']=1,
+          ['table:"fixture"."gift_cards"']=1, ['column:_fact_key']=0,
+          [filter]=4, ["rhs:< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=4},
       }},
       {selector='sql.robux.queries.count', view='sql.robux.count', expected={{value=#all}}, shape=shape(4000, 0)},
       -- Windows rank the whole population in their own stages; the filter
       -- only moves into the branches of the displayed rows.
       {selector='sql.robux.queries.recent', view='sql.robux.ranked', expected=ranks, shape={
         metrics={variant_joins=0, windows=3, service_windows=0, unions=0},
-        counts={[filter]=4, ['ASC NULLS LAST']=4},
+        structure={[filter]=4, ['ordering:asc_nulls_last']=4},
         column_types={rank={nullable=false}, user_rank={nullable=true}},
       }},
       -- A filter on a window is not moved below it: per branch the window
       -- would rank only that branch.
       {selector='sql.robux.queries.top3', view='sql.robux.output', expected={all[8], all[5], all[3]},
-        shape={counts={['<= 3)']=1}}},
+        shape={structure={['rhs:<= 3']=1}}},
     },
   }
 end
@@ -347,7 +347,7 @@ local function row_keys()
     return {
       max_bytes=max_bytes,
       metrics={service_windows=0, windows=0},
-      counts={['ROW_NUMBER()']=0, ['RAW_FLAG']=0, ["ARRAY_CONSTRUCT('read:"]=0},
+      structure={['function:ROW_NUMBER']=0, ['column:RAW_FLAG']=0, ['function:ARRAY_CONSTRUCT']=0},
     }
   end
   return {

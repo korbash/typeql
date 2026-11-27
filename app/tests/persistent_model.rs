@@ -270,20 +270,16 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
     fs::write(&model, source).unwrap();
     let first = fixture.run(&["sql"]).stdout;
     let sql = String::from_utf8_lossy(&first);
+    let shape = crate::declarations_api::sql_execution::profile(&sql);
     assert!(
-        sql.contains("\"main\".\"items\"")
-            && sql.contains("\"main\".\"raw_items\"")
-            && sql.contains("\"field\""),
+        shape.occurrences("table:\"main\".\"items\"") > 0
+            && shape.occurrences("table:\"main\".\"raw_items\"") > 0
+            && shape.occurrences("column:field") > 0,
         "{sql}"
     );
     // The repeated part is one branch keyed by its stored identity: no
     // numbered row identity.
-    assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
-            .count(),
-        0,
-        "{sql}"
-    );
+    assert_eq!(shape.occurrences("window:service"), 0, "{sql}");
     fixture.run(&["owner", "stop"]);
     assert_eq!(first, fixture.run(&["sql"]).stdout);
     assert_eq!(fixture.runs(), 1);
@@ -367,8 +363,10 @@ fn saved_source_changes_invalidate_the_persisted_model() {
     }
     let output = fixture.run(&["sql"]);
     let sql = String::from_utf8_lossy(&output.stdout);
+    let shape = crate::declarations_api::sql_execution::profile(&sql);
     assert!(
-        sql.contains("\"main\".\"updated_items\"") && !sql.contains("\"main\".\"items\""),
+        shape.occurrences("table:\"main\".\"updated_items\"") > 0
+            && shape.occurrences("table:\"main\".\"items\"") == 0,
         "{sql}"
     );
     assert_eq!(fixture.runs(), 2);

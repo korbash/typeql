@@ -101,7 +101,12 @@ return Item
                 .unwrap()
                 .read_to_string(&mut sql)
                 .unwrap();
-            assert!(sql.contains("\"inventory\".\"items\""), "{sql}");
+            assert!(
+                crate::declarations_api::sql_execution::profile(&sql)
+                    .occurrences(r#"table:"inventory"."items""#)
+                    > 0,
+                "{sql}"
+            );
             break;
         }
         assert!(Instant::now() < deadline, "CLI timeout");

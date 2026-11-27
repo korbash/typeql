@@ -1,5 +1,5 @@
 //! Execute independent catalog models through the normal Explorer endpoints.
-use crate::Result;
+use crate::{sdk_store::check_revision, Result};
 use chrono::DateTime;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -237,7 +237,49 @@ fn rows(rows: &Value, columns: &[Value]) -> Result<BTreeMap<String, usize>> {
     Ok(counts)
 }
 
-pub(super) fn run(sdk: &Path, selected: &[String]) -> Result<()> {
+pub(super) fn run(sdk: &Path, args: &[String]) -> Result<()> {
+    let launcher = sdk.join(format!("bin/typeql{}", env::consts::EXE_SUFFIX));
+    let embedded = launcher
+        .is_file()
+        .then(|| Command::new(&launcher).arg("--sdk-revision").output())
+        .transpose()?;
+    let embedded = embedded
+        .as_ref()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout))
+        .unwrap_or_default();
+    let embedded = embedded.trim();
+    let (revision, selected) = match args.split_first() {
+        Some((revision, selected)) if check_revision(revision).is_ok() => (revision.as_str(), selected),
+        _ if !embedded.is_empty() => (embedded, args),
+        _ => return Err("usage: snowflake REVISION [CASE ...] (full lowercase commit ID required for development builds)".into()),
+    };
+    check_revision(revision)?;
+    if !embedded.is_empty() && embedded != revision {
+        return Err(format!(
+            "Snowflake revision {revision} does not match SDK revision {embedded}"
+        )
+        .into());
+    }
+    let directory = sdk.join("target/snowflake-conformance");
+    fs::create_dir_all(&directory)?;
+    let path = directory.join(format!("{revision}.log"));
+    let mut journal = fs::File::options().create(true).append(true).open(&path)?;
+    println!("Snowflake journal: {}", path.display());
+    writeln!(
+        journal,
+        "\nrevision={revision} started={} selected={selected:?}",
+        DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339()
+    )?;
+    let result = run_cases(sdk, selected, &mut journal);
+    match &result {
+        Ok(()) => writeln!(journal, "result=PASS")?,
+        Err(error) => writeln!(journal, "result=FAIL {error}")?,
+    }
+    result
+}
+
+fn run_cases(sdk: &Path, selected: &[String], journal: &mut impl Write) -> Result<()> {
     if [
         "SNOWFLAKE_ACCOUNT",
         "SNOWFLAKE_USER",
@@ -366,6 +408,7 @@ pub(super) fn run(sdk: &Path, selected: &[String]) -> Result<()> {
             Ok(()) => {
                 passed += 1;
                 println!("{name}: PASS");
+                writeln!(journal, "{name}: PASS")?;
             }
             Err(error) => failures.push(format!("{name}: {error}")),
         }
@@ -374,6 +417,11 @@ pub(super) fn run(sdk: &Path, selected: &[String]) -> Result<()> {
         "Snowflake conformance: {passed} passed, {} failed",
         failures.len()
     );
+    writeln!(
+        journal,
+        "Snowflake conformance: {passed} passed, {} failed",
+        failures.len()
+    )?;
     if !failures.is_empty() {
         return Err(failures.join("\n").into());
     }

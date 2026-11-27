@@ -22,7 +22,7 @@ mod saved_lua_contracts;
 #[path = "support/saved_types.rs"]
 mod saved_types;
 #[path = "../examples/support/sql.rs"]
-mod sql_execution;
+pub(crate) mod sql_execution;
 #[path = "support/tables.rs"]
 mod tables;
 #[path = "support/types_sql.rs"]
@@ -1423,14 +1423,15 @@ return Item"#;
         json!({"args":["--compile",packet.to_string()]}),
     );
     let sql = query["sql"].as_str().expect("SQL document");
-    assert!(sql.contains("\"main\".\"items\""), "{query}");
+    let shape = sql_execution::profile(sql);
+    assert!(shape.occurrences("table:\"main\".\"items\"") > 0, "{query}");
     assert!(
-        sql.contains("\"amount\"") && sql.contains("\"label\""),
+        shape.occurrences("column:amount") > 0 && shape.occurrences("column:label") > 0,
         "{query}"
     );
     // Only the null row key filters rows (semantics §5.4).
     assert!(
-        !sql.contains("\"label\" IS NOT NULL"),
+        shape.occurrences("not_null_column:label") == 0,
         "nullable projection must not filter rows: {sql}"
     );
     let fixture = json!({"tables":[{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"},{"name":"label","kind":"string"}],"rows":[{"id":1,"amount":0,"label":null},{"id":2,"amount":0,"label":null},{"id":3,"amount":5,"label":""}]}],"queries":[{"name":"nullable rows","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0,"label":null},{"id":2,"amount":0,"label":null},{"id":3,"amount":5,"label":""}]}]});
@@ -1631,8 +1632,7 @@ return Event:with_namespace(ns:only{'id','amount'})"#,
     // Disjoint branches evaluate their values next to their reads: no row
     // identity is numbered and nothing joins back to the read rows.
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
-            .count(),
+        sql_execution::profile(sql).occurrences("window:service"),
         0,
         "branch-local sources: {sql}"
     );
@@ -1662,8 +1662,9 @@ return Item"#;
     assert_eq!(shown["columns"][1]["value"]["kind"], "reference");
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     let sql = query["sql"].as_str().unwrap();
+    let shape = sql_execution::profile(sql);
     assert!(
-        !sql.contains("email"),
+        shape.occurrences("alias:email") == 0 && shape.occurrences("column:email") == 0,
         "related properties must not expand: {sql}"
     );
     let fixture = json!({"tables":[{"database":"storage","name":"users","fields":[{"name":"id","kind":"number"}],"rows":[{"id":7}]},{"database":"storage","name":"items","fields":[{"name":"id","kind":"number"},{"name":"owner","kind":"number"}],"rows":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}],"queries":[{"name":"direct references","sql":sql,"parameters":[],"expected":[{"id":1,"owner":7},{"id":2,"owner":null},{"id":3,"owner":7}]}]});
@@ -1692,13 +1693,13 @@ return Item:with_namespace(ns:only{'id','amount'})"#
     assert_eq!(report["errors"], json!([]), "{report}");
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     let sql = query["sql"].as_str().unwrap();
+    let shape = sql_execution::profile(sql);
+    assert_eq!(shape.occurrences("window:service"), 0, "{sql}");
     assert_eq!(
-        sql.matches("ROW_NUMBER() OVER (PARTITION BY ARRAY_CONSTRUCT(")
-            .count(),
-        0,
+        shape.occurrences("table:\"main\".\"raw_items\""),
+        1,
         "{sql}"
     );
-    assert_eq!(sql.matches("\"main\".\"raw_items\"").count(), 1, "{sql}");
     // A table listed twice is one part; its rows are keyed by the stored
     // identity and need no numbered row identity.
     let fixture = json!({"tables":[{"database":"main","name":"raw_items","fields":[{"name":"raw_id","kind":"number"},{"name":"raw_amount","kind":"number"}],"rows":[{"raw_id":1,"raw_amount":0},{"raw_id":2,"raw_amount":0}]},{"database":"main","name":"items","fields":[{"name":"id","kind":"number"},{"name":"amount","kind":"number"}],"rows":[{"id":3,"amount":5}]}],"queries":[{"name":"repeated source","sql":sql,"parameters":[],"expected":[{"id":1,"amount":0},{"id":2,"amount":0},{"id":3,"amount":5}]}]});
@@ -1818,11 +1819,12 @@ fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() 
     };
     let before = compile();
     let sql = before["sql"].as_str().unwrap();
+    let shape = sql_execution::profile(sql);
     assert!(
-        sql.contains("RAW_ID")
-            && sql.contains("RAW_AMOUNT")
-            && sql.contains("AS \"id\"")
-            && sql.contains("\"quantity\""),
+        shape.occurrences("column:RAW_ID") > 0
+            && shape.occurrences("column:RAW_AMOUNT") > 0
+            && shape.occurrences("alias:id") > 0
+            && shape.occurrences("alias:quantity") > 0,
         "{sql}"
     );
     let changed = model.save(
@@ -1965,8 +1967,12 @@ fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_order
             json!({"args":["--compile",json!({"selector":{"path": model.0.join("demo/model.lua")}}).to_string()]}),
         );
         let sql = query["sql"].as_str().expect("lookup SQL");
-        assert!(sql.contains("\"main\".\"people\""), "{sql}");
-        assert!(!sql.contains("archived_people"), "{sql}");
+        let shape = sql_execution::profile(sql);
+        assert!(shape.occurrences("table:\"main\".\"people\"") > 0, "{sql}");
+        assert!(
+            shape.occurrences(r#"table:"main"."archived_people""#) == 0,
+            "{sql}"
+        );
         queries.push(
             json!({"name": name,"sql":sql,"parameters":query["parameters"],
                             "expected":[{"id":1,"buyer":"p1"},{"id":2,"buyer":null}]}),
@@ -2091,7 +2097,10 @@ return Item"#
         String::from_utf8_lossy(&plain.stderr)
     );
     let sql = String::from_utf8(plain.stdout).unwrap();
-    assert!(sql.contains("\"main\".\"items\""), "{sql}");
+    assert!(
+        sql_execution::profile(&sql).occurrences("table:\"main\".\"items\"") > 0,
+        "{sql}"
+    );
     let json = model.command(&["sql", "--json"]);
     assert!(
         json.status.success(),
@@ -2256,11 +2265,14 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
     };
     let a = compile();
     let sql = a["sql"].as_str().unwrap();
+    let shape = sql_execution::profile(sql);
     assert!(
-        sql.contains("'one'") && sql.contains("FALSE") && sql.contains("CAST(NULL AS BOOLEAN)"),
+        shape.occurrences("string:one") > 0
+            && shape.occurrences("literal:false") > 0
+            && shape.occurrences("cast_null:BOOLEAN") > 0,
         "{sql}"
     );
-    assert!(!sql.contains("ROW_NUMBER"));
+    assert!(shape.occurrences("function:ROW_NUMBER") == 0);
     let fixture = |query: &Value, title: &str| json!({"tables":[],"queries":[{"name":"catalog literals","sql":query["sql"],"parameters":[],"expected":[{"id":0,"title":"","enabled":false,"amount":0},{"id":1,"title":title,"enabled":null,"amount":5}]}]});
     assert_eq!(sql_execution::check(&fixture(&a, "one"), false), 1);
     assert!(model.command(&["owner", "stop"]).status.success());
@@ -2387,7 +2399,10 @@ return items"#;
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
     let sql = query["sql"].as_str().unwrap();
-    assert!(sql.contains("UNION ALL"), "{sql}");
+    assert!(
+        sql_execution::profile(sql).occurrences("set:union_all") > 0,
+        "{sql}"
+    );
     assert_eq!(
         sql_execution::check(
             &json!({"tables":[],"queries":[{"name":"explicit duplicate grouping","sql":sql,"parameters":[],"expected":[{"id":"same","copies":2},{"id":"","copies":1}]}]}),
@@ -2874,13 +2889,28 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
         let sql = a["sql"].as_str().unwrap();
         if name == "join" {
             // Two relation joins and two rule-4 lookups of the stored keys.
-            assert_eq!(sql.matches("LEFT JOIN").count(), 4, "{sql}");
+            assert_eq!(
+                sql_execution::profile(sql).occurrences("join:left"),
+                4,
+                "{sql}"
+            );
         } else if name == "pullback" {
             // Two metric joins. They share the stored sensor key, and the
             // sensors table is read once (rule 4: a dangling key gives null).
-            assert_eq!(sql.matches("LEFT JOIN").count(), 2, "{sql}");
-            assert!(sql.contains("GROUP BY"), "{sql}");
-            assert_eq!(sql.matches(r#""fixture"."sensors""#).count(), 1, "{sql}");
+            assert_eq!(
+                sql_execution::profile(sql).occurrences("join:left"),
+                2,
+                "{sql}"
+            );
+            assert!(
+                sql_execution::profile(sql).occurrences("clause:group_by") > 0,
+                "{sql}"
+            );
+            assert_eq!(
+                sql_execution::profile(sql).occurrences("table:\"fixture\".\"sensors\""),
+                1,
+                "{sql}"
+            );
         }
         if matches!(
             (namespace, name),
@@ -2927,7 +2957,7 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
     let shared = compile(&first, &first_report, "sql.sample", "shared_union");
     let sql = shared["sql"].as_str().unwrap();
     assert_eq!(
-        sql.matches(r#"FROM "fixture"."readings""#).count(),
+        sql_execution::profile(sql).occurrences("table:\"fixture\".\"readings\""),
         1,
         "{sql}"
     );

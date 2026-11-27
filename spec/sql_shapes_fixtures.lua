@@ -10,18 +10,18 @@ end
 local function reads(counts)
   local out = {}
   for table, count in pairs(counts) do
-    if table:find(' ') then
-      out[table] = count
+    if table == 'LEFT JOIN' then
+      out['join:left'] = count
     else
-      out['FROM "fixture"."' .. table .. '"'] = count
+      out['table:"fixture"."' .. table .. '"'] = count
     end
   end
   return out
 end
 
-local function shape(bytes, metrics, counts)
+local function shape(bytes, metrics, structure)
   metrics.bytes = bytes
-  return {metrics=metrics, counts=counts}
+  return {metrics=metrics, structure=structure}
 end
 
 return {
@@ -91,6 +91,6 @@ return {
     -- Every conjunct of a filter chain reaches each part's read.
     {selector='sql.shapes.queries.range', view='sql.shapes.purchases', expected={
       {id=1, amount=20}, {id=3, amount=16}, {id=4, amount=15},
-    }, shape=shape(1115, {union_alls=1}, {['>= 10.0)']=2, ['< 30.0)']=2})},
+    }, shape=shape(1115, {union_alls=1}, {['rhs:>= 10.0']=2, ['rhs:< 30.0']=2})},
   },
 }

@@ -33,10 +33,10 @@ return function(empty)
         {id=3,buyer=42,is_bot=false,position=2},
       }},
       {selector='sql.decoded_union.mixed',expected={{label='42'},{label='42'},{label='43'},{label='0.125'}},shape={
-        metrics={array_values=0, unions=1}, excludes={'TYPEOF('},
+        metrics={array_values=0, unions=1, type_checks=0},
       }},
       {selector='sql.decoded_union.nullable_day',expected={{day='2024-01-01'},{day=null},{day=null}},shape={
-        contains={' AS DATE)'},excludes={'TO_CHAR('},
+        structure={["cast:DATE"]={min=1},["function:TO_CHAR"]=0},
       }},
       {selector='sql.decoded_union.mixed_day_union',expected={
         {label='2024-01-01'}, {label='42'}, {label='43'},
@@ -55,22 +55,20 @@ return function(empty)
       }},
       {selector='sql.decoded_union.year_cube',expected={{year='2024',orders=3},{year='all',orders=3}}},
       {selector='sql.decoded_union.mixed_fact_union',expected={{facts=3}},shape={
-        contains={'PARTITION BY', 'IS NOT NULL'},
-        excludes={'ARRAY_CONSTRUCT(', 'TO_VARIANT('},
+        structure={["clause:partition_by"]={min=1},["predicate:is_not_null"]={min=1},["function:ARRAY_CONSTRUCT"]=0,["function:TO_VARIANT"]=0},
       }},
       {selector='sql.decoded_union.mixed_fact_case',expected={{facts=3}},shape={
-        contains={'COUNT(DISTINCT ', 'IS NULL', 'COALESCE('},
-        excludes={'ARRAY_CONSTRUCT('},
+        structure={["function:COUNT_DISTINCT"]={min=1},["predicate:is_null"]={min=1},["function:COALESCE"]={min=1},["function:ARRAY_CONSTRUCT"]=0},
       }},
       {selector='sql.decoded_union.canonical_amount',expected={
         {amount='all'}, {amount='42'}, {amount='0.125'},
       },shape={
-        contains={'RTRIM('}, excludes={'ARRAY_CONSTRUCT(', 'TYPEOF('},
+        structure={["function:RTRIM"]={min=1},["function:ARRAY_CONSTRUCT"]=0,["function:TYPEOF"]=0},
       }},
       {selector='sql.decoded_union.canonical_ratio',expected={
         {ratio='summary',tenth='0.1'}, {ratio='21',tenth='other'}, {ratio='0.0625',tenth='other'},
       },shape={
-        contains={' / ', 'RTRIM('}, excludes={'ARRAY_CONSTRUCT(', 'TYPEOF('},
+        structure={["operator:/"]={min=1},["function:RTRIM"]={min=1},["function:ARRAY_CONSTRUCT"]=0,["function:TYPEOF"]=0},
       }},
       {selector='sql.decoded_union.unit_equality',expected={
         {id=1,rolled=true}, {id=2,rolled=false}, {id=3,rolled=false},

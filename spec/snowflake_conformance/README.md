@@ -7,13 +7,17 @@ Repeated rows, exact numeric values and nanosecond-precision instants are compar
 Case entries can supply execution `parameters` and reuse a model by name.
 
 ```sh
-cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake REVISION
 ```
 
 Build the SDK first. Set `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`,
 `SNOWFLAKE_DATABASE`, and `SNOWFLAKE_PRIVATE_KEY` in the caller's environment.
-Pass case names to run specific models. Running this suite is independent of the
-merge gate.
+For a development build, save the SDK sources, build from that snapshot and
+supply its full commit ID as `REVISION`. An installed SDK supplies its embedded
+revision, so omit `REVISION` when running against that SDK. Append case
+names to run specific models. Results and failures are recorded in the
+[revision-specific journals](../../target/snowflake-conformance/),
+`target/snowflake-conformance/REVISION.log`.
 
 The numbered models are synthetic examples from the Snowflake audit. The
 `probe_*` models use the synthetic inputs from the SQLite audit. Their table
@@ -27,7 +31,7 @@ The same diagnostic is asserted by
 The vertical split diagnostic from 25a is covered by
 `a_property_of_a_part_must_follow_from_its_filter_outside_the_part`.
 
-The runner uses the `America/Los_Angeles` session timezone. Case 08 compares
+The runner uses the `UTC` session timezone. Case 08 compares
 timestamp strings with and without an explicit offset. Case 07a exercises
 the same forms as catalog literals. Case 07b compiles a materialized Time
 column and supplies a fixture of native `TIMESTAMP_NTZ` values in a CTE.

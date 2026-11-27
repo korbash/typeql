@@ -371,7 +371,7 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
     assert!(
         sql_execution::sql_metrics(sql)["computed_join_keys"] == 0
             && sql_execution::sql_metrics(sql)["windows"] > 0
-            && sql.contains("IS NOT NULL"),
+            && sql_execution::profile(sql).occurrences("predicate:is_not_null") > 0,
         "{sql}"
     );
     let stop = model.command(&["owner", "stop"]);
@@ -617,11 +617,12 @@ return out
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
+    let shape = sql_execution::profile(sql);
     assert!(
         sql_execution::sql_metrics(sql)["computed_join_keys"] == 0
             && sql_execution::sql_metrics(sql)["windows"] > 0
-            && sql.contains("CAST(DATE")
-            && sql.contains("AS DATE)"),
+            && shape.occurrences("cast_input:DATE:DATEADD") > 0
+            && shape.occurrences("cast:DATE") > 0,
         "{sql}"
     );
     let fixture = json!({"tables":[

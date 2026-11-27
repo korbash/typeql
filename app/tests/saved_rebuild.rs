@@ -297,8 +297,10 @@ return first"#
         String::from_utf8_lossy(&sql.stderr)
     );
     let sql = String::from_utf8_lossy(&sql.stdout);
+    let shape = crate::declarations_api::sql_execution::profile(&sql);
     assert!(
-        sql.contains("\"main\".\"first_new\"") && !sql.contains("first_old"),
+        shape.occurrences(r#"table:"main"."first_new""#) > 0
+            && shape.occurrences(r#"table:"main"."first_old""#) == 0,
         "{sql}"
     );
 }

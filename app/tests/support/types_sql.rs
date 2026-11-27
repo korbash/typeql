@@ -443,8 +443,9 @@ return v
     );
     assert_errors(&mixed.rebuild(), &[]);
     let sql = String::from_utf8(mixed.command(&["sql"]).stdout).unwrap();
+    let shape = sql_execution::profile(&sql);
     assert!(
-        !sql.contains("TYPEOF(") && sql.contains("'BOOLEAN'"),
+        shape.occurrences("function:TYPEOF") == 0 && shape.occurrences("string:BOOLEAN") > 0,
         "{sql}"
     );
     execute_rows(

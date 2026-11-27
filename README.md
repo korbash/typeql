@@ -169,7 +169,9 @@ Lua/SQL suites. Its summary includes step durations, failures and flaky tests.
 checks. See [verification and temporary artifact retention](docs/merge-gate.md).
 
 Run Snowflake conformance after building the SDK with
-`cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake`.
+`cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake REVISION`.
+Use the full commit ID of the SDK under test. See the
+[Snowflake conformance journal instructions](spec/snowflake_conformance/README.md).
 Append case names from `spec/snowflake_conformance/cases.json` to run a subset.
 The command uses the Explorer compile and execute endpoints with finite catalogs.
 Set `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_DATABASE`, and

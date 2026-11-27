@@ -80,6 +80,7 @@ impl Evaluator {
         crate::interrupt::check()?;
         let mut deepest = 0;
         let mut value = self.evaluate_unbounded(formula, |id| {
+            crate::interrupt::check()?;
             let fetched = fetch(id)?;
             deepest = deepest.max(fetched.1.depth);
             Ok(fetched)

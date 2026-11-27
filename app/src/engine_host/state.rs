@@ -533,12 +533,14 @@ impl State {
         if let Some(error) = &self.rebuild_failure {
             return Err(error.clone());
         }
-        crate::saved::catch_request_panic("Semantic engine", || step(&self.engines[&1].engine))
-            .unwrap_or_else(|failure| {
-                let error = CoreError::Internal(failure.message);
-                self.rebuild_failure = Some(error.clone());
-                Err(error)
-            })
+        typeql_core::interrupt::with_work_budget(|| {
+            crate::saved::catch_request_panic("Semantic engine", || step(&self.engines[&1].engine))
+        })
+        .unwrap_or_else(|failure| {
+            let error = CoreError::Internal(failure.message);
+            self.rebuild_failure = Some(error.clone());
+            Err(error)
+        })
     }
 
     fn reset_rebuild(&mut self) {
@@ -718,8 +720,10 @@ impl State {
             progress = false;
             if self.saved_available() {
                 if let Some((workspace, snapshot, answer)) = self.refreshes.pop_front() {
-                    let result = crate::saved::catch_request_panic("Semantic engine", || {
-                        self.refresh(workspace, snapshot)
+                    let result = typeql_core::interrupt::with_work_budget(|| {
+                        crate::saved::catch_request_panic("Semantic engine", || {
+                            self.refresh(workspace, snapshot)
+                        })
                     })
                     .unwrap_or_else(|failure| {
                         let error = CoreError::Internal(failure.message);
@@ -830,8 +834,10 @@ impl State {
             ..
         } = packet;
         let result = if claimed == session {
-            crate::saved::catch_request_panic("Semantic engine", || {
-                self.execute(session, engine, request, measured)
+            typeql_core::interrupt::with_work_budget(|| {
+                crate::saved::catch_request_panic("Semantic engine", || {
+                    self.execute(session, engine, request, measured)
+                })
             })
             .unwrap_or_else(|failure| {
                 let error = CoreError::Internal(failure.message);

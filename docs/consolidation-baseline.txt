@@ -1,0 +1,53 @@
+Baseline: 16d5089273e02fa493a40739647649f94493b2fa
+Command: scripts/consolidation-counters.sh
+
+sql.rs 5135
+sql/branches.rs 1203
+sql/facts.rs 1069
+sql/flat.rs 1590
+sql/relation.rs 2359
+sql/scalar.rs 192
+sql_text 232
+sql_text_with_scalar 242
+sql_macro_outside_printer 148
+literal_syntax 14
+legacy_branch_paths 24
+disjoint_union 11
+disjoint_filters 2
+literal_disjunction 5
+branch_literals 2
+unique_facts 3
+physical_population 7
+compile_plan 9
+nominal_plans 18
+filter_time_read 2
+filter_table_read 2
+self.required( 16
+cell_formula build=39 compile=13 storage_internal=50 shared_eval=0
+cell_result build=1 compile=0 storage_internal=16 shared_eval=0
+cell_result_required build=54 compile=24 storage_internal=36 shared_eval=0
+cell_get_name build=18 compile=15 storage_internal=54 shared_eval=0
+cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
+published_bindings build=1 compile=3 storage_internal=0 shared_eval=0
+physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
+failed_recoveries build=0 compile=1 storage_internal=0 shared_eval=0
+cell_dimension_domain build=12 compile=3 storage_internal=3 shared_eval=0
+cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
+fetch_closures 39
+view_memo 13
+compiler_memo 21
+renderer_memo 7
+physical_type_sites 31
+names_with_type 52
+raw_casts 16
+cast_policy_bypass 17
+value_kind 20
+data_tags 33
+type_checks 7
+disjoint_functions 6
+field_projections 3
+semantic_plan/inference.rs 655
+semantic_plan/evaluation/inference.rs 98
+relation_validators 1
+sql_error_sites 173
+display_type_errors 9
