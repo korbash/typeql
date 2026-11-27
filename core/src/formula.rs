@@ -30,19 +30,9 @@ impl Aggregate {
             _ => Err("expected an aggregate method".into()),
         }
     }
-
-    pub(crate) fn sql(self) -> &'static str {
-        match self {
-            Self::Sum => "SUM",
-            Self::Avg => "AVG",
-            Self::Min => "MIN",
-            Self::Max => "MAX",
-            Self::Count | Self::Uniq => "COUNT",
-        }
-    }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Window {
     RowNumber,
@@ -67,7 +57,7 @@ impl Window {
     }
 }
 /// Closed SQL operators: transport data can never inject arbitrary SQL tokens.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Operator {
     #[serde(rename = "+")]
     Add,

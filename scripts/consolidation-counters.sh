@@ -37,6 +37,13 @@ lines "${legacy[@]}" sql/relation.rs sql/scalar.rs
 metric sql_text expression 'sql!\(|format!\(' "${sql[@]}"
 metric sql_text_legacy expression 'sql!\(|format!\(' "${legacy[@]}" sql/relation.rs
 metric sql_macro_outside_printer rust 'sql!\(' "${legacy[@]}"
+# SQL tokens are emitted by the relational printer and its scalar printer.
+outside_printer() {
+  expression "$@" "${sql[@]}" |
+    awk '!/^sql\/relation\/printer\.rs:/'
+}
+metric sql_writers_outside_printer outside_printer 'sql!\(|Sql::concat\(|\bwrite(ln)?!\(|\.write_str\('
+metric scalar_raw_fragments expression 'Expression::(Syntax|Sequence)\b|^    (Syntax|Sequence)\(' "${sql[@]}"
 metric literal_syntax rust 'literal_syntax\(\)' sql.rs sql
 metric legacy_branch_paths expression -o 'pushed_filter|branch_local|branch_row_stage|branch_value[a-z_]*' sql.rs sql
 for name in disjoint_union disjoint_filters literal_disjunction branch_literals unique_facts physical_population compile_plan nominal_plans filter_time_read filter_table_read 'self.required('; do
@@ -98,15 +105,23 @@ metric compiler_memo collections 'Compiler {' sql.rs 0
 metric renderer_memo collections 'Renderer {' sql.rs 0
 metric physical_type_sites rust 'KeyShape|fn physical_uncached|fn known_variant_tag|fn kind_name' sql.rs sql
 metric names_with_type expression 'from_projection|cast_refined_|selected_key_|tuple_left_|tuple_right_|tuple_element_|display_text_' .
-metric raw_casts expression '"CAST\(|CAST\(NULL|TO_DOUBLE\(|TO_DECFLOAT\(|TO_NUMBER\(' "${sql[@]}"
-metric raw_casts_legacy expression '"CAST\(|CAST\(NULL|TO_DOUBLE\(|TO_DECFLOAT\(|TO_NUMBER\(' "${legacy[@]}"
+cast_spellings='"CAST\(|CAST\(NULL|TO_DOUBLE\(|TO_DECFLOAT\(|TO_NUMBER\('
+metric raw_casts outside_printer "$cast_spellings"
+metric cast_spellings_sql_modules expression "$cast_spellings" "${sql[@]}"
+metric raw_casts_legacy expression "$cast_spellings" "${legacy[@]}"
 metric raw_try_casts expression 'TRY_CAST\(' "${sql[@]}"
 outside_scalar() { expression -o "$@" "${sql[@]}" | awk '!/^sql\/scalar\.rs:/'; }
 metric cast_policy_variants outside_scalar 'CastPolicy::[[:alnum:]_]+'
 metric cast_policy_bypass outside_scalar '(CastPolicy|Conversion)::[[:alnum:]_]+'
+cast_modes_outside_owner() {
+  outside_scalar 'CastMode::[[:alnum:]_]+' | awk '!/^sql\/relation\/printer\.rs:/'
+}
+metric cast_modes_outside_owner cast_modes_outside_owner
 metric value_kind rust 'value_kind' .
 metric data_tags expression 'product:|tuple_role_tag|fact_domain_label|FACT_TAG|read:\{' .
-metric type_checks rust 'TYPEOF\(' sql.rs sql
+metric type_checks_legacy_spellings rust 'TYPEOF\(' sql.rs sql
+metric type_checks_typed_constructors expression 'Sql::call\(Call::Typeof' sql.rs sql
+metric type_checks expression 'TYPEOF\(|Sql::call\(Call::Typeof' sql.rs sql
 metric disjoint_functions rust 'fn contradictory|fn disjoint_filters|fn literal_disjunction|fn compute_disjoint_union|^fn disjoint' semantic_plan/domains.rs sql recoverability.rs
 metric field_projections rust 'fn project_field|fn projection_paths|fn project_role' .
 lines semantic_plan/inference.rs semantic_plan/evaluation/inference.rs

@@ -554,11 +554,19 @@ impl Compiler {
     }
 
     fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool, keep_tag: bool) -> Vec<Sql> {
-        let mut columns = Self::fact_names(selected, keep_fact, keep_tag)
-            .map(|name| Sql::column(alias, name).aliased(name))
+        let mut columns = selected
+            .iter()
+            .map(|column| projected_column(alias, column).aliased(&column.name))
             .collect::<Vec<_>>();
+        columns.extend(Self::fact_names(&[], keep_fact, keep_tag).map(|name| {
+            if name == FACT {
+                Sql::logical_column(alias, name).aliased(name)
+            } else {
+                Sql::column(alias, name, PhysicalType::Text, false).aliased(name)
+            }
+        }));
         if columns.is_empty() {
-            columns.push(Sql::from("1").aliased("__row"));
+            columns.push(Sql::int(1).aliased("__row"));
         }
         columns
     }
@@ -637,7 +645,7 @@ impl Compiler {
             let tag = literal(&domain.into())?;
             let mut columns = Self::fact_columns(&selected, &alias, false, false);
             columns.push(tag.clone().aliased(FACT_TAG));
-            columns.push(Sql::product([tag, Sql::column(&alias, &key.name)]).aliased(FACT));
+            columns.push(Sql::product([tag, projected_column(&alias, key)]).aliased(FACT));
             let mut select = Select::new(columns);
             select.from = Some(From::aliased(self.cte(&sql, None), &alias));
             select.query()
@@ -662,9 +670,11 @@ impl Compiler {
                 )?;
                 columns.push(value.aliased(&c.name));
             }
-            columns.push(Sql::column(&alias, FACT).aliased(FACT));
+            columns.push(Sql::logical_column(&alias, FACT).aliased(FACT));
             if self.fact_tags(input)?.is_some() {
-                columns.push(Sql::column(&alias, FACT_TAG).aliased(FACT_TAG));
+                columns.push(
+                    Sql::column(&alias, FACT_TAG, PhysicalType::Text, false).aliased(FACT_TAG),
+                );
             }
             let predicates = conditions;
             let mut conditions = Vec::new();
@@ -709,14 +719,14 @@ impl Compiler {
             let mut columns = Vec::new();
             for c in &selected {
                 columns.push(
-                    sql!(self.render(
+                    self.render(
                         c.expression.ok_or("product field has no expression")?,
-                        &mut renderer
-                    )?)
+                        &mut renderer,
+                    )?
                     .aliased(&c.name),
                 );
             }
-            let mut components = vec![Sql::column(&l, FACT), Sql::column(&r, FACT)];
+            let mut components = vec![Sql::logical_column(&l, FACT), Sql::logical_column(&r, FACT)];
             if !roles.is_empty() {
                 let roles = roles.iter().map(String::as_str).collect::<Vec<_>>();
                 components.push(literal(&tuple_role_tag(roles).into())?);
@@ -843,16 +853,18 @@ impl Compiler {
             let alias = self.alias(*id, "u");
             let mut columns = Vec::new();
             for c in selected {
-                if !branch.schema.iter().any(|v| v.name == c.name) {
-                    return Err(format!("one_of branch has no column {}", c.name).into());
-                }
-                let mut value = Sql::column(&alias, &c.name);
+                let column = branch
+                    .schema
+                    .iter()
+                    .find(|v| v.name == c.name)
+                    .ok_or_else(|| format!("one_of branch has no column {}", c.name))?;
+                let mut value = projected_column(&alias, column);
                 if c.kind == StorageKind::Any {
                     value = Sql::value(ValueOp::Variant, [value]);
                 }
                 columns.push(value.aliased(&c.name));
             }
-            let identity = Sql::column(&alias, FACT);
+            let identity = Sql::logical_column(&alias, FACT);
             let identity = if variant {
                 Sql::value(ValueOp::Variant, [identity])
             } else {
@@ -860,7 +872,9 @@ impl Compiler {
             };
             columns.push(identity.aliased(FACT));
             if tag {
-                columns.push(Sql::column(&alias, FACT_TAG).aliased(FACT_TAG));
+                columns.push(
+                    Sql::column(&alias, FACT_TAG, PhysicalType::Text, false).aliased(FACT_TAG),
+                );
             }
             let mut select = Select::new(columns);
             select.from = Some(From::aliased(self.cte(&sql, None), &alias));
@@ -871,10 +885,10 @@ impl Compiler {
                 .map(|name| Sql::null().aliased(name))
                 .collect::<Vec<_>>();
             if columns.is_empty() {
-                columns.push(Sql::from("1").aliased("__row"));
+                columns.push(Sql::int(1).aliased("__row"));
             }
             let mut select = Select::new(columns);
-            select.clauses.push(Clause::Where(vec!["FALSE".into()]));
+            select.clauses.push(Clause::Where(vec![Sql::bool(false)]));
             return Ok(select.query());
         }
         let alias = self.alias(plan, "u");
@@ -904,10 +918,12 @@ impl Compiler {
         };
         let mut columns = Self::fact_columns(selected, &alias, true, tag);
         columns.push(
-            sql!(
-                "COUNT(*) OVER (PARTITION BY ",
-                Sql::value(ValueOp::KeyList, [Sql::column(&alias, FACT)]),
-                ")"
+            Sql::window(
+                None,
+                vec![Sql::native(NativeOp::CountRows, [])],
+                vec![Sql::logical_column(&alias, FACT)],
+                vec![],
+                false,
             )
             .aliased(COUNT),
         );
@@ -924,7 +940,7 @@ impl Compiler {
             keep_fact && tag,
         ));
         select.from = Some(From::aliased(self.cte(&counted, None), &alias));
-        let count = Sql::column(&alias, COUNT);
+        let count = Sql::column(&alias, COUNT, PhysicalType::Int, false);
         select
             .clauses
             .push(Clause::Where(vec![scalar::one_of_conflict(&count)]));

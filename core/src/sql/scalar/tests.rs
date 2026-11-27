@@ -1,0 +1,74 @@
+use super::*;
+
+#[test]
+fn implicit_conversion_rejects_loss_even_inside_a_guard() {
+    let value = Sql::column("row", "integer", PhysicalType::Int, false);
+    let guard = guarded(Sql::column("row", "selected", PhysicalType::Bool, false));
+    for policy in [
+        CastPolicy::Exact,
+        CastPolicy::Guarded(&guard),
+        CastPolicy::Try,
+    ] {
+        assert!(convert(&value, PhysicalType::Int, PhysicalType::Double, policy).is_err());
+    }
+    assert!(convert(
+        &value,
+        PhysicalType::Int,
+        PhysicalType::Double,
+        CastPolicy::Explicit
+    )
+    .is_ok());
+}
+
+#[test]
+fn conversion_modes_match_the_result_contract() {
+    use PhysicalType::*;
+    let text = Sql::column("row", "input", Text, false);
+    let checked = model_cast("cast_boolean", &text, Text, Bool, None).unwrap();
+    assert_eq!(checked.physical(), Bool);
+    assert!(!checked.nullable());
+    assert!(checked.may_raise());
+
+    let selected = Sql::column("row", "selected", Bool, false);
+    let guarded = selected_payload(&text, Bool, selected).unwrap();
+    assert!(guarded.nullable());
+    assert!(guarded.may_raise());
+
+    let parsed = parse_number(&text, None).unwrap();
+    assert_eq!(parsed.physical(), Decimal);
+    assert!(parsed.nullable());
+    assert!(!parsed.may_raise());
+
+    let date = Sql::column("row", "date", Date, false);
+    let error = model_cast("cast_time", &date, Date, Time, None).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "no checked SQL conversion from DATE to TIME"
+    );
+}
+
+#[test]
+fn lowered_inputs_cannot_make_an_implicit_conversion_lossy() {
+    use super::super::relation::Expression as SqlExpression;
+    use PhysicalType::*;
+    let input = Sql::column("row", "input", Variant, false);
+    let decimal = Sql::column("row", "decimal", Decimal, false);
+    let requested = recover(&input, Variant, Int).unwrap();
+    let SqlExpression::Value(super::super::ValueOp::Cast(operation), _) = requested.0.as_ref()
+    else {
+        panic!("expected a checked conversion");
+    };
+    assert_eq!(
+        apply_cast(&decimal, Decimal, *operation)
+            .unwrap_err()
+            .to_string(),
+        "no checked SQL conversion from DECFLOAT to NUMBER(38,0)"
+    );
+    assert!(widen_payload(&decimal, Decimal, Int).is_err());
+
+    let boolean = Sql::column("row", "boolean", Bool, false);
+    let widened = widen_payload(&boolean, Bool, Decimal).unwrap();
+    assert_eq!(widened.physical(), Decimal);
+    assert!(!widened.nullable());
+    assert_eq!(widened.to_string(), r#"CAST("row"."boolean" AS DECFLOAT)"#);
+}

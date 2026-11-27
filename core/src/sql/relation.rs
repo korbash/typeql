@@ -1,19 +1,34 @@
 //! Query nodes and the Snowflake printer. CTEs refer to named relation nodes.
-use super::{indent, qualified, quote, PhysicalType, Result};
+use super::{numbered_name, PhysicalType, Result};
+use crate::formula::{Operator, Window};
+#[path = "relation/scalar_nodes.rs"]
+mod scalar_nodes;
+pub(super) use scalar_nodes::{Binary, Call, Literal, NativeOp, Unary};
+#[path = "relation/printer.rs"]
+mod printer;
+#[cfg(test)]
+pub(super) use printer::indent;
+pub use printer::{qualified, quote};
 
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
-    fmt,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
 
 /// A scalar SQL expression retains its column references until the dialect
-/// printer runs. Concatenation combines fixed syntax with child expressions
-/// without moving those children out of their evaluation scope.
+/// printer runs. Each node carries the physical result contract of its
+/// operation so rewrites work on typed children.
 #[derive(Clone, Debug)]
-pub(super) struct Sql(pub(super) Arc<Expression>, u64);
+pub(super) struct Sql(pub(super) Arc<Expression>, u64, Properties);
+
+#[derive(Clone, Copy, Debug)]
+struct Properties {
+    physical: PhysicalType,
+    nullable: bool,
+    may_raise: bool,
+}
 
 impl PartialEq for Sql {
     fn eq(&self, other: &Self) -> bool {
@@ -49,13 +64,22 @@ impl PartialOrd for Sql {
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Expression {
-    Syntax(String),
+    FlattenValue,
+    Literal(Literal),
+    Parameter {
+        name: String,
+        physical: PhysicalType,
+        nullable: bool,
+    },
+    Native(NativeOp, Vec<Sql>),
     Column(ColumnRef),
-    Alias { name: String, value: Sql },
+    Alias {
+        name: String,
+        value: Sql,
+    },
     AllColumns(String),
     GroupAggregate(Sql),
     Shared(usize, Sql),
-    Sequence(Vec<Sql>),
     Value(ValueOp, Vec<Sql>),
 }
 
@@ -73,7 +97,7 @@ pub(super) enum ValueOp {
     Product,
     Field {
         position: usize,
-        carrier: Option<PhysicalType>,
+        carrier: PhysicalType,
     },
     Variant,
     Case,
@@ -84,7 +108,7 @@ pub(super) enum ValueOp {
         and: bool,
     },
     ComponentEqual,
-    Arithmetic(&'static str),
+    Arithmetic(Operator),
     In,
     IsUnit,
     IsProduct,
@@ -94,31 +118,328 @@ pub(super) enum ValueOp {
         mask: u16,
         unit: bool,
     },
-    KeyList,
     DistinctCount,
     Count,
-    Lag,
+    Window {
+        name: Option<Window>,
+        arguments: usize,
+        partition: usize,
+        running: bool,
+    },
     Order {
         nulls_last: bool,
     },
-    Cast {
-        source: PhysicalType,
-        target: PhysicalType,
-        mode: super::scalar::CastMode,
-    },
+    Cast(super::scalar::Cast),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug)]
 pub(super) struct ColumnRef {
     pub(super) relation: String,
     pub(super) name: String,
+    pub(super) physical: PhysicalType,
+    pub(super) nullable: bool,
+}
+
+impl PartialEq for ColumnRef {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.relation, &self.name) == (&other.relation, &other.name)
+    }
+}
+
+impl Eq for ColumnRef {}
+
+impl Hash for ColumnRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (&self.relation, &self.name).hash(state);
+    }
+}
+
+impl PartialOrd for ColumnRef {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ColumnRef {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (&self.relation, &self.name).cmp(&(&other.relation, &other.name))
+    }
+}
+
+impl ColumnRef {
+    pub(super) fn at(&self, relation: &str, name: &str) -> Sql {
+        Sql::column(relation, name, self.physical, self.nullable)
+    }
+}
+
+impl Expression {
+    fn may_raise(&self) -> bool {
+        match self {
+            Self::Native(op, children) => op.may_raise() || children.iter().any(Sql::may_raise),
+            Self::Value(op, children) => {
+                matches!(op, ValueOp::Cast(cast) if cast.may_raise())
+                    || children.iter().any(Sql::may_raise)
+            }
+            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+                value.may_raise()
+            }
+            Self::Column(_)
+            | Self::Literal(_)
+            | Self::Parameter { .. }
+            | Self::AllColumns(_)
+            | Self::FlattenValue => false,
+        }
+    }
+
+    fn properties(&self) -> (PhysicalType, bool) {
+        use PhysicalType as P;
+        match self {
+            Self::Literal(value) => (value.physical(), false),
+            Self::Column(column) => (column.physical, column.nullable),
+            Self::FlattenValue => (P::Variant, true),
+            Self::AllColumns(_) => (P::Variant, false),
+            Self::Parameter {
+                physical, nullable, ..
+            } => (*physical, *nullable),
+            Self::Native(op, args) => (op.physical(args), op.nullable(args)),
+            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+                (value.physical(), value.nullable())
+            }
+            Self::Value(op, operands) => op.properties(operands),
+        }
+    }
+}
+
+impl ValueOp {
+    fn properties(self, args: &[Sql]) -> (PhysicalType, bool) {
+        use PhysicalType as P;
+        let any_null = || args.iter().any(Sql::nullable);
+        let physical = |value: &Sql| value.physical();
+        match self {
+            Self::Null => (P::Text, true),
+            Self::TypedNull(p) => (p, true),
+            Self::Scalar { carrier, nullable } => (carrier, nullable),
+            Self::Product => (P::Variant, false),
+            Self::Field { carrier, .. } => (carrier, true),
+            Self::Variant | Self::Decode { .. } => (P::Variant, any_null()),
+            Self::Case => {
+                let (fallback, arms) = args.split_last().unwrap();
+                let results = arms.iter().skip(1).step_by(2).chain([fallback]);
+                let kind = results
+                    .clone()
+                    .filter(|arg| !arg.is_literal_null())
+                    .map(physical)
+                    .reduce(P::common)
+                    .unwrap_or(P::Text);
+                (kind, results.into_iter().any(Sql::nullable))
+            }
+            Self::Coalesce => (
+                args.iter()
+                    .filter(|arg| !arg.is_literal_null())
+                    .map(physical)
+                    .reduce(P::common)
+                    .unwrap_or(P::Text),
+                args.iter().all(Sql::nullable),
+            ),
+            Self::MovablePredicate
+            | Self::Equal(_)
+            | Self::Boolean { .. }
+            | Self::In
+            | Self::IsUnit
+            | Self::IsProduct => (P::Bool, any_null()),
+            Self::IsNull(_) | Self::ComponentEqual => (P::Bool, false),
+            Self::Arithmetic(op) => {
+                let binary = NativeOp::Binary {
+                    op: Binary::Operator(op),
+                    wrapped: true,
+                };
+                (binary.physical(args), binary.nullable(args))
+            }
+            Self::TypeName | Self::Display(_) => (P::Text, any_null()),
+            Self::Count | Self::DistinctCount => (P::Int, true),
+            Self::Order { .. } | Self::WindowResult => (args[0].physical(), args[0].nullable()),
+            Self::Window {
+                name,
+                arguments,
+                partition,
+                running,
+            } => {
+                let window = NativeOp::Window {
+                    name,
+                    arguments,
+                    partition,
+                    running,
+                };
+                (window.physical(args), window.nullable(args))
+            }
+            Self::Cast(cast) => (cast.target(), cast.nullable(args)),
+        }
+    }
 }
 
 impl Sql {
     fn new(expression: Expression) -> Self {
         let mut hash = DefaultHasher::new();
         expression.hash(&mut hash);
-        Self(Arc::new(expression), hash.finish())
+        let (physical, nullable) = expression.properties();
+        let properties = Properties {
+            physical,
+            nullable,
+            may_raise: expression.may_raise(),
+        };
+        Self(Arc::new(expression), hash.finish(), properties)
+    }
+
+    pub(super) fn physical(&self) -> PhysicalType {
+        self.2.physical
+    }
+
+    pub(super) fn may_raise(&self) -> bool {
+        self.2.may_raise
+    }
+
+    pub(super) fn nullable(&self) -> bool {
+        self.2.nullable
+    }
+
+    pub(super) fn native(operation: NativeOp, operands: impl IntoIterator<Item = Self>) -> Self {
+        Self::new(Expression::Native(
+            operation,
+            operands.into_iter().collect(),
+        ))
+    }
+
+    pub(super) fn literal(literal: Literal) -> Self {
+        Self::new(Expression::Literal(literal))
+    }
+
+    pub(super) fn int(value: impl Into<i128>) -> Self {
+        Self::literal(Literal::Integer(value.into()))
+    }
+
+    pub(super) fn decimal(value: f64) -> Self {
+        Self::literal(Literal::Decimal(value.to_bits()))
+    }
+
+    pub(super) fn bool(value: bool) -> Self {
+        Self::literal(Literal::Boolean(value))
+    }
+
+    pub(super) fn text(value: impl Into<String>) -> Self {
+        Self::literal(Literal::Text(value.into()))
+    }
+
+    pub(super) fn parameter(name: &str, physical: PhysicalType, nullable: bool) -> Self {
+        Self::new(Expression::Parameter {
+            name: name.to_owned(),
+            physical,
+            nullable,
+        })
+    }
+
+    pub(super) fn constant(&self) -> Option<&Literal> {
+        match self.0.as_ref() {
+            Expression::Value(ValueOp::Scalar { .. } | ValueOp::MovablePredicate, operands) => {
+                operands[0].constant()
+            }
+            Expression::Literal(literal) => Some(literal),
+            _ => None,
+        }
+    }
+
+    pub(super) fn constant_bool(&self) -> Option<bool> {
+        match self.constant()? {
+            Literal::Boolean(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    pub(super) fn call(function: Call, args: impl IntoIterator<Item = Self>) -> Self {
+        Self::native(NativeOp::Call(function), args)
+    }
+
+    pub(super) fn binary(
+        op: Operator,
+        left: impl Into<Self>,
+        right: impl Into<Self>,
+        wrapped: bool,
+    ) -> Self {
+        Self::native(
+            NativeOp::Binary {
+                op: Binary::Operator(op),
+                wrapped,
+            },
+            [left.into(), right.into()],
+        )
+    }
+
+    pub(super) fn compare(
+        op: Binary,
+        left: impl Into<Self>,
+        right: impl Into<Self>,
+        wrapped: bool,
+    ) -> Self {
+        Self::native(
+            NativeOp::Binary { op, wrapped },
+            [left.into(), right.into()],
+        )
+    }
+
+    pub(super) fn unary(op: Unary, operand: impl Into<Self>, wrapped: bool) -> Self {
+        Self::native(NativeOp::Unary { op, wrapped }, [operand.into()])
+    }
+
+    pub(super) fn predicates(
+        and: bool,
+        wrapped: bool,
+        operands: impl IntoIterator<Item = Self>,
+    ) -> Self {
+        Self::native(NativeOp::Predicates { and, wrapped }, operands)
+    }
+
+    pub(super) fn in_list(
+        value: impl Into<Self>,
+        candidates: impl IntoIterator<Item = Self>,
+        wrapped: bool,
+    ) -> Self {
+        Self::native(
+            NativeOp::In { wrapped },
+            [value.into()].into_iter().chain(candidates),
+        )
+    }
+
+    pub(super) fn native_case(
+        base: Option<Self>,
+        arms: impl IntoIterator<Item = (Self, Self)>,
+        fallback: Option<Self>,
+    ) -> Self {
+        Self::native(
+            NativeOp::Case {
+                simple: base.is_some(),
+                fallback: fallback.is_some(),
+            },
+            base.into_iter()
+                .chain(arms.into_iter().flat_map(|(when, then)| [when, then]))
+                .chain(fallback),
+        )
+    }
+
+    pub(super) fn window(
+        name: Option<Window>,
+        args: Vec<Self>,
+        partition: Vec<Self>,
+        order: Vec<Self>,
+        running: bool,
+    ) -> Self {
+        Self::value(
+            ValueOp::Window {
+                name,
+                arguments: args.len(),
+                partition: partition.len(),
+                running,
+            },
+            args.into_iter().chain(partition).chain(order),
+        )
     }
 
     pub(super) fn value(operation: ValueOp, operands: impl IntoIterator<Item = Self>) -> Self {
@@ -159,11 +480,28 @@ impl Sql {
         Sql::value(ValueOp::Scalar { carrier, nullable }, [self])
     }
 
-    pub(super) fn column(relation: &str, name: &str) -> Self {
+    /// A column carrying a logical fact or product through the existing plan.
+    /// Physical lowering replaces it with its typed leaves.
+    pub(super) fn logical_column(relation: &str, name: &str) -> Self {
+        Self::column(relation, name, PhysicalType::Variant, true)
+    }
+
+    pub(super) fn column(
+        relation: &str,
+        name: &str,
+        physical: PhysicalType,
+        nullable: bool,
+    ) -> Self {
         Self::new(Expression::Column(ColumnRef {
             relation: relation.into(),
             name: name.into(),
+            physical,
+            nullable,
         }))
+    }
+
+    pub(super) fn column_like(relation: &str, name: &str, source: &Self) -> Self {
+        Self::column(relation, name, source.physical(), source.nullable())
     }
 
     pub(super) fn aliased(self, name: &str) -> Self {
@@ -207,9 +545,10 @@ impl Sql {
             }
             Expression::Value(ValueOp::Arithmetic(_), parts) => {
                 let fixed = |value: &Sql| {
-                    value
-                        .literal_syntax()
-                        .is_some_and(|text| text.parse::<f64>().is_ok())
+                    matches!(
+                        value.constant(),
+                        Some(Literal::Integer(_) | Literal::Decimal(_))
+                    )
                 };
                 let mut left = parts[0].required_shared(memo);
                 let right = parts[1].required_shared(memo);
@@ -245,7 +584,7 @@ impl Sql {
                 value.visit_shared(seen, visit);
                 visit(*key, value);
             }
-            Expression::Sequence(values) | Expression::Value(_, values) => {
+            Expression::Value(_, values) | Expression::Native(_, values) => {
                 for value in values {
                     value.visit_shared(seen, visit);
                 }
@@ -287,8 +626,8 @@ impl Sql {
                 }
                 Expression::Alias { name, value } => visit(value, replace, memo).aliased(name),
                 Expression::GroupAggregate(value) => visit(value, replace, memo).group_aggregate(),
-                Expression::Sequence(values) => {
-                    Sql::concat(values.iter().map(|value| visit(value, replace, memo)))
+                Expression::Native(op, values) => {
+                    Sql::native(*op, values.iter().map(|value| visit(value, replace, memo)))
                 }
                 Expression::Value(op, values) => {
                     Sql::value(*op, values.iter().map(|value| visit(value, replace, memo)))
@@ -341,58 +680,38 @@ impl Sql {
                 Expression::Alias { value, .. }
                 | Expression::GroupAggregate(value)
                 | Expression::Shared(_, value) => pending.push(value),
-                Expression::Sequence(parts) | Expression::Value(_, parts) => pending.extend(parts),
+                Expression::Value(_, parts) | Expression::Native(_, parts) => pending.extend(parts),
                 _ => {}
             }
         }
         false
     }
 
-    pub(super) fn concat(parts: impl IntoIterator<Item = Self>) -> Self {
-        let mut parts = parts.into_iter().collect::<Vec<_>>();
-        if parts.len() == 1 {
-            parts.pop().unwrap()
-        } else {
-            Self::new(Expression::Sequence(parts))
-        }
-    }
-
-    pub(super) fn push(&mut self, suffix: Self) {
-        *self = Self::concat([self.clone(), suffix]);
-    }
-
-    pub(super) fn literal_syntax(&self) -> Option<&str> {
+    pub(super) fn is_untyped_null(&self) -> bool {
         match self.0.as_ref() {
             Expression::Value(ValueOp::Scalar { .. } | ValueOp::MovablePredicate, operands) => {
-                operands[0].literal_syntax()
+                operands[0].is_untyped_null()
             }
-            Expression::Value(ValueOp::Null, _) => Some("NULL"),
-            Expression::Syntax(text)
-                if matches!(text.as_str(), "TRUE" | "FALSE")
-                    || (text.starts_with('\'') && text.ends_with('\''))
-                    || text.parse::<f64>().is_ok() =>
-            {
-                Some(text)
-            }
-            _ => None,
+            Expression::Value(ValueOp::Null, _) => true,
+            _ => false,
         }
     }
 
     pub(super) fn is_literal_null(&self) -> bool {
-        matches!(
-            self.0.as_ref(),
-            Expression::Value(ValueOp::Null | ValueOp::TypedNull(_), _)
-        )
+        self.is_untyped_null()
+            || matches!(self.0.as_ref(), Expression::Value(ValueOp::TypedNull(_), _))
     }
 
     pub(super) fn is_nonnull_literal(&self) -> bool {
-        self.literal_syntax()
-            .is_some_and(|literal| literal != "NULL")
+        self.constant().is_some()
     }
 
     fn static_term(&self) -> bool {
-        self.literal_syntax().is_some()
-            || matches!(self.0.as_ref(), Expression::Value(ValueOp::TypedNull(_), _))
+        self.is_nonnull_literal() || self.is_literal_null()
+    }
+
+    pub(super) fn flatten_value() -> Self {
+        Self::new(Expression::FlattenValue)
     }
 
     pub(super) fn as_column(&self) -> Option<&ColumnRef> {
@@ -413,12 +732,15 @@ impl Sql {
                 return;
             }
             match value.0.as_ref() {
-                Expression::Syntax(_) | Expression::AllColumns(_) => {}
+                Expression::FlattenValue
+                | Expression::AllColumns(_)
+                | Expression::Literal(_)
+                | Expression::Parameter { .. } => {}
                 Expression::Column(column) => visit(column),
                 Expression::Alias { value, .. }
                 | Expression::GroupAggregate(value)
                 | Expression::Shared(_, value) => walk(value, visit, seen),
-                Expression::Sequence(parts) | Expression::Value(_, parts) => {
+                Expression::Value(_, parts) | Expression::Native(_, parts) => {
                     for part in parts {
                         walk(part, visit, seen);
                     }
@@ -439,7 +761,10 @@ impl Sql {
                 return replacement.clone();
             }
             let replacement = match value.0.as_ref() {
-                Expression::Syntax(_) | Expression::AllColumns(_) => None,
+                Expression::FlattenValue
+                | Expression::AllColumns(_)
+                | Expression::Literal(_)
+                | Expression::Parameter { .. } => None,
                 Expression::Alias { name, value } => {
                     rewrite(value, map, memo).map(|value| value.aliased(name))
                 }
@@ -450,7 +775,7 @@ impl Sql {
                     rewrite(value, map, memo).map(Sql::group_aggregate)
                 }
                 Expression::Column(column) => map(column),
-                Expression::Sequence(parts) | Expression::Value(_, parts) => {
+                Expression::Value(_, parts) | Expression::Native(_, parts) => {
                     let mut replacements = parts
                         .iter()
                         .map(|part| rewrite(part, map, memo))
@@ -462,7 +787,8 @@ impl Sql {
                             .map(|(part, replacement)| replacement.unwrap_or_else(|| part.clone()));
                         Some(match value.0.as_ref() {
                             Expression::Value(op, _) => Sql::value(*op, parts),
-                            _ => Sql::concat(parts),
+                            Expression::Native(op, _) => Sql::native(*op, parts),
+                            _ => unreachable!(),
                         })
                     } else {
                         None
@@ -478,120 +804,14 @@ impl Sql {
     }
 }
 
-impl std::convert::From<String> for Sql {
-    fn from(value: String) -> Self {
-        Self::new(Expression::Syntax(value))
-    }
-}
-
-impl std::convert::From<&str> for Sql {
-    fn from(value: &str) -> Self {
-        value.to_owned().into()
-    }
-}
-
-impl std::convert::From<&String> for Sql {
-    fn from(value: &String) -> Self {
-        value.as_str().into()
-    }
-}
-
 impl std::convert::From<&Sql> for Sql {
     fn from(value: &Sql) -> Self {
         value.clone()
     }
 }
 
-impl fmt::Display for Sql {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.as_ref() {
-            Expression::Syntax(value) => out.write_str(value),
-            Expression::Alias { name, value } => write!(out, "{value} AS {}", quote(name)),
-            Expression::AllColumns(relation) => write!(out, "{}.*", quote(relation)),
-            Expression::GroupAggregate(value) | Expression::Shared(_, value) => value.fmt(out),
-            Expression::Value(operation, parts) => print_value(*operation, parts, out),
-            Expression::Column(column) => {
-                write!(out, "{}.{}", quote(&column.relation), quote(&column.name))
-            }
-            Expression::Sequence(parts) => {
-                for part in parts {
-                    part.fmt(out)?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-fn print_value(operation: ValueOp, parts: &[Sql], out: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match operation {
-        ValueOp::Null => out.write_str("NULL"),
-        ValueOp::TypedNull(target) => super::scalar::print_null(target, out),
-        ValueOp::Scalar { .. } | ValueOp::MovablePredicate | ValueOp::WindowResult => {
-            fmt::Display::fmt(&parts[0], out)
-        }
-        // Relational normalization eliminates logical value operations.
-        _ => Err(fmt::Error),
-    }
-}
-
-pub(super) trait SqlPart {
-    fn fragment(&self) -> Sql;
-}
-
-impl<T: SqlPart + ?Sized> SqlPart for &T {
-    fn fragment(&self) -> Sql {
-        (*self).fragment()
-    }
-}
-
-impl SqlPart for Sql {
-    fn fragment(&self) -> Sql {
-        self.clone()
-    }
-}
-
-impl SqlPart for str {
-    fn fragment(&self) -> Sql {
-        self.into()
-    }
-}
-
-impl SqlPart for String {
-    fn fragment(&self) -> Sql {
-        self.into()
-    }
-}
-
-impl SqlPart for usize {
-    fn fragment(&self) -> Sql {
-        self.to_string().into()
-    }
-}
-
-macro_rules! sql {
-    ($($part:expr),+ $(,)?) => {
-        Sql::concat([$($crate::sql::relation::SqlPart::fragment(&$part)),+])
-    };
-}
-
 #[path = "flat.rs"]
 mod flat;
-
-pub(super) trait JoinSql {
-    fn join(&self, separator: &str) -> Sql;
-}
-
-impl JoinSql for [Sql] {
-    fn join(&self, separator: &str) -> Sql {
-        Sql::concat(self.iter().cloned().enumerate().flat_map(|(index, part)| {
-            (index != 0)
-                .then(|| separator.into())
-                .into_iter()
-                .chain([part])
-        }))
-    }
-}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Guard {
@@ -606,37 +826,31 @@ pub(super) enum GuardTest {
     Condition(Sql),
 }
 
-impl SqlPart for Guard {
-    fn fragment(&self) -> Sql {
+impl Guard {
+    pub(super) fn condition(&self) -> Sql {
         let test = match &self.test {
             GuardTest::Branch { when, selected } => {
                 let test = Sql::value(
                     ValueOp::Coalesce,
-                    [when.clone(), Sql::from("FALSE").typed(PhysicalType::Bool)],
+                    [when.clone(), Sql::bool(false).typed(PhysicalType::Bool)],
                 );
                 if *selected {
                     test
                 } else {
-                    sql!("NOT ", test)
+                    Sql::unary(Unary::Not, test, false)
                 }
             }
-            GuardTest::Conjunction(parts) => parts.join(" AND "),
+            GuardTest::Conjunction(parts) => Sql::predicates(true, false, parts.clone()),
             GuardTest::Condition(condition) => condition.clone(),
         };
         if let Some(outer) = &self.outer {
             Sql::case(
-                [(outer.fragment(), test)],
-                Sql::from("FALSE").typed(PhysicalType::Bool),
+                [(outer.condition(), test)],
+                Sql::bool(false).typed(PhysicalType::Bool),
             )
         } else {
             test
         }
-    }
-}
-
-impl fmt::Display for Guard {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.fragment().fmt(out)
     }
 }
 
@@ -670,16 +884,6 @@ pub(super) enum RelationRef {
     Flatten(Sql),
 }
 
-impl fmt::Display for RelationRef {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cte(name) => out.write_str(&quote(name)),
-            Self::Table(name) => out.write_str(&qualified(name)),
-            Self::Flatten(input) => write!(out, "TABLE(FLATTEN(INPUT => PARSE_JSON({input})))"),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct From {
     pub(super) relation: RelationRef,
@@ -702,26 +906,16 @@ impl From {
     }
 }
 
-impl fmt::Display for From {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.relation.fmt(out)?;
-        if let Some(alias) = &self.alias {
-            write!(out, " AS {}", quote(alias))?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct JoinOperand {
     pub(super) value: Sql,
     pub(super) guard: Option<Arc<Guard>>,
 }
 
-impl SqlPart for JoinOperand {
-    fn fragment(&self) -> Sql {
+impl JoinOperand {
+    pub(super) fn guarded_value(&self) -> Sql {
         match &self.guard {
-            Some(guard) => Sql::case([(guard.fragment(), self.value.clone())], Sql::null()),
+            Some(guard) => Sql::case([(guard.condition(), self.value.clone())], Sql::null()),
             None => self.value.clone(),
         }
     }
@@ -776,6 +970,8 @@ impl JoinClause {
                         visit(&ColumnRef {
                             relation: alias.clone(),
                             name: key.column.clone(),
+                            physical: key.probe.physical(),
+                            nullable: key.null_safe,
                         });
                     }
                 }
@@ -824,49 +1020,11 @@ impl JoinClause {
     }
 }
 
-impl fmt::Display for JoinClause {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cross(target) => write!(out, "CROSS JOIN {target}"),
-            Self::Equal {
-                target,
-                keys,
-                inner,
-            } => {
-                let alias = target
-                    .alias
-                    .as_ref()
-                    .expect("equality join has a named target");
-                let kind = if *inner { "INNER" } else { "LEFT" };
-                write!(out, "{kind} JOIN {target} ON ")?;
-                for (position, key) in keys.iter().enumerate() {
-                    if position != 0 {
-                        out.write_str(" AND ")?;
-                    }
-                    let operator = if key.null_safe {
-                        "IS NOT DISTINCT FROM"
-                    } else {
-                        "="
-                    };
-                    write!(
-                        out,
-                        "{} {operator} {}.{}",
-                        key.probe,
-                        quote(alias),
-                        quote(&key.column)
-                    )?;
-                }
-                Ok(())
-            }
-            Self::Temporal { .. } => Err(fmt::Error),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Clause {
     Where(Vec<Sql>),
     Group(Vec<Sql>),
+    GroupingSets { keys: Vec<Sql>, sizes: Vec<usize> },
     Having(Vec<Sql>),
     Qualify(Vec<Sql>),
     Order(Vec<Sql>),
@@ -880,21 +1038,9 @@ impl Clause {
             | Self::Group(parts)
             | Self::Having(parts)
             | Self::Qualify(parts)
-            | Self::Order(parts) => parts,
+            | Self::Order(parts)
+            | Self::GroupingSets { keys: parts, .. } => parts,
             Self::Limit(_) => &[],
-        }
-    }
-}
-
-impl fmt::Display for Clause {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Where(parts) => write!(out, "WHERE {}", parts.join(" AND ")),
-            Self::Group(parts) => write!(out, "GROUP BY {}", parts.join(", ")),
-            Self::Having(parts) => write!(out, "HAVING {}", parts.join(" AND ")),
-            Self::Qualify(parts) => write!(out, "QUALIFY {}", parts.join(" AND ")),
-            Self::Order(parts) => write!(out, "ORDER BY {}", parts.join(", ")),
-            Self::Limit(limit) => write!(out, "LIMIT {limit}"),
         }
     }
 }
@@ -961,7 +1107,8 @@ impl Select {
                 | Clause::Group(parts)
                 | Clause::Having(parts)
                 | Clause::Qualify(parts)
-                | Clause::Order(parts) => parts.iter_mut().for_each(&mut visit),
+                | Clause::Order(parts)
+                | Clause::GroupingSets { keys: parts, .. } => parts.iter_mut().for_each(&mut visit),
                 Clause::Limit(_) => {}
             }
         }
@@ -1082,7 +1229,7 @@ impl Query {
             }
             predicate.map_columns(&|column| {
                 let raw = columns.get(column.name.as_str())?;
-                Some(Sql::column(alias, &raw.name))
+                Some(raw.at(alias, &raw.name))
             });
         }
         from.relation = RelationRef::Table(table);
@@ -1218,7 +1365,7 @@ impl Query {
                             value.contains_group_aggregate()
                         });
                         if select.projection.is_empty() {
-                            select.projection.push(Sql::from("1").aliased("__row"));
+                            select.projection.push(Sql::int(1).aliased("__row"));
                         }
                     }
                 }
@@ -1250,46 +1397,6 @@ impl Query {
         } else {
             Self::new(Node::Union { inputs, all })
         }
-    }
-}
-
-impl fmt::Display for Query {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.as_ref() {
-            Node::Select(select) => {
-                out.write_str(if select.distinct {
-                    "SELECT DISTINCT"
-                } else {
-                    "SELECT"
-                })?;
-                if select.inline {
-                    write!(out, " {}", select.projection.join(", "))?;
-                } else {
-                    write!(out, "\n  {}", select.projection.join(",\n  "))?;
-                }
-                if let Some(from) = &select.from {
-                    write!(out, "\nFROM {from}")?;
-                }
-                for join in &select.joins {
-                    write!(out, "\n{join}")?;
-                }
-                for clause in &select.clauses {
-                    let inline = select.inline
-                        && select.from.is_none()
-                        && matches!(clause, Clause::Where(_));
-                    write!(out, "{}{clause}", if inline { " " } else { "\n" })?;
-                }
-            }
-            Node::Union { inputs, all } => {
-                for (position, input) in inputs.iter().enumerate() {
-                    if position != 0 {
-                        out.write_str(if *all { "\nUNION ALL\n" } else { "\nUNION\n" })?;
-                    }
-                    input.fmt(out)?;
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -1334,7 +1441,7 @@ fn simplify_sources(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, 
                 .and_then(|map| map.get(&column.name));
             let alias = aliases.get(&column.relation);
             (name.is_some() || alias.is_some()).then(|| {
-                Sql::column(
+                column.at(
                     alias.unwrap_or(&column.relation),
                     name.unwrap_or(&column.name),
                 )
@@ -1559,11 +1666,7 @@ fn remove_constant_join_keys(
                                 return true;
                             };
                             let equal = values.get(&key.column) == Some(constant);
-                            !(equal
-                                && (key.null_safe
-                                    || constant
-                                        .literal_syntax()
-                                        .is_some_and(|value| value != "NULL")))
+                            !(equal && (key.null_safe || constant.is_nonnull_literal()))
                         })
                         .cloned()
                         .collect::<Vec<_>>();
@@ -1679,10 +1782,7 @@ fn reuse_input_lookup(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String
                     };
                     probe.relation == *alias
                         && projection.get(probe.name.as_str()) == Some(value)
-                        && (key.null_safe
-                            || value
-                                .literal_syntax()
-                                .is_some_and(|literal| literal != "NULL"))
+                        && (key.null_safe || value.is_nonnull_literal())
                 }) =>
             {
                 aliases.insert(join_alias.clone());
@@ -1696,7 +1796,7 @@ fn reuse_input_lookup(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String
                 expression.map_columns(&|reference| {
                     aliases
                         .contains(&reference.relation)
-                        .then(|| Sql::column(&alias, &reference.name))
+                        .then(|| reference.at(&alias, &reference.name))
                 })
             });
         }
@@ -1744,7 +1844,7 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
                 .iter()
                 .any(|clause| matches!(clause, Clause::Group(keys) if !keys.is_empty()))
         {
-            skeleton.projection.push(Sql::from("aggregate"));
+            skeleton.projection.push(Sql::text("aggregate"));
         }
         let candidates = skeletons.entry(skeleton.query()).or_default();
         let merge = candidates.iter().find_map(|index| {
@@ -1876,15 +1976,15 @@ fn combine_grouping_sets(
         if all.len() > 63 {
             continue;
         }
-        let level_keys = sql!("GROUPING(", all.join(", "), ")");
+        let level_keys = Sql::call(Call::Grouping, all.clone());
         let mut sets = levels
             .iter()
-            .map(|level| sql!("(", level.keys.join(", "), ")"))
+            .map(|level| level.keys.clone())
             .collect::<Vec<_>>();
         sets.sort();
         sets.dedup();
         let start = levels[0].position;
-        let name = format!("__typeql_grouping_sets_{}", start + 1);
+        let name = numbered_name("__typeql_grouping_sets_", start + 1);
         let Node::Select(select) = shape.0.as_ref() else {
             unreachable!()
         };
@@ -1892,11 +1992,11 @@ fn combine_grouping_sets(
         shared
             .projection
             .push(level_keys.clone().aliased("__level"));
-        shared.clauses.push(Clause::Group(vec![sql!(
-            "GROUPING SETS (",
-            sets.join(", "),
-            ")"
-        )]));
+        let sizes = sets.iter().map(Vec::len).collect();
+        shared.clauses.push(Clause::GroupingSets {
+            keys: sets.into_iter().flatten().collect(),
+            sizes,
+        });
         let mut column_indices = HashMap::<Sql, usize>::new();
         let mut columns = Vec::<(Sql, std::collections::BTreeSet<u64>)>::new();
         let level_count = distinct.len();
@@ -1922,15 +2022,17 @@ fn combine_grouping_sets(
                         index
                     });
                     columns[index].1.insert(mask);
-                    Sql::column("levels", &format!("value_{}", index + 1)).aliased(output)
+                    Sql::column_like("levels", &numbered_name("value_", index + 1), value)
+                        .aliased(output)
                 })
                 .collect();
             let mut wrapper = Select::new(projected);
             wrapper.from = Some(From::aliased(RelationRef::Cte(name.clone()), "levels"));
-            wrapper.clauses.push(Clause::Where(vec![sql!(
-                Sql::column("levels", "__level"),
-                " = ",
-                mask.to_string()
+            wrapper.clauses.push(Clause::Where(vec![Sql::binary(
+                Operator::Equal,
+                Sql::column("levels", "__level", PhysicalType::Int, false),
+                Sql::int(mask),
+                false,
             )]));
             replacements.insert(position, wrapper.query());
         }
@@ -1938,23 +2040,12 @@ fn combine_grouping_sets(
             let value = if masks.len() == level_count {
                 value
             } else {
-                let masks = masks
-                    .into_iter()
-                    .map(|value| Sql::from(value.to_string()))
-                    .collect::<Vec<_>>();
-                sql!(
-                    "CASE WHEN ",
-                    level_keys,
-                    " IN (",
-                    masks.join(", "),
-                    ") THEN ",
-                    value,
-                    " END"
-                )
+                let when = Sql::in_list(&level_keys, masks.into_iter().map(Sql::int), false);
+                Sql::native_case(None, [(when, value)], None)
             };
             shared
                 .projection
-                .push(value.aliased(&format!("value_{}", index + 1)));
+                .push(value.aliased(&numbered_name("value_", index + 1)));
         }
         before.insert(start, (name, shared.query()));
     }
@@ -2244,89 +2335,6 @@ fn push_predicates(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Qu
     (result, output)
 }
 
-fn render_query(query: &Query) -> Result<String> {
-    use std::fmt::Write;
-    let mut output = String::new();
-    write!(&mut output, "{query}").map_err(|_| {
-        crate::CoreError::Internal("a non-scalar operation reached the Snowflake printer".into())
-    })?;
-    Ok(output)
-}
-
-#[cfg(test)]
-#[test]
-fn a_shared_read_receives_only_predicates_required_by_both_readers() {
-    let mut read = Select::new(vec![Sql::column("b", "id")]);
-    read.from = Some(From::aliased(RelationRef::Table("table".into()), "b"));
-    let reader = |alias: &str, filtered: bool| {
-        let id = Sql::column(alias, "id");
-        let mut select = Select::new(vec![id.clone()]);
-        select.from = Some(From::aliased(RelationRef::Cte("read".into()), alias));
-        if filtered {
-            select.clauses.push(Clause::Where(vec![Sql::value(
-                ValueOp::MovablePredicate,
-                [sql!(id, " > 5")],
-            )]));
-        }
-        select.query()
-    };
-    for (both, expected) in [(true, (true, false)), (false, (false, true))] {
-        let output = Query::union(vec![reader("first", true), reader("second", both)], true);
-        let (ctes, output) = push_predicates(vec![("read".into(), read.clone().query())], output);
-        assert_eq!(
-            (
-                ctes[0].1.to_string().contains("WHERE"),
-                output.to_string().contains("WHERE")
-            ),
-            expected
-        );
-    }
-}
-
-#[test]
-fn identical_lookups_share_one_alias_and_keep_both_values() {
-    let mut select = Select::new(vec![
-        Sql::column("first", "label"),
-        Sql::column("second", "count"),
-    ]);
-    select.from = Some(From::aliased(RelationRef::Cte("source".into()), "s"));
-    for alias in ["first", "second"] {
-        select.joins.push(JoinClause::equal(
-            RelationRef::Cte("target".into()),
-            alias,
-            Sql::column("s", "key"),
-            "id",
-        ));
-    }
-    let (_, sql) = simplify_sources(Vec::new(), select.query());
-    let sql = sql.to_string();
-    assert_eq!(sql.matches("LEFT JOIN").count(), 1, "{sql}");
-    assert!(sql.contains(r#""first"."label""#), "{sql}");
-    assert!(sql.contains(r#""first"."count""#), "{sql}");
-}
-
-#[test]
-fn projection_and_filter_share_equal_aggregate_output() {
-    let sum = sql!("SUM(", Sql::column("row", "quantity"), ")").group_aggregate();
-    let mut totals = Select::new(vec![sum.clone().aliased("value"), sum.aliased("filter")]);
-    totals.from = Some(From::aliased(RelationRef::Table("sales".into()), "row"));
-    let mut select = Select::new(vec![Sql::column("m", "value").aliased("sum")]);
-    select.from = Some(From::aliased(RelationRef::Cte("totals".into()), "m"));
-    select.clauses.push(Clause::Where(vec![sql!(
-        Sql::column("m", "filter"),
-        " > 0"
-    )]));
-    let (ctes, output) = simplify_sources(vec![("totals".into(), totals.query())], select.query());
-    let mut requests = HashMap::new();
-    let output = output
-        .retain_outputs(&Columns::All, &mut requests)
-        .to_string();
-    let needed = requests.remove("totals").unwrap();
-    let totals = ctes[0].1.retain_outputs(&needed, &mut requests);
-    assert!(output.contains(r#"WHERE "m"."value" > 0"#), "{output}");
-    assert_eq!(totals.to_string().matches("SUM(").count(), 1, "{totals}");
-}
-
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
     let (ctes, query) = flat::normalize(ctes, query)?;
     let (ctes, query) = merge_projections(ctes, query);
@@ -2346,20 +2354,9 @@ pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
             normalized.push((name, input));
         }
     }
-    if normalized.is_empty() {
-        return render_query(&query);
-    }
-    let with = normalized
-        .iter()
-        .rev()
-        .map(|(name, input)| {
-            Ok(format!(
-                "{} AS (\n{}\n)",
-                quote(name),
-                indent(&render_query(input)?)
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?
-        .join(",\n\n");
-    Ok(format!("WITH\n{with}\n\n{}", render_query(&query)?))
+    printer::print_query(&normalized, &query)
 }
+
+#[cfg(test)]
+#[path = "relation/tests.rs"]
+mod tests;

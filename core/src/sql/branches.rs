@@ -705,14 +705,15 @@ impl Compiler {
         for expression in self.unique(values)? {
             let name = loop {
                 sequence += 1;
-                let candidate = format!("__typeql_row_{sequence}");
+                let candidate = numbered_name("__typeql_row_", sequence);
                 if !result.schema.iter().any(|column| column.name == candidate) {
                     break candidate;
                 }
             };
-            renderer
-                .overrides
-                .insert(self.key(expression)?, Sql::column(alias, &name));
+            renderer.overrides.insert(
+                self.key(expression)?,
+                self.expression_column(alias, &name, expression)?,
+            );
             selected.push(Column {
                 name,
                 expression: Some(expression),
@@ -996,14 +997,14 @@ impl Compiler {
                 if let (true, Some(target)) = (mixed[index], common_types[index]) {
                     let source = self.scalar_carrier(*value)?;
                     sql = match source {
-                        Some(source) => convert(&sql, source, target, CastPolicy::Exact)?,
-                        None => convert(&sql, PhysicalType::Variant, target, CastPolicy::Try)?,
+                        Some(source) => widen(&sql, source, target)?,
+                        None => recover(&sql, PhysicalType::Variant, target)?,
                     };
                 }
                 columns.push(sql.aliased(&column.name));
             }
             if columns.is_empty() {
-                columns.push(Sql::from("1").aliased("__row"));
+                columns.push(Sql::int(1).aliased("__row"));
             }
             let mut conditions = input.conditions;
             // A null identity key identifies no fact («Нарушенный ключ»).

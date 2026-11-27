@@ -242,6 +242,7 @@ pub(crate) fn apply(
                 )
                 .into());
             }
+            crate::sql::scalar::validate_public_cast(&receiver.value.dtype, *function, types)?;
             returns = types.require(result)?.clone();
             nullable |= matches!(function, ScalarCall::ToNumber);
         }
