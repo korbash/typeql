@@ -45,7 +45,7 @@ impl Evaluator {
             .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
         let expression = Expr::Input(cell.clone());
         let (expression, returns) =
-            super::super::product::project_role(expression, &result, projection, &null)?;
+            super::super::product::lower_projection(expression, &result, projection, &null)?;
         let nullable = !returns.disjoint(&null)?;
         properties.nullable = nullable;
         Completed::new(

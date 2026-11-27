@@ -509,6 +509,23 @@ impl Type {
         .into())
     }
 
+    /// Enumerate an exact finite bound in its canonical literal carriers.
+    pub(crate) fn finite_literals(&self) -> Option<Vec<(Self, Datum)>> {
+        let alternatives = match self.set_node() {
+            Some(Node::Union { parts }) => parts,
+            _ => std::slice::from_ref(self),
+        };
+        alternatives
+            .iter()
+            .map(|part| match part.set_node() {
+                Some(Node::Literal { primitive, value }) => {
+                    Some((primitive.clone(), value.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn component(
         &self,
         side: &str,
@@ -543,6 +560,31 @@ impl Type {
             return self.project_field(Field::Positional(name), null);
         }
         Ok(None)
+    }
+
+    /// The roles of a common product layout, including the empty role list
+    /// of a positional product. Layouts that disagree have no shared list.
+    pub(crate) fn product_layout(&self, null: &Self) -> Result<Option<&[Component<Self>]>> {
+        if let Some(Node::Product { fields, .. }) = self.set_node() {
+            return Ok(Some(fields));
+        }
+        let Some(products) = self.product_alternatives(null)? else {
+            return Ok(None);
+        };
+        let Some((first, rest)) = products.split_first() else {
+            return Ok(None);
+        };
+        let layout = |fields: &[Component<Self>]| {
+            fields
+                .iter()
+                .map(|field| (field.name.clone(), field.path.clone()))
+                .collect::<Vec<_>>()
+        };
+        let expected = layout(first.0);
+        Ok(rest
+            .iter()
+            .all(|(fields, _)| layout(fields) == expected)
+            .then_some(first.0))
     }
 
     fn project_field(&self, field: Field<'_>, null: &Self) -> Result<Option<FieldProjection>> {
@@ -699,7 +741,7 @@ impl Type {
 
     fn product_alternatives<'a>(&'a self, null: &Self) -> Result<Option<Vec<ProductTerm<'a>>>> {
         let mut products = Vec::new();
-        for term in self.dnf(false) {
+        for term in self.dnf(false)? {
             let Some((positive, negative)) = split_term(term) else {
                 continue;
             };
@@ -1021,7 +1063,7 @@ impl Type {
             }
             _ => {}
         }
-        for term in self.dnf(false) {
+        for term in self.dnf(false)? {
             if possible(term)? {
                 return Ok(false);
             }
@@ -1117,9 +1159,10 @@ impl Type {
         matches!(self, Self::Base(_)) || self.refinement_parent().is_some()
     }
 
-    fn dnf(&self, negated: bool) -> Vec<Term<'_>> {
+    fn dnf(&self, negated: bool) -> Result<Vec<Term<'_>>> {
+        crate::interrupt::check()?;
         if let Some(parent) = self.refinement_parent() {
-            let mut terms = parent.dnf(negated);
+            let mut terms = parent.dnf(negated)?;
             if negated {
                 terms.push(vec![(self, true)]);
             } else {
@@ -1127,24 +1170,25 @@ impl Type {
                     term.push((self, false));
                 }
             }
-            return terms;
+            return Ok(terms);
         }
-        match self.set_node() {
+        Ok(match self.set_node() {
             Some(Node::Empty) if negated => vec![vec![]],
             Some(Node::Any) if !negated => vec![vec![]],
             Some(Node::Empty | Node::Any) => vec![],
-            Some(Node::Negate { parent }) => parent.dnf(!negated),
+            Some(Node::Negate { parent }) => return parent.dnf(!negated),
             Some(node @ (Node::Union { parts } | Node::Intersection { parts })) => {
                 let union = matches!(node, Node::Union { .. }) != negated;
                 let mut out = if union { Vec::new() } else { vec![Vec::new()] };
                 for part in parts {
-                    let terms = part.dnf(negated);
+                    let terms = part.dnf(negated)?;
                     if union {
                         out.extend(terms);
                     } else {
                         let mut next = Vec::new();
                         for left in &out {
                             for right in &terms {
+                                crate::interrupt::charge(1 + left.len() + right.len())?;
                                 let mut term = left.clone();
                                 term.extend_from_slice(right);
                                 next.push(term);
@@ -1156,7 +1200,7 @@ impl Type {
                 out
             }
             _ => vec![vec![(self, negated)]],
-        }
+        })
     }
 }
 
@@ -1509,3 +1553,22 @@ fn literal_types_use_exact_canonical_values_and_the_base_carrier() -> Result<()>
 
 // Non-finite strides cannot be constructed by the set declaration boundary.
 impl Eq for Type {}
+
+#[test]
+fn emptiness_proofs_charge_expanded_terms_to_the_engine_budget() {
+    let alternative: Type = Node::Union {
+        parts: vec![
+            Type::builtin(BuiltinKind::Bool),
+            Type::builtin(BuiltinKind::Number),
+        ],
+    }
+    .into();
+    let intersection: Type = Node::Intersection {
+        parts: vec![alternative; 24],
+    }
+    .into();
+    assert!(matches!(
+        crate::interrupt::with_work_budget(|| intersection.is_empty()),
+        Err(crate::CoreError::Limit(message)) if message == "TypeQL engine work budget of 4194304 operations exhausted"
+    ));
+}

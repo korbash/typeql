@@ -421,7 +421,7 @@ fn tuple_key(
     part: &dyn Fn(usize, Vec<String>, Option<String>, &mut Fetch) -> Result<RowKeyPart>,
     fetch: &mut Fetch,
 ) -> Result<Option<RowKey>> {
-    use crate::recoverability::{literal_part, term, Term};
+    use crate::recoverability::{term, Term};
     let mut groups: BTreeMap<CellId, BTreeMap<String, usize>> = BTreeMap::new();
     for (index, (_, metric)) in members.iter().enumerate() {
         if let Term::Project { parent, role } = term(metric, fetch)? {
@@ -434,14 +434,16 @@ fn tuple_key(
             }
         }
     }
-    let fixed = match literal_part(domain, fetch)? {
-        Some(part) if part.literals.len() == 1 => match part.term {
-            Term::Project { parent, role } => match *parent {
-                Term::Leaf(parent) => Some((parent, role)),
+    let fixed = match crate::semantic_plan::evaluation::Evaluator::filter_test(*domain, fetch)? {
+        Some((_, test)) if matches!(test.bound.set_node(), Some(Node::Literal { .. })) => {
+            match crate::recoverability::term(&test.subject, fetch)? {
+                Term::Project { parent, role } => match *parent {
+                    Term::Leaf(parent) => Some((parent, role)),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
-        },
+            }
+        }
         _ => None,
     };
     let null = Type::builtin(BuiltinKind::Null);

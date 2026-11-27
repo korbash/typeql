@@ -134,35 +134,23 @@ impl Evaluator {
                     Value::Error(cause) => cause.clone(),
                     _ => incompatible("compatibility is not proved"),
                 })?;
-            domains.push((domain, Domain::declaration_cell(&vertex.formula)));
+            domains.push(domain);
         }
         if domains.len() < 2 {
             return Ok(());
-        }
-        let mut tested = Vec::with_capacity(domains.len());
-        for (mut domain, receiver) in domains {
-            if let Some(receiver) = receiver {
-                if let Some((_, predicate)) = Self::filter_inputs(receiver, fetch)? {
-                    if let Some((subject, _, bound)) = self.static_test(predicate, fetch)? {
-                        domain = domain
-                            .with_filter_test(crate::recoverability::term(&subject, fetch)?, bound);
-                    }
-                }
-            }
-            tested.push(domain);
         }
         // Independent declared roots are disjoint. Compare same-root and
         // unindexed domains in declaration order so the first error is stable.
         let mut by_root = BTreeMap::<_, Vec<_>>::new();
         let mut unknown = Vec::new();
-        for (index, domain) in tested.iter().enumerate() {
+        for (index, domain) in domains.iter().enumerate() {
             if let Some(root) = domain.declared_root() {
                 by_root.entry(root).or_default().push(index);
             } else {
                 unknown.push(index);
             }
         }
-        for (index, a) in tested.iter().enumerate() {
+        for (index, a) in domains.iter().enumerate() {
             let mut compatible = Vec::new();
             let indices = if let Some(root) = a.declared_root() {
                 let same = &by_root[root];
@@ -179,10 +167,10 @@ impl Evaluator {
                 compatible.sort_unstable();
                 compatible
             } else {
-                (index + 1..tested.len()).collect()
+                (index + 1..domains.len()).collect()
             };
             for other in indices {
-                let b = &tested[other];
+                let b = &domains[other];
                 let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {

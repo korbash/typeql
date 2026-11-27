@@ -205,6 +205,7 @@ impl Evaluator {
 fn group_source(group: kernel::Group) -> Source {
     let source = match group.filter {
         Some(predicate) => Source::Filter {
+            proof: None,
             input: Box::new(group.input),
             predicate: predicate,
         },

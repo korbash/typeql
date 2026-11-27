@@ -29,61 +29,10 @@ impl Evaluator {
             return Err("set intersection requires a membership predicate".into());
         };
         Ok(Source::Filter {
+            proof: None,
             input: Box::new(Source::Input(receiver)),
             predicate: predicate.expression,
         })
-    }
-
-    pub(super) fn filtered_domain(
-        &mut self,
-        receiver: &Input,
-        predicate: &Input,
-        domain: &Type,
-        fetch: &mut dyn crate::storage::ReadCells,
-    ) -> Result<Type> {
-        // x ∉ A ⇒ p(x) = null, and a filter keeps only true facts (§2). A
-        // predicate on a disjoint domain is not applicable to the receiver;
-        // a partial one keeps facts inside its domain only.
-        let applies = &metric(predicate)?.1.domain;
-        if applies.disjoint(domain)? {
-            return Err(format!(
-                "filter predicate on {} is not applicable to receiver domain {}",
-                applies.qualified()?,
-                domain.qualified()?
-            )
-            .into());
-        }
-        let domain = &domain.meet(applies)?;
-        let Operation::Call {
-            method: Method::Is,
-            arguments,
-        } = &predicate.formula.operation
-        else {
-            return Ok(domain.clone());
-        };
-        let [Syntax::Dimension(index) | Syntax::Input(index)] = arguments.as_slice() else {
-            return Ok(domain.clone());
-        };
-        let Some(CellInput::Cell(tested)) = predicate.formula.inputs.first() else {
-            return Ok(domain.clone());
-        };
-        if tested != &receiver.cell {
-            return Ok(domain.clone());
-        }
-        let Some(CellInput::Cell(target)) = predicate.formula.inputs.get(*index) else {
-            return Ok(domain.clone());
-        };
-        let (_, target) = fetch.read(target)?;
-        let StaticType::Set(target) = target.r#type else {
-            return Ok(domain.clone());
-        };
-        if target.subtype(domain)? {
-            Ok(target)
-        } else if domain.subtype(&target)? {
-            Ok(domain.clone())
-        } else {
-            domain.meet(&target)
-        }
     }
 
     pub(super) fn range_contains(
@@ -270,7 +219,7 @@ impl Evaluator {
             (Value::Metric(plan), StaticType::Metric(dtype)) => {
                 crate::metrics::require_scalar(plan.shape, "is target")?;
                 let result = dtype.result.clone();
-                if super::super::values::is_parameter(&target.cell, fetch)? {
+                if super::super::values::is_parameter(&target.cell, &mut *fetch)? {
                     let kind = result.storage_kind()?;
                     return Ok((
                         result.clone(),
@@ -314,6 +263,7 @@ impl Evaluator {
                         kind,
                         candidate,
                         source: Source::Filter {
+                            proof: Some(Self::presence_filter_bound(target.cell, true, fetch)?),
                             input: Box::new(source),
                             predicate,
                         },

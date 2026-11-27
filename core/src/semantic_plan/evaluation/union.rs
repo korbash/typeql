@@ -29,6 +29,7 @@ impl Evaluator {
                 let source = population
                     .map(|population| population.source)
                     .unwrap_or_else(|| Source::Filter {
+                        proof: None,
                         input: Box::new(Source::Input(id.clone())),
                         predicate: Expr::Node(Box::new(Expression {
                             meta: Default::default(),

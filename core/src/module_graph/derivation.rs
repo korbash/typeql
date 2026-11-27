@@ -246,11 +246,15 @@ impl Graph {
             );
         }
         // Rule 7 only proves a partition from filters of the target itself.
-        let mut evaluator = cell_evaluator()?;
         let mut tests = Vec::new();
         for part in &parts {
-            let mut test = None;
-            if let Some((receiver, predicate)) = filter_of(store, &part.domain)? {
+            let mut proof = None;
+            if let Some((receiver, test)) =
+                crate::semantic_plan::evaluation::Evaluator::filter_test(
+                    part.domain,
+                    &mut read_fetch,
+                )?
+            {
                 if receiver == *target
                     || store
                         .cell_dimension_domain(&receiver)?
@@ -258,35 +262,23 @@ impl Graph {
                         .transpose()?
                         .unwrap_or(false)
                 {
-                    if let Some((metric, entire, bound)) =
-                        evaluator.static_test(predicate, &mut read_fetch)?
-                    {
-                        test = Some((term(&metric, &mut read_fetch)?, metric, entire, bound));
-                    }
+                    proof = Some((
+                        term(&test.subject, &mut read_fetch)?,
+                        test.subject,
+                        test.entire,
+                        test.bound,
+                    ));
                 }
             }
-            tests.push(test);
+            tests.push(proof);
         }
         // Compare finite bounds in one pass over their normalized literals.
-        let finite = |dtype: &crate::semantic_plan::Type| {
-            use crate::sets::Node;
-            let alternatives = match dtype.set_node() {
-                Some(Node::Union { parts }) => parts.as_slice(),
-                _ => std::slice::from_ref(dtype),
-            };
-            alternatives
-                .iter()
-                .map(|part| match part.set_node() {
-                    Some(Node::Literal { primitive, value }) => {
-                        Some((primitive.clone(), value.clone()))
-                    }
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-        };
         let literals = tests
             .iter()
-            .map(|test| test.as_ref().and_then(|(_, _, _, bound)| finite(bound)))
+            .map(|test| {
+                test.as_ref()
+                    .and_then(|(_, _, _, bound)| bound.finite_literals())
+            })
             .collect::<Vec<_>>();
         let mut seen = std::collections::HashSet::new();
         let mut carrier = None;
@@ -328,7 +320,7 @@ impl Graph {
         }
         let partition = if same_test {
             let (_, _, entire, _) = tests[0].as_ref().expect("one static test");
-            match finite(entire).filter(|_| distinct_literals) {
+            match entire.finite_literals().filter(|_| distinct_literals) {
                 Some(values) => values.iter().all(|(primitive, value)| {
                     Some(primitive) == carrier.as_ref() && seen.contains(value)
                 }),
@@ -906,11 +898,6 @@ fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Result<Vec<Cell
     Ok(predicates)
 }
 
-/// `(receiver, predicate)` of `receiver:filter(predicate)`.
-fn filter_of(store: &crate::storage::Store, cell: &CellId) -> Result<Option<(CellId, CellId)>> {
-    crate::semantic_plan::evaluation::Evaluator::filter_inputs(*cell, &mut store.fetch())
-}
-
 impl crate::recoverability::Build for RecipeBuild<'_> {
     fn complete(&mut self, formula: CellFormula) -> Result<CellId> {
         complete(formula)
@@ -955,4 +942,11 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
             inputs: vec![CellInput::Cell(receiver), CellInput::Cell(key)],
         })
     }
+}
+
+/// The parent and predicate used to assemble recovery operations.
+fn filter_of(store: &crate::storage::Store, cell: &CellId) -> Result<Option<(CellId, CellId)>> {
+    let mut fetch = store.fetch();
+    let formula = fetch.cell(cell)?.formula.clone();
+    crate::semantic_plan::evaluation::Evaluator::filter_inputs(formula, &mut fetch)
 }

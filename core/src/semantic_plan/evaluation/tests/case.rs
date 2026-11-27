@@ -195,6 +195,7 @@ fn result_type_for_literal(cells: &Cells, id: &CellId) -> Type {
 
 fn subset(cells: &mut Cells, user: CellId, dtype: &Type, predicate: CellId) -> CellId {
     let source = Source::Filter {
+        proof: None,
         input: Box::new(Source::Input(user)),
         predicate: Expr::Input(predicate),
     };
@@ -393,4 +394,131 @@ fn case_reads_a_related_metric_explicitly_on_the_receiver() {
         matches!(branches[0].then_value, Expr::Apply { function, receiver }
         if function == manager_name && receiver == active)
     );
+}
+
+#[test]
+fn one_literal_type_through_case_choose_coalesce_and_filter() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let number = insert(
+        &mut cells,
+        CellFormula {
+            operation: Operation::fixture("test-number".into(), Datum::Null),
+            inputs: vec![],
+        },
+        Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(types["Number"].clone()),
+                source: None,
+            },
+            StaticType::Set(types["Number"].clone()),
+        )
+        .unwrap(),
+    );
+    let field = CellFormula {
+        operation: Operation::SourceField {
+            key: crate::semantic_plan::identity::MetricDeclKey {
+                namespace: "demo".into(),
+                domain: rows,
+                name: "value".into(),
+            },
+            fixture_identity: false,
+            unique: false,
+        },
+        inputs: vec![CellInput::Cell(rows), CellInput::Cell(number)],
+    };
+    let field_result = evaluate(&mut e, &field, &cells);
+    let x = insert(&mut cells, field, field_result);
+    let one = literal(&mut e, &mut cells, json!(1));
+    let call = |method, head, arguments, refs: &[CellId]| CellFormula {
+        operation: Operation::Call { method, arguments },
+        inputs: std::iter::once(head)
+            .chain(refs.iter().copied())
+            .map(CellInput::Cell)
+            .collect(),
+    };
+    let other = call(Method::Ne, x, vec![Syntax::Scalar(Datum::Number(1.0))], &[]);
+    let condition = evaluate(&mut e, &other, &cells);
+    let other = insert(&mut cells, other, condition);
+    let is_one = call(Method::Eq, x, vec![Syntax::Scalar(Datum::Number(1.0))], &[]);
+    let condition = evaluate(&mut e, &is_one, &cells);
+    let is_one = insert(&mut cells, is_one, condition);
+    let actual_case = evaluate(&mut e, &case(&rows, &[(other, one)], &x), &cells);
+    let actual_choose = evaluate(
+        &mut e,
+        &call(
+            Method::Choose,
+            other,
+            vec![Syntax::Input(1), Syntax::Input(2)],
+            &[one, x],
+        ),
+        &cells,
+    );
+    let lifted = case(&rows, &[], &one);
+    let lifted_result = evaluate(&mut e, &lifted, &cells);
+    let lifted = insert(&mut cells, lifted, lifted_result);
+    let actual_coalesce = evaluate(
+        &mut e,
+        &call(
+            Method::Coalesce,
+            lifted,
+            vec![Syntax::Scalar(Datum::Number(2.0))],
+            &[],
+        ),
+        &cells,
+    );
+    let actual_filter = e
+        .static_test(is_one, &mut |id: &CellId| Ok(cells[id].clone()))
+        .unwrap()
+        .unwrap()
+        .bound;
+    let expected = types["Number"].literal(&Datum::Integer(1)).unwrap();
+    for (path, actual) in [
+        ("case", result_type(&actual_case)),
+        ("coalesce", result_type(&actual_coalesce)),
+        ("filter", &actual_filter),
+        ("choose", result_type(&actual_choose)),
+    ] {
+        assert!(
+            actual.subtype(&expected).unwrap() && expected.subtype(actual).unwrap(),
+            "{path}: {actual:?} differs from {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn existing_case_guard_assumptions_and_unknown_default_feed_coalesce() {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let optional = types["Number"].union(&types["Null"]).unwrap();
+    let x = scalar(&mut cells, &rows, &item, &optional, json!(0), true);
+    let key = membership(&mut e, &mut cells, x, Syntax::Scalar(Datum::Null), None);
+    let zero = literal(&mut e, &mut cells, json!(0));
+    let optional_guard = types["Bool"].union(&types["Null"]).unwrap();
+    let unknown = scalar(&mut cells, &rows, &item, &optional_guard, json!(null), true);
+    for (guard, success, default, expected) in [
+        (key, zero, x, &types["Number"]),
+        (unknown, zero, x, &optional),
+    ] {
+        let selected = case(&rows, &[(guard, success)], &default);
+        let result = evaluate(&mut e, &selected, &cells);
+        let selected = insert(&mut cells, selected, result);
+        let fallback = CellFormula {
+            operation: Operation::Call {
+                method: Method::Coalesce,
+                arguments: vec![Syntax::Input(1)],
+            },
+            inputs: vec![CellInput::Cell(selected), CellInput::Cell(x)],
+        };
+        let result = evaluate(&mut e, &fallback, &cells);
+        let actual = result_type(&result);
+        assert!(
+            actual.subtype(expected).unwrap() && expected.subtype(actual).unwrap(),
+            "{actual:?} differs from {expected:?}"
+        );
+    }
 }

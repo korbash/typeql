@@ -47,7 +47,7 @@ pub(crate) fn project(
 
 /// Select a role using the exact layout tag when alternatives place it in
 /// different positions.
-pub(crate) fn project_role(
+pub(crate) fn lower_projection(
     expression: Expr,
     dtype: &Type,
     projection: super::types::FieldProjection,

@@ -70,7 +70,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     };
     assert!(matches!(group_key, Some(Expr::Input(id)) if id == &nullable_key));
     assert!(
-        matches!(input.as_ref(),Source::Filter{input,predicate:Expr::Node(node)} if matches!(input.as_ref(),Source::Input(id) if id==&amount) && matches!(node.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated && id==&nullable_key))
+        matches!(input.as_ref(),Source::Filter{input,predicate:Expr::Node(node),..} if matches!(input.as_ref(),Source::Input(id) if id==&amount) && matches!(node.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {value:Expr::Input(id)} } if meta.negated && id==&nullable_key))
     );
     result.validate_inputs(&formula).unwrap();
     let other = constant(&mut cells, &domain, &item, &types["String"], 0);
@@ -127,6 +127,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
             panic!("metric")
         };
         plan.source = Source::Filter {
+            proof: None,
             input: Box::new(plan.source.clone()),
             predicate: Expr::Node(Box::new(Expression {
                 meta: Default::default(),
@@ -684,6 +685,7 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
             panic!("metric")
         };
         plan.source = Source::Filter {
+            proof: None,
             input: Box::new(plan.source.clone()),
             predicate: Expr::Node(Box::new(Expression {
                 meta: Default::default(),

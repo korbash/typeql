@@ -23,6 +23,7 @@ impl Evaluator {
         let source = Source::Input(*key);
         let input = if nullable {
             Source::Filter {
+                proof: None,
                 input: Box::new(source),
                 predicate: Expr::Node(Box::new(Expression {
                     meta: crate::formula::Metadata {

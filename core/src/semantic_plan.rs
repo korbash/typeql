@@ -11,7 +11,6 @@ pub(crate) mod depth;
 pub(crate) mod domains;
 pub(crate) mod evaluation;
 pub(crate) mod identity;
-pub(crate) mod inference;
 pub(crate) mod membership;
 pub(crate) mod presentation;
 pub(crate) mod product;

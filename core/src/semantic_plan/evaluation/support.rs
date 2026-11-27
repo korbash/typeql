@@ -60,6 +60,7 @@ impl Evaluator {
         if matches!(formula.operation, Operation::Defined) {
             let source = if nullable {
                 Source::Filter {
+                    proof: Some(Self::presence_filter_bound(first.cell, true, fetch)?),
                     input: Box::new(source),
                     predicate: present,
                 }
@@ -131,7 +132,9 @@ pub(super) fn filter_observes(
     let mut visited = std::collections::BTreeSet::new();
     loop {
         match source {
-            Source::Filter { input, predicate } => {
+            Source::Filter {
+                input, predicate, ..
+            } => {
                 if let Expr::Input(test) = &predicate {
                     let (formula, _) = fetch.read(test)?;
                     if let Operation::Call {

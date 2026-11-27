@@ -4,6 +4,16 @@ use crate::formula::ExpressionKind;
 use crate::semantic_plan::{basic as kernel, BinaryValue};
 use crate::storage_kind::StorageKind as Kind;
 use cell_operation::{Argument as Syntax, Datum};
+
+fn choice_operand(input: &kernel::Input) -> Result<Type> {
+    let dtype = &input.value.value_type;
+    if !input.value.nullable && !input.literal_value.is_null() && dtype.tag() != "literal" {
+        dtype.literal(&input.literal_value)
+    } else {
+        Ok(dtype.clone())
+    }
+}
+
 impl Evaluator {
     pub(super) fn basic_input(
         &self,
@@ -170,6 +180,7 @@ impl Evaluator {
                     Value::Set {
                         plan: super::super::values::SetPlan::Static(domain.clone()),
                         source: Some(Source::Filter {
+                            proof: None,
                             input: Box::new(Source::Input(first.cell.clone())),
                             predicate,
                         }),
@@ -238,6 +249,20 @@ impl Evaluator {
                 self.basic_literal(argument, expected.as_ref())?
             });
         }
+        let choice = if matches!(
+            operation,
+            kernel::Operation::Coalesce | kernel::Operation::Choose
+        ) {
+            Some((
+                choice_operand(&receiver),
+                operands
+                    .iter()
+                    .map(choice_operand)
+                    .collect::<Result<Vec<_>>>(),
+            ))
+        } else {
+            None
+        };
         let precision = operands
             .first()
             .and_then(|operand| operand.literal_value.as_f64());
@@ -252,19 +277,24 @@ impl Evaluator {
             let name = method.map_or("unary", |method| method.name());
             super::source_mismatch(error, name, &inputs, &mut *fetch)
         })?;
-        if matches!(
-            operation,
-            kernel::Operation::Coalesce | kernel::Operation::Choose
-        ) {
-            let initial = crate::semantics::scalar(
-                &output.returns,
-                self.builtins.require("Null")?,
-                output.nullable,
-            )?
-            .returns;
-            let plan = &output.expression;
-            output.returns = self.infer_formula(plan, &initial, fetch)?;
-            output.nullable = !output.returns.disjoint(self.builtins.require("Null")?)?;
+        if let Some((head, peers)) = choice {
+            let (head, peers) = (head?, peers?);
+            let null = self.builtins.require("Null")?.clone();
+            output.returns = if matches!(operation, kernel::Operation::Coalesce) {
+                super::case::coalesce_type(std::iter::once(&head).chain(&peers), &null)?
+            } else {
+                self.choose_result(
+                    formula,
+                    first,
+                    &head,
+                    &peers,
+                    &arguments,
+                    &inputs,
+                    &mut output.expression,
+                    fetch,
+                )?
+            };
+            output.nullable = !output.returns.disjoint(&null)?;
         }
         let result = output.returns;
         let scalar =

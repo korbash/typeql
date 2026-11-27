@@ -27,6 +27,8 @@ pub(crate) enum Source {
     Filter {
         input: Box<Source>,
         predicate: Expr,
+        #[serde(skip)]
+        proof: Option<std::sync::Arc<super::evaluation::FilterBound>>,
     },
     Image {
         input: Box<Source>,
@@ -294,7 +296,9 @@ impl Source {
                 left.visit_inputs(visit)?;
                 right.visit_inputs(visit)
             }
-            Source::Filter { input, predicate } => {
+            Source::Filter {
+                input, predicate, ..
+            } => {
                 input.visit_inputs(visit)?;
                 predicate.visit_inputs(visit)
             }
@@ -441,9 +445,14 @@ pub(crate) fn resolve_source(
                 right: Box::new(walk(right, formula, fetch, active)?),
                 roles: roles.clone(),
             }),
-            Source::Filter { input, predicate } => Ok(Source::Filter {
+            Source::Filter {
+                input,
+                predicate,
+                proof,
+            } => Ok(Source::Filter {
                 input: Box::new(walk(input, formula, fetch, active)?),
                 predicate: predicate.clone(),
+                proof: proof.clone(),
             }),
             Source::Image { input, key } => Ok(Source::Image {
                 input: Box::new(walk(input, formula, fetch, active)?),

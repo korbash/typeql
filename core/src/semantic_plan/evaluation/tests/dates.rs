@@ -555,6 +555,7 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
             panic!()
         };
         p.source = Source::Filter {
+            proof: None,
             input: Box::new(Source::Input(d.clone())),
             predicate: Expr::Node(Box::new(Expression {
                 meta: Metadata::default(),

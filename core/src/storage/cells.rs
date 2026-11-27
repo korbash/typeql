@@ -121,6 +121,7 @@ pub(crate) struct Cell {
     pub dimension: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
     pub declaration_domain: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
     pub recovery_term: OnceLock<Arc<crate::recoverability::Term>>,
+    pub static_test: OnceLock<crate::semantic_plan::evaluation::PredicateProof>,
     pub population_identity: OnceLock<CellId>,
 }
 
@@ -133,6 +134,7 @@ impl Cell {
             dimension: OnceLock::new(),
             declaration_domain: OnceLock::new(),
             recovery_term: OnceLock::new(),
+            static_test: OnceLock::new(),
             population_identity: OnceLock::new(),
         })
     }
@@ -178,6 +180,10 @@ impl Name {
 pub(crate) trait ReadCells {
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>>;
 
+    fn builtin_types(&self) -> Option<crate::temporal::Types> {
+        None
+    }
+
     fn read(&mut self, id: &CellId) -> Result<(Formula, CellResult)> {
         let cell = self.cell(id)?;
         Ok((cell.formula.clone(), cell.result.clone()))
@@ -192,6 +198,9 @@ impl<F: FnMut(&CellId) -> Result<(Formula, CellResult)>> ReadCells for F {
 }
 
 impl<'a, 'b> ReadCells for &'a mut (dyn ReadCells + 'b) {
+    fn builtin_types(&self) -> Option<crate::temporal::Types> {
+        (**self).builtin_types()
+    }
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
         (**self).cell(id)
     }
@@ -201,6 +210,12 @@ impl<'a, 'b> ReadCells for &'a mut (dyn ReadCells + 'b) {
 pub(crate) struct CellReader<'a>(Option<&'a Store>);
 
 impl ReadCells for CellReader<'_> {
+    fn builtin_types(&self) -> Option<crate::temporal::Types> {
+        Some(self.0.map_or_else(
+            || crate::context::with(|ctx| ctx.store.sdk_types().clone()),
+            |store| store.sdk_types().clone(),
+        ))
+    }
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
         match self.0 {
             Some(store) => store.require_cell(id),
@@ -215,6 +230,9 @@ pub(crate) struct CellOverlay<'a> {
 }
 
 impl ReadCells for CellOverlay<'_> {
+    fn builtin_types(&self) -> Option<crate::temporal::Types> {
+        Some(self.store.sdk_types().clone())
+    }
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
         self.local
             .get(id)

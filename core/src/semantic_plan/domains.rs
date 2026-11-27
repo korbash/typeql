@@ -20,7 +20,6 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 pub(crate) struct Domain {
     upper: Type,
     source: Source,
-    filter_test: Option<(crate::recoverability::Term, Type)>,
 }
 
 pub(crate) enum Compatibility {
@@ -56,7 +55,6 @@ impl Domain {
                 domain: upper.clone(),
             },
             upper,
-            filter_test: None,
         }
     }
 
@@ -155,7 +153,6 @@ impl Domain {
         Ok(Self {
             source: keys.source(source)?,
             upper: upper.clone(),
-            filter_test: None,
         })
     }
 
@@ -193,42 +190,13 @@ impl Domain {
         Ok(self.upper.is_empty()? || disjoint(&self.source, &self.source)?)
     }
 
-    pub(crate) fn with_filter_test(
-        mut self,
-        term: crate::recoverability::Term,
-        bound: Type,
-    ) -> Self {
-        self.filter_test = Some((term, bound));
-        self
-    }
-
     pub(crate) fn compatibility(&self, other: &Self) -> Result<Compatibility> {
-        let mut typed_disjoint = false;
-        let mut ab = false;
-        let mut ba = false;
-        if let (
-            Source::Filter { input: a, .. },
-            Source::Filter { input: b, .. },
-            Some((subject_a, bound_a)),
-            Some((subject_b, bound_b)),
-        ) = (
-            &self.source,
-            &other.source,
-            &self.filter_test,
-            &other.filter_test,
-        ) {
-            if subject_a == subject_b && a.comparison_key()? == b.comparison_key()? {
-                ab = bound_b.subtype(bound_a)?;
-                ba = bound_a.subtype(bound_b)?;
-                typed_disjoint = bound_a.disjoint(bound_b)?;
-            }
-        }
-        let ab = ab || self.covers(other)?;
-        let ba = ba || other.covers(self)?;
+        let ab = self.covers(other)?;
+        let ba = other.covers(self)?;
         if ab && ba {
             return Ok(Compatibility::Equal);
         }
-        if ab || ba || typed_disjoint || self.disjoint(other)? {
+        if ab || ba || self.disjoint(other)? {
             return Ok(Compatibility::Compatible);
         }
         if self.has_facts_outside(other)?
@@ -279,14 +247,22 @@ pub(super) fn source_covers(
             return Ok(true);
         }
     }
-    if let Source::Filter { input, predicate } = receiver {
-        if constant(predicate) == Some(false) || source_covers(domain, input, upper)? {
+    if let Source::Filter {
+        input,
+        predicate,
+        proof,
+    } = receiver
+    {
+        if empty_filter(predicate, proof.as_deref())? || source_covers(domain, input, upper)? {
             return Ok(true);
         }
     }
     // A filter whose predicate is proven true keeps its whole input, as in
     // `Emailed & User` for `Emailed ⊆ User`.
-    if let Source::Filter { input, predicate } = domain {
+    if let Source::Filter {
+        input, predicate, ..
+    } = domain
+    {
         if constant(predicate) == Some(true) && source_covers(input, receiver, upper)? {
             return Ok(true);
         }
@@ -299,20 +275,20 @@ pub(super) fn source_covers(
             && source_covers(input, candidate, None)?);
     }
     match (domain, receiver) {
-        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) if upper.is_some() => {
-            b.subtype(a)
-        }
         (
             Source::Filter {
                 input: a,
-                predicate: ap,
+                proof: Some(left),
+                ..
             },
             Source::Filter {
                 input: b,
-                predicate: bp,
+                proof: Some(right),
+                ..
             },
-        ) if crate::storage::canonical_key(ap)? == crate::storage::canonical_key(bp)? => {
-            source_covers(a, b, upper)
+        ) if left.covers(right)? => source_covers(a, b, upper),
+        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) if upper.is_some() => {
+            b.subtype(a)
         }
         (_, Source::Union(parts)) => {
             for part in parts {
@@ -345,14 +321,35 @@ fn disjoint(a: &Source, b: &Source) -> Result<bool> {
             }
             Ok(true)
         }
-        (Source::Filter { predicate: a, .. }, Source::Filter { predicate: b, .. })
-            if contradictory(a, b)? =>
-        {
-            Ok(true)
-        }
-        (Source::Filter { input, predicate }, other)
-        | (other, Source::Filter { input, predicate }) => {
-            if constant(predicate) == Some(false) {
+        (
+            Source::Filter {
+                input: a,
+                proof: Some(left),
+                ..
+            },
+            Source::Filter {
+                input: b,
+                proof: Some(right),
+                ..
+            },
+        ) if left.disjoint(right, || Ok(a.comparison_key()? == b.comparison_key()?))? => Ok(true),
+        (
+            Source::Filter {
+                input,
+                predicate,
+                proof,
+            },
+            other,
+        )
+        | (
+            other,
+            Source::Filter {
+                input,
+                predicate,
+                proof,
+            },
+        ) => {
+            if empty_filter(predicate, proof.as_deref())? {
                 return Ok(true);
             }
             disjoint(input, other)
@@ -388,6 +385,14 @@ fn nominal_witnesses(domain: &Type) -> Vec<Type> {
     }
 }
 
+fn empty_filter(predicate: &Expr, proof: Option<&super::evaluation::FilterBound>) -> Result<bool> {
+    Ok(constant(predicate) == Some(false)
+        || proof
+            .map(super::evaluation::FilterBound::is_empty)
+            .transpose()?
+            .unwrap_or(false))
+}
+
 fn constant(predicate: &Expr) -> Option<bool> {
     match predicate {
         Expr::Node(node) => match node.as_ref() {
@@ -399,64 +404,6 @@ fn constant(predicate: &Expr) -> Option<bool> {
         },
         _ => None,
     }
-}
-
-fn contradictory(a: &Expr, b: &Expr) -> Result<bool> {
-    use crate::formula::Operator::*;
-    use crate::storage::canonical_key;
-    let (Expr::Node(a), Expr::Node(b)) = (a, b) else {
-        return Ok(false);
-    };
-    if let (
-        Expression {
-            meta: am,
-            kind: ExpressionKind::NullCheck { value: a },
-        },
-        Expression {
-            meta: bm,
-            kind: ExpressionKind::NullCheck { value: b },
-        },
-    ) = (a.as_ref(), b.as_ref())
-    {
-        return Ok(am.negated != bm.negated && canonical_key(a)? == canonical_key(b)?);
-    }
-    if let (
-        Expression {
-            kind:
-                ExpressionKind::Compare {
-                    operator: a,
-                    left: al,
-                    right: ar,
-                    ..
-                },
-            ..
-        },
-        Expression {
-            kind:
-                ExpressionKind::Compare {
-                    operator: b,
-                    left: bl,
-                    right: br,
-                    ..
-                },
-            ..
-        },
-    ) = (a.as_ref(), b.as_ref())
-    {
-        let opposite = matches!(
-            (a, b),
-            (Equal, NotEqual)
-                | (NotEqual, Equal)
-                | (Less, GreaterEqual)
-                | (GreaterEqual, Less)
-                | (LessEqual, Greater)
-                | (Greater, LessEqual)
-        );
-        return Ok(opposite
-            && canonical_key(al)? == canonical_key(bl)?
-            && canonical_key(ar)? == canonical_key(br)?);
-    }
-    Ok(false)
 }
 
 /// Group keys remain available at the group grain even when their original
@@ -588,8 +535,12 @@ impl PopulationKeys<'_> {
                 right: Box::new(self.source(*right)?),
                 roles,
             },
-            Source::Filter { input, predicate } => {
-                let predicate = self.filter_predicate(&input, predicate)?;
+            Source::Filter {
+                input,
+                predicate,
+                proof,
+            } => {
+                let normalized = self.filter_predicate(&input, predicate.clone())?;
                 let input = self.source(*input)?;
                 let repeated = if let Source::Filter {
                     predicate: previous,
@@ -597,16 +548,21 @@ impl PopulationKeys<'_> {
                 } = &input
                 {
                     crate::storage::canonical_key(previous)?
-                        == crate::storage::canonical_key(&predicate)?
+                        == crate::storage::canonical_key(&normalized)?
                 } else {
                     false
                 };
-                if constant(&predicate) == Some(true) || repeated {
+                if constant(&normalized) == Some(true) || repeated {
                     input
                 } else {
+                    let proof = match proof {
+                        Some(proof) => Some(proof),
+                        None => super::evaluation::Evaluator::filter_bound(&predicate, self.fetch)?,
+                    };
                     Source::Filter {
                         input: Box::new(input),
-                        predicate,
+                        predicate: normalized,
+                        proof,
                     }
                 }
             }
@@ -697,18 +653,21 @@ mod tests {
             name: "User".into(),
         }));
         let emailed = Source::Filter {
+            proof: None,
             input: Box::new(Source::Nominal {
                 domain: user.clone(),
             }),
             predicate: Expr::Input(CellId::fixture("email-defined")),
         };
         let both = Source::Filter {
+            proof: None,
             input: Box::new(emailed.clone()),
             predicate: literal(true),
         };
         assert!(source_covers(&emailed, &both, Some(&user)).unwrap());
         assert!(source_covers(&both, &emailed, Some(&user)).unwrap());
         let none = Source::Filter {
+            proof: None,
             input: Box::new(emailed.clone()),
             predicate: literal(false),
         };

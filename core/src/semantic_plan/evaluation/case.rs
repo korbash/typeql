@@ -31,6 +31,21 @@ fn either(left: &Type, right: &Type) -> Result<Type> {
     left.join(right)
 }
 
+/// Each operand is reached only if every earlier one can be Null.
+pub(super) fn coalesce_type<'a>(
+    inputs: impl IntoIterator<Item = &'a Type>,
+    null: &Type,
+) -> Result<Type> {
+    let mut result = Type::empty();
+    for input in inputs {
+        result = either(&result, &input.without_null(null)?)?;
+        if input.disjoint(null)? {
+            return Ok(result);
+        }
+    }
+    either(&result, null)
+}
+
 fn alternatives(source: Source) -> Vec<Source> {
     match source {
         Source::Union(parts) => parts,
@@ -55,6 +70,80 @@ fn projection_relative_to(subject: &Term, parent: &Term, path: &mut Vec<String>)
     false
 }
 
+/// A predicate's exact true range on one of its inputs.
+#[derive(Clone)]
+pub(crate) struct StaticTest {
+    pub(crate) subject: CellId,
+    pub(crate) entire: Type,
+    pub(crate) bound: Type,
+    presence: Option<bool>,
+}
+
+/// The value range and the Boolean proposition tested by one filter.
+#[derive(Clone, Debug)]
+pub(crate) struct FilterBound {
+    value: Option<(Term, Type)>,
+    proposition: (Proposition, Type),
+}
+
+impl FilterBound {
+    pub(crate) fn covers(&self, other: &Self) -> Result<bool> {
+        if self.proposition.0 == other.proposition.0
+            && other.proposition.1.subtype(&self.proposition.1)?
+        {
+            return Ok(true);
+        }
+        match (&self.value, &other.value) {
+            (Some((a, bound)), Some((b, candidate))) if a == b => candidate.subtype(bound),
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn disjoint(
+        &self,
+        other: &Self,
+        same_grain: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if self.proposition.0 == other.proposition.0
+            && self.proposition.1.disjoint(&other.proposition.1)?
+        {
+            return Ok(true);
+        }
+        match (&self.value, &other.value) {
+            (Some((a, left)), Some((b, right))) if a == b && same_grain()? => left.disjoint(right),
+            _ => Ok(false),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> Result<bool> {
+        if let Some((_, range)) = &self.value {
+            if range.is_empty()? {
+                return Ok(true);
+            }
+        }
+        self.proposition.1.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Proposition {
+    Predicate(Term),
+    Presence(Term),
+    Comparison(Operator, Compared, Compared),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Compared {
+    Literal(Type),
+    Expression(Term),
+}
+
+#[derive(Clone)]
+pub(crate) struct PredicateProof {
+    value: Option<StaticTest>,
+    filter: std::sync::Arc<FilterBound>,
+}
+
 struct Membership {
     subject: CellId,
     subject_type: Type,
@@ -74,7 +163,7 @@ impl Membership {
         } else {
             self.static_target.negate()
         };
-        if matched && self.comparison {
+        if self.comparison {
             bound.without_null(&Type::builtin(
                 crate::semantic_plan::identity::BuiltinKind::Null,
             ))
@@ -233,6 +322,12 @@ impl BranchBounds {
         Ok(false)
     }
 
+    fn unconstrained(&self) -> bool {
+        self.types.is_empty()
+            && self.populations.len() == 1
+            && !self.has_population_fact(&self.receiver)
+    }
+
     fn has_population_fact(&self, subject: &CellId) -> bool {
         self.populations.get(subject).is_some_and(|population| {
             *subject != self.receiver
@@ -373,7 +468,14 @@ impl Evaluator {
         let (formula, mut value) = fetch.read(id)?;
         let unnarrowed = value.type_hash.clone();
         let mut changed = false;
-        let case = matches!(formula.operation, Operation::Case);
+        let case = matches!(
+            formula.operation,
+            Operation::Case
+                | Operation::Call {
+                    method: Method::Choose,
+                    ..
+                }
+        );
         let opaque = case && self.branches.nested >= NESTED_CASES;
         if let (Value::Metric(plan), false) = (&value.value, opaque) {
             // Inputs of a case cell are one nesting level deeper.
@@ -689,13 +791,60 @@ impl Evaluator {
         Completed::new(refined.value, refined.r#type)
     }
 
+    pub(super) fn filtered_domain(
+        &mut self,
+        receiver: &Input,
+        predicate: &Input,
+        domain: &Type,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Type> {
+        // x ∉ A ⇒ p(x) = null, and a filter keeps only true facts (§2). A
+        // predicate on a disjoint domain is not applicable to the receiver;
+        // a partial one keeps facts inside its domain only.
+        let applies = &metric(predicate)?.1.domain;
+        if applies.disjoint(domain)? {
+            return Err(format!(
+                "filter predicate on {} is not applicable to receiver domain {}",
+                applies.qualified()?,
+                domain.qualified()?
+            )
+            .into());
+        }
+        let domain = domain.meet(applies)?;
+        // A direct membership can describe the public upper type. Other
+        // conditions still constrain formulas evaluated on the filter's facts.
+        let Operation::Call {
+            method: Method::Is,
+            arguments,
+        } = &predicate.formula.operation
+        else {
+            return Ok(domain);
+        };
+        let [cell_operation::Argument::Dimension(index) | cell_operation::Argument::Input(index)] =
+            arguments.as_slice()
+        else {
+            return Ok(domain);
+        };
+        let Some(CellInput::Cell(target)) = predicate.formula.inputs.get(*index) else {
+            return Ok(domain);
+        };
+        if !matches!(fetch.cell(target)?.result.r#type, StaticType::Set(_)) {
+            return Ok(domain);
+        }
+        if let Some(test) = self.case_membership(predicate, false, fetch)? {
+            if test.subject == receiver.cell {
+                return domain.restrict(&test.bound(true)?);
+            }
+        }
+        Ok(domain)
+    }
+
     /// Outermost filter of a saved dimension, following object aliases.
     pub(crate) fn filter_inputs(
-        mut cell: CellId,
+        mut formula: CellFormula,
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<(CellId, CellId)>> {
         loop {
-            let (formula, _) = fetch.read(&cell)?;
             let mut inputs = formula.inputs.into_iter().filter_map(|input| match input {
                 CellInput::Cell(cell) => Some(cell),
                 CellInput::Name(_) => None,
@@ -709,9 +858,9 @@ impl Evaluator {
                 (
                     Operation::NamedValue { .. } | Operation::PreparedFields(_),
                     Some(selected),
-                    None,
-                    None,
-                ) => cell = selected,
+                    _,
+                    _,
+                ) => formula = fetch.read(&selected)?.0,
                 (
                     Operation::Call {
                         method: Method::Filter,
@@ -733,13 +882,164 @@ impl Evaluator {
         &mut self,
         cell: CellId,
         fetch: &mut Fetch<'_>,
-    ) -> Result<Option<(CellId, Type, Type)>> {
-        let (formula, value) = fetch.read(&cell)?;
+    ) -> Result<Option<StaticTest>> {
+        Ok(self.predicate_proof(cell, fetch)?.value)
+    }
+
+    fn predicate_proof(&mut self, cell: CellId, fetch: &mut Fetch<'_>) -> Result<PredicateProof> {
+        let vertex = fetch.cell(&cell)?;
+        if let Some(proof) = vertex.static_test.get() {
+            return Ok(proof.clone());
+        }
+        let value = self.compute_static_test(cell, &vertex, fetch)?;
+        let typed_value = value
+            .as_ref()
+            .map(|test| {
+                Ok::<_, crate::CoreError>((term(&test.subject, fetch)?, test.bound.clone()))
+            })
+            .transpose()?;
+        let presence = value
+            .as_ref()
+            .and_then(|test| test.presence)
+            .zip(typed_value.as_ref().map(|(term, _)| term.clone()))
+            .map(|(truth, term)| (Proposition::Presence(term), truth));
+        let boolean = self.builtins.require("Bool")?.clone();
+        let proposition = match presence {
+            Some(presence) => Some(presence),
+            None => self.comparison_proposition(&vertex.formula, fetch)?,
+        };
+        let proposition = if let Some((key, truth)) = proposition {
+            (key, boolean.literal(&truth.into())?)
+        } else {
+            (
+                Proposition::Predicate(term(&cell, fetch)?),
+                value_type(&vertex.result)?.restrict(&boolean.literal(&true.into())?)?,
+            )
+        };
+        let filter = FilterBound {
+            value: typed_value,
+            proposition,
+        };
+        let proof = PredicateProof {
+            value,
+            filter: std::sync::Arc::new(filter),
+        };
+        let _ = vertex.static_test.set(proof.clone());
+        Ok(proof)
+    }
+
+    /// Comparison complements constrain the same Boolean proposition. Null
+    /// comparison inputs yield Null and select neither polarity of the filter.
+    fn comparison_proposition(
+        &mut self,
+        formula: &CellFormula,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<(Proposition, bool)>> {
+        let Operation::Call { method, arguments } = &formula.operation else {
+            return Ok(None);
+        };
+        let (operator, truth) = match method {
+            Method::Eq => (Operator::Equal, true),
+            Method::Ne => (Operator::Equal, false),
+            Method::Lt => (Operator::Less, true),
+            Method::Gte => (Operator::Less, false),
+            Method::Lte => (Operator::LessEqual, true),
+            Method::Gt => (Operator::LessEqual, false),
+            _ => return Ok(None),
+        };
+        let [argument] = arguments.as_slice() else {
+            return Ok(None);
+        };
+        let inputs = self.check_inputs(formula, fetch)?;
+        let Some(left) = inputs.first() else {
+            return Ok(None);
+        };
+        let left = Compared::Expression(term(&left.cell, fetch)?);
+        let right = if let Some(literal) = self.comparison_literal_type(argument, &inputs, fetch)? {
+            Compared::Literal(literal)
+        } else if let Some(right) = argument.input().and_then(|index| inputs.get(index)) {
+            Compared::Expression(term(&right.cell, fetch)?)
+        } else {
+            return Ok(None);
+        };
+        Ok(Some((
+            Proposition::Comparison(operator, left, right),
+            truth,
+        )))
+    }
+
+    /// Implicit Defined(f) uses the same range as the public f:is_not().
+    pub(super) fn presence_filter_bound(
+        subject: CellId,
+        present: bool,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<std::sync::Arc<FilterBound>> {
+        let vertex = fetch.cell(&subject)?;
+        let dtype = value_type(&vertex.result)?;
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let range = if present {
+            dtype.without_null(&null)?
+        } else {
+            dtype.restrict(&null)?
+        };
+        let subject = term(&subject, fetch)?;
+        let boolean = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool);
+        Ok(std::sync::Arc::new(FilterBound {
+            value: Some((subject.clone(), range)),
+            proposition: (
+                Proposition::Presence(subject),
+                boolean.literal(&present.into())?,
+            ),
+        }))
+    }
+
+    pub(crate) fn filter_bound(
+        predicate: &Expr,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<std::sync::Arc<FilterBound>>> {
+        match predicate {
+            Expr::Input(predicate) => {
+                Ok(Self::saved_predicate_proof(*predicate, fetch)?.map(|proof| proof.filter))
+            }
+            Expr::Node(node) => match &node.kind {
+                // Recover graph-owned evidence after reopening a persisted
+                // source. The implicit Null check has a subject cell but
+                // no predicate cell.
+                ExpressionKind::NullCheck {
+                    value: Expr::Input(subject),
+                } => Self::presence_filter_bound(*subject, node.meta.negated, fetch).map(Some),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    fn saved_predicate_proof(
+        predicate: CellId,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<PredicateProof>> {
+        if let Some(proof) = fetch.cell(&predicate)?.static_test.get() {
+            return Ok(Some(proof.clone()));
+        }
+        let Some(builtins) = fetch.builtin_types() else {
+            return Ok(None);
+        };
+        Self::new(&builtins)?
+            .predicate_proof(predicate, fetch)
+            .map(Some)
+    }
+
+    fn compute_static_test(
+        &mut self,
+        cell: CellId,
+        vertex: &crate::storage::GraphCell,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<StaticTest>> {
         let Some(test) = self.case_membership(
             &Input {
                 cell,
-                formula,
-                value,
+                formula: vertex.formula.clone(),
+                value: vertex.result.clone(),
             },
             false,
             fetch,
@@ -751,7 +1051,28 @@ impl Evaluator {
             return Ok(None);
         }
         let bound = test.subject_type.restrict(&test.bound(true)?)?;
-        Ok(Some((test.subject, test.subject_type, bound)))
+        Ok(Some(StaticTest {
+            subject: test.subject,
+            entire: test.subject_type,
+            bound,
+            presence: (!test.comparison
+                && test.target == Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
+            .then_some(test.negated),
+        }))
+    }
+
+    /// The graph-derived bound shared by domain proofs and row-key recovery.
+    pub(crate) fn filter_test(
+        domain: CellId,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Option<(CellId, StaticTest)>> {
+        let formula = fetch.cell(&domain)?.formula.clone();
+        let Some((parent, predicate)) = Self::filter_inputs(formula, fetch)? else {
+            return Ok(None);
+        };
+        Ok(Self::saved_predicate_proof(predicate, fetch)?
+            .and_then(|proof| proof.value)
+            .map(|test| (parent, test)))
     }
 
     /// Type of a formula on a filtered set, including inherited aliases
@@ -788,6 +1109,10 @@ impl Evaluator {
                     [CellInput::Cell(parent), CellInput::Cell(condition)],
                 ) => {
                     current = *parent;
+                    if let Some(test) = self.static_test(*condition, fetch)? {
+                        constraints.push((term(&test.subject, fetch)?, test.bound));
+                        continue;
+                    }
                     let (formula, value) = fetch.read(condition)?;
                     let condition = Input {
                         cell: *condition,
@@ -832,11 +1157,8 @@ impl Evaluator {
         if matches!(value.value.r#type, StaticType::Literal(_)) {
             return Ok((Expr::Input(value.cell), value_type(&value.value)?.clone()));
         }
-        let unconstrained = bounds.types.is_empty()
-            && bounds.populations.len() == 1
-            && !bounds.has_population_fact(&receiver.cell);
         let narrowed;
-        let refined = if unconstrained {
+        let refined = if bounds.unconstrained() {
             &value.value
         } else {
             let key = bounds.key()?;
@@ -869,6 +1191,83 @@ impl Evaluator {
             return Err("case branch application did not produce a metric".into());
         };
         Ok((plan.expression, dtype.result))
+    }
+
+    pub(super) fn choose_result(
+        &mut self,
+        formula: &CellFormula,
+        condition: &Input,
+        ty: &Type,
+        branches: &[Type],
+        arguments: &[cell_operation::Argument],
+        inputs: &[Input],
+        expression: &mut Expr,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Type> {
+        let null = self.builtins.require("Null")?.clone();
+        let boolean = self.builtins.require("Bool")?.clone();
+        let mut result = ty.restrict(&null)?;
+        let base = match self.branches.ambient.take() {
+            Some((inputs, bounds)) if inputs == formula.inputs => bounds,
+            _ => {
+                let source = match &condition.value.value {
+                    Value::Metric(plan) => super::super::values::resolve_source(
+                        &plan.source,
+                        &condition.formula,
+                        &mut *fetch,
+                    )?,
+                    _ => Source::Unit,
+                };
+                BranchBounds::new(condition.cell, source, true)
+            }
+        };
+        let mut live = [false; 2];
+        for ((truth, live), (fallback, argument)) in [true, false]
+            .into_iter()
+            .zip(&mut live)
+            .zip(branches.iter().zip(arguments))
+        {
+            if ty.disjoint(&boolean.literal(&truth.into())?)? {
+                continue;
+            }
+            let mut bounds = base.clone();
+            for test in self.matching_tests(condition, truth, true, fetch)? {
+                bounds.assume(&test, truth)?;
+            }
+            if !bounds.reachable {
+                continue;
+            }
+            let dtype = if let Some(value) = argument
+                .input()
+                .and_then(|i| inputs.get(i))
+                .filter(|_| !bounds.unconstrained())
+            {
+                let key = bounds.key()?;
+                self.branch_cell(&value.cell, &bounds, &key, fetch)?;
+                let narrowed = &self.branches.narrowed[&(key, value.cell)].1;
+                fallback.restrict(value_type(narrowed)?)?
+            } else {
+                fallback.clone()
+            };
+            *live = true;
+            result = either(&result, &dtype)?;
+        }
+        let Expr::Node(plan) = expression else {
+            unreachable!("choose builds a case expression")
+        };
+        let ExpressionKind::Case { branches, default } = &mut plan.kind else {
+            unreachable!("choose builds a case expression")
+        };
+        if !live[0] {
+            branches
+                .last_mut()
+                .expect("choose has a true arm")
+                .then_value = null_value();
+        }
+        if !live[1] {
+            *default = null_value();
+        }
+        Ok(result)
     }
 
     pub(super) fn case(
@@ -996,5 +1395,30 @@ impl Evaluator {
                 result: returns,
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{datum::Datum, semantic_plan::identity::BuiltinKind};
+
+    #[test]
+    fn ordered_fallback_keeps_false_zero_empty_string_and_only_reachable_types() -> Result<()> {
+        let null = Type::builtin(BuiltinKind::Null);
+        let alternative =
+            Type::builtin(BuiltinKind::String).literal(&Datum::String("unreachable".into()))?;
+        for (carrier, value) in [
+            (BuiltinKind::Bool, Datum::Boolean(false)),
+            (BuiltinKind::Number, Datum::Integer(0)),
+            (BuiltinKind::String, Datum::String(String::new())),
+        ] {
+            let literal = Type::builtin(carrier).literal(&value)?;
+            let actual = coalesce_type([&null, &literal, &alternative], &null)?;
+            assert!(actual.subtype(&literal)? && literal.subtype(&actual)?);
+        }
+        let actual = coalesce_type([&null, &null], &null)?;
+        assert!(actual.subtype(&null)? && null.subtype(&actual)?);
+        Ok(())
     }
 }

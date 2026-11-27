@@ -20,11 +20,10 @@ mod aggregate;
 mod application;
 mod basic;
 mod case;
-pub(crate) use case::current_fact_input;
+pub(crate) use case::{current_fact_input, FilterBound, PredicateProof};
 mod declarations;
 mod images;
 mod implementation;
-mod inference;
 mod inverse;
 mod membership;
 mod metric_family;
@@ -100,6 +99,10 @@ impl Evaluator {
             deepest: u32,
         }
         impl ReadCells for DepthReader<'_> {
+            fn builtin_types(&self) -> Option<crate::temporal::Types> {
+                self.base.builtin_types()
+            }
+
             fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
                 crate::interrupt::check()?;
                 let cell = self.base.cell(id)?;

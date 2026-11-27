@@ -352,6 +352,7 @@ fn metric_as_dimension_uses_nonnullness_and_preserves_target_and_filtered_groupe
         panic!()
     };
     p.source = Source::Filter {
+        proof: None,
         input: Box::new(Source::Input(domain.clone())),
         predicate: Expr::Node(Box::new(Expression {
             meta: Metadata::default(),

@@ -373,6 +373,7 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         panic!("amount")
     };
     plan.source = Source::Filter {
+        proof: None,
         input: Box::new(Source::Input(deals.clone())),
         predicate,
     };
@@ -466,6 +467,7 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
         false,
     );
     let source = Source::Filter {
+        proof: None,
         input: Box::new(Source::Input(users.clone())),
         predicate: Expr::Node(Box::new(Expression {
             meta: Metadata::default(),
@@ -642,6 +644,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     };
     plan.expression = Expr::Input(amount);
     plan.source = Source::Filter {
+        proof: None,
         input: Box::new(Source::Input(users.clone())),
         predicate: Expr::Node(Box::new(Expression {
             meta: Metadata::default(),

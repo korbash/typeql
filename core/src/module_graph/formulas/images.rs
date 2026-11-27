@@ -71,7 +71,33 @@ impl Graph {
             }
             return Err("image requires a scalar metric".into());
         };
-        let paths = projection_paths(&dtype, names, &key)?;
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let fields = dtype.product_layout(&null)?;
+        let paths = match (names, fields) {
+            (None, Some(fields)) => fields
+                .iter()
+                .map(|field| (field.name.clone(), field.path.clone()))
+                .collect(),
+            (None, None) => Vec::new(),
+            (Some(names), fields) => {
+                let mut paths = match fields {
+                    Some([]) => positional_paths(&key)?,
+                    Some(fields) => fields.iter().map(|field| field.path.clone()).collect(),
+                    None => vec![Vec::new()],
+                };
+                paths.sort();
+                if names.len() != paths.len() {
+                    return Err(format!(
+                        "image expects {} projection names, got {}",
+                        paths.len(),
+                        names.len()
+                    )
+                    .into());
+                }
+                names.into_iter().zip(paths).collect()
+            }
+        };
+
         self.project_local_dimension(site, image, paths, "image")
     }
 
@@ -102,13 +128,14 @@ impl Graph {
             inputs,
         })?;
         let dtype = self.set_type_at(&domain)?;
-        let paths = match dtype.set_node() {
-            Some(crate::sets::Node::Product { fields, .. }) => fields
-                .iter()
-                .map(|field| (field.name.clone(), field.path.clone()))
-                .collect(),
-            _ => Vec::new(),
-        };
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let paths = dtype
+            .product_layout(&null)?
+            .unwrap_or_default()
+            .iter()
+            .map(|field| (field.name.clone(), field.path.clone()))
+            .collect();
+
         self.project_local_dimension(site, domain, paths, "named product")
     }
 
@@ -280,83 +307,6 @@ fn image_names(argument: &LuaArgument) -> Result<Vec<String>> {
             Ok(name.to_owned())
         })
         .collect()
-}
-
-fn projection_paths(
-    dtype: &Type,
-    names: Option<Vec<String>>,
-    key: &CellId,
-) -> Result<Vec<(String, Vec<String>)>> {
-    use crate::sets::Node;
-    // Alternatives of one tuple shape, such as `{src='k', ...} | {src='l', ...}`,
-    // have the projections of that shape; literal component types do not
-    // change the number of names.
-    let shape = match dtype.set_node() {
-        Some(Node::Union { parts }) => {
-            let mut products = parts
-                .iter()
-                .filter(|part| part.set_node() != Some(&Node::Empty))
-                .filter(|part| {
-                    !matches!(
-                        part,
-                        Type::Base(crate::semantic_plan::identity::BaseIdentity::Builtin(
-                            crate::semantic_plan::identity::BuiltinKind::Null
-                        ))
-                    )
-                });
-            let first = products.next();
-            match first.and_then(|first| match first.set_node() {
-                Some(Node::Product { fields, .. }) => Some((first, fields)),
-                _ => None,
-            }) {
-                Some((first, fields))
-                    if products.all(|part| match part.set_node() {
-                        Some(Node::Product { fields: other, .. }) => other
-                            .iter()
-                            .map(|f| (&f.name, &f.path))
-                            .eq(fields.iter().map(|f| (&f.name, &f.path))),
-                        _ => false,
-                    }) =>
-                {
-                    first
-                }
-                _ => dtype,
-            }
-        }
-        _ => dtype,
-    };
-    let paths = if let Some(Node::Product { fields, .. }) = shape.set_node() {
-        if !fields.is_empty() {
-            if names.is_none() {
-                return Ok(fields
-                    .iter()
-                    .map(|field| (field.name.clone(), field.path.clone()))
-                    .collect());
-            }
-            let mut paths = fields
-                .iter()
-                .map(|field| field.path.clone())
-                .collect::<Vec<_>>();
-            paths.sort_by(|a, b| a.cmp(b));
-            paths
-        } else {
-            positional_paths(key)?
-        }
-    } else {
-        vec![Vec::new()]
-    };
-    let Some(names) = names else {
-        return Ok(Vec::new());
-    };
-    if names.len() != paths.len() {
-        return Err(format!(
-            "image expects {} projection names, got {}",
-            paths.len(),
-            names.len()
-        )
-        .into());
-    }
-    Ok(names.into_iter().zip(paths).collect())
 }
 
 fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {

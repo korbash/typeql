@@ -1071,3 +1071,47 @@ return true
         report["errors"]
     );
 }
+
+#[test]
+fn complementary_nullable_comparisons_keep_unioned_domains_disjoint() {
+    let source = r#"
+local tq = require('typeql')
+local ns = tq.use('bounds')
+ns.Rows = tq.dimension()
+ns.A = tq.dimension()
+ns.B = tq.dimension()
+local Rows = ns.Rows:with_namespace(ns)
+Rows:declare('left', tq.Number | nil)
+Rows:declare('right', tq.Number | nil)
+Rows:declare('pick', tq.String | nil)
+local Low = Rows:filter(Rows.left:lt(Rows.right))
+local High = Rows:filter(Rows.left:gte(Rows.right))
+ns.Low = Low
+ns.High = High
+ns.Low:with_namespace(ns).direct = 1
+ns.High:with_namespace(ns).direct = 2
+ns.Left = tq.one_of{Low, ns.A}
+ns.Right = tq.one_of{High, ns.B}
+ns.Left:with_namespace(ns).combined = 1
+ns.Right:with_namespace(ns).combined = 2
+ns.NestedHigh = Rows:filter(Rows.pick:is()):filter(Rows.left:gte(Rows.right))
+ns.Low:with_namespace(ns).nested = 1
+ns.NestedHigh:with_namespace(ns).nested = 2
+ns.Equal = Rows:filter(Rows.left:eq(7))
+ns.NotEqual = Rows:filter(Rows.pick:is()):filter(Rows.left:ne(7))
+ns.Equal:with_namespace(ns).literal = 1
+ns.NotEqual:with_namespace(ns).literal = 2
+ns.Absent = Rows:filter(Rows.left:is())
+ns.Present = Rows:filter(Rows.pick:is()):filter(Rows.left:is_not())
+ns.Absent:with_namespace(ns).presence = 1
+ns.Present:with_namespace(ns).presence = 2
+return true
+"#;
+    let report = Model::new(&[("demo/model.lua", source)]).rebuild();
+    assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
+    assert_eq!(metric_cells(&report, "bounds", "direct").len(), 2);
+    assert_eq!(metric_cells(&report, "bounds", "combined").len(), 2);
+    assert_eq!(metric_cells(&report, "bounds", "nested").len(), 2);
+    assert_eq!(metric_cells(&report, "bounds", "literal").len(), 2);
+    assert_eq!(metric_cells(&report, "bounds", "presence").len(), 2);
+}

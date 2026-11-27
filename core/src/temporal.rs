@@ -34,10 +34,6 @@ impl Types {
         self.0.iter()
     }
 
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Type> {
-        self.0.values()
-    }
-
     pub(crate) fn get(&self, name: &str) -> Option<&Type> {
         self.0.get(name)
     }

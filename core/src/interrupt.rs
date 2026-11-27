@@ -38,6 +38,10 @@ pub fn with_work_budget<T>(request: impl FnOnce() -> T) -> T {
 }
 
 pub(crate) fn check() -> Result<(), crate::CoreError> {
+    charge(1)
+}
+
+pub(crate) fn charge(work: usize) -> Result<(), crate::CoreError> {
     let cancelled = FLAG.with(|current| {
         current
             .borrow()
@@ -49,11 +53,11 @@ pub(crate) fn check() -> Result<(), crate::CoreError> {
     }
     REMAINING.with(|remaining| match remaining.get() {
         None => Ok(()),
-        Some(0) => Err(crate::CoreError::Limit(format!(
+        Some(available) if available < work => Err(crate::CoreError::Limit(format!(
             "TypeQL engine work budget of {ENGINE_WORK_BUDGET} operations exhausted"
         ))),
         Some(available) => {
-            remaining.set(Some(available - 1));
+            remaining.set(Some(available - work));
             Ok(())
         }
     })

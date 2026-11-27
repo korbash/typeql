@@ -1334,6 +1334,7 @@ impl View<'_> {
             Source::Filter {
                 input: filter_input,
                 predicate,
+                ..
             } => {
                 let key = self.source_key(source, formula)?;
                 let input = self.source(owner, formula, filter_input)?;
