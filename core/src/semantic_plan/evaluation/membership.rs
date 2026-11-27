@@ -11,7 +11,7 @@ impl Evaluator {
         &mut self,
         receiver: CellId,
         target: CellId,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Source> {
         if receiver == target {
             return Ok(Source::Input(receiver));
@@ -39,7 +39,7 @@ impl Evaluator {
         receiver: &Input,
         predicate: &Input,
         domain: &Type,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Type> {
         // x ∉ A ⇒ p(x) = null, and a filter keeps only true facts (§2). A
         // predicate on a disjoint domain is not applicable to the receiver;
@@ -73,7 +73,7 @@ impl Evaluator {
         let Some(CellInput::Cell(target)) = predicate.formula.inputs.get(*index) else {
             return Ok(domain.clone());
         };
-        let (_, target) = fetch(target)?;
+        let (_, target) = fetch.read(target)?;
         let StaticType::Set(target) = target.r#type else {
             return Ok(domain.clone());
         };
@@ -91,7 +91,7 @@ impl Evaluator {
         window: &Input,
         arguments: &[Syntax],
         inputs: &[Input],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let [candidate] = arguments else {
             return Err("window:contains expects one value".into());
@@ -132,12 +132,12 @@ impl Evaluator {
     pub(super) fn check_inputs(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Vec<Input>> {
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             if let CellInput::Cell(cell) = input {
-                let (formula, value) = fetch(cell)?;
+                let (formula, value) = fetch.read(cell)?;
                 value.validate_inputs(&formula)?;
                 if let Value::Error(cause) = &value.value {
                     return Err(cause.clone().into());
@@ -154,7 +154,7 @@ impl Evaluator {
     pub(super) fn check_operand(
         &mut self,
         input: &Input,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Operand> {
         if matches!(
             input.value.r#type,
@@ -239,7 +239,7 @@ impl Evaluator {
     pub(super) fn membership_target(
         &mut self,
         target: &Input,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<(Type, Option<kernel::Population>)> {
         let result = match (&target.value.value, &target.value.r#type) {
             (Value::Set { plan, source }, StaticType::Set(dtype)) => {
@@ -332,7 +332,7 @@ impl Evaluator {
         formula: &CellFormula,
         negated: bool,
         arguments: &[Syntax],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
         let receiver = self.check_operand(inputs.first().ok_or("is needs a receiver")?, fetch)?;
@@ -345,7 +345,7 @@ impl Evaluator {
         &mut self,
         arguments: &[Syntax],
         inputs: &[Input],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Vec<(Type, Option<kernel::Population>)>> {
         let mut flat = Vec::new();
         for argument in arguments {
@@ -384,7 +384,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         arguments: &[Syntax],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
         let first = inputs.first().ok_or("parameter needs a receiver")?;

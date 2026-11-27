@@ -51,7 +51,7 @@ impl Store {
         let Some(mut value) = value else {
             return Ok(None);
         };
-        self.cell_result_required(&value.cell)?;
+        self.require_result(&value.cell)?;
         value.metadata = value.metadata.with_owner(caller.clone());
         Ok(Some(value))
     }

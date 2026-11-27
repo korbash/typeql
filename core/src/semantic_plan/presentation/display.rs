@@ -216,16 +216,7 @@ impl View<'_> {
     }
 
     pub(super) fn reference_kind(&mut self, dtype: &Type) -> Result<Option<StorageKind>> {
-        let key = dtype.hash()?;
-        if let Some(&kind) = self.reference_kinds.get(&key) {
-            return Ok(kind);
-        }
-        let kind = self.reference_kind_uncached(dtype)?;
-        self.reference_kinds.insert(key, kind);
-        Ok(kind)
-    }
-
-    fn reference_kind_uncached(&mut self, mut dtype: &Type) -> Result<Option<StorageKind>> {
+        let mut dtype = dtype;
         let store = self.physical;
         let day = self.day.clone();
         loop {
@@ -241,7 +232,7 @@ impl View<'_> {
                         .into_iter()
                         .find(|(name, _)| name == &recovery.identity)
                         .ok_or("selected binding has no identity metric")?;
-                    let value = store.cell_result_required(&identity)?;
+                    let value = store.require_result(&identity)?;
                     let StaticType::Metric(identity) = value.r#type else {
                         return Err("selected identity is not a metric".into());
                     };

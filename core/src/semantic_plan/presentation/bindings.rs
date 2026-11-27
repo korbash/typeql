@@ -41,11 +41,11 @@ impl View<'_> {
         if !matches!(column.stored_key, Some(StoredKey::ScalarUnion { .. })) {
             return Ok(parent);
         }
-        let key = (plan, name);
-        let raw = if let Some(&raw) = self.discriminated_columns.get(&key) {
+        let raw = if let Some(raw) = column.raw_probe {
             raw
         } else {
             let mut raw = column.clone();
+            raw.raw_probe = None;
             raw.physical = Some(
                 column
                     .physical
@@ -54,20 +54,28 @@ impl View<'_> {
             );
             raw.stored_key = None;
             let mut next = relation.schema.len();
-            let name = loop {
-                let name = format!("__typeql_stored_key_{next}");
-                if !relation.schema.iter().any(|column| column.name == name) {
-                    break name;
+            let raw_name = loop {
+                let raw_name = format!("__typeql_stored_key_{next}");
+                if !relation.schema.iter().any(|column| column.name == raw_name) {
+                    break raw_name;
                 }
                 next += 1;
             };
-            raw.name = name.clone();
+            raw.name = raw_name.clone();
             relation.schema.push(raw);
             let raw = self.allocate(Expression {
                 meta: Default::default(),
-                kind: ExpressionKind::Field { plan, name },
+                kind: ExpressionKind::Field {
+                    plan,
+                    name: raw_name,
+                },
             })?;
-            self.discriminated_columns.insert(key, raw);
+            self.plans[plan - 1]
+                .schema
+                .iter_mut()
+                .find(|column| column.name == name)
+                .expect("stored key column")
+                .raw_probe = Some(raw);
             raw
         };
         self.allocate(Expression {
@@ -158,6 +166,7 @@ impl View<'_> {
         };
         let kind = dtype.result.storage_kind()?;
         Ok(model::Column {
+            raw_probe: None,
             name: name.clone(),
             kind,
             nullable: plan.properties.nullable,
@@ -200,6 +209,7 @@ impl View<'_> {
             let key = format!("{name}_fact_key");
             column.fact_key_column = Some(key.clone());
             schema.push(model::Column {
+                raw_probe: None,
                 name: key,
                 kind: model::StorageKind::Any,
                 nullable: column.nullable,
@@ -255,6 +265,7 @@ impl View<'_> {
         };
         let identity = Some(crate::model::READ_IDENTITY.into());
         schema.push(model::Column {
+            raw_probe: None,
             name: crate::model::READ_IDENTITY.into(),
             kind: model::StorageKind::Any,
             nullable: false,
@@ -604,6 +615,7 @@ impl View<'_> {
                 let value = view.fact_value(&fact_type, &recovery.fact_value, &values)?;
                 let key = format!("{FACT_VALUE}_fact_key");
                 schema.push(model::Column {
+                    raw_probe: None,
                     name: key.clone(),
                     kind: model::StorageKind::Any,
                     nullable: false,
@@ -611,6 +623,7 @@ impl View<'_> {
                     ..Default::default()
                 });
                 schema.push(model::Column {
+                    raw_probe: None,
                     name: FACT_VALUE.into(),
                     kind: model::StorageKind::Any,
                     nullable: false,

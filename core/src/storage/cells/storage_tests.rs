@@ -173,7 +173,7 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
             }]
         );
         assert_eq!(
-            test_value(&db.cell_result_required(&cell).unwrap().value),
+            test_value(&db.require_result(&cell).unwrap().value),
             json!(1)
         );
         assert_eq!(db.stats().write_transactions, 0);
@@ -186,7 +186,7 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
 fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
     let db = Store::memory().unwrap();
     assert!("a".parse::<CellId>().is_err());
-    assert!(db.cell_result(&CellId::fixture("a")).unwrap().is_none());
+    assert!(db.result(&CellId::fixture("a")).unwrap().is_none());
     let cell = literal(&db, 1);
     let names = [
         ("", "empty-scope"),
@@ -337,7 +337,7 @@ fn one_declaration_edit_has_ten_record_mutations_without_membership_copies() {
             .all(|table| !table.name().starts_with("multimaps.")));
     }
     db.begin().unwrap();
-    assert!(db.cell_formula(&old).unwrap().is_none());
+    assert!(db.formula(&old).unwrap().is_none());
     assert_eq!(
         db.cell_name("fixture", "y").unwrap().unwrap().cell,
         untouched
@@ -370,7 +370,7 @@ fn failed_binary_graph_rebuild_keeps_pending_and_published_names_until_retry() {
     db.begin().unwrap();
     assert_eq!(db.cell_name("fixture", "x").unwrap().unwrap().cell, old);
     assert_eq!(db.cell_refcount(&old).unwrap(), 1);
-    assert!(db.cell_formula(&new).unwrap().is_none());
+    assert!(db.formula(&new).unwrap().is_none());
     let new = literal(&db, 2);
     db.cell_retarget_candidate(&key, "fixture", &old, &new)
         .unwrap();
@@ -462,7 +462,7 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
         db.cell_delete_name(&NameKey::FileScope(file.into()))
             .unwrap();
         db.cell_collect_garbage().unwrap();
-        assert!(db.cell_formula(&scope).unwrap().is_none());
+        assert!(db.formula(&scope).unwrap().is_none());
         db.abort().unwrap();
         db.begin().unwrap();
         assert_eq!(

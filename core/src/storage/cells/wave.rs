@@ -25,9 +25,7 @@ impl Work {
             }
         }
         for cell in added {
-            let formula = store
-                .cell_formula(&cell)?
-                .ok_or("user without a formula cell")?;
+            let formula = store.formula(&cell)?.ok_or("user without a formula cell")?;
             let lookup = formula.operation.is_lookup();
             let operands = formula.inputs.iter().filter_map(|input| match input {
                 Input::Cell(input) => Some(input),
@@ -37,7 +35,7 @@ impl Work {
             for (position, input) in operands.enumerate() {
                 if lookup
                     && position != 0
-                    && !store.cell_formula(input)?.is_some_and(|formula| {
+                    && !store.formula(input)?.is_some_and(|formula| {
                         matches!(formula.operation, operation::Operation::Scope(_))
                     })
                 {
@@ -130,7 +128,7 @@ impl Store {
                     .collect::<Vec<_>>();
                 self.cell_remove_candidate(key, module, old)?;
                 if matches!(
-                    self.cell_result_required(new)?.value,
+                    self.require_result(new)?.value,
                     crate::semantic_plan::values::Value::Error(_)
                 ) {
                     for value in diagnostics {
@@ -288,9 +286,7 @@ impl Store {
                     Some(cell) => cell,
                     None => {
                         let (formula, result) = evaluate(&formula)?;
-                        let cell = self.cell_put(&formula)?;
-                        self.cell_complete(&cell, &result)?;
-                        cell
+                        self.save_cell(formula, result)?
                     }
                 };
                 if candidate.cell != new
@@ -396,7 +392,7 @@ impl Store {
         let mut work = Work::default();
         work.add(self, frontier, &wave)?;
         while let Some(old) = work.ready.pop_first() {
-            let mut formula = self.cell_formula(&old)?.ok_or("missing affected cell")?;
+            let mut formula = self.formula(&old)?.ok_or("missing affected cell")?;
             let mut substituted = false;
             for input in &mut formula.inputs {
                 if let Input::Cell(cell) = input {
@@ -430,8 +426,7 @@ impl Store {
                     continue;
                 }
                 let (formula, result) = evaluate(&selected)?;
-                let new = self.cell_put(&formula)?;
-                self.cell_complete(&new, &result)?;
+                let new = self.save_cell(formula, result)?;
                 if old != new {
                     late_names = self.cell_retarget_roots(&old, &new)?;
                     wave.replace(old.clone(), new);
@@ -559,7 +554,7 @@ mod tests {
                         let Input::Cell(input) = &formula.inputs[0] else {
                             panic!("cell input")
                         };
-                        let value = super::test_value(&db.cell_result_required(input)?.value)
+                        let value = super::test_value(&db.require_result(input)?.value)
                             .as_i64()
                             .unwrap();
                         let result = if value < 0 {
@@ -592,10 +587,10 @@ mod tests {
             );
             db.cell_collect_garbage().unwrap();
             if previous != current {
-                assert!(db.cell_formula(&previous).unwrap().is_none());
+                assert!(db.formula(&previous).unwrap().is_none());
             }
             assert_eq!(
-                db.cell_formula(&current).unwrap().unwrap().operation,
+                db.formula(&current).unwrap().unwrap().operation,
                 Operation::fixture("derived".into(), Datum::Null)
             );
             input = next;
@@ -645,7 +640,7 @@ mod tests {
                     let mut sum = 0;
                     for input in &formula.inputs {
                         if let Input::Cell(id) = input {
-                            sum += super::test_value(&db.cell_result_required(id)?.value)
+                            sum += super::test_value(&db.require_result(id)?.value)
                                 .as_i64()
                                 .unwrap();
                         }
@@ -660,12 +655,12 @@ mod tests {
         );
         let new_diamond = &wave.replacements[&diamond];
         assert_eq!(
-            super::test_value(&db.cell_result_required(new_diamond).unwrap().value),
+            super::test_value(&db.require_result(new_diamond).unwrap().value),
             json!(6)
         );
         // Old results remain immutable until root replacement and collection.
         assert_eq!(
-            super::test_value(&db.cell_result_required(&diamond).unwrap().value),
+            super::test_value(&db.require_result(&diamond).unwrap().value),
             json!(3)
         );
     }
@@ -698,11 +693,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            super::test_value(
-                &db.cell_result_required(&wave.replacements[&old])
-                    .unwrap()
-                    .value
-            ),
+            super::test_value(&db.require_result(&wave.replacements[&old]).unwrap().value),
             json!(9)
         );
     }
@@ -776,7 +767,7 @@ mod tests {
         assert_eq!(db.cell_name("scope", "A").unwrap().unwrap().cell, new);
         assert_eq!(db.cell_name("scope", "B").unwrap().unwrap().cell, old);
         assert_eq!(
-            super::test_value(&db.cell_result_required(&b_user).unwrap().value),
+            super::test_value(&db.require_result(&b_user).unwrap().value),
             json!(1)
         );
     }

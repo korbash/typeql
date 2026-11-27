@@ -178,7 +178,7 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
                 value: cells[&time].1.clone(),
             };
             let receiver = e
-                .basic_input(&input, &mut |id| Ok(cells[id].clone()))
+                .basic_input(&input, &mut |id: &CellId| Ok(cells[id].clone()))
                 .unwrap();
             let operation = kernel::Operation::Date(
                 dates::decode(
@@ -570,9 +570,10 @@ fn saved_date_after_filtered_temporal_max_preserves_owned_group_source_and_arith
     let r = evaluate(&mut e, &round, &cells);
     result_is(&mut e, &r, &types["Day"], true);
     let Value::Metric(p) = &r.value else { panic!() };
-    let source =
-        crate::semantic_plan::values::resolve_source(&p.source, &round, |id| Ok(cells[id].clone()))
-            .unwrap();
+    let source = crate::semantic_plan::values::resolve_source(&p.source, &round, |id: &CellId| {
+        Ok(cells[id].clone())
+    })
+    .unwrap();
     assert!(
         matches!(source,Source::Group{input,..} if matches!(input.as_ref(),Source::Filter{..}))
     );

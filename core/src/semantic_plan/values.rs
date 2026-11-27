@@ -342,24 +342,12 @@ impl Value {
         }
     }
 }
-thread_local! {
-    /// Resolved source of each input cell. A source follows its input chain to
-    /// the root, so without this every link of a long chain walks the whole
-    /// chain again (review 8, 4.5). Results of a CellId never change; the
-    /// cache is dropped at each semantic command.
-    static RESOLVED: std::cell::RefCell<std::collections::HashMap<CellId, Source>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-const RESOLVED_LIMIT: usize = 1 << 16;
-pub(crate) fn forget_resolved_sources() {
-    RESOLVED.with(|cache| cache.borrow_mut().clear());
-}
 /// Source input resolution walks immutable cells only. It may inspect transitive
 /// inputs, but that expansion never becomes the caller's saved result or edges.
 pub(crate) fn population_key(
     source: &Source,
     formula: &CellFormula,
-    fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: impl crate::storage::ReadCells,
 ) -> Result<String> {
     resolve_source(source, formula, fetch)?.population_key()
 }
@@ -381,12 +369,12 @@ pub(crate) fn population_of(value: Value) -> Option<Source> {
 pub(crate) fn resolve_source(
     source: &Source,
     formula: &CellFormula,
-    mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    mut fetch: impl crate::storage::ReadCells,
 ) -> Result<Source> {
     fn walk(
         source: &Source,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
         active: &mut BTreeSet<CellId>,
     ) -> Result<Source> {
         match source {
@@ -398,35 +386,31 @@ pub(crate) fn resolve_source(
                 {
                     return Err("source reference outside formula inputs".into());
                 }
-                if let Some(resolved) = RESOLVED.with(|cache| cache.borrow().get(id).cloned()) {
-                    return Ok(resolved);
+                let cell = fetch.cell(id)?;
+                if let Some(resolved) = cell.source.get() {
+                    return Ok(resolved.clone());
                 }
                 if !active.insert(id.clone()) {
                     return Err("cycle in immutable source inputs".into());
                 }
-                let (input_formula, value) = fetch(id)?;
-                value.validate_inputs(&input_formula)?;
-                let source = match value.value {
-                    Value::Metric(metric) => metric.source,
+                cell.result.validate_inputs(&cell.formula)?;
+                let source = match &cell.result.value {
+                    Value::Metric(metric) => metric.source.clone(),
                     Value::Set {
                         source: Some(source),
                         ..
-                    } => source,
+                    } => source.clone(),
                     Value::Set {
                         plan: SetPlan::Static(domain),
                         source: None,
-                    } => Source::Nominal { domain },
+                    } => Source::Nominal {
+                        domain: domain.clone(),
+                    },
                     _ => return Err("input has no logical source".into()),
                 };
-                let resolved = walk(&source, &input_formula, fetch, active)?;
+                let resolved = walk(&source, &cell.formula, fetch, active)?;
                 active.remove(id);
-                RESOLVED.with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    if cache.len() >= RESOLVED_LIMIT {
-                        cache.clear();
-                    }
-                    cache.insert(*id, resolved.clone());
-                });
+                let _ = cell.source.set(resolved.clone());
                 Ok(resolved)
             }
             Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(source.clone()),
@@ -663,7 +647,7 @@ impl Source {
 /// This walk reads immutable formal inputs and never introduces stored edges.
 pub(crate) fn is_parameter(
     cell: &CellId,
-    mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    mut fetch: impl crate::storage::ReadCells,
 ) -> Result<bool> {
     let mut active = BTreeSet::new();
     let mut cell = cell.clone();
@@ -671,7 +655,7 @@ pub(crate) fn is_parameter(
         if !active.insert(cell.clone()) {
             return Err("cycle in immutable parameter inputs".into());
         }
-        let (formula, value) = fetch(&cell)?;
+        let (formula, value) = fetch.read(&cell)?;
         value.validate_inputs(&formula)?;
         let expression = match value.value {
             Value::Metric(plan) => plan.expression,

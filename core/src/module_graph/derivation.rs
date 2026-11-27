@@ -9,6 +9,7 @@ use crate::semantic_plan::values::StaticType;
 use crate::storage::bindings::{columns, Contract, FieldDerivation, RecoveryDiscriminator};
 use crate::storage::cell_operation::{Datum, Member};
 use crate::storage::CellInput;
+use crate::storage::ReadCells;
 
 pub(super) struct Derived {
     /// The read of the selected table that represents the target.
@@ -49,18 +50,12 @@ impl Derived {
     }
 }
 
-fn fetch(
-    store: &crate::storage::Store,
-) -> impl FnMut(&CellId) -> Result<(CellFormula, crate::semantic_plan::values::Completed)> + '_ {
-    move |id: &CellId| store.population_cell(id)
-}
-
 /// `Base.metric` for a declared metric, the presentation for a dimension.
 pub(crate) fn metric_name(store: &crate::storage::Store, cell: &CellId) -> Result<String> {
     let formula = store
-        .cell_formula(cell)?
+        .formula(cell)?
         .ok_or("missing metric formula for its name")?;
-    let result = store.cell_result_required(cell)?;
+    let result = store.require_result(cell)?;
     Ok(match result.r#type {
         StaticType::Set(dtype) => dtype.presentation()?,
         StaticType::Metric(dtype) => {
@@ -149,7 +144,7 @@ impl Graph {
         sources: &BTreeMap<String, String>,
     ) -> Result<Derived> {
         let store = &crate::context::current().store;
-        let StaticType::Set(target_type) = store.cell_result_required(target)?.r#type else {
+        let StaticType::Set(target_type) = store.require_result(target)?.r#type else {
             return Err("from target must be a dimension".into());
         };
         let target_name = target_type.presentation()?;
@@ -182,7 +177,7 @@ impl Graph {
                 parts.push(part);
                 domains.push(candidate);
             } else {
-                let stored = match store.cell_result_required(&part.domain)?.r#type {
+                let stored = match store.require_result(&part.domain)?.r#type {
                     StaticType::Set(dtype) => dtype.presentation()?,
                     _ => return Err("stored set must be a dimension".into()),
                 };
@@ -205,13 +200,13 @@ impl Graph {
             )
             .into());
         }
-        let mut read_fetch = fetch(store);
+        let mut read_fetch = store.fetch();
         let null =
             crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let promised = target_fields
             .iter()
             .map(|(name, cell)| {
-                let (_, value) = read_fetch(cell)?;
+                let (_, value) = read_fetch.read(cell)?;
                 let (domain, result) = match value.r#type {
                     StaticType::Metric(dtype) => (Some(dtype.domain), dtype.result),
                     StaticType::Set(dtype) => (None, dtype),
@@ -353,7 +348,7 @@ impl Graph {
             let mut union = crate::semantic_plan::Type::empty();
             let mut nominal = true;
             for (part, domain) in parts.iter().zip(&domains) {
-                match store.cell_result_required(&part.domain)?.r#type {
+                match store.require_result(&part.domain)?.r#type {
                     StaticType::Set(dtype) => {
                         nominal &= crate::semantic_plan::domains::Domain::typed(dtype.clone())
                             .equivalent(domain)?;
@@ -675,7 +670,7 @@ impl Graph {
         property: &CellId,
     ) -> Result<bool> {
         let store = &crate::context::current().store;
-        let mut read_fetch = fetch(store);
+        let mut read_fetch = store.fetch();
         let Some((receiver, predicate)) = filter_of(store, &part.domain)? else {
             return Ok(false);
         };
@@ -695,7 +690,7 @@ impl Graph {
     /// The filter of a part, rendered over its fact.
     fn part_condition(&self, part: &Part) -> Result<String> {
         let store = &crate::context::current().store;
-        let mut read_fetch = fetch(store);
+        let mut read_fetch = store.fetch();
         let mut names = |cell: &CellId| metric_name(store, cell);
         let mut conditions = Vec::new();
         let mut cell = part.domain;
@@ -727,7 +722,7 @@ impl Graph {
         let source_name = &part.name;
         let selection = part.source.selection.cell(store)?;
         let members = columns(store, &selection)?;
-        let mut read_fetch = fetch(store);
+        let mut read_fetch = store.fetch();
         let mut stored = Vec::new();
         for (name, cell) in &members {
             stored.push(StoredColumn {
@@ -913,7 +908,7 @@ fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Result<Vec<Cell
 
 /// `(receiver, predicate)` of `receiver:filter(predicate)`.
 fn filter_of(store: &crate::storage::Store, cell: &CellId) -> Result<Option<(CellId, CellId)>> {
-    crate::semantic_plan::evaluation::Evaluator::filter_inputs(*cell, &mut fetch(store))
+    crate::semantic_plan::evaluation::Evaluator::filter_inputs(*cell, &mut store.fetch())
 }
 
 impl crate::recoverability::Build for RecipeBuild<'_> {
@@ -947,10 +942,7 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
     fn restrict(&mut self, key: CellId, base: &crate::semantic_plan::Type) -> Result<CellId> {
         let store = &crate::context::current().store;
         let declared = store.physical_declared_metric(&key)?;
-        let name = match store
-            .cell_formula(&declared)?
-            .map(|formula| formula.operation)
-        {
+        let name = match store.formula(&declared)?.map(|formula| formula.operation) {
             Some(Operation::SourceField { key, .. }) => key.name,
             _ => return Err("a restricted key must be a declared property".into()),
         };

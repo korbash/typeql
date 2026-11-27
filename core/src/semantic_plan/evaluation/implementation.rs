@@ -6,7 +6,7 @@ impl Evaluator {
     pub(super) fn implementation(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         if matches!(&formula.operation, Operation::ImplementationRecovery { .. }) {
             let constraints = formula.inputs.iter().filter_map(|input| match input {
@@ -22,12 +22,12 @@ impl Evaluator {
             );
         }
         let input = |index: usize,
-                     fetch: &mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>|
+                     fetch: &mut dyn crate::storage::ReadCells|
          -> Result<(CellId, Completed)> {
             let Some(CellInput::Cell(cell)) = formula.inputs.get(index) else {
                 return Err("implementation parameter is missing its typed input".into());
             };
-            let (formula, value) = fetch(cell)?;
+            let (formula, value) = fetch.read(cell)?;
             value.validate_inputs(&formula)?;
             Ok((cell.clone(), value))
         };
@@ -44,7 +44,7 @@ impl Evaluator {
                 if !names.insert(name) {
                     return Err(format!("ambiguous metric {name} in physical contract").into());
                 }
-                let (_, value) = fetch(cell)?;
+                let (_, value) = fetch.read(cell)?;
                 let StaticType::Metric(dtype) = value.r#type else {
                     // A failed column definition reports its own cause.
                     if let Value::Error(cause) = value.value {
@@ -100,7 +100,7 @@ impl Evaluator {
             .iter()
             .find(|(column, _)| column == name)
             .ok_or("stored column is absent from the current representation view")?;
-        let (_, represented) = fetch(&represented.1)?;
+        let (_, represented) = fetch.read(&represented.1)?;
         let (plan, dtype) = match (represented.value, represented.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
             // A failed column definition reports its own cause.

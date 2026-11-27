@@ -44,16 +44,7 @@ impl Graph {
         let formula = cell_evaluator()?.select(
             &formula,
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            |id| {
-                crate::context::with(|c| {
-                    Ok((
-                        c.store
-                            .cell_formula(id)?
-                            .ok_or("missing namespace type formula")?,
-                        c.store.cell_result_required(id)?,
-                    ))
-                })
-            },
+            crate::storage::CURRENT_CELLS,
         )?;
         complete(formula)
     }

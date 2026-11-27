@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     dimensions::{Declaration, RankMode, RankRequest, Ranking},
-    semantic_plan::domains::Domain,
+    semantic_plan::{domains::Domain, identity::NominalDeclKey},
     storage::CellNameKey,
 };
 use std::collections::BTreeSet;
@@ -99,50 +99,66 @@ impl From<(CellNameKey, CellId)> for NameBinding {
         }
     }
 }
+pub(super) type RootedNames =
+    fn(&CellNameKey, &[NominalDeclKey]) -> Result<(Vec<NameBinding>, bool)>;
+
 impl Evaluator {
-    pub(crate) fn visible_metrics(
+    pub(super) fn visible_metrics(
+        &self,
         scope: &crate::scope::FileScope,
         wanted: Option<&str>,
+        root: Option<&[NominalDeclKey]>,
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<(BTreeSet<(CellNameKey, String)>, BTreeSet<CellNameKey>)> {
-        crate::scope::visible_names(scope, wanted, |namespace, originals| {
-            let mut members = Vec::new();
-            let mut includes = Vec::new();
-            // A read of one name loads the objects and includes of the
-            // namespace and only the metric families it can select.
-            let mut bindings = match originals {
-                None => name(&CellNameKey::NamespaceMembers {
-                    namespace: namespace.clone(),
-                })?,
-                Some(_) => name(&CellNameKey::NamespaceObjects {
-                    namespace: namespace.clone(),
-                })?,
-            };
-            for original in originals.into_iter().flatten() {
-                bindings.extend(name(&CellNameKey::MetricFamily {
-                    namespace: namespace.clone(),
-                    name: original.clone(),
-                })?);
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<(BTreeSet<(CellNameKey, String)>, BTreeSet<CellNameKey>, bool)> {
+        let mut other_domain = false;
+        let mut read = |key: &CellNameKey| match (root, self.rooted_names) {
+            (Some(root), Some(rooted)) => {
+                let (bindings, omitted) = rooted(key, root)?;
+                other_domain |= omitted;
+                Ok(bindings)
             }
-            for NameBinding { key, cell, .. } in bindings {
-                if matches!(key, CellNameKey::Include { .. }) {
-                    if let Value::Scope(scope) = fetch(&cell)?.1.value {
-                        includes.extend(scope.imports);
-                    }
-                } else if key.member().is_some() {
-                    members.push(key);
+            _ => name(key),
+        };
+        let (visible, checked) =
+            crate::scope::visible_names(scope, wanted, |namespace, originals| {
+                let mut members = Vec::new();
+                let mut includes = Vec::new();
+                // A read of one name loads the objects and includes of the
+                // namespace and only the metric families it can select.
+                let mut bindings = match originals {
+                    None => read(&CellNameKey::NamespaceMembers {
+                        namespace: namespace.clone(),
+                    })?,
+                    Some(_) => read(&CellNameKey::NamespaceObjects {
+                        namespace: namespace.clone(),
+                    })?,
+                };
+                for original in originals.into_iter().flatten() {
+                    bindings.extend(read(&CellNameKey::MetricFamily {
+                        namespace: namespace.clone(),
+                        name: original.clone(),
+                    })?);
                 }
-            }
-            Ok((members, includes))
-        })
+                for NameBinding { key, cell, .. } in bindings {
+                    if matches!(key, CellNameKey::Include { .. }) {
+                        if let Value::Scope(scope) = fetch.read(&cell)?.1.value {
+                            includes.extend(scope.imports);
+                        }
+                    } else if key.member().is_some() {
+                        members.push(key);
+                    }
+                }
+                Ok((members, includes))
+            })?;
+        Ok((visible, checked, other_domain))
     }
 
     pub(crate) fn select<N: Into<NameBinding>>(
         &mut self,
         formula: &CellFormula,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<N>>,
-        fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: impl crate::storage::ReadCells,
     ) -> Result<CellFormula> {
         Ok(self
             .select_with_names(
@@ -158,7 +174,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: impl crate::storage::ReadCells,
     ) -> Result<(CellFormula, Vec<(CellNameKey, CellId)>)> {
         let decision = self.select_decision(formula, name, fetch)?;
         Ok((decision.formula, decision.names))
@@ -167,7 +183,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         if let Operation::MetricFamily { key, .. } = &formula.operation {
             return self.select_metric_family(formula, key, name, fetch);
@@ -176,18 +192,12 @@ impl Evaluator {
             return self.select_scope(formula, scope, name, fetch);
         }
         if let Operation::ImportOptions { import, .. } = &formula.operation {
-            return Self::select_import_options(formula, import, name, fetch);
+            return self.select_import_options(formula, import, name, fetch);
         }
         let mut base = formula.clone();
         if let Operation::SourceField { key, .. } = &mut base.operation {
             if let Some(CellInput::Cell(domain)) = base.inputs.first() {
-                let (formula, value) = fetch(domain)?;
-                if let Some(domain) = Domain::dimension_with_formulas(
-                    &formula,
-                    &value,
-                    &mut fetch,
-                    self.input_formula.as_ref().map(|read| read as &_),
-                )? {
+                if let Some(domain) = Domain::dimension_cell(domain, &mut fetch)? {
                     key.domain = domain.key()?;
                 }
             }
@@ -199,7 +209,11 @@ impl Evaluator {
         if base.operation.is_lookup() {
             base.operation.set_condition(None);
         }
-        let mut decision = self.select_candidates(&base, &mut name, &mut fetch)?;
+        let mut decision = self.select_candidates(
+            &base,
+            &mut name,
+            &mut fetch as &mut dyn crate::storage::ReadCells,
+        )?;
         if decision.formula.operation.condition().is_some() {
             return Ok(decision);
         }
@@ -224,7 +238,7 @@ impl Evaluator {
                     CellInput::Name(_) => inputs.push(input.clone()),
                     CellInput::Cell(cell) => {
                         if Some(cell) == receiver.as_ref()
-                            || Self::scope_context(&fetch(cell)?.0).is_some()
+                            || Self::scope_context(&fetch.read(cell)?.0).is_some()
                         {
                             inputs.push(input.clone());
                         }
@@ -242,17 +256,17 @@ impl Evaluator {
     /// origin to aliases or to arbitrary structural literals.
     pub(crate) fn metric_shape(
         cell: &CellId,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<MetricType>> {
         fn walk(
             cell: &CellId,
-            fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+            fetch: &mut dyn crate::storage::ReadCells,
             active: &mut std::collections::BTreeSet<CellId>,
         ) -> Result<Option<MetricType>> {
             if !active.insert(cell.clone()) {
                 return Ok(None);
             }
-            let (formula, value) = fetch(cell)?;
+            let (formula, value) = fetch.read(cell)?;
             if let StaticType::Metric(dtype) = value.r#type {
                 active.remove(cell);
                 return Ok(Some(dtype));
@@ -276,7 +290,7 @@ impl Evaluator {
                 Operation::Formula { .. }
                 | Operation::LiftLiteral
                 | Operation::SourceField { .. } => match inputs.first() {
-                    Some(cell) => match fetch(cell)?.1.r#type {
+                    Some(cell) => match fetch.read(cell)?.1.r#type {
                         StaticType::Set(dtype) => Some(dtype),
                         _ => None,
                     },
@@ -284,7 +298,7 @@ impl Evaluator {
                 },
                 Operation::Member(_) | Operation::Interface(_) | Operation::NamedValue { .. } => {
                     match inputs.first() {
-                        Some(cell) => match fetch(cell)?.1.r#type {
+                        Some(cell) => match fetch.read(cell)?.1.r#type {
                             StaticType::Set(dtype) => Some(dtype),
                             StaticType::Metric(dtype) => Some(dtype.domain),
                             _ => walk(cell, fetch, active)?.map(|dtype| dtype.domain),
@@ -299,7 +313,7 @@ impl Evaluator {
                             domain = Some(dtype.domain);
                             break;
                         }
-                        if let StaticType::Set(dtype) = fetch(cell)?.1.r#type {
+                        if let StaticType::Set(dtype) = fetch.read(cell)?.1.r#type {
                             domain = Some(dtype);
                             break;
                         }
@@ -314,7 +328,7 @@ impl Evaluator {
                 result: Type::Absent,
             }))
         }
-        walk(cell, &mut fetch, &mut std::collections::BTreeSet::new())
+        walk(cell, fetch, &mut std::collections::BTreeSet::new())
     }
     // Publication of an identity application is an alias of that function.
     // Keep its own Cell dependency for reselection; only candidate dedup uses
@@ -322,12 +336,12 @@ impl Evaluator {
     fn metric_identity(
         &mut self,
         cell: &CellId,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<CellId> {
         let mut current = cell.clone();
         let mut seen = std::collections::BTreeSet::new();
         while seen.insert(current.clone()) {
-            let (formula, value) = fetch(&current)?;
+            let (formula, value) = fetch.read(&current)?;
             if !matches!(formula.operation, Operation::Formula { .. }) {
                 break;
             }
@@ -345,7 +359,7 @@ impl Evaluator {
             let [domain, body, ..] = cells.as_slice() else {
                 break;
             };
-            let (body, _) = fetch(body)?;
+            let (body, _) = fetch.read(body)?;
             if !matches!(body.operation, Operation::Member(ref member) if member.path.as_ref().is_some_and(Vec::is_empty))
                 || body.inputs.first() != Some(&CellInput::Cell((*domain).clone()))
             {
@@ -354,7 +368,7 @@ impl Evaluator {
             let Some(CellInput::Cell(selected)) = body.inputs.get(1) else {
                 break;
             };
-            let (selected_formula, selected_value) = fetch(selected)?;
+            let (selected_formula, selected_value) = fetch.read(selected)?;
             let (Some(alias_domain), Some(selected_domain)) = (
                 Domain::metric(&formula, &value, fetch)?,
                 Domain::metric(&selected_formula, &selected_value, fetch)?,
@@ -371,7 +385,7 @@ impl Evaluator {
 
     fn projection_uses_prepared_fields(
         mut formula: CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<bool> {
         while matches!(
             formula.operation,
@@ -380,7 +394,7 @@ impl Evaluator {
             let Some(CellInput::Cell(parent)) = formula.inputs.first() else {
                 return Ok(false);
             };
-            formula = fetch(parent)?.0;
+            formula = fetch.read(parent)?.0;
         }
         Ok(matches!(
             formula.operation,
@@ -395,7 +409,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         if let Operation::NamedValue { key, .. } = &formula.operation {
             let unique = name(key)?
@@ -450,7 +464,7 @@ impl Evaluator {
                 _ => None,
             })
             .ok_or("member has no receiver")?;
-        let (receiver_formula, value) = fetch(receiver)?;
+        let (receiver_formula, value) = fetch.read(receiver)?;
         if matches!(value.value, Value::Error(_)) {
             return Ok(Selection::empty(formula.clone()));
         }
@@ -461,12 +475,7 @@ impl Evaluator {
         };
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let nonnull = dtype.without_null(&null)?;
-        let exact_receiver = match Domain::dimension_with_formulas(
-            &receiver_formula,
-            &value,
-            &mut fetch,
-            self.input_formula.as_ref().map(|read| read as &_),
-        )? {
+        let exact_receiver = match Domain::dimension_cell(receiver, &mut fetch)? {
             Some(domain) => domain.nonnull(nonnull),
             None => Domain::typed(nonnull),
         };
@@ -513,7 +522,7 @@ impl Evaluator {
         } else {
             name(scope_key)?
         } {
-            if let Some(context) = Self::scope_context(&fetch(&cell)?.0) {
+            if let Some(context) = Self::scope_context(&fetch.read(&cell)?.0) {
                 scope = context;
                 scope_cell = Some(cell);
                 break;
@@ -522,7 +531,7 @@ impl Evaluator {
         if scope_cell.is_none() {
             for input in &formula.inputs {
                 if let CellInput::Cell(cell) = input {
-                    if let Some(context) = Self::scope_context(&fetch(cell)?.0) {
+                    if let Some(context) = Self::scope_context(&fetch.read(cell)?.0) {
                         scope = context;
                         scope_cell = Some(cell.clone());
                         break;
@@ -530,7 +539,9 @@ impl Evaluator {
                 }
             }
         }
-        let (visible, mut checked) = Self::visible_metrics(&scope, wanted, &mut name, &mut fetch)?;
+        let roots = exact_receiver.nominal_roots();
+        let (visible, mut checked, other_domain) =
+            self.visible_metrics(&scope, wanted, roots.as_deref(), &mut name, &mut fetch)?;
         if !access.qualified {
             checked.insert(scope_key.clone());
         }
@@ -556,7 +567,7 @@ impl Evaluator {
         let mut keys = Vec::new();
         for (key, name_visible) in expanded {
             for NameBinding { cell, .. } in name(&key)? {
-                let (candidate_formula, value) = fetch(&cell)?;
+                let (candidate_formula, value) = fetch.read(&cell)?;
                 // Even a rejected declaration has its original domain and
                 // declared result inputs. Selection must keep that candidate
                 // so consumers inherit its first cause through the unique binding.
@@ -592,22 +603,20 @@ impl Evaluator {
                 cells.push(cell);
                 keys.push(Some(key.clone()));
                 exact_domains.push(
-                    Domain::metric(&candidate_formula, &value, &mut fetch)?
-                        .unwrap_or(Domain::typed(dtype.domain)),
+                    Domain::metric_cell(&cell, &mut fetch)?.unwrap_or(Domain::typed(dtype.domain)),
                 );
             }
         }
         if !access.qualified {
             if let Some((_, fields)) =
                 cell_operation::prepared_descriptor(receiver_formula, |id| {
-                    fetch(id).map(|(formula, _)| formula)
+                    fetch.read(id).map(|(formula, _)| formula)
                 })?
             {
                 for (name, cell) in fields
                     .into_iter()
                     .filter(|(name, _)| wanted.is_none_or(|wanted| name == wanted))
                 {
-                    let (formula, value) = fetch(&cell)?;
                     let Some(dtype) = Self::metric_shape(&cell, &mut fetch)? else {
                         continue;
                     };
@@ -623,7 +632,7 @@ impl Evaluator {
                     cells.push(cell.clone());
                     keys.push(None);
                     exact_domains.push(
-                        Domain::metric(&formula, &value, &mut fetch)?
+                        Domain::metric_cell(&cell, &mut fetch)?
                             .unwrap_or(Domain::typed(dtype.domain)),
                     );
                 }
@@ -711,7 +720,10 @@ impl Evaluator {
         } else {
             None
         };
-        if mode == RankMode::Resolve && wanted.is_some() && selected.is_empty() && !cells.is_empty()
+        if mode == RankMode::Resolve
+            && wanted.is_some()
+            && selected.is_empty()
+            && (!cells.is_empty() || other_domain)
         {
             condition = Some(SelectionCondition::RejectedNameDomain {
                 name: wanted.unwrap().into(),

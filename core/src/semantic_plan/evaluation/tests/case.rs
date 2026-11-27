@@ -266,7 +266,7 @@ fn prepared_alias_keeps_the_defined_observation_for_application() {
             &cells[&alias].1,
             &confirmed,
             &cells[&confirmed].1,
-            &mut |id| Ok(cells[id].clone()),
+            &mut |id: &CellId| Ok(cells[id].clone()),
         )
         .unwrap();
     assert_eq!(result_type(&result), &types["Bool"]);

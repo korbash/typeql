@@ -22,7 +22,7 @@ pub(super) fn compose_current_names(
             continue;
         };
         if matches!(
-            crate::context::with(|c| c.store.cell_result_required(&binding.cell))?.r#type,
+            crate::context::with(|c| c.store.require_result(&binding.cell))?.r#type,
             crate::semantic_plan::values::StaticType::Metric(_)
                 | crate::semantic_plan::values::StaticType::Error
         ) {
@@ -37,31 +37,13 @@ pub(super) fn compose_current_names(
     })
 }
 pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
-    let id = crate::context::with(|c| c.store.cell_put(&formula))?;
-    if crate::context::with(|c| c.store.cell_has_result(&id))? {
+    let id = formula.id()?;
+    if crate::context::with(|c| c.store.cell(&id).is_some()) {
         return Ok(id);
     }
     let mut evaluator = cell_evaluator()?;
-    // Branch narrowing reads the same immutable inputs under many assumption
-    // sets: decode each once per evaluation.
-    let mut decoded = std::collections::HashMap::new();
-    let result = evaluator.evaluate(&formula, |input| {
-        if let Some(found) = decoded.get(input) {
-            return Ok(Clone::clone(found));
-        }
-        let found = crate::context::with(|c| {
-            Ok::<_, crate::CoreError>((
-                c.store
-                    .cell_formula(input)?
-                    .ok_or("missing immutable input formula")?,
-                c.store.cell_result_required(input)?,
-            ))
-        })?;
-        decoded.insert(*input, found.clone());
-        Ok(found)
-    })?;
-    crate::context::with(|c| c.store.cell_complete(&id, &result))?;
-    Ok(id)
+    let result = evaluator.evaluate(&formula, crate::storage::CURRENT_CELLS)?;
+    crate::context::with(|c| c.store.save_cell(formula, result))
 }
 /// A constructor publishes its own result directly. Restoring a transport
 /// reference does not compute a cell and cannot create a diagnostic from an
@@ -121,14 +103,7 @@ pub(super) fn complete_at_subject(
             let (_, chosen) = evaluator.select_with_names(
                 &formula,
                 |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-                |id| {
-                    crate::context::with(|c| {
-                        Ok((
-                            c.store.cell_formula(id)?.ok_or("missing ambiguity input")?,
-                            c.store.cell_result_required(id)?,
-                        ))
-                    })
-                },
+                crate::storage::CURRENT_CELLS,
             )?;
             let mut related = Vec::new();
             for (key, cell) in chosen {
@@ -148,67 +123,18 @@ pub(super) fn complete_at_subject(
     })?;
     Ok(cell)
 }
-thread_local! {
-    /// Builtin types of the current semantic command. Every cell evaluation needs
-    /// them; reading them from the @sdk names each time made a build of N
-    /// declarations pay N times for them (review 8, 4.5).
-    static SDK_TYPES: std::cell::RefCell<Option<crate::temporal::Types>> =
-        const { std::cell::RefCell::new(None) };
-}
-/// Builtins were registered, or a new command starts.
-pub(crate) fn forget_sdk_types() {
-    SDK_TYPES.with(|types| types.borrow_mut().take());
-}
 pub(crate) fn cell_evaluator() -> Result<crate::semantic_plan::evaluation::Evaluator> {
-    let evaluator = |types| {
-        crate::semantic_plan::evaluation::Evaluator::new(types).map(|evaluator| {
-            evaluator.with_input_formula(|cell| {
-                crate::context::with(|context| context.store.cell_formula(cell))
-            })
+    crate::context::with(|c| crate::semantic_plan::evaluation::Evaluator::new(&c.store.sdk_types()))
+        .map(|evaluator| {
+            evaluator.with_name_index(
+                |key, root| crate::context::with(|c| c.store.nominal_selection_bindings(key, root)),
+                |key| crate::context::with(|c| c.store.metric_validation_bindings(key)),
+            )
         })
-    };
-    if let Some(types) = SDK_TYPES.with(|types| types.borrow().clone()) {
-        return evaluator(&types);
-    }
-    use crate::semantic_plan::{
-        identity::{BaseIdentity, BuiltinKind},
-        values::StaticType,
-        Type,
-    };
-    let mut types = [
-        BuiltinKind::String,
-        BuiltinKind::Number,
-        BuiltinKind::Bool,
-        BuiltinKind::Null,
-        BuiltinKind::Unit,
-        BuiltinKind::Time,
-        BuiltinKind::TimeOfDay,
-        BuiltinKind::Duration,
-        BuiltinKind::CalendarDuration,
-        BuiltinKind::Record,
-    ]
-    .into_iter()
-    .map(|kind| {
-        (
-            kind.name().to_owned(),
-            Type::Base(BaseIdentity::Builtin(kind)),
-        )
-    })
-    .collect::<crate::temporal::Types>();
-    for (name, binding) in crate::context::with(|c| c.store.cell_namespace_members(&"@sdk".into()))?
-    {
-        if let StaticType::Set(dtype) =
-            crate::context::with(|c| c.store.cell_result_required(&binding.cell))?.r#type
-        {
-            types.insert(name.member().expect("builtin member").1.into(), dtype);
-        }
-    }
-    SDK_TYPES.with(|cached| *cached.borrow_mut() = Some(types.clone()));
-    evaluator(&types)
 }
 #[cfg(test)]
 pub(super) fn cell_type_hash(cell: &CellId) -> Result<String> {
-    Ok(crate::context::with(|c| c.store.cell_result_required(cell))?.type_hash)
+    Ok(crate::context::with(|c| c.store.require_result(cell))?.type_hash)
 }
 #[cfg(test)]
 pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {

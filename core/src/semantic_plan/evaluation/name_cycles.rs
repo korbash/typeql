@@ -1,4 +1,4 @@
-//! Transient selected-Name cycle checking. No graph, SCC or proof is retained.
+//! Selected-Name cycle checking shares settled vertices during a build wave.
 use super::selection::{MetricKey, SelectionCondition};
 use super::*;
 use crate::storage::CellNameKey;
@@ -14,22 +14,43 @@ enum Node {
 }
 #[derive(Default)]
 struct Search {
-    next: usize,
-    marks: BTreeMap<Node, Mark>,
+    run: u64,
+    entered: Vec<Node>,
     stack: Vec<Node>,
     components: Vec<BTreeSet<Node>>,
 }
 
+#[derive(Default)]
+pub(super) struct Visits {
+    run: u64,
+    marks: BTreeMap<Node, Mark>,
+}
+
+impl Visits {
+    fn settled(&self, node: &Node, epoch: Option<u64>) -> Option<bool> {
+        let dependency = self.marks.get(node)?.settled?;
+        match dependency {
+            None => Some(false),
+            Some(dependency) if Some(dependency) == epoch => Some(true),
+            Some(_) => None,
+        }
+    }
+}
+
 struct Mark {
+    run: u64,
     index: usize,
     low: usize,
     active: bool,
+    dynamic: bool,
+    /// Acyclic at the given name generation, or independent of names.
+    settled: Option<Option<u64>>,
 }
 impl Evaluator {
     fn cycle_metric(
         key: &CellNameKey,
         cell: &CellId,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<Node>> {
         let Some((namespace, name)) = key.member() else {
             return Ok(None);
@@ -39,7 +60,7 @@ impl Evaluator {
         } else if let Some(dtype) = Self::metric_shape(cell, &mut *fetch)? {
             Some(dtype.domain.hash()?)
         } else {
-            let (formula, value) = fetch(cell)?;
+            let (formula, value) = fetch.read(cell)?;
             if let StaticType::Set(dtype) = value.r#type {
                 Some(dtype.hash()?)
             } else if let Some(condition) = formula.operation.condition() {
@@ -70,10 +91,10 @@ impl Evaluator {
         &mut self,
         node: &Node,
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<Vec<Node>> {
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<(Vec<Node>, bool)> {
         let mut out = Vec::new();
-        match node {
+        let dynamic = match node {
             Node::Metric { binding, cell, .. } => {
                 // The diagnostic shape is independent of the original address:
                 // a non-metric Name can still participate in an alias cycle.
@@ -93,17 +114,10 @@ impl Evaluator {
                         }
                     }
                 }
+                true
             }
             Node::Cell(cell) => {
-                let mut formula = match self
-                    .input_formula
-                    .map(|read| read(cell))
-                    .transpose()?
-                    .flatten()
-                {
-                    Some(formula) => formula,
-                    None => fetch(cell)?.0,
-                };
+                let mut formula = fetch.cell(cell)?.formula.clone();
                 let fixed_member = matches!(&formula.operation, Operation::Member(member)
                     if member.projection || member.scope.is_none());
                 if formula.operation.is_lookup() {
@@ -128,11 +142,12 @@ impl Evaluator {
                         }
                     }));
                 }
+                formula.operation.is_lookup() && !fixed_member
             }
-        }
+        };
         out.sort_unstable();
         out.dedup();
-        Ok(out)
+        Ok((out, dynamic))
     }
     // Diagnostic witness order uses semantic MetricKeys, never Cell hashes
     // (which themselves contain the rejection condition being constructed).
@@ -141,9 +156,9 @@ impl Evaluator {
         node: &Node,
         component: &BTreeSet<Node>,
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Vec<Node>> {
-        let mut pending = self.cycle_neighbors(node, name, fetch)?;
+        let mut pending = self.cycle_neighbors(node, name, fetch)?.0;
         let mut seen = BTreeSet::new();
         let mut metrics = BTreeSet::new();
         while let Some(next) = pending.pop() {
@@ -156,7 +171,7 @@ impl Evaluator {
                 }
                 Node::Cell(_) => {
                     if seen.insert(next.clone()) {
-                        pending.extend(self.cycle_neighbors(&next, name, fetch)?);
+                        pending.extend(self.cycle_neighbors(&next, name, fetch)?.0);
                     }
                 }
             }
@@ -167,54 +182,69 @@ impl Evaluator {
         &mut self,
         selected: &[(CellNameKey, CellId)],
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<SelectionCondition>> {
-        fn visit<F, G>(
+        fn visit<F>(
             evaluator: &mut Evaluator,
             node: Node,
             name: &mut F,
-            fetch: &mut G,
+            fetch: &mut dyn crate::storage::ReadCells,
             search: &mut Search,
+            epoch: Option<u64>,
         ) -> Result<()>
         where
             F: FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-            G: FnMut(&CellId) -> Result<(CellFormula, Completed)>,
         {
-            let index = search.next;
-            search.next += 1;
-            search.marks.insert(
+            let (neighbors, mut dynamic) = evaluator.cycle_neighbors(&node, name, fetch)?;
+            let index = search.entered.len();
+            search.entered.push(node.clone());
+            evaluator.cycle_visits.marks.insert(
                 node.clone(),
                 Mark {
+                    run: search.run,
                     index,
                     low: index,
                     active: true,
+                    dynamic,
+                    settled: None,
                 },
             );
             search.stack.push(node.clone());
-            let neighbors = evaluator.cycle_neighbors(&node, name, fetch)?;
             let self_loop = neighbors.contains(&node);
             let mut low = index;
             for next in neighbors {
-                match search.marks.get(&next) {
+                if let Some(named) = evaluator.cycle_visits.settled(&next, epoch) {
+                    dynamic |= named;
+                    continue;
+                }
+                match evaluator
+                    .cycle_visits
+                    .marks
+                    .get(&next)
+                    .filter(|mark| mark.run == search.run)
+                {
                     Some(mark) if mark.active => low = low.min(mark.index),
                     Some(_) => {}
                     None => {
-                        visit(evaluator, next.clone(), name, fetch, search)?;
-                        low = low.min(search.marks[&next].low);
+                        visit(evaluator, next.clone(), name, fetch, search, epoch)?;
+                        low = low.min(evaluator.cycle_visits.marks[&next].low);
                     }
                 }
+                dynamic |= evaluator.cycle_visits.marks[&next].dynamic;
             }
-            search.marks.get_mut(&node).unwrap().low = low;
+            let mark = evaluator.cycle_visits.marks.get_mut(&node).unwrap();
+            mark.low = low;
+            mark.dynamic = dynamic;
             if low == index {
                 if !self_loop && search.stack.last() == Some(&node) {
                     search.stack.pop();
-                    search.marks.get_mut(&node).unwrap().active = false;
+                    evaluator.cycle_visits.marks.get_mut(&node).unwrap().active = false;
                     return Ok(());
                 }
                 let mut component = BTreeSet::new();
                 loop {
                     let entry = search.stack.pop().ok_or("missing active name-cycle node")?;
-                    search.marks.get_mut(&entry).unwrap().active = false;
+                    evaluator.cycle_visits.marks.get_mut(&entry).unwrap().active = false;
                     let end = entry == node;
                     component.insert(entry);
                     if end {
@@ -230,17 +260,16 @@ impl Evaluator {
             }
             Ok(())
         }
-        fn path<F, G>(
+        fn path<F>(
             evaluator: &mut Evaluator,
             start: &Node,
             end: &Node,
             component: &BTreeSet<Node>,
             name: &mut F,
-            fetch: &mut G,
+            fetch: &mut dyn crate::storage::ReadCells,
         ) -> Result<Vec<Node>>
         where
             F: FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-            G: FnMut(&CellId) -> Result<(CellFormula, Completed)>,
         {
             let mut queue = VecDeque::from([start.clone()]);
             let mut parent = BTreeMap::<Node, Option<Node>>::from([(start.clone(), None)]);
@@ -293,11 +322,38 @@ impl Evaluator {
                 roots.insert(node);
             }
         }
-        let mut search = Search::default();
+        let epoch = self
+            .rooted_names
+            .map(|_| crate::context::with(|c| c.store.name_epoch()));
+        self.cycle_visits.run = self.cycle_visits.run.wrapping_add(1);
+        let mut search = Search {
+            run: self.cycle_visits.run,
+            ..Default::default()
+        };
         for root in roots {
-            if !search.marks.contains_key(&root) {
-                visit(self, root, name, fetch, &mut search)?;
+            let visited = self
+                .cycle_visits
+                .marks
+                .get(&root)
+                .is_some_and(|mark| mark.run == search.run);
+            if !visited && self.cycle_visits.settled(&root, epoch).is_none() {
+                visit(self, root, name, fetch, &mut search, epoch)?;
             }
+        }
+        if search.components.is_empty() {
+            for node in search.entered {
+                let mark = self
+                    .cycle_visits
+                    .marks
+                    .get_mut(&node)
+                    .expect("visited cycle node");
+                mark.settled = if mark.dynamic {
+                    epoch.map(Some)
+                } else {
+                    Some(None)
+                };
+            }
+            return Ok(None);
         }
         let mut cycles = BTreeSet::new();
         for component in search.components {

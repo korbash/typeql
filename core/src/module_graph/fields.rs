@@ -149,7 +149,7 @@ impl Graph {
             )?;
             crate::context::with(|c| {
                 use crate::semantic_plan::values::StaticType;
-                let result = c.store.cell_result_required(&cell)?;
+                let result = c.store.require_result(&cell)?;
                 let StaticType::Metric(_) = result.r#type else {
                     // The formula evaluator already recorded the error.
                     return Ok(cell);
@@ -336,7 +336,7 @@ impl Graph {
             };
             match c
                 .store
-                .cell_formula(&binding.cell)?
+                .formula(&binding.cell)?
                 .map(|formula| formula.operation)
             {
                 Some(Operation::Namespace(namespace)) => Ok(namespace),
@@ -377,7 +377,7 @@ impl Graph {
                         name: name.into(),
                         domain: domain_key.clone(),
                     };
-                    if let Value::Error(cause) = c.store.cell_result_required(cell)?.value {
+                    if let Value::Error(cause) = c.store.require_result(cell)?.value {
                         return Err(cause.into());
                     }
                     c.store.cell_check_metric_declaration(&key)?;
@@ -401,7 +401,7 @@ impl Graph {
             if holder.metadata.owner() != c.store.name_owner(Some(location))?.declared_by {
                 return Ok(false);
             }
-            let Some(formula) = c.store.cell_formula(&holder.cell)? else {
+            let Some(formula) = c.store.formula(&holder.cell)? else {
                 return Ok(false);
             };
             Ok(

@@ -47,16 +47,7 @@ impl Graph {
         let selected = cell_evaluator()?.select_decision(
             &formula,
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            |cell| {
-                crate::context::with(|c| {
-                    Ok((
-                        c.store
-                            .cell_formula(cell)?
-                            .ok_or("missing physical selection input")?,
-                        c.store.cell_result_required(cell)?,
-                    ))
-                })
-            },
+            crate::storage::CURRENT_CELLS,
         )?;
         // A name with several best candidates (the bases of a union each
         // declare their own `id`) is a metric of no single domain covering
@@ -122,9 +113,8 @@ impl Graph {
                             .filter(|_| !scalar.unit && scalar.duration_unit.is_none())
                             .ok_or("catalog values must be scalar literals")?;
                         let cell = self.syntax_cell(dtype.clone())?;
-                        let value = crate::context::with(|context| {
-                            context.store.cell_result_required(&cell)
-                        })?;
+                        let value =
+                            crate::context::with(|context| context.store.require_result(&cell))?;
                         let crate::semantic_plan::values::StaticType::Set(dtype) = value.r#type
                         else {
                             return Err("catalog literal requires a scalar type".into());
@@ -146,7 +136,7 @@ impl Graph {
         };
         let domain = self.syntax_cell(table.domain.ok_or(message)?)?;
         self.require_binding_dimension(&domain, message)?;
-        let stored = match crate::context::with(|c| c.store.cell_result_required(&domain))?.r#type {
+        let stored = match crate::context::with(|c| c.store.require_result(&domain))?.r#type {
             crate::semantic_plan::values::StaticType::Set(dtype) => dtype,
             _ => return Err(message.into()),
         };
@@ -166,7 +156,7 @@ impl Graph {
             let failed = self.error_message(&cell)?.is_some();
             // A column is a formula over the fact of a row.
             let over_rows = failed
-                || match crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type {
+                || match crate::context::with(|c| c.store.require_result(&cell))?.r#type {
                     crate::semantic_plan::values::StaticType::Metric(dtype) => {
                         stored.subtype(&dtype.domain)?
                     }
@@ -286,7 +276,7 @@ impl Graph {
         let members = crate::context::with(|c| columns(&c.store, selection))?;
         let mut types = BTreeMap::new();
         for (name, cell) in &members {
-            let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
+            let result = crate::context::with(|c| c.store.require_result(cell))?;
             let crate::semantic_plan::values::StaticType::Metric(dtype) = result.r#type else {
                 return Err("catalog columns must be metrics".into());
             };
@@ -311,16 +301,7 @@ impl Graph {
         // The literals are known statically: a repeated value of a metric
         // declared `inverse = true` is an error (reverse-sources.md
         // «Конечный каталог»).
-        let mut fetch = |id: &CellId| {
-            crate::context::with(|c| {
-                Ok((
-                    c.store
-                        .cell_formula(id)?
-                        .ok_or("missing catalog column formula")?,
-                    c.store.cell_result_required(id)?,
-                ))
-            })
-        };
+        let mut fetch = crate::storage::CURRENT_CELLS;
         for (name, cell) in &members {
             let crate::recoverability::Term::Leaf(leaf) =
                 crate::recoverability::term(cell, &mut fetch)?
@@ -330,9 +311,7 @@ impl Graph {
             let declared = crate::context::with(|c| {
                 Ok::<_, CoreError>(
                     matches!(
-                        c.store
-                            .cell_formula(&leaf)?
-                            .map(|formula| formula.operation),
+                        c.store.formula(&leaf)?.map(|formula| formula.operation),
                         Some(Operation::SourceField { .. })
                     ) && c.store.invertibility(&leaf)?.is_some(),
                 )
@@ -691,16 +670,9 @@ impl Graph {
         outer: &mut Lookups,
     ) -> Result<std::result::Result<KeyLookup, String>> {
         let store = &crate::context::current().store;
-        let mut fetch = |id: &CellId| {
-            Ok((
-                store
-                    .cell_formula(id)?
-                    .ok_or("missing inverse key formula")?,
-                store.cell_result_required(id)?,
-            ))
-        };
-        let (formula, value) = fetch(&function)?;
-        let domain = crate::semantic_plan::domains::Domain::metric(&formula, &value, &mut fetch)?
+        let mut fetch = store.fetch();
+        let value = store.require_result(&function)?;
+        let domain = crate::semantic_plan::domains::Domain::metric_cell(&function, &mut fetch)?
             .ok_or("inverse lookup requires a metric domain")?;
         let set = match &value.r#type {
             crate::semantic_plan::values::StaticType::Metric(dtype) => {
@@ -710,10 +682,7 @@ impl Graph {
         };
         let metric = store.physical_declared_metric(&function)?;
         let name = super::derivation::metric_name(store, &metric)?;
-        let field = match store
-            .cell_formula(&metric)?
-            .map(|formula| formula.operation)
-        {
+        let field = match store.formula(&metric)?.map(|formula| formula.operation) {
             Some(Operation::SourceField { key, .. }) => key.name,
             _ => "key".into(),
         };
@@ -941,10 +910,7 @@ impl Graph {
             if self.error_message(&bound.cell)?.is_some() {
                 return Ok(Err(bound.cell));
             }
-            match store
-                .cell_formula(&bound.cell)?
-                .map(|formula| formula.operation)
-            {
+            match store.formula(&bound.cell)?.map(|formula| formula.operation) {
                 Some(Operation::ImplementationRepresentation { binding, .. })
                     if binding == table_key(&namespace.to_string(), table)? =>
                 {
@@ -1057,7 +1023,7 @@ impl Graph {
     }
 
     fn require_binding_dimension(&self, cell: &CellId, message: &str) -> Result<()> {
-        let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
+        let result = crate::context::with(|c| c.store.require_result(cell))?;
         if let crate::semantic_plan::values::Value::Error(error) = result.value {
             return Err(error.into());
         }
@@ -1153,7 +1119,7 @@ impl Graph {
             // source, even if its candidate declaration still looks the same.
             for user in store.name_users(&Recovery::source_name(source))? {
                 if let CellUser::Cell(cell) = user {
-                    let formula = store.cell_formula(&cell)?.ok_or("missing recovery user")?;
+                    let formula = store.formula(&cell)?.ok_or("missing recovery user")?;
                     if let Operation::ImplementationRecovery { binding, recovery } =
                         formula.operation
                     {
@@ -1435,16 +1401,8 @@ fn promised_fields(
     bindings: &BTreeMap<String, String>,
 ) -> Result<Vec<(String, CellId)>> {
     use crate::recoverability::{term, Term};
-    let mut fetch = |id: &CellId| {
-        Ok((
-            store
-                .cell_formula(id)?
-                .ok_or("missing promised field formula")?,
-            store.cell_result_required(id)?,
-        ))
-    };
-    let crate::semantic_plan::values::StaticType::Set(dtype) =
-        store.cell_result_required(target)?.r#type
+    let mut fetch = store.fetch();
+    let crate::semantic_plan::values::StaticType::Set(dtype) = store.require_result(target)?.r#type
     else {
         return Err("from target must be a dimension".into());
     };
@@ -1477,7 +1435,7 @@ fn promised_fields(
         let requested = term(cell, &mut fetch)?;
         let declared = match &requested {
             Term::Leaf(leaf) => matches!(
-                store.cell_formula(leaf)?.map(|formula| formula.operation),
+                store.formula(leaf)?.map(|formula| formula.operation),
                 Some(Operation::SourceField { .. })
             ),
             _ => false,
@@ -1503,7 +1461,7 @@ fn recovery_identity(
     fields: &[(String, CellId)],
 ) -> Result<(String, Vec<crate::storage::bindings::FactProjection>)> {
     if let crate::semantic_plan::values::StaticType::Set(dtype) =
-        store.cell_result_required(target)?.r#type
+        store.require_result(target)?.r#type
     {
         // A set with exactly one fact (a Unit summary): the fact is the unit
         // itself and needs no identifying metric (semantics §5.4).
@@ -1512,14 +1470,7 @@ fn recovery_identity(
         if !dtype.is_empty()? && dtype.subtype(&unit)? {
             return Ok((String::new(), vec![]));
         }
-        let mut fetch = |id: &CellId| {
-            Ok((
-                store
-                    .cell_formula(id)?
-                    .ok_or("missing target field formula")?,
-                store.cell_result_required(id)?,
-            ))
-        };
+        let mut fetch = store.fetch();
         if let Some(projections) =
             crate::storage::bindings::row_key::fact_projections(&dtype, fields, &mut fetch)?
         {
@@ -1540,14 +1491,7 @@ fn recovery_identity(
     // on cells (architecture §3.10): the least cell of the property under
     // the field (a declared property, or the formula of a derived metric),
     // never the order or the place of declarations.
-    let mut fetch = |id: &CellId| {
-        Ok((
-            store
-                .cell_formula(id)?
-                .ok_or("missing promised field formula")?,
-            store.cell_result_required(id)?,
-        ))
-    };
+    let mut fetch = store.fetch();
     let mut best: Option<(CellId, &String)> = None;
     for (name, cell) in fields {
         if store.invertibility(cell)?.is_none() {
@@ -1564,7 +1508,7 @@ fn recovery_identity(
     if let Some((_, name)) = best {
         return Ok((name.clone(), vec![]));
     }
-    let target = match store.cell_result_required(target)?.r#type {
+    let target = match store.require_result(target)?.r#type {
         crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
         _ => return Err("from target must be a dimension".into()),
     };
@@ -1575,7 +1519,7 @@ fn recovery_identity(
 }
 
 fn second_from_error(store: &crate::storage::Store, target: &CellId) -> Result<String> {
-    let name = match store.cell_result_required(target)?.r#type {
+    let name = match store.require_result(target)?.r#type {
         crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
         _ => return Err("from target must be a dimension".into()),
     };
@@ -1588,7 +1532,7 @@ fn second_from_error(store: &crate::storage::Store, target: &CellId) -> Result<S
 /// ambiguously, on several domains (each base of a union), is no property
 /// of the target.
 fn view_columns(store: &crate::storage::Store, visible: &CellId) -> Result<Vec<(String, CellId)>> {
-    match store.cell_result_required(visible)?.value {
+    match store.require_result(visible)?.value {
         crate::semantic_plan::values::Value::Composition { members, .. } => {
             let mut counts = BTreeMap::<String, usize>::new();
             for (name, _) in &members {
@@ -1608,8 +1552,7 @@ const FACT: &str = "(факт)";
 
 /// Whether the target is a union of at least two declared bases.
 fn union_of_bases(store: &crate::storage::Store, target: &CellId) -> Result<bool> {
-    let crate::semantic_plan::values::StaticType::Set(dtype) =
-        store.cell_result_required(target)?.r#type
+    let crate::semantic_plan::values::StaticType::Set(dtype) = store.require_result(target)?.r#type
     else {
         return Ok(false);
     };
@@ -1750,7 +1693,7 @@ fn save_recovery_dependencies<'a>(
     selected: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
     let mut formula = store
-        .cell_formula(&root.cell)?
+        .formula(&root.cell)?
         .ok_or("missing recovery dependency formula")?;
     formula.inputs.retain(|input| match input {
         CellInput::Name(CellNameKey::Project(ProjectName::Binding(key))) => {

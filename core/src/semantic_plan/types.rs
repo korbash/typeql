@@ -18,7 +18,7 @@ pub(crate) enum Type {
         declaration: NominalDeclKey,
         parent: Box<Type>,
     },
-    Set(std::rc::Rc<Node<Type>>),
+    Set(std::sync::Arc<Node<Type>>),
 }
 
 /// Inspection uses an externally tagged Type with a labeled set document.
@@ -138,7 +138,7 @@ impl Type {
             Type::Absent | Type::Base(_) => 1,
             Type::OpaqueSubset { parent, .. } => parent.tree_size(limit, memo).saturating_add(1),
             Type::Set(node) => {
-                let address = std::rc::Rc::as_ptr(node);
+                let address = std::sync::Arc::as_ptr(node);
                 if let Some(size) = memo.get(&address) {
                     return *size;
                 }
@@ -400,6 +400,33 @@ impl Type {
             },
             _ => None,
         }
+    }
+
+    pub(crate) fn nominal_root(&self) -> Option<&NominalDeclKey> {
+        match self.carrier() {
+            Type::Base(BaseIdentity::Declared(root)) => Some(root),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn nominal_roots(&self) -> Option<Vec<NominalDeclKey>> {
+        fn collect(dtype: &Type, roots: &mut Vec<NominalDeclKey>) -> bool {
+            if let Some(root) = dtype.nominal_root() {
+                roots.push(root.clone());
+                return true;
+            }
+            match dtype.carrier().set_node() {
+                Some(Node::Union { parts }) => parts.iter().all(|part| collect(part, roots)),
+                _ => false,
+            }
+        }
+        let mut roots = Vec::new();
+        if !collect(self, &mut roots) {
+            return None;
+        }
+        roots.sort_unstable();
+        roots.dedup();
+        (!roots.is_empty()).then_some(roots)
     }
 
     pub(crate) fn carrier(&self) -> &Self {

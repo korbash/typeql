@@ -23,12 +23,12 @@ impl Graph {
         let Some(name) = syntax.method.as_deref() else {
             return crate::context::with(|c| {
                 if matches!(
-                    c.store.cell_result_required(&receiver)?.value,
+                    c.store.require_result(&receiver)?.value,
                     crate::semantic_plan::values::Value::Error(_)
                 ) {
                     return c
                         .store
-                        .cell_formula(&receiver)?
+                        .formula(&receiver)?
                         .ok_or_else(|| "missing failed call operand".into());
                 }
                 Err("metric call has been removed; apply metrics through receiver.name".into())

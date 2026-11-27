@@ -817,15 +817,13 @@ impl Store {
 
     fn syntax_error_cell(&self, cause: &str) -> Result<CellId> {
         use crate::semantic_plan::values::{Completed, StaticType, Value as CellValue};
-        let cell = self.cell_put(&CellFormula {
-            operation: crate::storage::cell_operation::Operation::Error(cause.into()),
-            inputs: vec![],
-        })?;
-        self.cell_complete(
-            &cell,
-            &Completed::new(CellValue::Error(cause.into()), StaticType::Error)?,
-        )?;
-        Ok(cell)
+        self.save_cell(
+            CellFormula {
+                operation: crate::storage::cell_operation::Operation::Error(cause.into()),
+                inputs: vec![],
+            },
+            Completed::new(CellValue::Error(cause.into()), StaticType::Error)?,
+        )
     }
 
     pub(crate) fn save_module_return(
@@ -947,7 +945,7 @@ impl Store {
             else {
                 continue;
             };
-            let Some(formula) = self.cell_formula(&binding.cell)? else {
+            let Some(formula) = self.formula(&binding.cell)? else {
                 continue;
             };
             let Operation::CodeExport(key) = formula.operation else {
@@ -1446,7 +1444,7 @@ mod returned_dimension_tests {
         db.saved_names_end();
         db.cell_collect_garbage().unwrap();
         assert!(db.cell_get_name(&key).unwrap().is_none());
-        assert!(db.cell_formula(&cell).unwrap().is_none());
+        assert!(db.formula(&cell).unwrap().is_none());
         assert!(db.module_return(path.to_str().unwrap()).unwrap().is_none());
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -10,7 +10,7 @@ impl Evaluator {
         formula: &CellFormula,
         method: Method,
         arguments: &[Syntax],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let name = method.name();
         let inputs = self.check_inputs(formula, fetch)?;
@@ -134,7 +134,7 @@ impl Evaluator {
 fn window_source(
     input: &Input,
     plan: &MetricPlan,
-    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<Source> {
     super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)
 }

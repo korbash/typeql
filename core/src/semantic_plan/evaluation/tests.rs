@@ -44,9 +44,12 @@ fn metric_family_checks_cells_without_a_proven_domain() {
     let mut cells = Cells::new();
     let missing = domain(&mut cells, &dtype);
     let error = evaluator
-        .check_metric_domains(&"demo".into(), "value", [&missing].into_iter(), &mut |id| {
-            Ok(cells[id].clone())
-        })
+        .check_metric_domains(
+            &"demo".into(),
+            "value",
+            [&missing].into_iter(),
+            &mut |id: &CellId| Ok(cells[id].clone()),
+        )
         .unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -250,7 +253,7 @@ fn add(a: &CellId, b: &CellId) -> CellFormula {
 }
 fn evaluate(evaluator: &mut Evaluator, formula: &CellFormula, cells: &Cells) -> Completed {
     evaluator
-        .evaluate(formula, |id| {
+        .evaluate(formula, |id: &CellId| {
             cells
                 .get(id)
                 .cloned()
@@ -315,7 +318,7 @@ fn saved_product_error_without_an_explicit_return_type_remains_selectable() {
             .select(
                 &formula,
                 |key| Ok(name_rows(key, &bindings)),
-                |id| Ok(cells[id].clone()),
+                |id: &CellId| Ok(cells[id].clone()),
             )
             .unwrap();
         assert!(selected
@@ -956,7 +959,9 @@ fn unsupported_and_internal_failures_never_become_completed_model_errors() {
         inputs: vec![],
     };
     assert!(matches!(
-        evaluator.evaluate(&formula, |_| panic!("unsupported must fail before reading")),
+        evaluator.evaluate(&formula, |_: &CellId| panic!(
+            "unsupported must fail before reading"
+        )),
         Err(crate::CoreError::Internal(_))
     ));
     let formula = CellFormula {
@@ -964,7 +969,7 @@ fn unsupported_and_internal_failures_never_become_completed_model_errors() {
         inputs: vec![CellInput::Cell(CellId::fixture("missing"))],
     };
     assert!(
-        matches!(evaluator.evaluate(&formula, |_|Err(crate::CoreError::Internal("broken store".into()))),Err(crate::CoreError::Internal(cause)) if cause=="broken store")
+        matches!(evaluator.evaluate(&formula, |_: &CellId|Err(crate::CoreError::Internal("broken store".into()))),Err(crate::CoreError::Internal(cause)) if cause=="broken store")
     );
 }
 
@@ -992,7 +997,7 @@ fn saved_dependents_keep_the_original_error_without_calling_semantics_again() {
     );
     let formula = add(&broken, &b);
     let result = evaluator
-        .evaluate(&formula, |id| Ok(cells[id].clone()))
+        .evaluate(&formula, |id: &CellId| Ok(cells[id].clone()))
         .unwrap();
     assert!(matches!(result.value,Value::Error(message) if message==cause));
     assert!(matches!(
@@ -1023,7 +1028,7 @@ fn a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_becom
     let mut bindings = BTreeMap::from([(scope_key, vec![scope_cell])]);
     let mut evaluator = Evaluator::new(&types).unwrap();
     let missing = evaluator
-        .evaluate(&formula, |id| Ok(cells[id].clone()))
+        .evaluate(&formula, |id: &CellId| Ok(cells[id].clone()))
         .unwrap();
     assert!(matches!(missing.value,Value::Error(cause) if cause=="no metric a"));
     bindings.insert(key_a.clone(), vec![a.clone()]);
@@ -1031,13 +1036,13 @@ fn a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_becom
         .select(
             &formula,
             |key| Ok(name_rows(key, &bindings)),
-            |id| Ok(cells[id].clone()),
+            |id: &CellId| Ok(cells[id].clone()),
         )
         .unwrap();
     assert_eq!(selected.inputs[1], CellInput::Cell(a.clone()));
     assert_ne!(selected.id().unwrap(), formula.id().unwrap());
     let repaired = evaluator
-        .evaluate(&selected, |id| Ok(cells[id].clone()))
+        .evaluate(&selected, |id: &CellId| Ok(cells[id].clone()))
         .unwrap();
     assert!(matches!(repaired.value, Value::Metric(_)));
     repaired.validate_inputs(&selected).unwrap();
@@ -1046,11 +1051,11 @@ fn a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_becom
         .select(
             &selected,
             |key| Ok(name_rows(key, &bindings)),
-            |id| Ok(cells[id].clone()),
+            |id: &CellId| Ok(cells[id].clone()),
         )
         .unwrap();
     let failed = evaluator
-        .evaluate(&ambiguous, |id| Ok(cells[id].clone()))
+        .evaluate(&ambiguous, |id: &CellId| Ok(cells[id].clone()))
         .unwrap();
     assert!(matches!(failed.value,Value::Error(cause) if cause=="ambiguous metric a"));
     // The selected old immutable result did not consult current bindings.
@@ -1253,7 +1258,7 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
                 .select(
                     formula,
                     |key| Ok(name_rows(key, bindings)),
-                    |id| Ok(cells[id].clone()),
+                    |id: &CellId| Ok(cells[id].clone()),
                 )
                 .unwrap()
         };
@@ -1315,7 +1320,7 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
     // every checked Name user alive for a later applicable retarget.
     let db = crate::storage::Store::memory().unwrap();
     fn save(db: &crate::storage::Store, cells: &Cells, id: &CellId) {
-        if db.cell_formula(id).unwrap().is_some() {
+        if db.formula(id).unwrap().is_some() {
             return;
         }
         for input in &cells[id].0.inputs {
@@ -1366,19 +1371,9 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
             &std::collections::BTreeSet::from([later_key.clone()]),
             |formula, _| Ok(formula.clone()),
             |formula| {
-                let formula = evaluator.select(
-                    formula,
-                    |key| db.cell_selector_bindings(key),
-                    |id| {
-                        Ok((
-                            db.cell_formula(id)?.ok_or("missing selection formula")?,
-                            db.cell_result_required(id)?,
-                        ))
-                    },
-                )?;
-                let value = evaluator.evaluate(&formula, |id| {
-                    Ok((db.cell_formula(id)?.unwrap(), db.cell_result_required(id)?))
-                })?;
+                let formula =
+                    evaluator.select(formula, |key| db.cell_selector_bindings(key), db.fetch())?;
+                let value = evaluator.evaluate(&formula, db.fetch())?;
                 Ok((formula, value))
             },
         )

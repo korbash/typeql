@@ -36,7 +36,7 @@ impl Graph {
     ) -> Result<Option<(CellId, crate::scope::FileScope)>> {
         let key = Self::file_scope_key(path);
         if let Some(binding) = crate::context::with(|c| c.store.cell_get_name(&key))? {
-            if let Some(formula) = crate::context::with(|c| c.store.cell_formula(&binding.cell))? {
+            if let Some(formula) = crate::context::with(|c| c.store.formula(&binding.cell))? {
                 if let Some(scope) =
                     crate::semantic_plan::evaluation::Evaluator::scope_context(&formula)
                 {
@@ -118,7 +118,7 @@ impl Graph {
             {
                 if matches!(key, crate::storage::CellNameKey::Include { .. }) {
                     if let crate::semantic_plan::values::Value::Scope(scope) =
-                        crate::context::with(|c| c.store.cell_result_required(&cell))?.value
+                        crate::context::with(|c| c.store.require_result(&cell))?.value
                     {
                         includes.extend(scope.imports);
                     }
@@ -185,16 +185,7 @@ impl Graph {
         evaluator.select_decision(
             &formula,
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            |cell| {
-                crate::context::with(|c| {
-                    Ok((
-                        c.store
-                            .cell_formula(cell)?
-                            .ok_or("missing selection input")?,
-                        c.store.cell_result_required(cell)?,
-                    ))
-                })
-            },
+            crate::storage::CURRENT_CELLS,
         )
     }
 }

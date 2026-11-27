@@ -1,5 +1,6 @@
 //! Product declarations publish the same owned result as saved reevaluation.
 use super::*;
+use crate::storage::ReadCells;
 impl Graph {
     /// Decode the Lua call once at the boundary. Saved case formulas contain
     /// only ordered receiver/condition/value/default Cell inputs.
@@ -107,7 +108,7 @@ impl Graph {
             if guards.is_empty() {
                 return Ok(value);
             }
-            let invalid = matches!(store.cell_result_required(&value)?.value, Value::Error(_));
+            let invalid = matches!(store.require_result(&value)?.value, Value::Error(_));
             // The evaluator narrows ordinary legal values in place. A mixed
             // product projection also needs a branch-specific SQL carrier.
             if !invalid && !Self::case_has_mixed_projection(value)? {
@@ -115,7 +116,7 @@ impl Graph {
             }
             let mut memo = BTreeMap::new();
             let refined = Self::refine_case_value(value, guards, &mut memo)?;
-            if matches!(store.cell_result_required(&refined)?.value, Value::Error(_)) {
+            if matches!(store.require_result(&refined)?.value, Value::Error(_)) {
                 return Ok(value);
             }
             let Some(site) = site
@@ -154,12 +155,9 @@ impl Graph {
                 if !seen.insert(cell) {
                     continue;
                 }
-                let formula = c
-                    .store
-                    .cell_formula(&cell)?
-                    .ok_or("missing case value recipe")?;
+                let formula = c.store.formula(&cell)?.ok_or("missing case value recipe")?;
                 if matches!(&formula.operation, Operation::Member(member) if member.projection) {
-                    if let StaticType::Metric(dtype) = c.store.cell_result_required(&cell)?.r#type {
+                    if let StaticType::Metric(dtype) = c.store.require_result(&cell)?.r#type {
                         if dtype.result.storage_kind()? == crate::storage_kind::StorageKind::Any {
                             return Ok(true);
                         }
@@ -190,13 +188,8 @@ impl Graph {
                 return Ok(*found);
             }
             let store = &c.store;
-            let fetch = |id: &CellId| {
-                Ok((
-                    store.cell_formula(id)?.ok_or("missing case value recipe")?,
-                    store.cell_result_required(id)?,
-                ))
-            };
-            let (formula, before) = fetch(&cell)?;
+            let mut fetch = store.fetch();
+            let (formula, before) = fetch.read(&cell)?;
             let mut refined = formula.clone();
             let mut changed = false;
             for input in &mut refined.inputs {
@@ -221,7 +214,7 @@ impl Graph {
                 }
                 result = complete(refined)?;
             }
-            let value = store.cell_result_required(&result)?;
+            let value = store.require_result(&result)?;
             if matches!(value.r#type, StaticType::Metric(_)) {
                 let refinement = CellFormula {
                     operation: Operation::Refine(

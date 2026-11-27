@@ -8,7 +8,7 @@ impl Evaluator {
     pub(super) fn basic_input(
         &self,
         input: &Input,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<kernel::Input> {
         if let (Value::Literal { expression }, StaticType::Literal(dtype)) =
             (&input.value.value, &input.value.r#type)
@@ -108,7 +108,7 @@ impl Evaluator {
         formula: &CellFormula,
         method: Option<Method>,
         arguments: &[Syntax],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let operation_is_literal = method == Some(Method::Literal);
         let mut inputs = Vec::new();
@@ -116,7 +116,7 @@ impl Evaluator {
             let CellInput::Cell(cell) = input else {
                 continue;
             };
-            let (formula, value) = fetch(cell)?;
+            let (formula, value) = fetch.read(cell)?;
             value.validate_inputs(&formula)?;
             if let Value::Error(cause) = &value.value {
                 if operation_is_literal
@@ -305,7 +305,7 @@ impl Evaluator {
         receiver: &Input,
         input: Option<&Input>,
         literal: bool,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let (plan, dtype) = metric(receiver)?;
         crate::metrics::require_scalar(plan.shape, "explicit scalar value")?;

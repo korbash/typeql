@@ -104,6 +104,9 @@ pub(crate) enum StoredKey {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Column {
+    /// Field expression for the undecoded key added while lowering a probe.
+    #[serde(skip)]
+    pub(crate) raw_probe: Option<Id>,
     pub name: String,
     #[serde(default)]
     pub kind: StorageKind,

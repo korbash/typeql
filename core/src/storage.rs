@@ -17,8 +17,11 @@ pub(crate) mod bindings;
 mod calls;
 mod cells;
 pub(crate) use cells::operation as cell_operation;
+pub(crate) use cells::{
+    Cell as GraphCell, CellGraph, CellOverlay, Formula as CellFormula, ReadCells, RevisionIndex,
+    Wave as CellWave, CURRENT_CELLS,
+};
 pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey, NameNamespace, ProjectName};
-pub(crate) use cells::{Formula as CellFormula, Wave as CellWave};
 pub use cells::{Name as CellName, User as CellUser};
 mod modules;
 pub use modules::{ModulePath, ModulePlan, ModuleStep};
@@ -173,6 +176,10 @@ pub(crate) fn canonical_key<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>>
 }
 
 pub(crate) struct Store {
+    graph: RefCell<CellGraph>,
+    graph_at_begin: RefCell<Option<(CellGraph, RevisionIndex)>>,
+    revision_index: RefCell<RevisionIndex>,
+    name_epoch: std::cell::Cell<u64>,
     name_draft: RefCell<Option<cells::NameDraft>>,
     // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
@@ -285,6 +292,10 @@ impl Store {
         let store = Self::state(std::sync::Arc::new(database), false);
         store.begin()?;
         store.initialize_schema()?;
+        store.load_cells()?;
+        store.load_names()?;
+        store.load_physical_index()?;
+        store.remember_revision();
         Ok(store)
     }
     pub(crate) fn published(&self) -> Result<crate::PublishedModel> {
@@ -300,6 +311,15 @@ impl Store {
         };
         Ok(crate::PublishedModel {
             database,
+            cells: self
+                .graph_at_begin
+                .borrow()
+                .as_ref()
+                .map_or_else(|| self.graph.borrow().clone(), |(cells, _)| cells.clone()),
+            index: self.graph_at_begin.borrow().as_ref().map_or_else(
+                || self.revision_index.borrow().clone(),
+                |(_, index)| index.clone(),
+            ),
             snapshot,
             configuration: self.configuration.borrow().clone(),
         })
@@ -308,6 +328,8 @@ impl Store {
         let store = Self::state(model.database.clone(), true);
         *store.configuration.borrow_mut() = model.configuration.clone();
         *store.read_transaction.borrow_mut() = Some(ReadTransaction(model.snapshot.clone()));
+        *store.graph.borrow_mut() = model.cells.clone();
+        *store.revision_index.borrow_mut() = model.index.clone();
         store.ensure_project()?;
         Ok(store)
     }
@@ -319,6 +341,13 @@ impl Store {
             .ok_or("database closed")?
             .clone();
         let store = Self::state(database, false);
+        if let Some((graph, index)) = self.graph_at_begin.borrow().as_ref() {
+            *store.graph.borrow_mut() = graph.clone();
+            *store.revision_index.borrow_mut() = index.clone();
+        } else {
+            *store.graph.borrow_mut() = self.graph.borrow().clone();
+            *store.revision_index.borrow_mut() = self.revision_index.borrow().clone();
+        }
         *store.configuration.borrow_mut() = self.configuration.borrow().clone();
         *store.explicit_inputs.borrow_mut() = self.explicit_inputs.borrow().clone();
         *store.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
@@ -326,6 +355,10 @@ impl Store {
     }
     fn state(database: std::sync::Arc<Database>, read_only: bool) -> Rc<Self> {
         let store = Rc::new(Self {
+            graph: Default::default(),
+            graph_at_begin: Default::default(),
+            revision_index: Default::default(),
+            name_epoch: Default::default(),
             name_draft: Default::default(),
             cell_garbage: Default::default(),
             saved_name_owner: Default::default(),
@@ -495,7 +528,14 @@ impl Store {
                 .begin_read()
                 .map_err(storage_error)?,
         )));
+        self.remember_revision();
         Ok(())
+    }
+    fn remember_revision(&self) {
+        *self.graph_at_begin.borrow_mut() = Some((
+            self.graph.borrow().clone(),
+            self.revision_index.borrow().clone(),
+        ));
     }
     fn promote_write(&self) -> Result<()> {
         if self.transaction.borrow().is_some() {
@@ -606,6 +646,8 @@ impl Store {
         let result = self.commit_unit(inspect);
         if result.is_err() {
             self.abort()?;
+        } else {
+            self.graph_at_begin.borrow_mut().take();
         }
         result
     }
@@ -680,6 +722,10 @@ impl Store {
         }
     }
     pub(crate) fn abort(&self) -> Result<()> {
+        if let Some((graph, index)) = self.graph_at_begin.borrow_mut().take() {
+            *self.graph.borrow_mut() = graph;
+            *self.revision_index.borrow_mut() = index;
+        }
         self.saved_name_owner.borrow_mut().take();
         self.name_draft.borrow_mut().take();
         self.completed_pending.borrow_mut().clear();

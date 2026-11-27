@@ -6,7 +6,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         member: &cell_operation::Member,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let cell = formula
             .inputs
@@ -16,7 +16,7 @@ impl Evaluator {
                 _ => None,
             })
             .ok_or("projection has no parent")?;
-        let (parent_formula, parent) = fetch(cell)?;
+        let (parent_formula, parent) = fetch.read(cell)?;
         parent.validate_inputs(&parent_formula)?;
         self.require_public_fact(cell, &parent, fetch)?;
         if let Value::Error(cause) = &parent.value {
@@ -67,14 +67,14 @@ impl Evaluator {
         formula: &CellFormula,
         named: bool,
         fields: &[cell_operation::Component],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             let CellInput::Cell(cell) = input else {
                 continue;
             };
-            let (formula, value) = fetch(cell)?;
+            let (formula, value) = fetch.read(cell)?;
             value.validate_inputs(&formula)?;
             if let Value::Error(cause) = &value.value {
                 return Completed::new(Value::Error(cause.clone()), StaticType::Error);

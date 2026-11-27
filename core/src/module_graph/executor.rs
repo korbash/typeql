@@ -73,14 +73,7 @@ impl Graph {
                         formula,
                         changed,
                         |key| c.store.cell_selector_bindings(key),
-                        |id| {
-                            Ok((
-                                c.store
-                                    .cell_formula(id)?
-                                    .ok_or("missing selection formula")?,
-                                c.store.cell_result_required(id)?,
-                            ))
-                        },
+                        crate::storage::CURRENT_CELLS,
                     )
                 },
                 |formula| {
@@ -93,12 +86,9 @@ impl Graph {
                     if matches!(formula.operation, Operation::Case) {
                         Self::scope_case_values(&mut formula.inputs, None)?;
                     }
-                    let value = evaluator.borrow_mut().evaluate(&formula, |id| {
-                        Ok((
-                            c.store.cell_formula(id)?.ok_or("missing saved formula")?,
-                            c.store.cell_result_required(id)?,
-                        ))
-                    })?;
+                    let value = evaluator
+                        .borrow_mut()
+                        .evaluate(&formula, crate::storage::CURRENT_CELLS)?;
                     Ok((formula, value))
                 },
             )?;

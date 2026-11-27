@@ -698,7 +698,7 @@ mod propagation_tests {
             "candidate removal deletes its region and retains only the alias"
         );
         assert!(
-            db.cell_formula(&two).unwrap().is_none(),
+            db.formula(&two).unwrap().is_none(),
             "source anchors must not retain immutable cells"
         );
         assert_eq!(

@@ -26,7 +26,7 @@ impl Capture<'_> {
         match input {
             CellInput::Name(key) => Ok(key),
             CellInput::Cell(cell) => {
-                self.db.cell_result_required(&cell)?;
+                self.db.require_result(&cell)?;
                 if let Some(key) = self.anonymous.get(&cell) {
                     return Ok(key.clone());
                 }
@@ -345,7 +345,7 @@ mod tests {
         db.cell_collect_garbage().unwrap();
         assert!(db.cell_get_name(&root).unwrap().is_none());
         assert!(db.cell_get_name(&second_root).unwrap().is_none());
-        assert!(db.cell_result(&cell).unwrap().is_none());
+        assert!(db.result(&cell).unwrap().is_none());
         std::fs::remove_dir_all(code_root).unwrap();
     }
 }

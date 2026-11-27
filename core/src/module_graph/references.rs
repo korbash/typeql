@@ -18,7 +18,7 @@ pub(crate) fn check_references(references: &[String]) -> Result<()> {
 impl Graph {
     pub(super) fn local_dimension(&self, mut cell: CellId, qualified_write: bool) -> Result<bool> {
         loop {
-            let formula = crate::context::with(|c| c.store.cell_formula(&cell))?
+            let formula = crate::context::with(|c| c.store.formula(&cell))?
                 .ok_or("missing dimension formula")?;
             match formula.operation {
                 Operation::NamedValue {
@@ -47,7 +47,7 @@ impl Graph {
                 _ => {
                     use crate::semantic_plan::values::{resolve_source, StaticType, Value};
                     return crate::context::with(|c| {
-                        let result = c.store.cell_result_required(&cell)?;
+                        let result = c.store.require_result(&cell)?;
                         let StaticType::Set(_) = result.r#type else {
                             return Ok(false);
                         };
@@ -61,14 +61,8 @@ impl Graph {
                         else {
                             return Ok(true);
                         };
-                        let source = resolve_source(&source, &formula, |input| {
-                            Ok((
-                                c.store
-                                    .cell_formula(input)?
-                                    .ok_or("missing receiver source formula")?,
-                                c.store.cell_result_required(input)?,
-                            ))
-                        })?;
+                        let source =
+                            resolve_source(&source, &formula, crate::storage::CURRENT_CELLS)?;
                         // An explicit decoder view addresses implementation rows even when filtered.
                         Ok(!source.execution_local_identity())
                     });
@@ -122,7 +116,7 @@ impl Graph {
     /// Diagnose the current immutable result.
     pub(super) fn error_message(&self, cell: &CellId) -> Result<Option<String>> {
         Ok(
-            match crate::context::with(|c| c.store.cell_result_required(cell))?.value {
+            match crate::context::with(|c| c.store.require_result(cell))?.value {
                 crate::semantic_plan::values::Value::Error(cause) => Some(cause.into_message()),
                 _ => None,
             },
@@ -171,7 +165,7 @@ impl Graph {
     }
 
     pub(super) fn set_type_at(&self, cell: &CellId) -> Result<crate::semantic_plan::Type> {
-        let result = crate::context::with(|c| c.store.cell_result_required(cell))?;
+        let result = crate::context::with(|c| c.store.require_result(cell))?;
         match result.r#type {
             crate::semantic_plan::values::StaticType::Set(dtype) => Ok(dtype),
             _ => match result.value {

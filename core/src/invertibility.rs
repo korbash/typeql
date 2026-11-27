@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
-pub(crate) type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
+pub(crate) type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 
 /// The rule that proves a metric invertible.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,7 +76,7 @@ pub(crate) fn member_inputs(
 ) -> Result<Option<(CellId, CellId)>> {
     let mut inputs = Vec::new();
     for cell in cells(formula) {
-        if !matches!(fetch(&cell)?.0.operation, Operation::Scope(_)) {
+        if !matches!(fetch.read(&cell)?.0.operation, Operation::Scope(_)) {
             inputs.push(cell);
         }
     }
@@ -89,11 +89,11 @@ pub(crate) fn member_inputs(
 /// The original domain and path of a prepared projection read on the image.
 fn image_projection(
     mut cell: CellId,
-    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<Option<(Domain, Vec<String>)>> {
     let origin = cell;
     loop {
-        let (formula, value) = fetch(&cell)?;
+        let (formula, value) = fetch.read(&cell)?;
         let Value::Metric(plan) = value.value else {
             return Ok(None);
         };
@@ -102,12 +102,12 @@ fn image_projection(
                 let Some(CellInput::Cell(image)) = formula.inputs.first() else {
                     return Ok(None);
                 };
-                let (image_formula, image_value) = fetch(image)?;
+                let (image_formula, image_value) = fetch.read(image)?;
                 let Some(image_domain) = Domain::dimension(&image_formula, &image_value, fetch)?
                 else {
                     return Ok(None);
                 };
-                let (origin_formula, origin_value) = fetch(&origin)?;
+                let (origin_formula, origin_value) = fetch.read(&origin)?;
                 let Some(domain) = Domain::metric(&origin_formula, &origin_value, fetch)? else {
                     return Ok(None);
                 };
@@ -117,7 +117,7 @@ fn image_projection(
                 );
             }
             (Operation::Member(_), Expr::Apply { function, receiver })
-                if matches!(fetch(&receiver)?.1.value, Value::Set { .. }) =>
+                if matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) =>
             {
                 function
             }
@@ -133,7 +133,7 @@ fn image_projection(
 pub(crate) fn image_projection_tuple(
     fields: &[crate::storage::cell_operation::Component],
     inputs: &[CellId],
-    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<bool> {
     let mut image: Option<Domain> = None;
     let mut paths = BTreeSet::new();
@@ -181,7 +181,7 @@ fn invertibility_at(
     if depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
         return Ok(None);
     }
-    let (formula, value) = fetch(metric)?;
+    let (formula, value) = fetch.read(metric)?;
     let Value::Metric(plan) = &value.value else {
         return Ok(None);
     };
@@ -214,7 +214,7 @@ fn invertibility_at(
             let Some(function) = nested(&function_cell, fetch)? else {
                 return Ok(None);
             };
-            let (_, receiver) = fetch(&receiver_cell)?;
+            let (_, receiver) = fetch.read(&receiver_cell)?;
             match receiver.value {
                 Value::Set { .. } => Some(Invertibility::new(
                     InvertibilityRule::Restriction,
@@ -391,7 +391,7 @@ pub(crate) fn arithmetic_inverse(
     let [input] = cells(formula)[..] else {
         return Ok(None);
     };
-    let (_, value) = fetch(&input)?;
+    let (_, value) = fetch.read(&input)?;
     if !matches!(value.value, Value::Metric(_)) || !exact_number(&value)? {
         return Ok(None);
     }
@@ -443,7 +443,7 @@ fn value_operation(formula: &CellFormula) -> bool {
 /// [`value_operation`]s; literal cells are skipped.
 pub(crate) fn metric_leaves(cell: &CellId, fetch: &mut Fetch) -> Result<Vec<CellId>> {
     fn walk(cell: &CellId, fetch: &mut Fetch, out: &mut Vec<CellId>, depth: usize) -> Result<()> {
-        let (formula, value) = fetch(cell)?;
+        let (formula, value) = fetch.read(cell)?;
         if !matches!(value.value, Value::Metric(_)) {
             return Ok(());
         }
@@ -469,7 +469,7 @@ pub(crate) fn forward_input(
     forward: &CellId,
     fetch: &mut Fetch,
 ) -> Result<std::result::Result<CellId, String>> {
-    let (formula, _) = fetch(forward)?;
+    let (formula, _) = fetch.read(forward)?;
     if matches!(
         formula.operation,
         Operation::Call {
@@ -538,13 +538,7 @@ pub(crate) fn inverse_value(forward: CellId) -> CellFormula {
 impl crate::storage::Store {
     /// [`invertibility`] over the current saved cells.
     pub(crate) fn invertibility(&self, metric: &CellId) -> Result<Option<Invertibility>> {
-        invertibility(metric, &mut |id: &CellId| {
-            Ok((
-                self.cell_formula(id)?
-                    .ok_or("missing metric formula for invertibility")?,
-                self.cell_result_required(id)?,
-            ))
-        })
+        invertibility(metric, &mut self.fetch())
     }
 }
 

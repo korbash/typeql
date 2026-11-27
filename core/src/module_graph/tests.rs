@@ -103,7 +103,7 @@ fn schema_skips_each_broken_table_and_reads_the_others() {
                     binding: nonset, ..
                 }) = context
                     .store
-                    .cell_formula(&table.cell)?
+                    .formula(&table.cell)?
                     .map(|formula| formula.operation)
                 else {
                     panic!("nonset is a table");
@@ -263,7 +263,7 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
                 let graph = c.module_graph.borrow();
                 let domain = reference(&graph, &json!("@typeql:d"))?;
                 let crate::semantic_plan::values::StaticType::Set(dtype) =
-                    c.store.cell_result_required(&domain)?.r#type
+                    c.store.require_result(&domain)?.r#type
                 else {
                     panic!("domain")
                 };
@@ -292,12 +292,13 @@ fn changing_realization_does_not_invalidate_a_logical_member() {
             })
         })
         .unwrap();
-    let snapshot = |engine: &crate::Engine| {
-        engine.with(||crate::context::with(|c|->Result<Value> {
+    let snapshot =
+        |engine: &crate::Engine| {
+            engine.with(||crate::context::with(|c|->Result<Value> {
         let binding=c.store.cell_get_name(&compound_key)?.unwrap();
-        Ok(json!({"cell":binding.cell,"result":c.store.cell_result_required(&binding.cell)?}))
+        Ok(json!({"cell":binding.cell,"result":c.store.require_result(&binding.cell)?}))
     })).unwrap()
-    };
+        };
     let original = snapshot(&engine);
     append_fixture(
         &engine,
@@ -511,9 +512,9 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             cell
         );
         assert!(
-            matches!(store.cell_formula(&cell).unwrap().unwrap().operation, Operation::Product { named, .. } if named == (name == "tuple"))
+            matches!(store.formula(&cell).unwrap().unwrap().operation, Operation::Product { named, .. } if named == (name == "tuple"))
         );
-        let completed = store.cell_result_required(&cell).unwrap();
+        let completed = store.require_result(&cell).unwrap();
         let (SavedValue::Metric(plan), StaticType::Metric(dtype)) =
             (completed.value, completed.r#type)
         else {
@@ -660,7 +661,7 @@ fn published_alias_of_defined_dimension_preserves_exact_member_type() -> Result<
             let graph = context.module_graph.borrow();
             let result = |address| -> Result<Type> {
                 let cell = reference(&graph, &json!(address))?;
-                let result = context.store.cell_result_required(&cell)?;
+                let result = context.store.require_result(&cell)?;
                 let StaticType::Metric(dtype) = result.r#type else {
                     panic!("expected a metric at {address}, found {:?}", result.value);
                 };

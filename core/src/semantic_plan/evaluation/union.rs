@@ -6,13 +6,13 @@ impl Evaluator {
     pub(super) fn union(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let mut dtype = Type::empty();
         let mut sources = Vec::new();
         for input in &formula.inputs {
             let CellInput::Cell(id) = input else { continue };
-            let (f, value) = fetch(id)?;
+            let (f, value) = fetch.read(id)?;
             value.validate_inputs(&f)?;
             if let Value::Error(cause) = value.value {
                 return Completed::new(Value::Error(cause), StaticType::Error);

@@ -4,7 +4,7 @@ use super::*;
 use crate::formula::{Branch, ExpressionKind, Metadata};
 use crate::recoverability::{term, Term};
 
-pub(super) type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
+pub(super) type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 const CONDITION: &str =
     "case condition must be a Bool expression; use x:is(...) to test membership";
 
@@ -370,7 +370,7 @@ impl Evaluator {
         if let Some((_, _, changed)) = self.branches.narrowed.get(&(key.to_owned(), *id)) {
             return Ok(*changed);
         }
-        let (formula, mut value) = fetch(id)?;
+        let (formula, mut value) = fetch.read(id)?;
         let unnarrowed = value.type_hash.clone();
         let mut changed = false;
         let case = matches!(formula.operation, Operation::Case);
@@ -402,7 +402,7 @@ impl Evaluator {
                 .collect::<BTreeMap<_, _>>();
             let mut scoped = |input: &CellId| match narrowed.get(input) {
                 Some(found) => Ok(found.clone()),
-                None => fetch(input),
+                None => fetch.read(input),
             };
             let inferred = match self.covered_branch_application(&formula, bounds, &mut scoped)? {
                 Some(value) => value,
@@ -456,7 +456,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         bounds: &BranchBounds,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<Completed>> {
         let Some((receiver, selected)) = application_inputs(formula) else {
             return Ok(None);
@@ -464,7 +464,7 @@ impl Evaluator {
         if !bounds.populations.contains_key(receiver) {
             return Ok(None);
         }
-        let (selected_formula, metric) = fetch(selected)?;
+        let (selected_formula, metric) = fetch.read(selected)?;
         let Value::Metric(plan) = &metric.value else {
             return Ok(None);
         };
@@ -473,7 +473,7 @@ impl Evaluator {
         if !bounds.covered_by(receiver, &source)? {
             return Ok(None);
         }
-        let (_, fact) = fetch(receiver)?;
+        let (_, fact) = fetch.read(receiver)?;
         self.application_narrowed(receiver, &fact, selected, &metric, None, true, fetch)
             .map(Some)
     }
@@ -491,8 +491,8 @@ impl Evaluator {
         else {
             return Ok(None);
         };
-        let mut fetch = fetch;
-        let inputs = self.check_inputs(&condition.formula, &mut fetch)?;
+        let fetch = fetch;
+        let inputs = self.check_inputs(&condition.formula, &mut *fetch)?;
         let subject = inputs.first().ok_or("case membership has no subject")?;
         let mut ancestors = Vec::new();
         let mut path = Vec::new();
@@ -503,7 +503,7 @@ impl Evaluator {
             else {
                 break;
             };
-            let (formula, value) = fetch(parent)?;
+            let (formula, value) = fetch.read(parent)?;
             path.insert(0, role.clone());
             ancestors.push((*parent, value_type(&value)?.clone(), path.clone()));
             projection = formula;
@@ -531,7 +531,7 @@ impl Evaluator {
         let mut static_target = Type::empty();
         let mut population = Vec::new();
         let mut dynamic = Vec::new();
-        for (dtype, part) in self.membership_targets(arguments, &inputs, &mut fetch)? {
+        for (dtype, part) in self.membership_targets(arguments, &inputs, &mut *fetch)? {
             target = either(&target, &dtype)?;
             if let Some(part) = part.filter(|part| part.dynamic) {
                 if part.parameter {
@@ -543,7 +543,7 @@ impl Evaluator {
                 let source = super::super::values::resolve_source(
                     &part.source,
                     &condition.formula,
-                    &mut fetch,
+                    &mut *fetch,
                 )?;
                 for part in alternatives(source.clone()) {
                     if let Source::Nominal { domain } = part {
@@ -576,7 +576,7 @@ impl Evaluator {
         &mut self,
         argument: &cell_operation::Argument,
         inputs: &[Input],
-        mut fetch: &mut Fetch<'_>,
+        fetch: &mut Fetch<'_>,
     ) -> Result<Option<Type>> {
         let datum = match argument {
             cell_operation::Argument::Scalar(value) => value.clone(),
@@ -589,13 +589,13 @@ impl Evaluator {
                 if let (Operation::LiftLiteral, Some(CellInput::Cell(literal))) =
                     (&formula.operation, formula.inputs.get(1))
                 {
-                    (formula, value) = fetch(literal)?;
+                    (formula, value) = fetch.read(literal)?;
                 }
                 match &mut formula.operation {
                     Operation::Unit => return Ok(Some(value_type(&value)?.clone())),
                     Operation::TypedLiteral { singleton, .. } => {
                         *singleton = true;
-                        let exact = self.declaration(&formula, &mut fetch)?;
+                        let exact = self.declaration(&formula, &mut *fetch)?;
                         return Ok(Some(value_type(&exact)?.clone()));
                     }
                     Operation::Literal(literal) => literal.clone(),
@@ -695,7 +695,7 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<(CellId, CellId)>> {
         loop {
-            let (formula, _) = fetch(&cell)?;
+            let (formula, _) = fetch.read(&cell)?;
             let mut inputs = formula.inputs.into_iter().filter_map(|input| match input {
                 CellInput::Cell(cell) => Some(cell),
                 CellInput::Name(_) => None,
@@ -734,7 +734,7 @@ impl Evaluator {
         cell: CellId,
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<(CellId, Type, Type)>> {
-        let (formula, value) = fetch(&cell)?;
+        let (formula, value) = fetch.read(&cell)?;
         let Some(test) = self.case_membership(
             &Input {
                 cell,
@@ -778,7 +778,7 @@ impl Evaluator {
         let mut current = *domain;
         let mut constraints = Vec::new();
         loop {
-            let (formula, _) = fetch(&current)?;
+            let (formula, _) = fetch.read(&current)?;
             match (&formula.operation, formula.inputs.as_slice()) {
                 (
                     Operation::Call {
@@ -788,7 +788,7 @@ impl Evaluator {
                     [CellInput::Cell(parent), CellInput::Cell(condition)],
                 ) => {
                     current = *parent;
-                    let (formula, value) = fetch(condition)?;
+                    let (formula, value) = fetch.read(condition)?;
                     let condition = Input {
                         cell: *condition,
                         formula,
@@ -849,9 +849,9 @@ impl Evaluator {
             return Err("case branch expects a scalar value or metric".into());
         };
         crate::metrics::require_scalar(plan.shape, "case branch")?;
-        let mut fetch = fetch;
+        let fetch = fetch;
         let resolved =
-            super::super::values::resolve_source(&plan.source, &value.formula, &mut fetch)?;
+            super::super::values::resolve_source(&plan.source, &value.formula, &mut *fetch)?;
         if matches!(resolved, Source::Unit) {
             return Ok((Expr::Input(value.cell), dtype.result.clone()));
         }
@@ -862,7 +862,7 @@ impl Evaluator {
             refined,
             bounds.types.get(&receiver.cell),
             bounds.covered_by(&receiver.cell, &resolved)?,
-            &mut fetch,
+            &mut *fetch,
         )?;
         let (Value::Metric(plan), StaticType::Metric(dtype)) = (applied.value, applied.r#type)
         else {
@@ -874,9 +874,9 @@ impl Evaluator {
     pub(super) fn case(
         &mut self,
         formula: &CellFormula,
-        mut fetch: &mut Fetch<'_>,
+        fetch: &mut Fetch<'_>,
     ) -> Result<Completed> {
-        let inputs = self.check_inputs(formula, &mut fetch)?;
+        let inputs = self.check_inputs(formula, &mut *fetch)?;
         if inputs.len() < 2 || inputs.len() % 2 != 0 {
             return Err("case needs a receiver, condition/value pairs and default".into());
         }
@@ -890,7 +890,7 @@ impl Evaluator {
         };
         let source = match source {
             Some(source) => {
-                super::super::values::resolve_source(source, &receiver.formula, &mut fetch)?
+                super::super::values::resolve_source(source, &receiver.formula, &mut *fetch)?
             }
             None => Source::Nominal {
                 domain: domain.clone(),

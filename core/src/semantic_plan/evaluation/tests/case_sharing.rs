@@ -16,7 +16,7 @@ fn counted(
     cells: &Cells,
 ) -> (std::result::Result<Completed, crate::CoreError>, usize) {
     let mut reads = 0;
-    let result = evaluator.evaluate(formula, |id| {
+    let result = evaluator.evaluate(formula, |id: &CellId| {
         reads += 1;
         if reads > FETCH_LIMIT {
             return Err(crate::CoreError::Internal(format!(

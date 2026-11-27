@@ -183,7 +183,7 @@ impl Graph {
         } else {
             return Err("set operation requires dimensions".into());
         };
-        let result = crate::context::with(|c| c.store.cell_result_required(&cell))?;
+        let result = crate::context::with(|c| c.store.require_result(&cell))?;
         match result.r#type {
             StaticType::Set(_) | StaticType::Error => Ok(cell),
             StaticType::Literal(dtype) => type_cell_for(&dtype, &mut complete),

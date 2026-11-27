@@ -22,7 +22,6 @@ mod identity_tests;
 
 #[derive(Default)]
 pub(crate) struct Graph {
-    builtins: std::cell::RefCell<Option<builtins::Metadata>>,
     values: BTreeMap<String, AddressValue>,
     affected_recoveries: BTreeSet<crate::storage::CellNameKey>,
 }
@@ -58,7 +57,7 @@ mod project;
 mod references;
 #[cfg(test)]
 mod tests;
+pub(crate) use cell_build::cell_evaluator;
 use cell_build::*;
-pub(crate) use cell_build::{cell_evaluator, forget_sdk_types};
 pub(crate) use executor::{advance_saved_wave, finish_names, module_failure};
 pub(crate) use references::check_references;

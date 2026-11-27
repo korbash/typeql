@@ -12,7 +12,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         arguments: &[Syntax],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let [options] = arguments else {
             return Err("top expects an options table".into());

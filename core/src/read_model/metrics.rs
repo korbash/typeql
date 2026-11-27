@@ -34,7 +34,7 @@ pub(super) fn cell_packet(
     scope: &crate::lua_boundary::DisplayScope,
     binding: Option<&BindingView>,
 ) -> Result<Option<ExpressionView>, CoreError> {
-    let completed = store.cell_result_required(cell)?;
+    let completed = store.require_result(cell)?;
     if !matches!(
         completed.value,
         OwnedValue::Metric(_) | OwnedValue::Set { .. } | OwnedValue::Error(_)
@@ -50,14 +50,7 @@ pub(super) fn cell_packet(
     };
     let selection = engine.with(|| crate::dimension_display::select(store, cell, scope))?;
     let declare = matches!(completed.value, OwnedValue::Set { .. })
-        && crate::semantic_plan::evaluation::is_base_declaration(*cell, false, &mut |id| {
-            Ok((
-                store
-                    .cell_formula(id)?
-                    .ok_or("missing dimension declaration formula")?,
-                store.cell_result_required(id)?,
-            ))
-        })?;
+        && crate::semantic_plan::evaluation::is_base_declaration(*cell, false, &mut store.fetch())?;
     metric_view(
         store,
         engine,
@@ -138,7 +131,7 @@ fn metric_view(
         };
         let (key, cell) = &selection.candidates[candidate.id - 1];
         let binding = selection_binding(store, key.as_ref(), cell, name, path)?;
-        let completed = store.cell_result_required(cell)?;
+        let completed = store.require_result(cell)?;
         let StaticType::Metric(dtype) = &completed.r#type else {
             continue;
         };
@@ -243,10 +236,7 @@ struct Reader<'a> {
     evaluator: crate::semantic_plan::evaluation::Evaluator,
     views: std::collections::BTreeMap<
         crate::storage::CellId,
-        (
-            crate::storage::CellFormula,
-            crate::semantic_plan::values::Completed,
-        ),
+        std::sync::Arc<crate::storage::GraphCell>,
     >,
     path: &'a str,
 }
@@ -261,15 +251,11 @@ impl Reader<'_> {
         ),
         CoreError,
     > {
-        if let Some(value) = self.views.get(cell) {
-            return Ok(value.clone());
-        }
-        Ok((
-            self.store
-                .cell_formula(cell)?
-                .ok_or("missing saved AST input")?,
-            self.store.cell_result_required(cell)?,
-        ))
+        let mut overlay = crate::storage::CellOverlay {
+            store: self.store,
+            local: &self.views,
+        };
+        crate::storage::ReadCells::read(&mut overlay, cell)
     }
     fn evaluate(
         &mut self,
@@ -277,17 +263,16 @@ impl Reader<'_> {
     ) -> Result<crate::storage::CellId, CoreError> {
         let store = self.store;
         let views = &self.views;
-        let completed = self.evaluator.evaluate(&formula, |cell| {
-            if let Some(value) = views.get(cell) {
-                return Ok(value.clone());
-            }
-            Ok((
-                store.cell_formula(cell)?.ok_or("missing saved AST input")?,
-                store.cell_result_required(cell)?,
-            ))
-        })?;
+        let completed = self.evaluator.evaluate(
+            &formula,
+            crate::storage::CellOverlay {
+                store,
+                local: views,
+            },
+        )?;
         let cell = formula.id()?;
-        self.views.insert(cell.clone(), (formula, completed));
+        self.views
+            .insert(cell, crate::storage::GraphCell::new(formula, completed));
         Ok(cell)
     }
     fn scope(
@@ -338,14 +323,9 @@ impl Reader<'_> {
         self.evaluator.select_decision(
             &formula,
             |key| store.cell_selector_bindings(key),
-            |cell| {
-                if let Some(value) = views.get(cell) {
-                    return Ok(value.clone());
-                }
-                Ok((
-                    store.cell_formula(cell)?.ok_or("missing saved AST input")?,
-                    store.cell_result_required(cell)?,
-                ))
+            crate::storage::CellOverlay {
+                store,
+                local: views,
             },
         )
     }
@@ -524,9 +504,14 @@ impl Reader<'_> {
         let decision = self.select(current.clone(), None, namespace)?;
         let completed = self.fetch(&current)?.1;
         let declare = matches!(completed.value, OwnedValue::Set { .. })
-            && crate::semantic_plan::evaluation::is_base_declaration(current, false, &mut |id| {
-                self.fetch(id)
-            })?;
+            && crate::semantic_plan::evaluation::is_base_declaration(
+                current,
+                false,
+                &mut crate::storage::CellOverlay {
+                    store: self.store,
+                    local: &self.views,
+                },
+            )?;
         metric_view(
             self.store,
             engine,

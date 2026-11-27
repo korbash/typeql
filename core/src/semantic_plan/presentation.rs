@@ -9,7 +9,10 @@ use crate::formula::{Expression, ExpressionKind};
 use crate::{
     formula::Expressions,
     model,
-    storage::{cell_operation::Operation, CellFormula, CellId, CellInput},
+    storage::{
+        cell_operation::Operation, CellFormula, CellId, CellInput, CellOverlay, GraphCell,
+        ReadCells,
+    },
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod bindings;
@@ -27,7 +30,7 @@ pub(crate) fn project(
     let mut selected = Vec::new();
     for (name, application) in columns {
         let Some((formula, value)) = application else {
-            let value = store.cell_result_required(cell)?;
+            let value = store.require_result(cell)?;
             let super::values::StaticType::Set(dtype) = value.r#type else {
                 return Err("scalar image has no display type".into());
             };
@@ -38,34 +41,21 @@ pub(crate) fn project(
             return Err(cause.clone().into());
         }
         let id = formula.id()?;
-        temporary.insert(id.clone(), (formula, value));
-        let super::values::StaticType::Metric(dtype) = &temporary[&id].1.r#type else {
+        temporary.insert(id, GraphCell::new(formula, value));
+        let super::values::StaticType::Metric(dtype) = &temporary[&id].result.r#type else {
             return Err("missing display metric type".into());
         };
         selected.push((name, id, dtype.result.clone(), false));
     }
-    let mut fetched = HashMap::new();
     let mut view = View {
-        fetch: &mut |id: &CellId| -> Result<(CellFormula, Completed)> {
-            if let Some(value) = temporary.get(id) {
-                return Ok(value.clone());
-            }
-            if let Some(value) = fetched.get(id) {
-                return Ok(Clone::clone(value));
-            }
-            let value = (
-                store.cell_formula(id)?.ok_or("missing SQL input formula")?,
-                store.cell_result_required(id)?,
-            );
-            fetched.insert(*id, value.clone());
-            Ok(value)
+        fetch: CellOverlay {
+            store,
+            local: &temporary,
         },
         physical: store,
         day: evaluator.builtin("Day").cloned(),
         physical_columns: BTreeMap::new(),
-        reference_kinds: HashMap::new(),
         complete_vertical_joins: BTreeSet::new(),
-        discriminated_columns: BTreeMap::new(),
         active_bindings: BTreeSet::new(),
         decoder_scope: None,
         wanted_metric: None,
@@ -124,14 +114,7 @@ pub(crate) fn dimension(
                     operation: Operation::Member(Default::default()),
                     inputs: vec![CellInput::Cell(*cell), CellInput::Cell(metric)],
                 };
-                let value = evaluator.evaluate(&formula, |id| {
-                    Ok((
-                        store
-                            .cell_formula(id)?
-                            .ok_or("missing display metric formula")?,
-                        store.cell_result_required(id)?,
-                    ))
-                })?;
+                let value = evaluator.evaluate(&formula, store.fetch())?;
                 Some((formula, value))
             };
             Ok((name, application))
@@ -161,9 +144,7 @@ struct View<'a> {
     physical: &'a crate::storage::Store,
     day: Option<Type>,
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
-    reference_kinds: HashMap<String, Option<model::StorageKind>>,
     complete_vertical_joins: BTreeSet<usize>,
-    discriminated_columns: BTreeMap<(usize, String), usize>,
     active_bindings: BTreeSet<String>,
     decoder_scope: Option<(String, crate::storage::bindings::Recovery)>,
     /// The declared metric read on the population being lowered: among
@@ -173,7 +154,7 @@ struct View<'a> {
     pullbacks: Vec<Pullback>,
     pullback_scope: usize,
     pullback_scopes: HashMap<(usize, Pullback), usize>,
-    fetch: &'a mut dyn FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: CellOverlay<'a>,
     expressions: Expressions,
     plans: Vec<model::Relation>,
     nominal_plans: BTreeMap<String, usize>,
@@ -182,12 +163,10 @@ struct View<'a> {
 }
 impl View<'_> {
     fn load(&mut self, id: &CellId) -> Result<(CellFormula, Completed)> {
-        let (formula, value) = (self.fetch)(id)?;
-        value.validate_inputs(&formula)?;
-        Ok((formula, value))
+        self.fetch.read(id)
     }
     fn resolve_source(&mut self, source: &Source, formula: &CellFormula) -> Result<Source> {
-        super::values::resolve_source(source, formula, &mut self.fetch)
+        super::values::resolve_source(source, formula, &mut self.fetch as &mut dyn ReadCells)
     }
     fn checked(formula: &CellFormula, id: &CellId) -> Result<()> {
         if formula
@@ -1111,7 +1090,7 @@ impl View<'_> {
         })
     }
     fn source_key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
-        super::values::population_key(source, formula, &mut self.fetch)
+        super::values::population_key(source, formula, &mut self.fetch as &mut dyn ReadCells)
     }
     fn plan(&mut self, plan: model::Plan, identity: usize) -> usize {
         let id = self.plans.len() + 1;
@@ -1121,6 +1100,7 @@ impl View<'_> {
             name: "Product".into(),
             identity: Some("value".into()),
             schema: vec![model::Column {
+                raw_probe: None,
                 name: "value".into(),
                 kind: model::StorageKind::Any,
                 nullable: false,

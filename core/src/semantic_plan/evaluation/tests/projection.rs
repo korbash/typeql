@@ -71,7 +71,7 @@ fn projection(
         .select(
             &formula,
             |_| Ok(Vec::<(crate::storage::CellNameKey, CellId)>::new()),
-            |id| Ok(cells[id].clone()),
+            |id: &CellId| Ok(cells[id].clone()),
         )
         .unwrap();
     let completed = evaluate(e, &selected, cells);

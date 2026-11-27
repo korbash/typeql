@@ -40,7 +40,7 @@ fn project(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) ->
         .select(
             &f,
             |_| Ok(Vec::<(crate::storage::CellNameKey, CellId)>::new()),
-            |id| Ok(cells[id].clone()),
+            |id: &CellId| Ok(cells[id].clone()),
         )
         .unwrap();
     let value = evaluate(e, &f, cells);
@@ -133,7 +133,7 @@ fn saved_product_results_and_names_survive_store_reopen() {
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("model.redb");
     fn save(db: &Store, cells: &Cells, id: &CellId) {
-        if db.cell_formula(id).unwrap().is_some() {
+        if db.formula(id).unwrap().is_some() {
             return;
         }
         for input in &cells[id].0.inputs {
@@ -173,8 +173,8 @@ fn saved_product_results_and_names_survive_store_reopen() {
         let db = Store::shared(&path).unwrap();
         for (name, id) in [("Product", &aa), ("buyer", &buyer)] {
             assert_eq!(&db.cell_name("demo", name).unwrap().unwrap().cell, id);
-            let f = db.cell_formula(id).unwrap().unwrap();
-            let value = db.cell_result_required(id).unwrap();
+            let f = db.formula(id).unwrap().unwrap();
+            let value = db.require_result(id).unwrap();
             assert_eq!(f, cells[id].0);
             assert_eq!(value.type_hash, cells[id].1.type_hash);
             value.validate_inputs(&f).unwrap();
@@ -184,7 +184,7 @@ fn saved_product_results_and_names_survive_store_reopen() {
             );
         }
         assert!(matches!(
-            db.cell_result_required(&aa).unwrap().value,
+            db.require_result(&aa).unwrap().value,
             Value::Set {
                 source: Some(Source::Product { .. }),
                 ..

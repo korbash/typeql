@@ -10,7 +10,7 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         method: Method,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
         let forward = inputs.first().ok_or("with_inverse needs a formula")?;
@@ -19,9 +19,7 @@ impl Evaluator {
         else {
             return Err("with_inverse: обратную можно задать только формуле-метрике".into());
         };
-        let mut dyn_fetch = |id: &CellId| fetch(id);
-        let input =
-            forward_input(&forward.cell, &mut dyn_fetch)?.map_err(crate::CoreError::from)?;
+        let input = forward_input(&forward.cell, fetch)?.map_err(crate::CoreError::from)?;
         match (method, inputs.len()) {
             (Method::InverseValue, 1) => {}
             (Method::WithInverse, 2) => {
@@ -32,11 +30,11 @@ impl Evaluator {
                     );
                 };
                 let parameter = crate::invertibility::inverse_value(forward.cell).id()?;
-                let leaves = metric_leaves(&body.cell, &mut dyn_fetch)?;
+                let leaves = metric_leaves(&body.cell, fetch)?;
                 if leaves != [parameter] {
                     return Err("with_inverse: функция должна вернуть выражение от своего аргумента и литералов".into());
                 }
-                let (_, input_value) = dyn_fetch(&input)?;
+                let (_, input_value) = fetch.read(&input)?;
                 let StaticType::Metric(input_type) = &input_value.r#type else {
                     return Err("with_inverse: вход формулы должен быть метрикой".into());
                 };

@@ -12,7 +12,7 @@ impl Evaluator {
         formula: &CellFormula,
         method: Method,
         arguments: &[Syntax],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let name = method.name();
         let mut inputs = formula.inputs.iter().filter_map(|input| match input {
@@ -33,9 +33,9 @@ impl Evaluator {
         if inputs.next().is_some() || arguments.first().and_then(Syntax::input) != Some(1) {
             return Err(format!("{name} needs a scalar receiver").into());
         }
-        let (function_formula, target) = fetch(function)?;
+        let (function_formula, target) = fetch.read(function)?;
         target.validate_inputs(&function_formula)?;
-        let (receiver_formula, input) = fetch(receiver)?;
+        let (receiver_formula, input) = fetch.read(receiver)?;
         input.validate_inputs(&receiver_formula)?;
         let (plan, dtype) = match (&target.value, &target.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype))
@@ -176,12 +176,12 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         arguments: &[Syntax],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             if let CellInput::Cell(id) = input {
-                let (formula, value) = fetch(id)?;
+                let (formula, value) = fetch.read(id)?;
                 value.validate_inputs(&formula)?;
                 if let Value::Error(cause) = &value.value {
                     return Err(cause.clone().into());
@@ -207,7 +207,7 @@ impl Evaluator {
         receiver: &Completed,
         selected_id: &CellId,
         selected: &Completed,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         self.application_narrowed(
             receiver_id,
@@ -229,7 +229,7 @@ impl Evaluator {
         selected: &Completed,
         narrowed: Option<&Type>,
         covered: bool,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let (plan, dtype) = match (&selected.value, &selected.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
@@ -251,7 +251,7 @@ impl Evaluator {
         let metric_domain = dtype.domain.clone();
         let mut result = dtype.result.clone();
         let source = Source::Input(selected_id.clone());
-        let (selected_formula, _) = fetch(selected_id)?;
+        let (selected_formula, _) = fetch.read(selected_id)?;
         let resolved =
             super::super::values::resolve_source(&plan.source, &selected_formula, &mut *fetch)?;
         // Defined(f) proves an observation for f. A known populated group
@@ -263,14 +263,14 @@ impl Evaluator {
                 if let Some(metric) = defined_observation(receiver, fetch)? {
                     defined = metric == *selected_id;
                     if !defined {
-                        let (_, observed) = fetch(&metric)?;
+                        let (_, observed) = fetch.read(&metric)?;
                         if let Value::Metric(observed) = observed.value {
                             if let Expr::Apply { function, receiver } = observed.expression {
                                 // A direct dimension read observes this metric on the
                                 // displayed facts. A self-relation observes other facts.
                                 if function == *selected_id {
                                     defined =
-                                        matches!(fetch(&receiver)?.1.value, Value::Set { .. });
+                                        matches!(fetch.read(&receiver)?.1.value, Value::Set { .. });
                                 }
                             }
                         }
@@ -298,14 +298,14 @@ impl Evaluator {
                                 matches!(node.as_ref(), Expression { kind: ExpressionKind::Literal { value, .. }, .. } if !value.is_null())
                             }
                             Expr::Input(input) => {
-                                let (formula, value) = fetch(input)?;
+                                let (formula, value) = fetch.read(input)?;
                                 value.validate_inputs(&formula)?;
                                 matches!(value.value, Value::Metric(plan) if !plan.properties.nullable)
                             }
                             _ => false,
                         };
                         if observed {
-                            let (formula, _) = fetch(receiver_id)?;
+                            let (formula, _) = fetch.read(receiver_id)?;
                             let population = super::super::values::resolve_source(
                                 source,
                                 &formula,
@@ -339,7 +339,7 @@ impl Evaluator {
         let mut dynamic = !covered
             && (resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable);
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
-            let (receiver_formula, _) = fetch(receiver_id)?;
+            let (receiver_formula, _) = fetch.read(receiver_id)?;
             if let (Some(domain), Some(receiver)) = (
                 Domain::metric(&selected_formula, selected, fetch)?,
                 Domain::dimension(&receiver_formula, receiver, fetch)?,
@@ -405,7 +405,7 @@ impl Evaluator {
 
 fn defined_observation(
     receiver: &Completed,
-    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<Option<CellId>> {
     use super::super::values::SetPlan;
     // Named dimensions retain their exact population through their direct input.
@@ -419,7 +419,7 @@ fn defined_observation(
         let Some(Source::Input(input)) = source else {
             break;
         };
-        let (formula, result) = fetch(input)?;
+        let (formula, result) = fetch.read(input)?;
         if !matches!(
             formula.operation,
             Operation::NamedValue { .. } | Operation::PreparedFields(_) | Operation::Defined

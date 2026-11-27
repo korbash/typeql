@@ -30,7 +30,7 @@ impl BuiltinKind {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct NominalDeclKey {
     pub namespace: String,
     pub name: String,

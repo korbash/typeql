@@ -1,0 +1,161 @@
+//! Immutable indexes over the name and physical contract rows of a revision.
+use super::*;
+use crate::semantic_plan::identity::NominalDeclKey;
+use crate::storage::bindings::PhysicalBinding;
+use im::{OrdMap, OrdSet};
+
+type Root = Option<NominalDeclKey>;
+type Buckets = OrdMap<Root, OrdSet<NameKey>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct RevisionIndex {
+    pub(super) names: NameIndex,
+    pub(in crate::storage) sdk_types: crate::temporal::Types,
+    pub(in crate::storage) physical: OrdMap<String, PhysicalBinding>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct NameIndex {
+    pub(super) rows: OrdMap<NameKey, (Option<Name>, Root, bool)>,
+    prefixes: OrdMap<Vec<u8>, Buckets>,
+    members: OrdMap<NameNamespace, Buckets>,
+}
+
+impl NameIndex {
+    pub(super) fn get(&self, key: &NameKey) -> Option<&Option<Name>> {
+        self.rows.get(key).map(|(name, ..)| name)
+    }
+
+    pub(super) fn set(
+        &mut self,
+        key: NameKey,
+        name: Option<Name>,
+        root: Root,
+        visible_member: bool,
+    ) {
+        let prefix = key.ordered_prefix();
+        let buckets = self.prefixes.entry(prefix).or_default();
+        let previous = self
+            .rows
+            .insert(key.clone(), (name, root.clone(), visible_member));
+        if let Some((_, previous, _)) = &previous {
+            let names = buckets.get_mut(previous).expect("indexed name bucket");
+            names.remove(&key);
+            if names.is_empty() {
+                buckets.remove(previous);
+            }
+        }
+        buckets.entry(root.clone()).or_default().insert(key.clone());
+        if let Some(namespace) = Self::namespace(&key) {
+            if let Some((_, previous, true)) = previous {
+                let buckets = self.members.get_mut(namespace).expect("indexed namespace");
+                Self::remove_from(buckets, &previous, &key);
+                if buckets.is_empty() {
+                    self.members.remove(namespace);
+                }
+            }
+            if visible_member {
+                self.members
+                    .entry(namespace.clone())
+                    .or_default()
+                    .entry(root)
+                    .or_default()
+                    .insert(key);
+            }
+        }
+    }
+
+    fn namespace(key: &NameKey) -> Option<&NameNamespace> {
+        match key {
+            NameKey::Metric { namespace, .. }
+            | NameKey::Object { namespace, .. }
+            | NameKey::Include { namespace, .. } => Some(namespace),
+            _ => None,
+        }
+    }
+
+    fn remove_from(buckets: &mut Buckets, root: &Root, key: &NameKey) {
+        let names = buckets.get_mut(root).expect("indexed name bucket");
+        names.remove(key);
+        if names.is_empty() {
+            buckets.remove(root);
+        }
+    }
+
+    pub(super) fn remove(&mut self, key: &NameKey) {
+        if let Some((_, root, visible_member)) = self.rows.remove(key) {
+            let prefix = key.ordered_prefix();
+            let buckets = self.prefixes.get_mut(&prefix).expect("indexed name prefix");
+            Self::remove_from(buckets, &root, key);
+            if buckets.is_empty() {
+                self.prefixes.remove(&prefix);
+            }
+            if let Some(namespace) = Self::namespace(key).filter(|_| visible_member) {
+                let buckets = self.members.get_mut(namespace).expect("indexed namespace");
+                Self::remove_from(buckets, &root, key);
+                if buckets.is_empty() {
+                    self.members.remove(namespace);
+                }
+            }
+        }
+    }
+
+    pub(super) fn buckets(&self, prefix: &[u8]) -> Option<&Buckets> {
+        self.prefixes.get(prefix)
+    }
+
+    pub(super) fn with_prefix<'a>(
+        &'a self,
+        prefix: &'a [u8],
+    ) -> impl Iterator<Item = (&'a NameKey, &'a Option<Name>)> + 'a {
+        self.prefixes
+            .range::<_, [u8]>((
+                std::ops::Bound::Included(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(move |(ordered, _)| ordered.starts_with(prefix))
+            .flat_map(|(_, buckets)| buckets.values().flat_map(OrdSet::iter))
+            .map(|key| (key, &self.rows[key].0))
+    }
+
+    pub(super) fn rooted<'a>(
+        &'a self,
+        prefix: &[u8],
+        roots: &[NominalDeclKey],
+    ) -> impl Iterator<Item = (&'a NameKey, &'a Option<Name>)> + 'a {
+        self.rooted_rows(self.prefixes.get(prefix), roots)
+    }
+
+    pub(super) fn members<'a>(
+        &'a self,
+        namespace: &NameNamespace,
+        roots: &[NominalDeclKey],
+    ) -> impl Iterator<Item = (&'a NameKey, &'a Option<Name>)> + 'a {
+        self.rooted_rows(self.members.get(namespace), roots)
+    }
+
+    pub(super) fn has_other_roots(&self, prefix: &[u8], roots: &[NominalDeclKey]) -> bool {
+        self.prefixes.get(prefix).is_some_and(|bucket| {
+            bucket.len()
+                > usize::from(bucket.contains_key(&None))
+                    + roots
+                        .iter()
+                        .filter(|root| bucket.contains_key(&Some((*root).clone())))
+                        .count()
+        })
+    }
+
+    fn rooted_rows<'a>(
+        &'a self,
+        buckets: Option<&'a Buckets>,
+        roots: &[NominalDeclKey],
+    ) -> impl Iterator<Item = (&'a NameKey, &'a Option<Name>)> + 'a {
+        std::iter::once(None)
+            .chain(roots.iter().cloned().map(Some))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(move |root| buckets?.get(&root))
+            .flat_map(OrdSet::iter)
+            .map(|key| (key, &self.rows[key].0))
+    }
+}

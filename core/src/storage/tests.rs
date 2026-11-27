@@ -56,7 +56,7 @@ fn fresh_shared_store_survives_first_command_abort() {
         id
     };
     let store = Store::shared(&path).unwrap();
-    assert!(store.cell_formula(&id).unwrap().is_none());
+    assert!(store.formula(&id).unwrap().is_none());
     store.abort().unwrap();
     drop(store);
     std::fs::remove_dir_all(root).unwrap();
@@ -109,7 +109,7 @@ fn ready_cells_use_read_transactions_and_writes_upgrade_only_when_needed() {
     let id = store.cell_put(&ready).unwrap();
     store.commit().unwrap();
     store.begin().unwrap();
-    assert_eq!(store.cell_formula(&id).unwrap().unwrap(), ready);
+    assert_eq!(store.formula(&id).unwrap().unwrap(), ready);
     assert!(store.transaction.borrow().is_none());
     assert!(store.read_transaction.borrow().is_some());
     store
@@ -156,7 +156,7 @@ fn unrelated_added_modules_preserve_results_but_observed_mid_command_edits_canno
         store
             .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
             .unwrap();
-        assert!(store.cell_formula(&id).unwrap().is_some());
+        assert!(store.formula(&id).unwrap().is_some());
         store
             .file(root.join("lua/new_module.lua").to_str().unwrap())
             .unwrap();
@@ -295,7 +295,7 @@ fn changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache() {
         assert!(!policy(&store).conservative.is_empty());
         assert!(!policy(&store).module_conservative.unwrap().is_empty());
         assert_eq!(
-            store.cell_formula(&next).unwrap().unwrap().operation,
+            store.formula(&next).unwrap().unwrap().operation,
             cell_operation::Operation::Literal(cell_operation::Datum::String("new model".into()))
         );
         assert!(store.prepare("another-root", "engine-2").is_err());
@@ -304,7 +304,7 @@ fn changed_code_refreshes_policy_and_an_incompatible_engine_resets_the_cache() {
     {
         // Reopening under this binary discards the incompatible engine cache.
         let store = Store::open(&database).unwrap();
-        assert!(store.cell_formula(&id).unwrap().is_none());
+        assert!(store.formula(&id).unwrap().is_none());
         assert!(store
             .source_record(input.to_str().unwrap())
             .unwrap()
@@ -450,7 +450,7 @@ fn changed_file_imports_preserve_explicit_local_bindings() {
         .unwrap()
         .cell;
     assert_ne!(after, before);
-    let CellValue::Scope(scope) = store.cell_result_required(&after).unwrap().value else {
+    let CellValue::Scope(scope) = store.require_result(&after).unwrap().value else {
         panic!("expected saved file scope");
     };
     assert_eq!(
@@ -514,8 +514,8 @@ fn rollback_removes_formulas_names_users_and_refcounts() {
     );
     store.abort().unwrap();
     store.begin().unwrap();
-    assert!(store.cell_formula(&input).unwrap().is_none());
-    assert!(store.cell_formula(&output).unwrap().is_none());
+    assert!(store.formula(&input).unwrap().is_none());
+    assert!(store.formula(&output).unwrap().is_none());
     assert!(store.cell_name("test", "value").unwrap().is_none());
     assert!(store.cell_users(&input).unwrap().is_empty());
     assert!(store.name_users(&name).unwrap().is_empty());

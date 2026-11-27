@@ -25,13 +25,13 @@ fn set_type(value: &Completed) -> Result<Type> {
 pub(crate) fn is_base_declaration(
     mut cell: CellId,
     allow_builtin: bool,
-    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<bool> {
     use crate::{semantic_plan::identity::BuiltinKind, sets::Node};
     use cell_operation::SetRecipe;
 
     loop {
-        let (formula, value) = fetch(&cell)?;
+        let (formula, value) = fetch.read(&cell)?;
         match formula.operation {
             Operation::Dimension { .. } => return Ok(true),
             Operation::NamedValue { .. } | Operation::PreparedFields(_) => {
@@ -74,7 +74,7 @@ impl Evaluator {
     pub(super) fn declaration(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
         if let Some(condition) = formula.operation.condition() {
@@ -83,7 +83,7 @@ impl Evaluator {
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             if let CellInput::Cell(id) = input {
-                let (input_formula, value) = fetch(id)?;
+                let (input_formula, value) = fetch.read(id)?;
                 value.validate_inputs(&input_formula)?;
                 if matches!(input_formula.operation, Scope(_)) && formula.operation.is_lookup() {
                     continue;
@@ -504,7 +504,7 @@ impl Evaluator {
                         applied
                     } else {
                         let no_key_on_rows = if let Value::Metric(plan) = &body.value {
-                            let (recipe, _) = fetch(body_id)?;
+                            let (recipe, _) = fetch.read(body_id)?;
                             let mut source = super::super::values::resolve_source(
                                 &plan.source,
                                 &recipe,

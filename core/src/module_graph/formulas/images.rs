@@ -64,7 +64,7 @@ impl Graph {
             operation: Operation::Image,
             inputs: vec![CellInput::Cell(key.clone())],
         })?;
-        let result = crate::context::with(|c| c.store.cell_result_required(&image))?;
+        let result = crate::context::with(|c| c.store.require_result(&image))?;
         let StaticType::Set(dtype) = result.r#type else {
             if let crate::semantic_plan::values::Value::Error(cause) = result.value {
                 return Err(cause.into());
@@ -156,10 +156,10 @@ impl Graph {
             if !identifier(&name) {
                 return Err("prepared field name must be an identifier".into());
             }
-            let definition = crate::context::with(|c| c.store.cell_formula(&receiver))?
+            let definition = crate::context::with(|c| c.store.formula(&receiver))?
                 .ok_or("missing local dimension formula")?;
             let (domain, mut fields) = prepared_descriptor(definition, |id| {
-                crate::context::with(|c| c.store.cell_formula(id))?
+                crate::context::with(|c| c.store.formula(id))?
                     .ok_or_else(|| "missing prepared dimension formula".into())
             })?
             .unwrap_or((receiver, Vec::new()));
@@ -362,8 +362,8 @@ fn projection_paths(
 fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {
     let mut key = *key;
     let arity = loop {
-        let formula = crate::context::with(|c| c.store.cell_formula(&key))?
-            .ok_or("missing image key formula")?;
+        let formula =
+            crate::context::with(|c| c.store.formula(&key))?.ok_or("missing image key formula")?;
         let target = match formula.operation {
             Operation::Product { fields, .. } => break fields.len(),
             Operation::NamedValue { .. } => formula.inputs.first(),

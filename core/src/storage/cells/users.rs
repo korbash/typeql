@@ -122,7 +122,7 @@ impl Store {
             if self.cell_refcount(&id)? != 0 {
                 continue;
             }
-            let Some(formula) = self.cell_formula(&id)? else {
+            let Some(formula) = self.formula(&id)? else {
                 continue;
             };
             if !self.cell_users(&id)?.is_empty() {
@@ -148,6 +148,7 @@ impl Store {
                 self.changed.set(true);
                 Ok(())
             })?;
+            self.graph.borrow_mut().remove(&id);
         }
         Ok(())
     }
@@ -233,7 +234,7 @@ mod tests {
         db.saved_names_end();
         assert!(db.cell_name("shared", "value").unwrap().is_none());
         db.cell_collect_garbage().unwrap();
-        assert!(db.cell_formula(&value).unwrap().is_none());
+        assert!(db.formula(&value).unwrap().is_none());
     }
     #[test]
     fn rejected_replacement_preserves_users_and_retarget_releases_old_cell() {
@@ -291,8 +292,8 @@ mod tests {
         assert_eq!(db.cell_refcount(&b).unwrap(), 1);
         assert_eq!(db.cell_refcount(&a).unwrap(), 0);
         db.cell_collect_garbage().unwrap();
-        assert!(db.cell_formula(&a).unwrap().is_none());
-        assert!(db.cell_formula(&b).unwrap().is_some());
+        assert!(db.formula(&a).unwrap().is_none());
+        assert!(db.formula(&b).unwrap().is_some());
     }
     #[test]
     fn candidate_retarget_and_cascade_rollback_restore_names_and_user_edges() {
@@ -317,14 +318,14 @@ mod tests {
         db.cell_retarget_candidate(&key, "one", &a, &b).unwrap();
         db.cell_unbind("shared", "alias").unwrap();
         db.cell_collect_garbage().unwrap();
-        assert!(db.cell_formula(&a).unwrap().is_none());
+        assert!(db.formula(&a).unwrap().is_none());
         db.abort().unwrap();
         db.begin().unwrap();
         assert_eq!(db.cell_name("shared", "value").unwrap().unwrap().cell, a);
         assert_eq!(db.cell_name("shared", "alias").unwrap().unwrap().cell, a);
         assert_eq!(db.cell_refcount(&a).unwrap(), 2);
         assert_eq!(db.cell_users(&a).unwrap().len(), 2);
-        assert!(db.cell_result(&a).unwrap().is_some());
+        assert!(db.result(&a).unwrap().is_some());
     }
     #[test]
     fn indexes_include_misses_and_count_users_not_repeated_input_slots() {
@@ -352,7 +353,7 @@ mod tests {
         );
         // Reusing an identical formula never duplicates its users.
         assert_eq!(
-            cell(&db, 2, db.cell_formula(&child).unwrap().unwrap().inputs),
+            cell(&db, 2, db.formula(&child).unwrap().unwrap().inputs),
             child
         );
         assert_eq!(db.cell_refcount(&base).unwrap(), 1);
@@ -380,17 +381,17 @@ mod tests {
             .unwrap());
         db.cell_collect_garbage().unwrap();
         assert_eq!(db.cell_name("test", "B").unwrap().unwrap().cell, child);
-        assert!(db.cell_result(&base).unwrap().is_some());
+        assert!(db.result(&base).unwrap().is_some());
         assert_eq!(db.cell_refcount(&child).unwrap(), 1);
         db.cell_unbind("test", "B").unwrap();
         db.cell_collect_garbage().unwrap();
         for id in [&base, &child] {
-            assert!(db.cell_formula(id).unwrap().is_none());
-            assert!(db.cell_result(id).unwrap().is_none());
+            assert!(db.formula(id).unwrap().is_none());
+            assert!(db.result(id).unwrap().is_none());
             assert_eq!(db.cell_refcount(id).unwrap(), 0);
         }
         assert!(db.name_users(&key).unwrap().is_empty());
-        assert!(db.cell_result(&replacement).unwrap().is_some());
+        assert!(db.result(&replacement).unwrap().is_some());
     }
     #[test]
     fn aborted_rebinding_and_collection_restore_names_results_and_indexes() {
@@ -402,11 +403,11 @@ mod tests {
         db.begin().unwrap();
         db.cell_unbind("test", "root").unwrap();
         db.cell_collect_garbage().unwrap();
-        assert!(db.cell_formula(&base).unwrap().is_none());
+        assert!(db.formula(&base).unwrap().is_none());
         db.abort().unwrap();
         db.begin().unwrap();
         assert_eq!(db.cell_name("test", "root").unwrap().unwrap().cell, child);
-        assert!(db.cell_result(&base).unwrap().is_some());
+        assert!(db.result(&base).unwrap().is_some());
         assert_eq!(
             db.cell_users(&base).unwrap(),
             vec![User::Cell(child.clone())]
@@ -462,6 +463,6 @@ mod alias_candidate_tests {
         db.cell_delete_name(&alias).unwrap();
         db.cell_collect_garbage().unwrap();
         assert!(db.name_users(&a).unwrap().is_empty());
-        assert!(db.cell_formula(&cell).unwrap().is_none());
+        assert!(db.formula(&cell).unwrap().is_none());
     }
 }

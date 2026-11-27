@@ -24,6 +24,8 @@ pub(crate) use metrics::{metric_ambiguity, selection_binding};
 
 #[derive(Clone)]
 pub struct PublishedModel {
+    pub(crate) cells: crate::storage::CellGraph,
+    pub(crate) index: crate::storage::RevisionIndex,
     pub(crate) database: Arc<redb::Database>,
     pub(crate) snapshot: Arc<redb::ReadTransaction>,
     pub(crate) configuration: Option<(String, String)>,
@@ -193,12 +195,12 @@ impl PublishedModel {
                 let Ok(id) = cell.parse() else {
                     return Ok(Inspection::Cell(None));
                 };
-                let Some(formula) = store.cell_formula(&id)? else {
+                let Some(formula) = store.formula(&id)? else {
                     return Ok(Inspection::Cell(None));
                 };
                 return Ok(Inspection::Cell(Some(CellInspection {
                     formula: formula,
-                    result: store.cell_result_required(&id)?,
+                    result: store.require_result(&id)?,
                     users: store.cell_users(&id)?,
                     refcount: store.cell_refcount(&id)?,
                 })));
@@ -333,7 +335,7 @@ fn inspect_model(
             if bindings.next().is_some() {
                 return Err("saved name has multiple declaration domains".into());
             }
-            let completed = store.cell_result_required(&binding.cell)?;
+            let completed = store.require_result(&binding.cell)?;
             if let OwnedValue::Error(cause) = completed.value {
                 return Err(cause.into());
             }
@@ -537,10 +539,7 @@ fn schema_recoveries(
         let Contract::Recovery(recovery) = binding.contract else {
             continue;
         };
-        let target = match store
-            .cell_result_required(&recovery.target.cell(store)?)?
-            .r#type
-        {
+        let target = match store.require_result(&recovery.target.cell(store)?)?.r#type {
             crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
             _ => continue,
         };
@@ -618,18 +617,13 @@ fn schema_recoveries(
 /// The documentation of the declared property a column reads directly.
 fn direct_doc(store: &Store, cell: &crate::storage::CellId) -> Result<Option<String>, CoreError> {
     use crate::storage::cell_operation::Operation;
-    let mut fetch = |id: &crate::storage::CellId| {
-        Ok((
-            store.cell_formula(id)?.ok_or("missing column formula")?,
-            store.cell_result_required(id)?,
-        ))
-    };
+    let mut fetch = store.fetch();
     let crate::recoverability::Term::Leaf(leaf) = crate::recoverability::term(cell, &mut fetch)?
     else {
         return Ok(None);
     };
     let Some(Operation::SourceField { key, .. }) =
-        store.cell_formula(&leaf)?.map(|formula| formula.operation)
+        store.formula(&leaf)?.map(|formula| formula.operation)
     else {
         return Ok(None);
     };
@@ -653,13 +647,12 @@ fn schema_fields(
         type_presentation,
     };
     let null = Type::builtin(BuiltinKind::Null);
-    let StaticType::Set(domain) = store.cell_result_required(&rep.domain.cell(store)?)?.r#type
-    else {
+    let StaticType::Set(domain) = store.require_result(&rep.domain.cell(store)?)?.r#type else {
         return Err("physical representation has no dimension type".into());
     };
     let mut fields = Vec::new();
     for (name, cell) in columns(store, &rep.selection.cell(store)?)? {
-        let result = store.cell_result_required(&cell)?;
+        let result = store.require_result(&cell)?;
         let (OwnedValue::Metric(plan), StaticType::Metric(dtype)) = (result.value, result.r#type)
         else {
             return Err("physical column must be a metric".into());
@@ -700,9 +693,9 @@ fn open_saved(
         .filter(|candidate| candidate.cell.to_string() == address.cell)
         .ok_or("Сохранённое имя удалено или изменено. Откройте новую ссылку из редактора.")?;
     let formula = store
-        .cell_formula(&candidate.cell)?
+        .formula(&candidate.cell)?
         .ok_or("Сохранённая ячейка отсутствует")?;
-    let completed = store.cell_result_required(&candidate.cell)?;
+    let completed = store.require_result(&candidate.cell)?;
     let (kind, result, domain) = match &completed.r#type {
         StaticType::Metric(dtype) => (LinkKind::Metric, &dtype.result, Some(&dtype.domain)),
         StaticType::Set(dtype) => (LinkKind::Dimension, dtype, None),
@@ -1110,7 +1103,7 @@ fn read_expression(
                 let Some(candidate) = store.cell_get_name(&Key::object(&address, &name))? else {
                     continue;
                 };
-                let completed = store.cell_result_required(&candidate.cell)?;
+                let completed = store.require_result(&candidate.cell)?;
                 use crate::semantic_plan::values::StaticType;
                 let (kind, type_label) = match completed.r#type {
                     StaticType::Metric(dtype) => (
@@ -1216,7 +1209,7 @@ fn read_expression(
         .into_iter()
         .find(|candidate| candidate.cell == cell)
         .map(|candidate| binding_descriptor(&key, &cell, exported_name, &candidate.metadata, None));
-    if let Some(formula) = store.cell_formula(&cell)? {
+    if let Some(formula) = store.formula(&cell)? {
         if let crate::storage::cell_operation::Operation::CodeExport(callable) = formula.operation {
             let Some(code) = store.module_callable(&callable)? else {
                 return Ok(None);
@@ -1345,7 +1338,7 @@ impl TypePresentation {
             let Some(binding) = store.cell_get_name(&Key::object(namespace, name))? else {
                 return Ok(None);
             };
-            let StaticType::Set(actual) = store.cell_result_required(&binding.cell)?.r#type else {
+            let StaticType::Set(actual) = store.require_result(&binding.cell)?.r#type else {
                 return Ok(None);
             };
             if crate::storage::canonical_key(&actual)? != crate::storage::canonical_key(dtype)? {
@@ -1362,8 +1355,7 @@ impl TypePresentation {
             Type::Set(_) => {
                 let mut definition = None;
                 for (_, binding) in store.cell_namespace_members(&"@sdk".into())? {
-                    if let StaticType::Set(candidate) =
-                        store.cell_result_required(&binding.cell)?.r#type
+                    if let StaticType::Set(candidate) = store.require_result(&binding.cell)?.r#type
                     {
                         if crate::storage::canonical_key(&candidate)?
                             == crate::storage::canonical_key(dtype)?
@@ -1696,7 +1688,7 @@ mod saved_explorer_tests {
                     inputs: vec![],
                 })
                 .unwrap();
-            let result = store.cell_result_required(&cell).unwrap();
+            let result = store.require_result(&cell).unwrap();
             store.cell_complete(&other, &result).unwrap();
             store
                 .cell_bind(

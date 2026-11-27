@@ -12,7 +12,7 @@ fn save(store: &Store, formula: &CellFormula, value: &Completed) -> Result<CellI
 }
 
 fn stage(store: &Store, id: &CellId, cells: &Cells) -> Result<()> {
-    if store.cell_formula(id)?.is_none() {
+    if store.formula(id)?.is_none() {
         let (formula, value) = &cells[id];
         for input in &formula.inputs {
             if let CellInput::Cell(input) = input {
@@ -134,9 +134,11 @@ fn bind(
         let ExpressionKind::Field { name, .. } = &expression.kind else {
             continue;
         };
-        let source = crate::semantic_plan::values::resolve_source(&metric.source, formula, |id| {
-            Ok(cells[id].clone())
-        })?;
+        let source = crate::semantic_plan::values::resolve_source(
+            &metric.source,
+            formula,
+            |id: &CellId| Ok(cells[id].clone()),
+        )?;
         if matches!(source, Source::Nominal { domain: source } if source == *domain)
             && dtype.domain == *domain
         {
@@ -247,7 +249,7 @@ fn bind(
         let column = actual
             .and_then(|field| field.physical.as_ref())
             .map_or(name.as_str(), String::as_str);
-        let value = store.cell_result_required(cell)?;
+        let value = store.require_result(cell)?;
         let id = decoded_field(store, &format!("{read_key}:{name}"), column, read, &value)?;
         represented.insert(column.to_owned(), id);
         decoded.insert(name.clone(), id);
@@ -356,7 +358,7 @@ pub(super) fn dimension(
     stage(&store, entry, cells)?;
     let mut domains = BTreeMap::new();
     for (id, (formula, value)) in cells {
-        if store.cell_formula(id)?.is_none() {
+        if store.formula(id)?.is_none() {
             continue;
         }
         match &value.value {

@@ -71,14 +71,14 @@ pub(crate) struct RowKey {
     pub premises: Vec<CellId>,
 }
 
-type Fetch<'a> = dyn FnMut(&CellId) -> Result<(CellFormula, Completed)> + 'a;
+type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 
 /// The metric under a selected member, a saved alias or a prepared or
 /// published formula, which restricts its body to its domain.
 fn underlying(metric: CellId, fetch: &mut Fetch) -> Result<(CellId, CellFormula)> {
     let mut metric = metric;
     loop {
-        let (formula, value) = fetch(&metric)?;
+        let (formula, value) = fetch.read(&metric)?;
         let Value::Metric(plan) = value.value else {
             return Ok((metric, formula));
         };
@@ -129,7 +129,7 @@ pub(crate) fn projection(
             let Some(receiver) = receiver else {
                 return Ok(None);
             };
-            if !matches!(fetch(&receiver)?.1.value, Value::Set { .. }) {
+            if !matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) {
                 return Ok(None);
             }
             match crate::semantic_plan::product::projection_path(domain, &name, null)? {
@@ -152,7 +152,7 @@ pub(crate) fn projection(
             if arms.is_empty() || arms.len() % 2 != 0 {
                 return Ok(None);
             }
-            let (_, default) = fetch(default)?;
+            let (_, default) = fetch.read(default)?;
             let default_null = match &default.r#type {
                 StaticType::Metric(dtype) => dtype.result.subtype(null)?,
                 StaticType::Literal(dtype) => dtype.subtype(null)?,
@@ -175,7 +175,7 @@ pub(crate) fn projection(
         }
         _ => return Ok(None),
     };
-    let (_, value) = fetch(metric)?;
+    let (_, value) = fetch.read(metric)?;
     let Value::Metric(plan) = value.value else {
         return Ok(None);
     };
@@ -199,7 +199,7 @@ pub(crate) fn projection(
 fn declared_unique(metric: &CellId, fetch: &mut Fetch) -> Result<bool> {
     let mut metric = *metric;
     loop {
-        let (formula, value) = fetch(&metric)?;
+        let (formula, value) = fetch.read(&metric)?;
         let Value::Metric(plan) = value.value else {
             return Ok(false);
         };
@@ -291,7 +291,7 @@ pub(crate) fn infer_row_key(
                 fetch: &mut Fetch|
      -> Result<RowKeyPart> {
         let (name, metric) = &members[index];
-        let (_, value) = fetch(metric)?;
+        let (_, value) = fetch.read(metric)?;
         let StaticType::Metric(dtype) = value.r#type else {
             return Err("stored column must represent a metric".into());
         };
@@ -449,7 +449,7 @@ fn tuple_key(
         let Some(proof) = crate::invertibility::invertibility(&parent, fetch)? else {
             continue;
         };
-        let StaticType::Metric(dtype) = fetch(&parent)?.1.r#type else {
+        let StaticType::Metric(dtype) = fetch.read(&parent)?.1.r#type else {
             continue;
         };
         let fields = named_fields(&dtype.result.without_null(&null)?);
@@ -535,7 +535,7 @@ fn branch_key(
             let stored_term = term(metric, fetch)?;
             for (value, stored) in crate::recoverability::discriminated(&stored_term, fetch)? {
                 let fact = match value {
-                    Term::Leaf(cell) => matches!(fetch(&cell)?.1.value, Value::Set { .. }),
+                    Term::Leaf(cell) => matches!(fetch.read(&cell)?.1.value, Value::Set { .. }),
                     _ => false,
                 };
                 if fact && stored == *set {
@@ -614,18 +614,12 @@ impl Store {
         };
         let members = columns(self, &source.selection.cell(self)?)?;
         let domain_cell = source.domain.cell(self)?;
-        let domain = self.cell_result_required(&domain_cell)?;
+        let domain = self.require_result(&domain_cell)?;
         let (table, explicit) = match &source.storage {
             Storage::Table { table, key, .. } => (Some(table.as_str()), key.as_deref()),
             Storage::Finite { .. } => (None, None),
         };
-        let mut fetch = |id: &CellId| -> Result<(CellFormula, Completed)> {
-            Ok((
-                self.cell_formula(id)?
-                    .ok_or("missing stored column formula")?,
-                self.cell_result_required(id)?,
-            ))
-        };
+        let mut fetch = self.fetch();
         infer_row_key(table, &domain_cell, &domain, &members, explicit, &mut fetch).map(Some)
     }
 }

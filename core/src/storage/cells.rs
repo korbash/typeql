@@ -5,6 +5,9 @@ use super::*;
 use crate::formula::ExpressionKind;
 #[cfg(test)]
 use serde_json::Value;
+use std::sync::{Arc, OnceLock};
+mod index;
+pub(crate) use index::RevisionIndex;
 mod name_key;
 mod names;
 pub use name_key::{NameKey, NameNamespace, ProjectName};
@@ -109,6 +112,35 @@ impl Formula {
     }
 }
 pub(crate) type CellResult = crate::semantic_plan::values::Completed;
+pub(crate) type CellGraph = im::HashMap<CellId, Arc<Cell>>;
+
+pub(crate) struct Cell {
+    pub formula: Formula,
+    pub result: CellResult,
+    pub source: OnceLock<crate::semantic_plan::values::Source>,
+    pub dimension: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
+    pub declaration_domain: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
+    pub recovery_term: OnceLock<Arc<crate::recoverability::Term>>,
+    pub population_identity: OnceLock<CellId>,
+}
+
+impl Cell {
+    pub(crate) fn new(formula: Formula, result: CellResult) -> Arc<Self> {
+        Arc::new(Self {
+            formula,
+            result,
+            source: OnceLock::new(),
+            dimension: OnceLock::new(),
+            declaration_domain: OnceLock::new(),
+            recovery_term: OnceLock::new(),
+            population_identity: OnceLock::new(),
+        })
+    }
+}
+
+fn missing_result(id: &CellId) -> crate::CoreError {
+    crate::CoreError::Internal(format!("invariant violated: cell {} has no result", id))
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Name {
     pub cell: CellId,
@@ -141,27 +173,107 @@ impl Name {
     }
 }
 
+/// Evaluators can also read temporary cells, for example a narrowed branch.
+/// A graph edge always returns the same completed cell and its derived data.
+pub(crate) trait ReadCells {
+    fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>>;
+
+    fn read(&mut self, id: &CellId) -> Result<(Formula, CellResult)> {
+        let cell = self.cell(id)?;
+        Ok((cell.formula.clone(), cell.result.clone()))
+    }
+}
+
+impl<F: FnMut(&CellId) -> Result<(Formula, CellResult)>> ReadCells for F {
+    fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
+        let (formula, result) = self(id)?;
+        Ok(Cell::new(formula, result))
+    }
+}
+
+impl<'a, 'b> ReadCells for &'a mut (dyn ReadCells + 'b) {
+    fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
+        (**self).cell(id)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CellReader<'a>(Option<&'a Store>);
+
+impl ReadCells for CellReader<'_> {
+    fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
+        match self.0 {
+            Some(store) => store.require_cell(id),
+            None => crate::context::with(|context| context.store.require_cell(id)),
+        }
+    }
+}
+
+pub(crate) struct CellOverlay<'a> {
+    pub store: &'a Store,
+    pub local: &'a std::collections::BTreeMap<CellId, Arc<Cell>>,
+}
+
+impl ReadCells for CellOverlay<'_> {
+    fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
+        self.local
+            .get(id)
+            .cloned()
+            .map_or_else(|| self.store.require_cell(id), Ok)
+    }
+}
+
+pub(crate) const CURRENT_CELLS: CellReader<'static> = CellReader(None);
+
 impl Store {
-    pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
+    pub(crate) fn fetch(&self) -> CellReader<'_> {
+        CellReader(Some(self))
+    }
+    /// Publish one complete immutable vertex and register its forward inputs.
+    pub(crate) fn save_cell(&self, formula: Formula, result: CellResult) -> Result<CellId> {
         let id = formula.id()?;
-        if self.cell_has_formula(&id)? {
+        result.validate_inputs(&formula)?;
+        if let Some(previous) = self.cell(&id) {
+            if codec::result(&previous.result)? != codec::result(&result)? {
+                return Err(crate::CoreError::Internal(format!(
+                    "attempt to change immutable cell {id} ({:?})",
+                    formula.operation
+                )));
+            }
             return Ok(id);
         }
-        // Inputs must already exist. Construction order is a topological order;
-        // unresolved/self references cannot accidentally enter the cell graph.
+        self.save_formula(id, &formula)?;
+        self.save_result(id, &result)?;
+        self.graph
+            .borrow_mut()
+            .insert(id, Cell::new(formula, result));
+        Ok(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cell_put(&self, formula: &Formula) -> Result<CellId> {
+        let id = formula.id()?;
+        if !self.cell_has_formula(&id)? {
+            self.save_formula(id, formula)?;
+        }
+        Ok(id)
+    }
+
+    fn save_formula(&self, id: CellId, formula: &Formula) -> Result<()> {
+        // No publishing a formula before the cells it references.
         for input in &formula.inputs {
             if let Input::Cell(input) = input {
                 if !self.cell_has_formula(input)? {
-                    return Err(format!("unresolved formula input {}", input).into());
+                    return Err(format!("unresolved formula input {input}").into());
                 }
             }
         }
         let data = codec::formula(formula)?;
         self.write(|tx| {
             tx.open_table(CELLS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
+                .map_err(storage_error)?
                 .insert(&id.0, data.as_slice())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
+                .map_err(storage_error)?;
             self.row_writes.set(self.row_writes.get() + 1);
             self.row_write_bytes
                 .set(self.row_write_bytes.get() + data.len() as u64);
@@ -169,85 +281,99 @@ impl Store {
             Ok(())
         })?;
         self.cell_register_inputs(&id, formula)?;
-        self.cell_garbage.borrow_mut().insert(id.clone());
+        self.cell_garbage.borrow_mut().insert(id);
         self.cell_creations.set(self.cell_creations.get() + 1);
-        Ok(id)
+        Ok(())
     }
-    pub(crate) fn cell_formula(&self, id: &CellId) -> Result<Option<Formula>> {
-        self.read_cell_formula(id, codec::read_formula)
-    }
-    pub(super) fn cell_has_formula(&self, id: &CellId) -> Result<bool> {
-        Ok(self.read_cell_formula(id, |_| Ok(()))?.is_some())
-    }
-    fn read_cell_formula<T>(
-        &self,
-        id: &CellId,
-        read: impl FnOnce(&[u8]) -> Result<T>,
-    ) -> Result<Option<T>> {
-        let key = id.0;
-        read!(self, tx, {
-            let table = tx
-                .open_table(CELLS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            table
-                .get(&key)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| read(data.value()))
-                .transpose()
-        })
-    }
-    pub(crate) fn cell_result(&self, id: &CellId) -> Result<Option<CellResult>> {
-        self.read_cell_result(id, codec::read_result)
-    }
-    pub(crate) fn cell_has_result(&self, id: &CellId) -> Result<bool> {
-        Ok(self.read_cell_result(id, |_| Ok(()))?.is_some())
-    }
-    fn cell_error(&self, id: &CellId) -> Result<Option<crate::error::SemanticError>> {
-        self.read_cell_result(id, codec::read_error)?
-            .ok_or_else(|| {
-                crate::CoreError::Internal(format!("invariant violated: cell {} has no result", id))
-            })
-    }
-    fn read_cell_result<T>(
-        &self,
-        id: &CellId,
-        read: impl FnOnce(&[u8]) -> Result<T>,
-    ) -> Result<Option<T>> {
-        let key = id.0;
-        read!(self, tx, {
-            let table = tx
-                .open_table(RESULTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            table
-                .get(&key)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|data| read(data.value()))
-                .transpose()
-        })
-    }
-    /// A cell is written together with its result, so a referenced cell
-    /// without one is a broken graph invariant, never a "not ready" state.
-    pub(crate) fn cell_result_required(&self, id: &CellId) -> Result<CellResult> {
-        self.cell_result(id)?.ok_or_else(|| {
-            crate::CoreError::Internal(format!("invariant violated: cell {} has no result", id))
-        })
-    }
-    pub(crate) fn cell_complete(&self, id: &CellId, result: &CellResult) -> Result<()> {
-        let formula = self
-            .cell_formula(id)?
-            .ok_or("result without a formula cell")?;
-        result.validate_inputs(&formula)?;
-        let data = codec::result(result)?;
-        let previous = read!(self, tx, {
-            Ok(tx
-                .open_table(RESULTS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .get(&id.0)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|previous| previous.value() == data.as_slice()))
+
+    pub(super) fn load_cells(&self) -> Result<()> {
+        let graph = read!(self, tx, {
+            let formulas = tx.open_table(CELLS).map_err(storage_error)?;
+            let results = tx.open_table(RESULTS).map_err(storage_error)?;
+            let mut graph = CellGraph::new();
+            for row in formulas.iter().map_err(storage_error)? {
+                let (id, formula) = row.map_err(storage_error)?;
+                let id = CellId(*id.value());
+                let Some(result) = results.get(&id.0).map_err(storage_error)? else {
+                    // Unit fixtures exercise incomplete writes directly.
+                    #[cfg(test)]
+                    {
+                        continue;
+                    }
+                    #[cfg(not(test))]
+                    {
+                        return Err(missing_result(&id));
+                    }
+                };
+                let formula = codec::read_formula(formula.value())?;
+                let result = codec::read_result(result.value())?;
+                result.validate_inputs(&formula)?;
+                graph.insert(id, Cell::new(formula, result));
+            }
+            Ok(graph)
         })?;
-        if let Some(unchanged) = previous {
-            if !unchanged {
+        *self.graph.borrow_mut() = graph;
+        Ok(())
+    }
+
+    pub(crate) fn cell(&self, id: &CellId) -> Option<Arc<Cell>> {
+        self.graph.borrow().get(id).cloned()
+    }
+
+    pub(crate) fn require_cell(&self, id: &CellId) -> Result<Arc<Cell>> {
+        self.cell(id).ok_or_else(|| missing_result(id))
+    }
+
+    pub(crate) fn formula(&self, id: &CellId) -> Result<Option<Formula>> {
+        if let Some(cell) = self.cell(id) {
+            return Ok(Some(cell.formula.clone()));
+        }
+        // Unit fixtures can create intentionally incomplete formula rows.
+        #[cfg(test)]
+        if self.transaction.borrow().is_some() || self.read_transaction.borrow().is_some() {
+            return read!(self, tx, {
+                let table = tx.open_table(CELLS).map_err(storage_error)?;
+                table
+                    .get(&id.0)
+                    .map_err(storage_error)?
+                    .map(|data| codec::read_formula(data.value()))
+                    .transpose()
+            });
+        }
+        Ok(None)
+    }
+
+    pub(super) fn cell_has_formula(&self, id: &CellId) -> Result<bool> {
+        #[cfg(test)]
+        {
+            return self.formula(id).map(|formula| formula.is_some());
+        }
+        #[cfg(not(test))]
+        {
+            Ok(self.cell(id).is_some())
+        }
+    }
+
+    pub(crate) fn result(&self, id: &CellId) -> Result<Option<CellResult>> {
+        Ok(self.cell(id).map(|cell| cell.result.clone()))
+    }
+
+    fn cell_error(&self, id: &CellId) -> Result<Option<crate::error::SemanticError>> {
+        match &self.require_cell(id)?.result.value {
+            crate::semantic_plan::values::Value::Error(error) => Ok(Some(error.clone())),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn require_result(&self, id: &CellId) -> Result<CellResult> {
+        Ok(self.require_cell(id)?.result.clone())
+    }
+    #[cfg(test)]
+    pub(crate) fn cell_complete(&self, id: &CellId, result: &CellResult) -> Result<()> {
+        let formula = self.formula(id)?.ok_or("result without a formula cell")?;
+        result.validate_inputs(&formula)?;
+        if let Some(previous) = self.cell(id) {
+            if codec::result(&previous.result)? != codec::result(result)? {
                 return Err(crate::CoreError::Internal(format!(
                     "attempt to change immutable cell {} ({:?})",
                     id, formula.operation
@@ -255,6 +381,15 @@ impl Store {
             }
             return Ok(());
         }
+        self.save_result(*id, result)?;
+        self.graph
+            .borrow_mut()
+            .insert(*id, Cell::new(formula, result.clone()));
+        Ok(())
+    }
+
+    fn save_result(&self, id: CellId, result: &CellResult) -> Result<()> {
+        let data = codec::result(result)?;
         self.write(|tx| {
             tx.open_table(RESULTS)
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?
@@ -378,7 +513,7 @@ mod tests {
             cell
         );
         assert_eq!(
-            test_value(&db.cell_result(&cell).unwrap().unwrap().value),
+            test_value(&db.result(&cell).unwrap().unwrap().value),
             json!(3)
         );
         assert_eq!(db.cell_creations.get(), creations);
@@ -476,7 +611,7 @@ mod tests {
         assert!(db.cell_name("model", "old").unwrap().is_none());
         assert_eq!(db.cell_name("model", "alias").unwrap().unwrap().cell, cell);
         assert_eq!(
-            test_value(&db.cell_result(&cell).unwrap().unwrap().value),
+            test_value(&db.result(&cell).unwrap().unwrap().value),
             json!(3)
         );
         let writes = db.row_writes.get();
@@ -501,7 +636,7 @@ mod tests {
                 assert_ne!(old, new);
                 let result = test_result(json!({"type":"number"}));
                 c.store.cell_complete(&old, &result).unwrap();
-                assert!(c.store.cell_result(&new).unwrap().is_none());
+                assert!(c.store.result(&new).unwrap().is_none());
                 c.store.cell_complete(&new, &result).unwrap();
                 c.store
                     .cell_bind(
@@ -527,13 +662,13 @@ mod tests {
                     c.store.cell_name("sales", "amount").unwrap().unwrap().cell,
                     new
                 );
-                assert!(c.store.cell_result(&old).unwrap().is_some());
+                assert!(c.store.result(&old).unwrap().is_some());
                 assert!(c
                     .store
                     .cell_complete(&old, &test_result(json!({})))
                     .is_err());
                 let independent = Store::memory().unwrap();
-                assert!(independent.cell_formula(&old).unwrap().is_none());
+                assert!(independent.formula(&old).unwrap().is_none());
                 assert!(independent.cell_name("sales", "amount").unwrap().is_none());
                 (old, new)
             })
@@ -550,7 +685,7 @@ mod tests {
                     new
                 );
                 assert_eq!(
-                    c.store.cell_result(&old).unwrap().unwrap().type_hash,
+                    c.store.result(&old).unwrap().unwrap().type_hash,
                     test_result(json!({"type":"number"})).type_hash
                 );
             })

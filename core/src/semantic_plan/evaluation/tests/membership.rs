@@ -237,7 +237,7 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
             value: cells[&value].1.clone(),
         };
         let receiver = e
-            .basic_input(&input, &mut |id| Ok(cells[id].clone()))
+            .basic_input(&input, &mut |id: &CellId| Ok(cells[id].clone()))
             .unwrap()
             .value;
         let target_key = target.clone();
@@ -434,7 +434,7 @@ fn static_namespace_name_reads_reselect_current_cells_with_same_and_different_ty
                 assert_eq!(got, &key);
                 Ok(vec![(key.clone(), *selected)])
             },
-            |id| Ok(cells[id].clone()),
+            |id: &CellId| Ok(cells[id].clone()),
         )
         .unwrap()
     };

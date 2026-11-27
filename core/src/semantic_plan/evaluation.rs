@@ -44,7 +44,9 @@ pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
 pub(crate) struct Evaluator {
     builtins: crate::temporal::Types,
     branches: case::BranchMemo,
-    input_formula: Option<fn(&CellId) -> Result<Option<CellFormula>>>,
+    rooted_names: Option<selection::RootedNames>,
+    validation_names: Option<fn(&crate::storage::CellNameKey) -> Result<Vec<NameBinding>>>,
+    cycle_visits: name_cycles::Visits,
 }
 struct Input {
     cell: CellId,
@@ -62,14 +64,18 @@ impl Evaluator {
         Ok(Self {
             builtins: types.clone(),
             branches: Default::default(),
-            input_formula: None,
+            rooted_names: None,
+            validation_names: None,
+            cycle_visits: Default::default(),
         })
     }
-    pub(crate) fn with_input_formula(
+    pub(crate) fn with_name_index(
         mut self,
-        read: fn(&CellId) -> Result<Option<CellFormula>>,
+        names: selection::RootedNames,
+        validation: fn(&crate::storage::CellNameKey) -> Result<Vec<NameBinding>>,
     ) -> Self {
-        self.input_formula = Some(read);
+        self.rooted_names = Some(names);
+        self.validation_names = Some(validation);
         self
     }
 
@@ -85,23 +91,34 @@ impl Evaluator {
     pub(crate) fn evaluate(
         &mut self,
         formula: &CellFormula,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Completed> {
         crate::interrupt::check()?;
-        let mut deepest = 0;
-        let mut value = self.evaluate_unbounded(formula, |id| {
-            crate::interrupt::check()?;
-            let fetched = fetch(id)?;
-            deepest = deepest.max(fetched.1.depth);
-            Ok(fetched)
-        })?;
+        use crate::storage::{GraphCell, ReadCells};
+        struct DepthReader<'a> {
+            base: &'a mut dyn ReadCells,
+            deepest: u32,
+        }
+        impl ReadCells for DepthReader<'_> {
+            fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+                crate::interrupt::check()?;
+                let cell = self.base.cell(id)?;
+                self.deepest = self.deepest.max(cell.result.depth);
+                Ok(cell)
+            }
+        }
+        let mut reader = DepthReader {
+            base: &mut fetch,
+            deepest: 0,
+        };
+        let mut value = self.evaluate_unbounded(formula, &mut reader as &mut dyn ReadCells)?;
         if !matches!(
             value.value,
             Value::Metric(_) | Value::Set { .. } | Value::Literal { .. }
         ) {
             return Ok(value);
         }
-        value.depth = deepest + 1;
+        value.depth = reader.deepest + 1;
         if value.depth as usize > super::depth::MAX_FORMULA_DEPTH {
             let depth = value.depth;
             value = Completed::new(Value::Error(super::depth::depth_error()), StaticType::Error)?;
@@ -112,7 +129,7 @@ impl Evaluator {
     fn evaluate_unbounded(
         &mut self,
         formula: &CellFormula,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Completed> {
         use Operation::*;
         let value = match &formula.operation {
@@ -202,14 +219,14 @@ impl Evaluator {
         formula: &CellFormula,
         operator: Operator,
         literals: &[Option<cell_operation::Datum>; 2],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let mut inputs = Vec::new();
         for input in &formula.inputs {
             let CellInput::Cell(cell) = input else {
                 continue;
             };
-            let (input_formula, value) = fetch(cell)?;
+            let (input_formula, value) = fetch.read(cell)?;
             value.validate_inputs(&input_formula)?;
             if let Value::Error(cause) = &value.value {
                 return Completed::new(Value::Error(cause.clone()), StaticType::Error);
@@ -335,7 +352,7 @@ fn source_mismatch(
     error: crate::CoreError,
     name: &str,
     inputs: &[Input],
-    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: &mut dyn crate::storage::ReadCells,
 ) -> crate::CoreError {
     let crate::CoreError::Invalid(cause) = &error else {
         return error;

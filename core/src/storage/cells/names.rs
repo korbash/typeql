@@ -1,6 +1,9 @@
 //! One mutable candidate at each exact address. Draft rows use the same keys.
+use super::index::NameIndex;
 use super::*;
+use crate::semantic_plan::{identity::NominalDeclKey, values::StaticType};
 use crate::storage::bindings::{BindingKind, Contract, PhysicalBinding};
+use crate::storage::ReadCells;
 #[cfg(test)]
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -36,41 +39,139 @@ pub(in crate::storage) struct Draft {
     retiring: BTreeMap<(String, bool), BTreeSet<NameKey>>,
     modules_replaced: std::collections::HashSet<String>,
     factories_replaced: std::collections::HashSet<String>,
-    names: BTreeMap<NameKey, Option<Name>>,
-    /// `names` by ordered prefix, so a prefix query reads only its range of
-    /// the draft instead of every name staged by the build (review 8, 4.5).
-    by_prefix: BTreeMap<Vec<u8>, BTreeSet<NameKey>>,
+    names: NameIndex,
     bindings: BTreeMap<String, PhysicalBinding>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
 }
 
-impl Draft {
-    fn stage(&mut self, key: NameKey, value: Option<Name>) {
-        self.by_prefix
-            .entry(key.ordered_prefix())
-            .or_default()
-            .insert(key.clone());
-        self.names.insert(key, value);
-    }
-
-    /// Staged names whose ordered prefix starts with `prefix`.
-    fn staged_with_prefix<'a>(
-        &'a self,
-        prefix: &'a [u8],
-    ) -> impl Iterator<Item = (&'a NameKey, &'a Option<Name>)> + 'a {
-        self.by_prefix
-            .range::<[u8], _>((
-                std::ops::Bound::Included(prefix),
-                std::ops::Bound::Unbounded,
-            ))
-            .take_while(move |(ordered, _)| ordered.starts_with(prefix))
-            .flat_map(|(_, keys)| keys.iter())
-            .map(|key| (key, &self.names[key]))
-    }
-}
-
 impl Store {
+    pub(in crate::storage) fn load_names(&self) -> Result<()> {
+        let names = read!(self, tx, {
+            let mut names = NameIndex::default();
+            let table = tx.open_table(CELL_NAMES).map_err(storage_error)?;
+            for row in table.iter().map_err(storage_error)? {
+                let (key, data) = row.map_err(storage_error)?;
+                let key = NameKey::read_storage_key(key.value())?;
+                let name = codec::read_candidate(data.value())?;
+                let root = self.name_root(&key, &name);
+                let visible = self.visible_namespace_member(&key, &name);
+                names.set(key, Some(name), root, visible);
+            }
+            let table = tx.open_table(FILE_SCOPES).map_err(storage_error)?;
+            for row in table.iter().map_err(storage_error)? {
+                let (path, data) = row.map_err(storage_error)?;
+                let key = NameKey::FileScope(path.value().into());
+                names.set(key, Some(codec::read_candidate(data.value())?), None, false);
+            }
+            Ok(names)
+        })?;
+        let sdk = self.index_sdk_types(&names);
+        let mut revision = self.revision_index.borrow_mut();
+        revision.names = names;
+        revision.sdk_types = sdk;
+        Ok(())
+    }
+
+    pub(crate) fn sdk_types(&self) -> std::cell::Ref<'_, crate::temporal::Types> {
+        std::cell::Ref::map(self.revision_index.borrow(), |index| &index.sdk_types)
+    }
+
+    fn index_sdk_types(&self, names: &NameIndex) -> crate::temporal::Types {
+        use crate::semantic_plan::{
+            identity::{BaseIdentity, BuiltinKind},
+            Type,
+        };
+        let mut types = [
+            BuiltinKind::String,
+            BuiltinKind::Number,
+            BuiltinKind::Bool,
+            BuiltinKind::Null,
+            BuiltinKind::Unit,
+            BuiltinKind::Time,
+            BuiltinKind::TimeOfDay,
+            BuiltinKind::Duration,
+            BuiltinKind::CalendarDuration,
+            BuiltinKind::Record,
+        ]
+        .into_iter()
+        .map(|kind| {
+            (
+                kind.name().to_owned(),
+                Type::Base(BaseIdentity::Builtin(kind)),
+            )
+        })
+        .collect::<crate::temporal::Types>();
+        for (key, name) in names.with_prefix(&NameKey::namespace_prefix(&"@sdk".into())) {
+            if let Some(cell) = name.as_ref().and_then(|name| self.cell(&name.cell)) {
+                if let (Some((_, name)), StaticType::Set(dtype)) =
+                    (key.member(), &cell.result.r#type)
+                {
+                    types.insert(name.to_owned(), dtype.clone());
+                }
+            }
+        }
+        types
+    }
+
+    fn name_root(&self, key: &NameKey, name: &Name) -> Option<NominalDeclKey> {
+        match key {
+            NameKey::Metric { .. } => self.metric_root(&name.cell),
+            NameKey::Project(ProjectName::DisplayValue(_)) => {
+                let cell = self.cell(&name.cell)?;
+                let Some(Input::Cell(receiver)) = cell.formula.inputs.first() else {
+                    return None;
+                };
+                match &self.cell(receiver)?.result.r#type {
+                    StaticType::Set(dtype) => dtype.nominal_root().cloned(),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn metric_root(&self, cell: &CellId) -> Option<NominalDeclKey> {
+        if !matches!(self.cell(cell)?.result.r#type, StaticType::Metric(_)) {
+            return None;
+        }
+        crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())
+            .ok()
+            .flatten()?
+            .declared_root()
+            .cloned()
+    }
+
+    fn visible_namespace_member(&self, key: &NameKey, name: &Name) -> bool {
+        match key {
+            NameKey::Metric { .. } | NameKey::Include { .. } => true,
+            NameKey::Object { .. } => self.cell(&name.cell).is_some_and(|cell| {
+                matches!(
+                    cell.result.r#type,
+                    StaticType::Metric(_) | StaticType::Error
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn name_epoch(&self) -> u64 {
+        self.name_epoch.get()
+    }
+
+    fn names_changed(&self) {
+        self.name_epoch.set(self.name_epoch.get().wrapping_add(1));
+    }
+
+    fn stage_name(&self, draft: &mut Draft, key: NameKey, value: Option<Name>) {
+        let root = value.as_ref().and_then(|value| self.name_root(&key, value));
+        let visible = value
+            .as_ref()
+            .is_some_and(|name| self.visible_namespace_member(&key, name));
+        draft.names.set(key, value, root, visible);
+        self.names_changed();
+    }
+
     pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
         self.saved_name_owner.borrow().clone()
     }
@@ -137,14 +238,7 @@ impl Store {
         &self,
         cell: &CellId,
     ) -> Result<Option<crate::semantic_plan::domains::Domain>> {
-        let mut fetch = |id: &CellId| self.population_cell(id);
-        let (formula, value) = fetch(cell)?;
-        crate::semantic_plan::domains::Domain::dimension_with_formulas(
-            &formula,
-            &value,
-            &mut fetch,
-            Some(&|id| self.cell_formula(id)),
-        )
+        crate::semantic_plan::domains::Domain::dimension_cell(cell, &mut self.fetch())
     }
 
     pub(crate) fn cell_display_value(
@@ -152,12 +246,13 @@ impl Store {
         domain: &crate::semantic_plan::domains::Domain,
     ) -> Result<Option<Name>> {
         let mut selected = None;
-        for (key, value) in self.cell_name_prefix(NameKey::DISPLAY_PREFIX)? {
-            if self.cell_declaration_retiring(value.metadata.owner(), &key) {
-                continue;
-            }
+        for (_, value) in self.raw_names(
+            NameKey::DISPLAY_PREFIX,
+            domain.declared_root().map(std::slice::from_ref),
+            None,
+        ) {
             let expected = self
-                .cell_formula(&value.cell)?
+                .formula(&value.cell)?
                 .ok_or("missing display formula")?;
             let Some(CellInput::Cell(receiver)) = expected.inputs.first() else {
                 return Err("display formula has no receiver".into());
@@ -427,7 +522,7 @@ impl Store {
             return Ok(());
         };
         for key in keys {
-            if draft.names.contains_key(key) {
+            if draft.names.get(key).is_some() {
                 self.store_draft_name(draft, key)?;
             }
         }
@@ -605,7 +700,7 @@ impl Store {
             DiagnosticSubject::Name(address.clone()),
         )?;
         if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
-            draft.stage(address.clone(), Some(name.clone()));
+            self.stage_name(draft, address.clone(), Some(name.clone()));
         }
         if kind == BindingKind::Recovery {
             self.save_recovery_population(key, &root, &name.metadata, false)?;
@@ -613,18 +708,10 @@ impl Store {
         self.stage_contract(&address, key, binding)
     }
 
-    pub(crate) fn population_cell(&self, cell: &CellId) -> Result<(Formula, CellResult)> {
-        Ok((
-            self.cell_formula(cell)?
-                .ok_or("missing declaration domain formula")?,
-            self.cell_result_required(cell)?,
-        ))
-    }
-
     fn recovery_population_key(&self, target: &CellId) -> Result<Option<String>> {
         use crate::semantic_plan::values::{population_key, population_of};
-        let fetch = |cell: &CellId| self.population_cell(cell);
-        let (formula, value) = fetch(target)?;
+        let mut fetch = self.fetch();
+        let (formula, value) = fetch.read(target)?;
         population_of(value.value)
             .map(|source| population_key(&source, &formula, fetch))
             .transpose()
@@ -788,7 +875,7 @@ impl Store {
                     _ => None,
                 }
             })
-            .map(|(key, cell)| match self.cell_result_required(&cell)?.value {
+            .map(|(key, cell)| match self.require_result(&cell)?.value {
                 crate::semantic_plan::values::Value::Error(cause) => Ok((key, Some(cause.into()))),
                 _ => Ok((key, None)),
             })
@@ -818,7 +905,7 @@ impl Store {
                 "name publication has an empty module owner".into(),
             ));
         }
-        if self.cell_formula(&value.cell)?.is_none() {
+        if self.formula(&value.cell)?.is_none() {
             return Err("name without a formula cell".into());
         }
         let factory = value.metadata.is_factory();
@@ -881,7 +968,7 @@ impl Store {
         Ok(
             matches!(candidate.metadata.provenance, NameProvenance::Export { .. })
                 && matches!(
-                    self.cell_formula(&candidate.cell)?,
+                    self.formula(&candidate.cell)?,
                     Some(Formula {
                         operation: operation::Operation::Error(_),
                         ..
@@ -981,13 +1068,12 @@ impl Store {
             return Ok(());
         };
         let message = format!("duplicate export {key}");
-        let cell = self.cell_put(&Formula {
-            operation: operation::Operation::Error(message.clone()),
-            inputs: vec![],
-        })?;
-        self.cell_complete(
-            &cell,
-            &crate::semantic_plan::values::Completed::new(
+        let cell = self.save_cell(
+            Formula {
+                operation: operation::Operation::Error(message.clone()),
+                inputs: vec![],
+            },
+            crate::semantic_plan::values::Completed::new(
                 crate::semantic_plan::values::Value::Error(message.into()),
                 crate::semantic_plan::values::StaticType::Error,
             )?,
@@ -1043,7 +1129,7 @@ impl Store {
             (contract, key.as_ref())
         {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
-                draft.stage((**key).clone(), Some(value.clone()));
+                self.stage_name(draft, (**key).clone(), Some(value.clone()));
             }
             self.stage_contract(key, binding, contract)?;
         }
@@ -1104,7 +1190,7 @@ impl Store {
                         draft.bindings.remove(&binding);
                     }
                 }
-                draft.stage(key.clone(), value);
+                self.stage_name(draft, key.clone(), value);
                 return Ok(());
             }
         }
@@ -1125,14 +1211,7 @@ impl Store {
         ) {
             return Ok(key.clone());
         }
-        let mut fetch = |id: &CellId| {
-            Ok((
-                self.cell_formula(id)?.ok_or("missing candidate formula")?,
-                self.cell_result_required(id)?,
-            ))
-        };
-        let (formula, value) = fetch(cell)?;
-        let domain = crate::semantic_plan::domains::Domain::metric(&formula, &value, &mut fetch)?;
+        let domain = crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())?;
         match (key, domain) {
             (
                 NameKey::Metric {
@@ -1261,7 +1340,7 @@ impl Store {
                     other.cell != current.cell || owner(other) != owner(current)
                 })
             }) {
-                if adding && self.cell_formula(&current.cell)?.is_none() {
+                if adding && self.formula(&current.cell)?.is_none() {
                     return Err("name without a formula cell".into());
                 }
                 self.cell_transition_user(
@@ -1307,7 +1386,20 @@ impl Store {
                 .set(self.row_write_bytes.get() + data.as_ref().map_or(0, Vec::len) as u64);
             self.changed.set(true);
             Ok(())
-        })
+        })?;
+        let mut revision = self.revision_index.borrow_mut();
+        if let Some(stored) = stored {
+            let root = self.name_root(key, &stored);
+            let visible = self.visible_namespace_member(key, &stored);
+            revision.names.set(key.clone(), Some(stored), root, visible);
+        } else {
+            revision.names.remove(key);
+        }
+        if key.builtin() {
+            revision.sdk_types = self.index_sdk_types(&revision.names);
+        }
+        self.names_changed();
+        Ok(())
     }
     fn diagnostic_owner(&self, cell: &CellId, site: &DiagnosticSite) -> Result<NameOwner> {
         if let Some((module, factory)) = self.saved_name_context() {
@@ -1444,7 +1536,7 @@ impl Store {
                 continue;
             }
             let formula = self
-                .cell_formula(&input)?
+                .formula(&input)?
                 .ok_or("diagnostic without original formula")?;
             if let Some(condition) = formula.operation.condition() {
                 if condition.message() == cause.as_str() {
@@ -1462,7 +1554,7 @@ impl Store {
                     if let Some(Formula {
                         operation: operation::Operation::NamedValue { key, .. },
                         ..
-                    }) = self.cell_formula(domain)?
+                    }) = self.formula(domain)?
                     {
                         if let Some(creation) = self.cell_dimension_construction(&key)? {
                             diagnostic.related = vec![creation.into()];
@@ -1472,7 +1564,7 @@ impl Store {
             }
             for input in formula.inputs {
                 if let Input::Cell(input) = input {
-                    if matches!(self.cell_result_required(&input)?.value,crate::semantic_plan::values::Value::Error(ref input_cause) if input_cause==&cause)
+                    if matches!(self.require_result(&input)?.value,crate::semantic_plan::values::Value::Error(ref input_cause) if input_cause==&cause)
                     {
                         pending.push(input);
                     }
@@ -1480,7 +1572,7 @@ impl Store {
             }
         }
         let mut conflicts = Vec::new();
-        let formula = self.cell_formula(cell)?.ok_or("error without a formula")?;
+        let formula = self.formula(cell)?.ok_or("error without a formula")?;
         if let Some(condition) = formula.operation.condition() {
             if let crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict {
                 conflicts: groups,
@@ -1511,19 +1603,13 @@ impl Store {
                         Some(domain) => Some(domain.to_string()),
                         None => crate::semantic_plan::evaluation::Evaluator::metric_shape(
                             &candidate.cell,
-                            |id| {
-                                Ok((
-                                    self.cell_formula(id)?
-                                        .ok_or("missing diagnostic candidate")?,
-                                    self.cell_result_required(id)?,
-                                ))
-                            },
+                            &mut self.fetch(),
                         )?
                         .map(|shape| shape.domain.hash())
                         .transpose()?,
                     };
                     let rejected = self
-                        .cell_formula(&candidate.cell)?
+                        .formula(&candidate.cell)?
                         .and_then(|formula| formula.operation.condition().cloned())
                         .is_some_and(|condition| condition.metrics().contains(key));
                     if !rejected && domain.as_ref() != Some(&key.domain) {
@@ -1604,7 +1690,7 @@ impl Store {
     }
 
     pub(crate) fn cell_error_message(&self, binding: &Name) -> Result<String> {
-        match self.cell_result_required(&binding.cell)?.value {
+        match self.require_result(&binding.cell)?.value {
             crate::semantic_plan::values::Value::Error(cause) => Ok(cause.into_message()),
             _ => Err("error name without an error result".into()),
         }
@@ -1646,7 +1732,7 @@ impl Store {
             }
             // A table built over a failed column repeats that column's cause.
             let table = matches!(
-                self.cell_formula(&binding.cell)?
+                self.formula(&binding.cell)?
                     .map(|formula| formula.operation),
                 Some(operation::Operation::ImplementationRepresentation { .. })
             );
@@ -1705,14 +1791,14 @@ impl Store {
     /// directly or through the family validation of such a declaration.
     fn cell_domain_failed(&self, cell: &CellId) -> Result<bool> {
         use crate::semantic_plan::values::Value;
-        let Value::Error(cause) = self.cell_result_required(cell)?.value else {
+        let Value::Error(cause) = self.require_result(cell)?.value else {
             return Ok(false);
         };
-        let Some(formula) = self.cell_formula(cell)? else {
+        let Some(formula) = self.formula(cell)? else {
             return Ok(false);
         };
         let failed = |input: &CellId| -> Result<bool> {
-            Ok(self.cell_result(input)?.is_some_and(
+            Ok(self.result(input)?.is_some_and(
                 |result| matches!(result.value, Value::Error(ref input) if input == &cause),
             ))
         };
@@ -1746,7 +1832,7 @@ impl Store {
         reported: &BTreeSet<CellId>,
     ) -> Result<bool> {
         use crate::semantic_plan::values::Value;
-        let Value::Error(cause) = self.cell_result_required(cell)?.value else {
+        let Value::Error(cause) = self.require_result(cell)?.value else {
             return Ok(false);
         };
         let mut pending = vec![*cell];
@@ -1758,7 +1844,7 @@ impl Store {
             if input != *cell && reported.contains(&input) {
                 return Ok(true);
             }
-            let Some(formula) = self.cell_formula(&input)? else {
+            let Some(formula) = self.formula(&input)? else {
                 continue;
             };
             for dependency in formula.inputs {
@@ -1775,12 +1861,12 @@ impl Store {
                     Input::Name(_) => Vec::new(),
                 };
                 for id in ids {
-                    match self.cell_result(&id)?.map(|result| result.value) {
+                    match self.result(&id)?.map(|result| result.value) {
                         Some(Value::Error(ref prev)) if prev == &cause => pending.push(id),
                         // A selected view lists its member cells in its value.
                         Some(Value::Composition { members, .. }) => {
                             for (_, member) in members {
-                                if self.cell_result(&member)?.is_some_and(|result| {
+                                if self.result(&member)?.is_some_and(|result| {
                                     matches!(result.value, Value::Error(ref prev) if prev == &cause)
                                 }) {
                                     pending.push(member);
@@ -1795,34 +1881,183 @@ impl Store {
         Ok(false)
     }
 
-    /// Read an exact key or its typed range through the same names table.
+    /// Read an exact key or its typed range from the current name revision.
     pub(crate) fn cell_selector_bindings(
         &self,
         key: &NameKey,
     ) -> Result<Vec<crate::semantic_plan::evaluation::NameBinding>> {
-        use crate::semantic_plan::evaluation::NameBinding;
         let rows = match key {
             NameKey::MetricFamily { namespace, name } => {
-                self.cell_metric_family(namespace, name)?
+                self.raw_names(&NameKey::metric_prefix(namespace, name), None, None)
             }
-            NameKey::NamespaceMembers { namespace } => self.cell_namespace_members(namespace)?,
+            NameKey::NamespaceMembers { namespace } => {
+                self.raw_names(&NameKey::namespace_prefix(namespace), None, None)
+            }
             NameKey::NamespaceObjects { namespace } => {
-                self.cell_name_prefix(&NameKey::object_prefix(namespace))?
+                self.raw_names(&NameKey::object_prefix(namespace), None, None)
             }
-            _ => self
-                .cell_get_name(key)?
-                .map(|value| (key.clone(), value))
-                .into_iter()
-                .collect(),
+            _ => return Ok(self.current_selector_binding(key).into_iter().collect()),
         };
         Ok(rows
             .into_iter()
-            .map(|(key, value)| NameBinding {
-                key,
-                cell: value.cell,
-                source: value.source,
-            })
+            .map(|(key, name)| Self::selection_binding(key, name))
             .collect())
+    }
+
+    pub(crate) fn nominal_selection_bindings(
+        &self,
+        key: &NameKey,
+        roots: &[NominalDeclKey],
+    ) -> Result<(Vec<crate::semantic_plan::evaluation::NameBinding>, bool)> {
+        let rows = match key {
+            NameKey::NamespaceMembers { namespace } => {
+                self.raw_names(&[], Some(roots), Some(namespace))
+            }
+            NameKey::NamespaceObjects { namespace } => self
+                .raw_names(&[], Some(&[]), Some(namespace))
+                .into_iter()
+                .filter(|(candidate, _)| matches!(candidate, NameKey::Include { .. }))
+                .collect(),
+            NameKey::MetricFamily { namespace, name } => {
+                let prefix = NameKey::metric_prefix(namespace, name);
+                let rows = self.raw_names(&prefix, Some(roots), None);
+                let other = rows.is_empty()
+                    && (self
+                        .revision_index
+                        .borrow()
+                        .names
+                        .has_other_roots(&prefix, roots)
+                        || self
+                            .name_draft
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|draft| draft.names.has_other_roots(&prefix, roots)))
+                    && !self.raw_names(&prefix, None, None).is_empty();
+                return Ok((
+                    rows.into_iter()
+                        .map(|(key, name)| Self::selection_binding(key, name))
+                        .collect(),
+                    other,
+                ));
+            }
+            _ => {
+                return Err(crate::CoreError::Internal(
+                    "nominal lookup requires a name range".into(),
+                ))
+            }
+        };
+        Ok((
+            rows.into_iter()
+                .map(|(key, name)| Self::selection_binding(key, name))
+                .collect(),
+            false,
+        ))
+    }
+
+    /// Independent terminal roots have no compatibility pairs. Subscribe the
+    /// validation cell to the whole family, but connect only candidates whose
+    /// domains can influence the verdict.
+    pub(crate) fn metric_validation_bindings(
+        &self,
+        key: &NameKey,
+    ) -> Result<Vec<crate::semantic_plan::evaluation::NameBinding>> {
+        let NameKey::MetricFamily { namespace, name } = key else {
+            return Err(crate::CoreError::Internal(
+                "metric validation requires a family".into(),
+            ));
+        };
+        let prefix = NameKey::metric_prefix(namespace, name);
+        let base = self.revision_index.borrow();
+        let draft = self.name_draft.borrow();
+        let visible = [
+            base.names.buckets(&prefix),
+            draft
+                .as_ref()
+                .and_then(|draft| draft.names.buckets(&prefix)),
+        ];
+        if visible
+            .iter()
+            .flatten()
+            .any(|buckets| buckets.contains_key(&None))
+        {
+            return Ok(self
+                .raw_names(&prefix, None, None)
+                .into_iter()
+                .map(|(key, name)| Self::selection_binding(key, name))
+                .collect());
+        }
+        // Preserve the single-candidate recipe. A row already synced into
+        // the writer is still one declaration when it also exists in draft.
+        let mut first = Vec::new();
+        'find_two: for buckets in visible.into_iter().flatten() {
+            for key in buckets.values().flat_map(|keys| keys.iter()) {
+                if first.first().is_some_and(
+                    |found: &crate::semantic_plan::evaluation::NameBinding| &found.key == key,
+                ) {
+                    continue;
+                }
+                if let Some(binding) = self.current_selector_binding(key) {
+                    first.push(binding);
+                    if first.len() == 2 {
+                        break 'find_two;
+                    }
+                }
+            }
+        }
+        if first.len() < 2 {
+            return Ok(first);
+        }
+
+        let mut repeated = BTreeMap::<_, BTreeSet<_>>::new();
+        for (left, right) in [(visible[0], visible[1]), (visible[1], visible[0])] {
+            if let Some(left) = left {
+                for (root, names) in left {
+                    let other = right.and_then(|other| other.get(root));
+                    let single = names.len() == 1 && other.is_none_or(|other| other == names);
+                    if !single {
+                        repeated.entry(root).or_default().extend(names.iter());
+                    }
+                }
+            }
+        }
+        let mut selected = Vec::new();
+        for (root, keys) in repeated {
+            let start = selected.len();
+            selected.extend(keys.into_iter().filter_map(|key| {
+                let binding = self.current_selector_binding(key)?;
+                (self.metric_root(&binding.cell).as_ref() == root.as_ref()).then_some(binding)
+            }));
+            if selected.len() == start + 1 {
+                selected.truncate(start);
+            }
+        }
+        Ok(selected)
+    }
+
+    fn current_selector_binding(
+        &self,
+        key: &NameKey,
+    ) -> Option<crate::semantic_plan::evaluation::NameBinding> {
+        let draft = self.name_draft.borrow();
+        let name = draft
+            .as_ref()
+            .and_then(|draft| draft.names.get(key))
+            .cloned()
+            .unwrap_or_else(|| self.saved_name(key));
+        drop(draft);
+        name.filter(|name| !self.cell_declaration_retiring(owner(name), key))
+            .map(|name| Self::selection_binding(key.clone(), name))
+    }
+
+    fn selection_binding(
+        key: NameKey,
+        name: Name,
+    ) -> crate::semantic_plan::evaluation::NameBinding {
+        crate::semantic_plan::evaluation::NameBinding {
+            key,
+            cell: name.cell,
+            source: name.source,
+        }
     }
 
     fn cell_metric_family(
@@ -1849,108 +2084,67 @@ impl Store {
         self.cell_name_prefix(&NameKey::recovery_prefix(source))
     }
 
-    fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(NameKey, Name)>> {
-        let mut next = prefix.to_vec();
-        while next.last() == Some(&255) {
-            next.pop();
-        }
-        if let Some(end) = next.last_mut() {
-            *end += 1;
-        }
-        let lower = std::ops::Bound::Included(prefix);
-        let upper = if next.is_empty() {
-            std::ops::Bound::Unbounded
-        } else {
-            std::ops::Bound::Excluded(next.as_slice())
-        };
-        let mut names = read!(self, tx, {
-            let table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut names = BTreeMap::new();
-            for row in table
-                .range::<&[u8]>((lower, upper))
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (key, data) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let key = NameKey::read_storage_key(key.value())?;
-                let mut value = codec::read_candidate(data.value())?;
-                self.position_name_metadata(&mut value.metadata, false)?;
-                names.insert(key, value);
-            }
-            // File scopes have one path-keyed row. They appear here only in
-            // the full inventory and in production are looked up directly.
-            if prefix.is_empty() {
-                let table = tx
-                    .open_table(FILE_SCOPES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                for row in table
-                    .iter()
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                {
-                    let (path, data) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    let mut value = codec::read_candidate(data.value())?;
-                    self.position_name_metadata(&mut value.metadata, false)?;
-                    names.insert(NameKey::FileScope(path.value().into()), value);
-                }
-            }
-            Ok(names)
-        })?;
-        if let Some(draft) = self.name_draft.borrow().as_ref() {
-            for (key, value) in draft.staged_with_prefix(prefix) {
-                if let Some(value) = value {
-                    names.insert(key.clone(), value.clone());
-                } else {
-                    names.remove(key);
-                }
+    fn raw_names(
+        &self,
+        prefix: &[u8],
+        root: Option<&[NominalDeclKey]>,
+        namespace: Option<&NameNamespace>,
+    ) -> Vec<(NameKey, Name)> {
+        fn gather<'a>(
+            rows: &'a NameIndex,
+            prefix: &'a [u8],
+            root: Option<&[NominalDeclKey]>,
+            namespace: Option<&NameNamespace>,
+        ) -> Box<dyn Iterator<Item = (&'a NameKey, &'a Option<Name>)> + 'a> {
+            match (root, namespace) {
+                (Some(root), Some(namespace)) => Box::new(rows.members(namespace, root)),
+                (Some(root), None) => Box::new(rows.rooted(prefix, root)),
+                (None, _) => Box::new(rows.with_prefix(prefix)),
             }
         }
-        Ok(names
+        let draft = self.name_draft.borrow();
+        let draft = draft.as_ref();
+        let revision = self.revision_index.borrow();
+        gather(&revision.names, prefix, root, namespace)
+            .filter(|(key, _)| draft.is_none_or(|draft| draft.names.get(key).is_none()))
+            .chain(
+                draft
+                    .into_iter()
+                    .flat_map(|draft| gather(&draft.names, prefix, root, namespace)),
+            )
+            .filter_map(|(key, name)| {
+                let name = name.as_ref()?;
+                let retiring = draft.is_some_and(|draft| {
+                    draft
+                        .retiring
+                        .iter()
+                        .any(|((module, _), keys)| module == owner(name) && keys.contains(key))
+                });
+                (!retiring).then(|| (key.clone(), name.clone()))
+            })
+            .collect::<BTreeMap<_, _>>()
             .into_iter()
-            .filter(|(key, value)| !self.cell_declaration_retiring(owner(value), key))
-            .collect())
+            .collect()
+    }
+
+    fn cell_name_prefix(&self, prefix: &[u8]) -> Result<Vec<(NameKey, Name)>> {
+        self.raw_names(prefix, None, None)
+            .into_iter()
+            .map(|(key, mut name)| {
+                self.position_name_metadata(&mut name.metadata, false)?;
+                Ok((key, name))
+            })
+            .collect()
     }
 
     pub(in crate::storage) fn cell_namespace_functions(&self) -> Result<Vec<(NameKey, Name)>> {
-        let mut functions = read!(self, tx, {
-            let table = tx
-                .open_table(CELL_NAMES)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            let mut functions = BTreeMap::new();
-            for row in table
-                .range::<&[u8]>(NameNamespace::public_storage_range())
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-            {
-                let (key, data) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                let key = NameKey::read_storage_key(key.value())?;
-                if matches!(key, NameKey::Object { .. }) {
-                    let value = codec::read_candidate(data.value())?;
-                    if value.metadata.is_function() {
-                        functions.insert(key, value);
-                    }
-                }
-            }
-            Ok(functions)
-        })?;
-        if let Some(draft) = self.name_draft.borrow().as_ref() {
-            for (key, value) in &draft.names {
-                if matches!(
-                    key,
-                    NameKey::Object {
-                        namespace: NameNamespace::Public(_),
-                        ..
-                    }
-                ) {
-                    if let Some(value) = value.as_ref().filter(|value| value.metadata.is_function())
-                    {
-                        functions.insert(key.clone(), value.clone());
-                    } else {
-                        functions.remove(key);
-                    }
-                }
-            }
-        }
-        Ok(functions.into_iter().collect())
+        Ok(self
+            .raw_names(&[1, 0], None, None)
+            .into_iter()
+            .filter(|(key, value)| {
+                matches!(key, NameKey::Object { .. }) && value.metadata.is_function()
+            })
+            .collect())
     }
 
     pub(crate) fn cell_names(&self) -> Result<Vec<(NameKey, Name)>> {
@@ -1980,28 +2174,21 @@ impl Store {
         self.cell_saved_name(key)
     }
 
-    pub(in crate::storage) fn cell_saved_name(&self, key: &NameKey) -> Result<Option<Name>> {
-        let mut value = read!(self, tx, {
-            if let NameKey::FileScope(path) = key {
-                tx.open_table(FILE_SCOPES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .get(path.as_str())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|data| codec::read_candidate(data.value()))
-                    .transpose()
-            } else {
-                tx.open_table(CELL_NAMES)
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .get(key.storage_key()?.as_slice())
-                    .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                    .map(|data| codec::read_candidate(data.value()))
-                    .transpose()
-            }
-        })?;
+    pub(crate) fn cell_saved_name(&self, key: &NameKey) -> Result<Option<Name>> {
+        let mut value = self.saved_name(key);
         if let Some(value) = &mut value {
             self.position_name_metadata(&mut value.metadata, false)?;
         }
         Ok(value)
+    }
+
+    fn saved_name(&self, key: &NameKey) -> Option<Name> {
+        self.revision_index
+            .borrow()
+            .names
+            .get(key)
+            .cloned()
+            .flatten()
     }
 }
 
@@ -2350,7 +2537,7 @@ mod side_effect_exports_tests {
         assert!(db.cell_name("Item", "total").unwrap().is_none());
         assert!(db.module_export_names("consumer").unwrap().is_empty());
         db.cell_collect_garbage().unwrap();
-        assert!(db.cell_result(&cell).unwrap().is_none());
+        assert!(db.result(&cell).unwrap().is_none());
     }
 }
 

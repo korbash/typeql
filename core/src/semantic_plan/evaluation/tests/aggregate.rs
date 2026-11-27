@@ -159,11 +159,12 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
     let Value::Metric(plan) = &filtered_result.value else {
         panic!("metric")
     };
-    let resolved =
-        crate::semantic_plan::values::resolve_source(&plan.source, &filtered_formula, |id| {
-            Ok(cells[id].clone())
-        })
-        .unwrap();
+    let resolved = crate::semantic_plan::values::resolve_source(
+        &plan.source,
+        &filtered_formula,
+        |id: &CellId| Ok(cells[id].clone()),
+    )
+    .unwrap();
     assert!(
         matches!(resolved,Source::Group{input,..} if matches!(input.as_ref(),Source::Filter{input,..} if matches!(input.as_ref(),Source::Filter{..})))
     );

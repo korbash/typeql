@@ -7,6 +7,7 @@ use crate::semantic_plan::{
     values::{StaticType, Value},
     Expr, Lookup, Type,
 };
+use crate::storage::ReadCells;
 use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
 pub(crate) mod row_key;
@@ -129,13 +130,13 @@ mod tests {
             store.cell_collect_garbage().unwrap();
             if let Some((key, cell)) = previous {
                 assert!(store.physical_binding(&key).unwrap().is_none());
-                assert!(store.cell_formula(&cell).unwrap().is_none());
+                assert!(store.formula(&cell).unwrap().is_none());
             }
             if let Some((key, cell)) = &current {
                 assert!(store.physical_binding(key).unwrap().is_some());
-                assert!(store.cell_formula(cell).unwrap().is_some());
+                assert!(store.formula(cell).unwrap().is_some());
             }
-            assert!(store.cell_formula(&logical).unwrap().is_some());
+            assert!(store.formula(&logical).unwrap().is_some());
             previous = current;
         }
         assert!(store.physical_bindings().unwrap().is_empty());
@@ -273,7 +274,7 @@ mod tests {
             matches!(store.physical_binding("source").unwrap().unwrap().contract, Contract::Representation(Representation{storage:Storage::Finite{rows},..}) if rows[0]["title"].as_str() == Some("changed"))
         );
         store.cell_collect_garbage().unwrap();
-        assert!(store.cell_formula(&cell).unwrap().is_some());
+        assert!(store.formula(&cell).unwrap().is_some());
         store
             .cell_delete_name(&CellNameKey::Project(ProjectName::Binding("source".into())))
             .unwrap();
@@ -282,7 +283,7 @@ mod tests {
             store.cell_delete_name(&input.0).unwrap();
         }
         store.cell_collect_garbage().unwrap();
-        assert!(store.cell_formula(&cell).unwrap().is_none());
+        assert!(store.formula(&cell).unwrap().is_none());
     }
 }
 impl BindingCell {
@@ -544,7 +545,7 @@ impl Store {
         null: &Type,
         depth: usize,
     ) -> Result<bool> {
-        let StaticType::Metric(actual) = self.cell_result_required(cell)?.r#type else {
+        let StaticType::Metric(actual) = self.require_result(cell)?.r#type else {
             return Ok(false);
         };
         let actual = actual.result;
@@ -555,7 +556,7 @@ impl Store {
             return Ok(false);
         }
         let formula = self
-            .cell_formula(cell)?
+            .formula(cell)?
             .ok_or("missing recovered value formula")?;
         let inputs = formula
             .inputs
@@ -600,7 +601,7 @@ impl Store {
                 let rest = &inputs[1..];
                 // `case{{v:eq(floor(v)), floor(v)}}`: rule 5 on an Integer.
                 if let [condition, value, _] = rest {
-                    let integral = self.cell_formula(condition)?.is_some_and(|formula| {
+                    let integral = self.formula(condition)?.is_some_and(|formula| {
                         matches!(
                             formula.operation,
                             Operation::Call {
@@ -622,21 +623,19 @@ impl Store {
                 let mut lookups = true;
                 let mut nulls = Vec::new();
                 values.retain(|value| {
-                    let literal_null =
-                        self.cell_result_required(value)
-                            .is_ok_and(|result| match result.r#type {
-                                StaticType::Metric(dtype) => {
-                                    dtype.result.subtype(null).unwrap_or(false)
-                                }
-                                _ => false,
-                            });
+                    let literal_null = self.require_result(value).is_ok_and(|result| match result
+                        .r#type
+                    {
+                        StaticType::Metric(dtype) => dtype.result.subtype(null).unwrap_or(false),
+                        _ => false,
+                    });
                     if literal_null {
                         nulls.push(*value);
                     }
                     !literal_null
                 });
                 for value in &values {
-                    lookups &= self.cell_formula(value)?.is_some_and(|formula| {
+                    lookups &= self.formula(value)?.is_some_and(|formula| {
                         matches!(
                             formula.operation,
                             Operation::DiscriminatedInverse
@@ -700,7 +699,7 @@ pub(crate) struct PhysicalBinding {
     pub contract: Contract,
 }
 pub(crate) fn columns(store: &Store, selection: &CellId) -> Result<Vec<(String, CellId)>> {
-    match store.cell_result_required(selection)?.value {
+    match store.require_result(selection)?.value {
         Value::Composition { members, .. } => {
             let mut names = BTreeSet::new();
             for (name, _) in &members {
@@ -752,7 +751,7 @@ impl Store {
         let Some(CellFormula {
             operation: Operation::ImplementationRecovery { recovery, .. },
             ..
-        }) = self.cell_formula(cell)?
+        }) = self.formula(cell)?
         else {
             return Err(crate::CoreError::Internal(
                 "missing recovery declaration".into(),
@@ -772,10 +771,7 @@ impl Store {
         };
         Ok(
             !self.cell_declaration_retiring(candidate.metadata.owner(), &key)
-                && !matches!(
-                    self.cell_result_required(&candidate.cell)?.value,
-                    Value::Error(_)
-                ),
+                && !matches!(self.require_result(&candidate.cell)?.value, Value::Error(_)),
         )
     }
 
@@ -786,26 +782,33 @@ impl Store {
         let Some((_, candidate)) = self.physical_name(binding)? else {
             return Ok(None);
         };
-        if let Value::Error(cause) = self.cell_result_required(&candidate.cell)?.value {
+        if let Value::Error(cause) = self.require_result(&candidate.cell)?.value {
             return Err(cause.into());
         }
         self.physical_binding(binding)
+    }
+
+    pub(super) fn load_physical_index(&self) -> Result<()> {
+        let physical = read!(self, tx, {
+            tx.open_table(BINDINGS)
+                .map_err(storage_error)?
+                .iter()
+                .map_err(storage_error)?
+                .map(|row| {
+                    let (key, value) = row.map_err(storage_error)?;
+                    Ok((key.value().to_owned(), decode(value.value())?))
+                })
+                .collect()
+        })?;
+        self.revision_index.borrow_mut().physical = physical;
+        Ok(())
     }
 
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
         if let Some(binding) = self.draft_physical_binding(key) {
             return Ok(binding);
         }
-        read!(self, tx, {
-            let table = tx
-                .open_table(BINDINGS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-            table
-                .get(key)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|v| decode(v.value()))
-                .transpose()
-        })
+        Ok(self.revision_index.borrow().physical.get(key).cloned())
     }
     pub(crate) fn published_bindings(
         &self,
@@ -841,17 +844,13 @@ impl Store {
 
     #[cfg(test)]
     pub(crate) fn physical_bindings(&self) -> Result<Vec<(String, PhysicalBinding)>> {
-        read!(self, tx, {
-            tx.open_table(BINDINGS)
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .iter()
-                .map_err(|e| crate::CoreError::Storage(e.to_string()))?
-                .map(|row| {
-                    let (k, v) = row.map_err(|e| crate::CoreError::Storage(e.to_string()))?;
-                    Ok((k.value().into(), decode(v.value())?))
-                })
-                .collect()
-        })
+        Ok(self
+            .revision_index
+            .borrow()
+            .physical
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect())
     }
     pub(crate) fn physical_input(
         &self,
@@ -893,7 +892,12 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.changed.set(true);
             Ok(())
-        })
+        })?;
+        self.revision_index
+            .borrow_mut()
+            .physical
+            .insert(key.to_owned(), value.clone());
+        Ok(())
     }
     pub(in crate::storage) fn physical_remove(&self, key: &str) -> Result<()> {
         self.write(|tx| {
@@ -903,16 +907,18 @@ impl Store {
                 .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
             self.changed.set(true);
             Ok(())
-        })
+        })?;
+        self.revision_index.borrow_mut().physical.remove(key);
+        Ok(())
     }
     /// The declared metric selected by a member or a saved alias.
     pub(crate) fn physical_declared_metric(&self, function: &CellId) -> Result<CellId> {
         let mut metric = *function;
         loop {
             let formula = self
-                .cell_formula(&metric)?
+                .formula(&metric)?
                 .ok_or("missing inverse key formula")?;
-            let Value::Metric(plan) = self.cell_result_required(&metric)?.value else {
+            let Value::Metric(plan) = self.require_result(&metric)?.value else {
                 return Err("inverse lookup requires a metric".into());
             };
             match (formula.operation, plan.expression) {
@@ -958,7 +964,7 @@ impl Store {
         else {
             return Err("selected physical source no longer exists".into());
         };
-        if let Value::Error(cause) = self.cell_result_required(&candidate.cell)?.value {
+        if let Value::Error(cause) = self.require_result(&candidate.cell)?.value {
             return Err(cause.into());
         }
         Ok(())
@@ -994,21 +1000,14 @@ impl Store {
         invertible: bool,
         available: impl Fn(&str) -> Result<bool>,
     ) -> Result<Vec<InverseBinding>> {
-        let mut fetch = |id: &CellId| {
-            Ok((
-                self.cell_formula(id)?
-                    .ok_or("missing inverse key formula")?,
-                self.cell_result_required(id)?,
-            ))
-        };
-        let (formula, value) = fetch(function)?;
-        let domain = Domain::metric(&formula, &value, &mut fetch)?
+        let mut fetch = self.fetch();
+        let domain = Domain::metric_cell(function, &mut fetch)?
             .ok_or("inverse lookup requires a metric domain")?;
         let mut metric = *function;
         // Unwrap the selected member or a saved alias. The exact domain above
         // still belongs to the receiver of the inverse, including any subset.
         loop {
-            let (formula, value) = fetch(&metric)?;
+            let (formula, value) = fetch.read(&metric)?;
             let Value::Metric(plan) = value.value else {
                 return Err("inverse lookup requires a metric".into());
             };
@@ -1138,9 +1137,7 @@ impl Store {
             if !seen.insert(cell) {
                 continue;
             }
-            let formula = self
-                .cell_formula(&cell)?
-                .ok_or("missing recovery formula")?;
+            let formula = self.formula(&cell)?.ok_or("missing recovery formula")?;
             match formula.operation {
                 Operation::ImplementationColumn(_) | Operation::ImplementationRead(_) => {}
                 Operation::Call {
@@ -1148,7 +1145,7 @@ impl Store {
                     ..
                 }
                 | Operation::DiscriminatedInverse => {
-                    if let Value::Metric(plan) = self.cell_result_required(&cell)?.value {
+                    if let Value::Metric(plan) = self.require_result(&cell)?.value {
                         if let Expr::Lookup {
                             function,
                             receiver,
@@ -1183,9 +1180,7 @@ impl Store {
             if !seen.insert(cell) {
                 continue;
             }
-            let formula = self
-                .cell_formula(&cell)?
-                .ok_or("missing recovery formula")?;
+            let formula = self.formula(&cell)?.ok_or("missing recovery formula")?;
             match formula.operation {
                 Operation::ImplementationRead(key) => {
                     if !scope.sources.values().any(|source| source == &key) {
@@ -1205,7 +1200,7 @@ impl Store {
                     ..
                 }
                 | Operation::DiscriminatedInverse => {
-                    let Value::Metric(plan) = self.cell_result_required(&cell)?.value else {
+                    let Value::Metric(plan) = self.require_result(&cell)?.value else {
                         continue;
                     };
                     let Expr::Lookup {
@@ -1387,10 +1382,7 @@ impl Store {
                 .iter()
                 .find(|(name, _)| name == &recovery.identity)
                 .ok_or("selected inverse identity metric is absent from target view")?;
-            let fact = matches!(
-                self.cell_result_required(&identity.1)?.value,
-                Value::Set { .. }
-            );
+            let fact = matches!(self.require_result(&identity.1)?.value, Value::Set { .. });
             if !fact && self.invertibility(&identity.1)?.is_none() {
                 return Err(
                     "identity must explicitly select a declared invertible nonnull metric".into(),
@@ -1402,13 +1394,10 @@ impl Store {
                 .get(&name)
                 .ok_or_else(|| format!("recovery is missing promised property {name}"))?;
             // The fact of a union of bases, recovered through its branch keys.
-            if matches!(self.cell_result_required(&cell)?.value, Value::Set { .. }) {
+            if matches!(self.require_result(&cell)?.value, Value::Set { .. }) {
                 continue;
             }
-            let (target, actual) = (
-                self.cell_result_required(&cell)?,
-                self.cell_result_required(source)?,
-            );
+            let (target, actual) = (self.require_result(&cell)?, self.require_result(source)?);
             let (StaticType::Metric(target), StaticType::Metric(actual)) =
                 (target.r#type, actual.r#type)
             else {

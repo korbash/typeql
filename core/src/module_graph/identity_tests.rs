@@ -95,16 +95,16 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
         graph.sdk(serde_json::from_value(json!({"name":"literal","ref":"@typeql:nil-export","value":{"value":null}}))
             .map_err(|error| CoreError::Invalid(error.to_string()))?)?;
         let exported=reference(&graph, &json!("@typeql:nil-export"))?;
-        let formula=c.store.cell_formula(&exported)?.unwrap();assert!(matches!(formula.operation, Operation::LiftLiteral));
+        let formula=c.store.formula(&exported)?.unwrap();assert!(matches!(formula.operation, Operation::LiftLiteral));
         let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
-        assert!(matches!(c.store.cell_formula(body)?.unwrap().operation, Operation::Literal(_)));
+        assert!(matches!(c.store.formula(body)?.unwrap().operation, Operation::Literal(_)));
         let crate::storage::CellInput::Cell(body)=&formula.inputs[1] else{panic!("literal body")};
-        assert!(matches!(c.store.cell_formula(body)?.unwrap().operation, Operation::Literal(_)));
-        assert!(matches!(c.store.cell_result_required(&exported)?.value,OwnedValue::Metric(plan) if matches!(plan.source,crate::semantic_plan::values::Source::Unit)));
+        assert!(matches!(c.store.formula(body)?.unwrap().operation, Operation::Literal(_)));
+        assert!(matches!(c.store.require_result(&exported)?.value,OwnedValue::Metric(plan) if matches!(plan.source,crate::semantic_plan::values::Source::Unit)));
         let domain=reference(&graph, &json!("@typeql:row"))?;
         for name in ["amount","flag","text","missing"] {
             let selected=reference(&graph, &json!(format!("@typeql:{name}")))?;
-            let value = c.store.cell_result_required(&selected)?;
+            let value = c.store.require_result(&selected)?;
             assert!(matches!(value.value, OwnedValue::Metric(plan) if matches!(&plan.expression, crate::semantic_plan::Expr::Node(field) if matches!(field.as_ref(), crate::formula::Expression { kind: ExpressionKind::Field { name: column, .. }, .. } if column == name))));
             let cell=complete(CellFormula { operation: crate::storage::cell_operation::Operation::Member(crate::storage::cell_operation::Member::default()), inputs:vec![crate::storage::CellInput::Cell(domain.clone()),crate::storage::CellInput::Cell(selected)] })?;
             graph.values.insert(format!("@typeql:input-{name}"),AddressValue::Cell(cell));
@@ -171,7 +171,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
                     ("choose", BuiltinKind::Number),
                 ] {
                     let cell = reference(&graph, &json!(format!("@typeql:result-{name}")))?;
-                    let result = c.store.cell_result_required(&cell)?;
+                    let result = c.store.require_result(&cell)?;
                     let StaticType::Metric(dtype) = result.r#type else {
                         panic!("metric result")
                     };
@@ -186,7 +186,7 @@ fn conditional_members_keep_contracts_and_exact_literal_fallbacks() {
                     );
                 }
                 let missing = reference(&graph, &json!("@typeql:result-missing"))?;
-                let result = c.store.cell_result_required(&missing)?;
+                let result = c.store.require_result(&missing)?;
                 let StaticType::Metric(dtype) = result.r#type else {
                     panic!("metric result")
                 };
@@ -228,7 +228,7 @@ fn declarations(
                 .into_iter()
                 .map(|address| {
                     let cell = reference(&graph, &json!(format!("@typeql:{address}"))).unwrap();
-                    let dtype = context.store.cell_result_required(&cell).unwrap().r#type;
+                    let dtype = context.store.require_result(&cell).unwrap().r#type;
                     let dtype = match dtype {
                         crate::semantic_plan::values::StaticType::Set(dtype) => Some(dtype),
                         _ => None,
@@ -278,7 +278,7 @@ fn independent_runs_and_positions_preserve_cell_identity() {
                 let input = reference(&graph, &name_reference).unwrap();
                 assert_ne!(input.to_string(), before[index].0.to_string());
                 assert!(matches!(
-                    c.store.cell_formula(&input).unwrap().unwrap().operation,
+                    c.store.formula(&input).unwrap().unwrap().operation,
                     Operation::NamedValue { .. }
                 ));
             })
@@ -424,8 +424,8 @@ fn error_results_distinguish_causes_and_ignore_declaration_locations() {
                 assert_ne!(*a, *b);
                 let moved = graph.values["@typeql:moved"].cell().unwrap();
                 assert_eq!(*a, *moved);
-                assert!(matches!(c.store.cell_result_required(&*a)?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="first cause"));
-                assert!(matches!(c.store.cell_result_required(&*b)?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="second cause"));
+                assert!(matches!(c.store.require_result(&*a)?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="first cause"));
+                assert!(matches!(c.store.require_result(&*b)?.value, crate::semantic_plan::values::Value::Error(cause) if cause=="second cause"));
                 assert_ne!(a, b);
                 Ok::<_, CoreError>(())
             })

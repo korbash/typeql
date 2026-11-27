@@ -4,12 +4,12 @@ impl Evaluator {
     pub(super) fn image(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let Some(CellInput::Cell(key)) = formula.inputs.first() else {
             return Err("image requires a scalar metric".into());
         };
-        let (_, value) = fetch(key)?;
+        let (_, value) = fetch.read(key)?;
         let (dtype, nullable) = match (value.r#type, value.value) {
             (StaticType::Metric(dtype), Value::Metric(plan))
                 if plan.shape == crate::model::MetricShape::Scalar =>
@@ -53,12 +53,12 @@ impl Evaluator {
         &mut self,
         formula: &CellFormula,
         path: &[String],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
             return Err("prepared projection has no dimension".into());
         };
-        let (_, value) = fetch(domain)?;
+        let (_, value) = fetch.read(domain)?;
         let StaticType::Set(dtype) = value.r#type else {
             return Err(match value.value {
                 Value::Error(cause) => cause.into(),
@@ -87,12 +87,12 @@ impl Evaluator {
     pub(super) fn prepared_fields(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
             return Err("local dimension has no source".into());
         };
-        let (_, value) = fetch(domain)?;
+        let (_, value) = fetch.read(domain)?;
         let StaticType::Set(dtype) = value.r#type else {
             return Err(match value.value {
                 Value::Error(cause) => cause.into(),

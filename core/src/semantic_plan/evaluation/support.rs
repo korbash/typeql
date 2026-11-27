@@ -6,7 +6,7 @@ impl Evaluator {
         &mut self,
         id: &CellId,
         value: &Completed,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<()> {
         let Value::Set {
             source: Some(source),
@@ -15,7 +15,7 @@ impl Evaluator {
         else {
             return Ok(());
         };
-        let (formula, _) = fetch(id)?;
+        let (formula, _) = fetch.read(id)?;
         let source = super::super::values::resolve_source(source, &formula, &mut *fetch)?;
         if source.execution_local_identity() {
             return Err("physical read rows have no public scalar fact identity; use declared columns or grouped keys".into());
@@ -26,7 +26,7 @@ impl Evaluator {
     pub(super) fn support(
         &mut self,
         formula: &CellFormula,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
         let first = inputs
@@ -118,7 +118,7 @@ impl Evaluator {
 pub(super) fn filter_observes(
     receiver: &Completed,
     function: &CellId,
-    fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+    fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<bool> {
     let Value::Set {
         source: Some(source),
@@ -133,7 +133,7 @@ pub(super) fn filter_observes(
         match source {
             Source::Filter { input, predicate } => {
                 if let Expr::Input(test) = &predicate {
-                    let (formula, _) = fetch(test)?;
+                    let (formula, _) = fetch.read(test)?;
                     if let Operation::Call {
                         method: Method::IsNot,
                         arguments,
@@ -143,7 +143,7 @@ pub(super) fn filter_observes(
                         if let (true, Some(CellInput::Cell(subject))) =
                             (null_only, formula.inputs.first())
                         {
-                            let (_, tested) = fetch(subject)?;
+                            let (_, tested) = fetch.read(subject)?;
                             if let Value::Metric(MetricPlan {
                                 expression: Expr::Apply { function: read, .. },
                                 ..
@@ -162,7 +162,7 @@ pub(super) fn filter_observes(
                 if !visited.insert(cell) {
                     return Ok(false);
                 }
-                let (_, value) = fetch(&cell)?;
+                let (_, value) = fetch.read(&cell)?;
                 match value.value {
                     Value::Set {
                         source: Some(next), ..

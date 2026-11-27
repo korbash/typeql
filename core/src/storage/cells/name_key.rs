@@ -43,9 +43,6 @@ impl NameNamespace {
         }
     }
 
-    pub(super) fn public_storage_range() -> std::ops::Range<&'static [u8]> {
-        &[1, 0]..&[1, 1]
-    }
     fn storage_prefix(&self) -> Vec<u8> {
         let mut key = vec![1];
         match self {
@@ -292,6 +289,7 @@ impl NameKey {
             Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),
+            Self::FileScope(_) => vec![0],
             _ => vec![4],
         }
     }

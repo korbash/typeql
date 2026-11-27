@@ -28,16 +28,7 @@ impl Graph {
         let formula = cell_evaluator()?.select(
             &recipe,
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            |id| {
-                crate::context::with(|c| {
-                    Ok((
-                        c.store
-                            .cell_formula(id)?
-                            .ok_or("missing family candidate")?,
-                        c.store.cell_result_required(id)?,
-                    ))
-                })
-            },
+            crate::storage::CURRENT_CELLS,
         )?;
         let cell = complete_at(formula, location, Vec::new(), name.unwrap_or(""))?;
         crate::context::with(|c| {
@@ -226,14 +217,7 @@ impl Graph {
                 inputs: vec![],
             },
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            |id| {
-                crate::context::with(|c| {
-                    Ok((
-                        c.store.cell_formula(id)?.ok_or("missing scope input")?,
-                        c.store.cell_result_required(id)?,
-                    ))
-                })
-            },
+            crate::storage::CURRENT_CELLS,
         )?;
         let location = DeclarationLocation {
             path: path.clone(),
@@ -333,7 +317,7 @@ impl Graph {
             if visible[&name].len() != 1 {
                 continue;
             }
-            let result = crate::context::with(|c| c.store.cell_result_required(&binding.cell))?;
+            let result = crate::context::with(|c| c.store.require_result(&binding.cell))?;
             if let StaticType::Set(dtype) = result.r#type {
                 entries.push((name, dtype, binding.metadata.definition().cloned()));
             }
@@ -594,7 +578,7 @@ impl Graph {
             CellInput::Cell(cell) => (cell, None),
         };
         if matches!(
-            crate::context::with(|c| c.store.cell_result_required(&cell))?.r#type,
+            crate::context::with(|c| c.store.require_result(&cell))?.r#type,
             crate::semantic_plan::values::StaticType::Metric(_)
         ) {
             return Err("publish metrics through Receiver.name".into());
@@ -606,11 +590,11 @@ impl Graph {
         }
         let mut fields = Vec::new();
         if local {
-            let descriptor = crate::context::with(|c| c.store.cell_formula(&cell))?
+            let descriptor = crate::context::with(|c| c.store.formula(&cell))?
                 .ok_or("missing object declaration formula")?;
             if let Some((domain, prepared)) =
                 cell_operation::prepared_descriptor(descriptor, |id| {
-                    crate::context::with(|c| c.store.cell_formula(id))?
+                    crate::context::with(|c| c.store.formula(id))?
                         .ok_or_else(|| "missing prepared dimension formula".into())
                 })?
             {
@@ -716,14 +700,7 @@ impl Graph {
                 inputs: vec![],
             },
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            |id| {
-                crate::context::with(|c| {
-                    Ok((
-                        c.store.cell_formula(id)?.ok_or("missing tq.use input")?,
-                        c.store.cell_result_required(id)?,
-                    ))
-                })
-            },
+            crate::storage::CURRENT_CELLS,
         )?;
         let cell = complete_at(formula, location, Vec::new(), consumer)?;
         crate::context::with(|c| {

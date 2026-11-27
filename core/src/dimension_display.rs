@@ -160,7 +160,7 @@ pub(crate) fn project(
     cell: &CellId,
     scope: &DisplayScope,
 ) -> Result<Projection> {
-    let completed = store.cell_result_required(cell)?;
+    let completed = store.require_result(cell)?;
     if let OwnedValue::Error(cause) = &completed.value {
         return Err(cause.clone().into());
     }
@@ -204,14 +204,7 @@ pub(crate) fn project(
                 CellInput::Cell(metric.clone()),
             ],
         };
-        let selected = evaluator.evaluate(&application, |id| {
-            Ok((
-                store
-                    .cell_formula(id)?
-                    .ok_or("missing display application input")?,
-                store.cell_result_required(id)?,
-            ))
-        })?;
+        let selected = evaluator.evaluate(&application, store.fetch())?;
         if let OwnedValue::Error(cause) = &selected.value {
             return Err(cause.clone().into());
         }
@@ -356,19 +349,16 @@ pub(crate) fn select(
         })),
         inputs,
     };
+    let local = qualified
+        .into_iter()
+        .map(|(id, formula, result)| (id, crate::storage::GraphCell::new(formula, result)))
+        .collect();
     crate::module_graph::cell_evaluator()?.select_decision(
         &formula,
         |key| store.cell_selector_bindings(key),
-        |cell| {
-            if let Some((id, formula, value)) = &qualified {
-                if cell == id {
-                    return Ok((formula.clone(), value.clone()));
-                }
-            }
-            Ok((
-                store.cell_formula(cell)?.ok_or("missing display input")?,
-                store.cell_result_required(cell)?,
-            ))
+        crate::storage::CellOverlay {
+            store,
+            local: &local,
         },
     )
 }

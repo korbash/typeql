@@ -12,7 +12,7 @@ impl Evaluator {
         formula: &CellFormula,
         key: &CellNameKey,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         let mut selected = formula.clone();
         if let CellNameKey::NamespaceMembers { namespace } = key {
@@ -22,7 +22,8 @@ impl Evaluator {
                     views: vec![],
                 }],
             };
-            let (visible, checked) = Self::visible_metrics(&scope, None, &mut name, &mut fetch)?;
+            let (visible, checked, _) =
+                self.visible_metrics(&scope, None, None, &mut name, &mut fetch)?;
             let mut by_name = BTreeMap::<String, Vec<(CellNameKey, CellId)>>::new();
             for (origin, visible_name) in visible {
                 if origin.domain().is_none() {
@@ -58,7 +59,11 @@ impl Evaluator {
                 .chain(checked.into_iter().map(CellInput::Name))
                 .collect();
         } else {
-            let mut cells = name(key)?
+            let bindings = match self.validation_names {
+                Some(indexed) => indexed(key)?,
+                None => name(key)?,
+            };
+            let mut cells = bindings
                 .into_iter()
                 .map(|binding| CellInput::Cell(binding.cell))
                 .collect::<Vec<_>>();
@@ -78,7 +83,7 @@ impl Evaluator {
         formula: &CellFormula,
         key: &CellNameKey,
         groups: Option<&BTreeMap<String, Vec<CellNameKey>>>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let (namespace, name) = match key {
             CellNameKey::NamespaceMembers { namespace } => (namespace, None),
@@ -113,7 +118,7 @@ impl Evaluator {
         namespace: &crate::storage::NameNamespace,
         name: &str,
         cells: impl Iterator<Item = &'a CellId>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<()> {
         let incompatible = |reason| {
             crate::error::SemanticError::new(
@@ -123,14 +128,13 @@ impl Evaluator {
         };
         let mut domains = Vec::new();
         for cell in cells {
-            let (formula, value) = fetch(cell)?;
+            let vertex = fetch.cell(cell)?;
             let domain =
-                Domain::metric(&formula, &value, fetch)?.ok_or_else(|| match value.value {
-                    Value::Error(cause) => cause,
+                Domain::metric_cell(cell, fetch)?.ok_or_else(|| match &vertex.result.value {
+                    Value::Error(cause) => cause.clone(),
                     _ => incompatible("compatibility is not proved"),
                 })?;
-
-            domains.push((domain, Domain::declaration_cell(&formula)));
+            domains.push((domain, Domain::declaration_cell(&vertex.formula)));
         }
         if domains.len() < 2 {
             return Ok(());
@@ -147,8 +151,38 @@ impl Evaluator {
             }
             tested.push(domain);
         }
+        // Independent declared roots are disjoint. Compare same-root and
+        // unindexed domains in declaration order so the first error is stable.
+        let mut by_root = BTreeMap::<_, Vec<_>>::new();
+        let mut unknown = Vec::new();
+        for (index, domain) in tested.iter().enumerate() {
+            if let Some(root) = domain.declared_root() {
+                by_root.entry(root).or_default().push(index);
+            } else {
+                unknown.push(index);
+            }
+        }
         for (index, a) in tested.iter().enumerate() {
-            for b in &tested[index + 1..] {
+            let mut compatible = Vec::new();
+            let indices = if let Some(root) = a.declared_root() {
+                let same = &by_root[root];
+                compatible.extend(
+                    same[same.partition_point(|other| *other <= index)..]
+                        .iter()
+                        .copied(),
+                );
+                compatible.extend(
+                    unknown[unknown.partition_point(|other| *other <= index)..]
+                        .iter()
+                        .copied(),
+                );
+                compatible.sort_unstable();
+                compatible
+            } else {
+                (index + 1..tested.len()).collect()
+            };
+            for other in indices {
+                let b = &tested[other];
                 let reason = match a.compatibility(b)? {
                     Compatibility::Compatible => continue,
                     Compatibility::Equal => {

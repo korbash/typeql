@@ -14,7 +14,7 @@ impl Evaluator {
         formula: &CellFormula,
         _changed: &std::collections::BTreeSet<CellNameKey>,
         name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: impl crate::storage::ReadCells,
     ) -> Result<CellFormula> {
         if let Operation::Scope(scope) = &formula.operation {
             Ok(self.select_scope(formula, scope, name, fetch)?.formula)
@@ -27,7 +27,7 @@ impl Evaluator {
         formula: &CellFormula,
         scope: &crate::scope::FileScope,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         let mut includes = std::collections::BTreeSet::new();
         let (_, mut checked) = crate::scope::visible_names(scope, None, |namespace, _| {
@@ -38,7 +38,7 @@ impl Evaluator {
             })? {
                 if matches!(key, CellNameKey::Include { .. }) {
                     includes.insert(key);
-                    if let Some(scope) = Self::scope_context(&fetch(&cell)?.0) {
+                    if let Some(scope) = Self::scope_context(&fetch.read(&cell)?.0) {
                         views.extend(scope.imports);
                     }
                 }
@@ -57,10 +57,11 @@ impl Evaluator {
     /// list that name no metric there. §7.3: options act only on metrics, so
     /// an object-only name is unknown too.
     pub(super) fn select_import_options(
+        &self,
         formula: &CellFormula,
         import: &crate::scope::Import,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        mut fetch: impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         let scope = crate::scope::FileScope {
             imports: vec![crate::scope::Import {
@@ -68,7 +69,8 @@ impl Evaluator {
                 views: vec![],
             }],
         };
-        let (visible, checked) = Self::visible_metrics(&scope, None, &mut name, &mut fetch)?;
+        let (visible, checked, _) =
+            self.visible_metrics(&scope, None, None, &mut name, &mut fetch)?;
         let mut available = visible
             .into_iter()
             .filter(|(key, _)| {

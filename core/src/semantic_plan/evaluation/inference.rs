@@ -14,17 +14,13 @@ impl InputGraph {
         self.next += 1;
         id
     }
-    fn cell(
-        &mut self,
-        id: CellId,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
-    ) -> Result<usize> {
+    fn cell(&mut self, id: CellId, fetch: &mut dyn crate::storage::ReadCells) -> Result<usize> {
         if let Some(id) = self.cells.get(&id) {
             return Ok(*id);
         }
         let index = self.reserve();
         self.cells.insert(id.clone(), index);
-        let (formula, value) = fetch(&id)?;
+        let (formula, value) = fetch.read(&id)?;
         value.validate_inputs(&formula)?;
         let (expression, dtype) = match (value.value, value.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => (plan.expression, dtype.result),
@@ -48,7 +44,7 @@ impl InputGraph {
     fn expression(
         &mut self,
         expr: Expr,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<usize> {
         if let Expr::Input(id) = expr {
             return self.cell(id, fetch);
@@ -61,7 +57,7 @@ impl InputGraph {
         &mut self,
         index: usize,
         expr: Expr,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<()> {
         match expr {
             Expr::Input(id) => {
@@ -88,7 +84,7 @@ impl Evaluator {
         &mut self,
         formula: &Expr,
         fallback: &Type,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Type> {
         let mut graph = InputGraph::default();
         let root = graph.expression(formula.clone(), fetch)?;

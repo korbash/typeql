@@ -7,7 +7,7 @@ impl Evaluator {
         formula: &CellFormula,
         method: Method,
         arguments: &[cell_operation::Argument],
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let inputs = self.check_inputs(formula, fetch)?;
         let first = inputs
@@ -110,7 +110,7 @@ impl Evaluator {
         inputs: &[Input],
         by: Option<&cell_operation::Argument>,
         aggregated: Option<&Type>,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<kernel::Key>> {
         let Some(by) = by.filter(|value| !value.is_null()) else {
             return Ok(None);
@@ -146,7 +146,7 @@ impl Evaluator {
     /// that is not read through its object name stays anonymous.
     fn aggregated_domain_name(
         input: &Input,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<String>> {
         let object = |formula: &CellFormula| match &formula.operation {
             Operation::NamedValue {
@@ -160,7 +160,7 @@ impl Evaluator {
                 (Operation::Member(_), Some(CellInput::Cell(receiver)))
                     if matches!(input.value.value, Value::Metric(_)) =>
                 {
-                    object(&fetch(receiver)?.0)
+                    object(&fetch.read(receiver)?.0)
                 }
                 _ => object(&input.formula),
             },
@@ -169,7 +169,7 @@ impl Evaluator {
     pub(super) fn aggregate_input(
         &mut self,
         input: &Input,
-        fetch: &mut impl FnMut(&CellId) -> Result<(CellFormula, Completed)>,
+        fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Operand> {
         Ok(match (&input.value.value, &input.value.r#type) {
             (Value::Metric(_), StaticType::Metric(_)) => self.basic_input(input, fetch)?.value,
