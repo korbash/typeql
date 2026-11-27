@@ -70,10 +70,6 @@ pub enum ProjectName {
         binding: String,
     },
     RecoverySource(String),
-    RecoveryPopulation {
-        key: String,
-        failed: bool,
-    },
     ModuleReturn(String),
     CallOutput {
         call: String,
@@ -349,9 +345,6 @@ impl std::fmt::Display for NameKey {
                 ProjectName::DefaultNamespace(path) => write!(f, "default namespace of {path}"),
                 ProjectName::BindingInput { binding, slot } => {
                     write!(f, "input {slot} of binding {binding}")
-                }
-                ProjectName::RecoveryPopulation { key, .. } => {
-                    write!(f, "implementation of population {key}")
                 }
                 ProjectName::RecoverySource(source) => {
                     write!(f, "recoveries over binding {source}")

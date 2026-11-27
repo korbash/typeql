@@ -183,6 +183,147 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
 }
 
 #[test]
+fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
+    use crate::semantic_plan::{
+        identity::BuiltinKind,
+        values::{Completed, SetPlan, Source, StaticType, Value},
+        Type,
+    };
+    use crate::storage::bindings::{BindingCell, BindingKind, Contract, Recovery};
+
+    let path = path();
+    let success = NameKey::Project(ProjectName::Binding("success".into()));
+    let failed = NameKey::Project(ProjectName::Binding("failed".into()));
+    let dtype = Type::builtin(BuiltinKind::Number);
+    let population = Source::Nominal {
+        domain: dtype.clone(),
+    }
+    .population_key()?;
+    let origin = NameOwner::from_module("fixture");
+    let slot = BindingCell::named("success", "target");
+    let selected = Recovery {
+        target: slot.clone(),
+        target_selection: slot.clone(),
+        target_view: Default::default(),
+        identity: "id".into(),
+        fact_value: Vec::new(),
+        population: slot,
+        parts: Vec::new(),
+        discriminator: None,
+        inner_join: false,
+        sources: Default::default(),
+        fields: Vec::new(),
+        tables: Vec::new(),
+        lookups: Vec::new(),
+        joins: Vec::new(),
+        property_sources: Default::default(),
+    };
+    {
+        let db = Store::open(&path)?;
+        let target = db.save_cell(
+            Formula {
+                operation: operation::Operation::fixture(
+                    "recovery target".into(),
+                    operation::Datum::Null,
+                ),
+                inputs: Vec::new(),
+            },
+            Completed::new(
+                Value::Set {
+                    plan: SetPlan::Static(dtype.clone()),
+                    source: None,
+                },
+                StaticType::Set(dtype),
+            )?,
+        )?;
+        let failure = literal(&db, 9);
+        let cause = db.save_cell(
+            Formula {
+                operation: operation::Operation::Error("forwarded failure".into()),
+                inputs: vec![Input::Cell(target), Input::Cell(failure)],
+            },
+            Completed::new(Value::Error("forwarded failure".into()), StaticType::Error)?,
+        )?;
+        db.physical_input("success", "target", target, origin.clone())?;
+        db.cell_names_begin();
+        db.cell_put_name(
+            &failed,
+            &Name {
+                cell: cause,
+                source: None,
+                metadata: NameMetadata::new(
+                    origin.clone(),
+                    NameProvenance::PhysicalBinding {
+                        kind: BindingKind::Recovery,
+                        definition: None,
+                    },
+                ),
+            },
+        )?;
+        db.stage_physical_binding(
+            "success",
+            target,
+            Contract::Recovery(selected.clone()),
+            origin,
+            None,
+        )?;
+        assert_eq!(
+            db.selected_recovery(&population)?,
+            Some(("success".into(), selected.clone()))
+        );
+        db.cell_names_finish()?;
+        db.commit()?;
+    }
+    {
+        let db = Store::open(&path)?;
+        assert_eq!(
+            db.selected_recovery(&population)?,
+            Some(("success".into(), selected.clone()))
+        );
+        db.cell_names_begin();
+        db.cell_delete_name(&success)?;
+        assert!(db
+            .selected_recovery(&population)
+            .unwrap_err()
+            .to_string()
+            .contains("forwarded failure"));
+        db.cell_names_finish()?;
+        db.abort()?;
+        assert_eq!(
+            db.selected_recovery(&population)?,
+            Some(("success".into(), selected))
+        );
+        db.begin()?;
+        let old_revision = Store::reader(&db.published()?)?;
+        db.cell_names_begin();
+        db.cell_put_name(&success, &db.cell_get_name(&failed)?.unwrap())?;
+        assert!(db.physical_binding("success")?.is_none());
+        assert!(old_revision.selected_recovery(&population)?.is_some());
+        db.cell_names_finish()?;
+        db.commit()?;
+    }
+    {
+        let db = Store::open(&path)?;
+        assert!(db
+            .selected_recovery(&population)
+            .unwrap_err()
+            .to_string()
+            .contains("forwarded failure"));
+        assert!(db.physical_binding("success")?.is_none());
+        db.cell_delete_name(&success)?;
+        db.cell_delete_name(&failed)?;
+        assert!(db.selected_recovery(&population)?.is_none());
+        db.commit()?;
+    }
+    {
+        let db = Store::open(&path)?;
+        assert!(db.selected_recovery(&population)?.is_none());
+    }
+    std::fs::remove_file(path).unwrap();
+    Ok(())
+}
+
+#[test]
 fn namespace_and_metric_ranges_separate_prefixes_domains_and_unicode() {
     let db = Store::memory().unwrap();
     assert!("a".parse::<CellId>().is_err());

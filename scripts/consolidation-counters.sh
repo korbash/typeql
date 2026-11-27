@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Source inventory for docs/consolidation-plan.md.
 set -eu
-cd -- "$(dirname -- "$0")/../core/src"
+cd -- "${1:-$(dirname -- "$0")/..}/core/src"
 
 count() { wc -l | tr -d ' '; }
 lines() {
@@ -19,22 +19,23 @@ metric() {
   printf '%s %s\n' "$label" "$("$@" | count)"
 }
 rust() { rg -n -H --no-heading -g '*.rs' "$@" 2>/dev/null || [[ $? -le 2 ]]; }
-non_test() { awk '!/(_tests\.rs|\/tests\.rs|\/tests\/|test_support)/'; }
+non_test() { awk '!/(_tests\.rs|\/tests\.rs|\/tests\/|test_support)[^:]*:/'; }
 expression() { rust "$@" | non_test; }
 collections() {
   sed -n "/^struct $1/,/^}/p" "$2" | awk '/HashMap|BTreeMap|HashSet|BTreeSet/ || ($0 ~ /Option<Vec/ && view)' view="$3"
 }
 accesses() {
-  local accessor=$1
+  local pattern=$1
   shift
-  expression "[.:]${accessor}\\(" "$@"
+  expression -UPo "$pattern" "$@"
 }
 
-sql=(sql.rs sql/branches.rs sql/facts.rs sql/flat.rs sql/relation.rs sql/scalar.rs)
 legacy=(sql.rs sql/branches.rs sql/facts.rs sql/flat.rs)
-lines "${sql[@]}"
-metric sql_text rust 'sql!\(|format!\(' "${legacy[@]}" sql/relation.rs
-metric sql_text_with_scalar rust 'sql!\(|format!\(' "${sql[@]}"
+mapfile -t sql_modules < <(rg --files sql -g '*.rs' | sort | awk '!/(_tests\.rs|\/tests\.rs|\/tests\/)/')
+sql=(sql.rs "${sql_modules[@]}")
+lines "${legacy[@]}" sql/relation.rs sql/scalar.rs
+metric sql_text expression 'sql!\(|format!\(' "${sql[@]}"
+metric sql_text_legacy expression 'sql!\(|format!\(' "${legacy[@]}" sql/relation.rs
 metric sql_macro_outside_printer rust 'sql!\(' "${legacy[@]}"
 metric literal_syntax rust 'literal_syntax\(\)' sql.rs sql
 metric legacy_branch_paths expression -o 'pushed_filter|branch_local|branch_row_stage|branch_value[a-z_]*' sql.rs sql
@@ -44,21 +45,65 @@ done
 
 build=(module_graph.rs module_graph recoverability.rs invertibility.rs metric_properties.rs lua_boundary.rs lib.rs operations.rs model.rs)
 compile=(read_model.rs read_model dimension_display.rs semantic_plan/presentation.rs semantic_plan/presentation sql.rs sql explorer)
-for accessor in cell_formula cell_result cell_result_required cell_get_name cell_selector_bindings published_bindings physical_binding failed_recoveries cell_dimension_domain cell_display_value; do
+for accessor in cell_formula cell_result cell_result_required formula result require_result require_cell cell read cell_get_name cell_selector_bindings published_bindings physical_binding failed_recoveries cell_dimension_domain cell_display_value; do
+  # Match the graph receivers for names also used by layout, binding and SQL builders.
+  case $accessor in
+    formula|result)
+      pattern="\\b(store|physical)\\s*\\.\\K${accessor}(?=\\()"
+      internal="\\b(store|self|physical)\\s*\\.\\K${accessor}(?=\\()"
+      ;;
+    cell|read)
+      pattern="\\b(store|fetch|read_fetch|source_fetch|reader|cells|CURRENT_CELLS)\\s*\\.\\K${accessor}(?=\\()"
+      internal=$pattern
+      if [[ $accessor == cell ]]; then
+        internal="\\b(store|self|fetch|reader|cells)\\s*\\.\\Kcell(?=\\()"
+      fi
+      ;;
+    *)
+      pattern="[.:]\\K${accessor}(?=\\()"
+      internal=$pattern
+      ;;
+  esac
   printf '%s build=%s compile=%s storage_internal=%s shared_eval=%s\n' "$accessor" \
-    "$(accesses "$accessor" "${build[@]}" | count)" \
-    "$(accesses "$accessor" "${compile[@]}" | count)" \
-    "$(accesses "$accessor" storage.rs storage | count)" \
-    "$(accesses "$accessor" semantic_plan/evaluation semantic_plan/*.rs | awk '!/semantic_plan\/presentation\./' | count)"
+    "$(accesses "$pattern" "${build[@]}" | count)" \
+    "$(accesses "$pattern" "${compile[@]}" | count)" \
+    "$(accesses "$internal" storage.rs storage | count)" \
+    "$(accesses "$pattern" semantic_plan/evaluation semantic_plan/*.rs | awk '!/semantic_plan\/presentation\./' | count)"
 done
+store_accessors() {
+  sed -nE 's/^    pub\(crate\) fn (cell_formula|cell_result|cell_result_required|formula|result|require_result|require_cell|cell)\(.*/\1/p' storage/cells.rs
+}
+reader_accessors() {
+  sed -n '/^pub(crate) trait ReadCells /,/^}/p' storage/cells.rs |
+    sed -nE 's/^    fn (cell|read)\(.*/\1/p'
+}
+accessor_declarations() { store_accessors; reader_accessors; }
+accessor_names() { accessor_declarations | sort -u; }
+metric store_cell_accessors store_accessors
+metric reader_cell_accessors reader_accessors
+metric graph_accessor_names accessor_names
+metric graph_accessor_declarations accessor_declarations
+printf 'cell_disk_read_paths build=%s compile=%s\n' \
+  "$(accesses '[.:]\K(cell_formula|cell_result|cell_result_required)(?=\()' "${build[@]}" | count)" \
+  "$(accesses '[.:]\K(cell_formula|cell_result|cell_result_required)(?=\()' "${compile[@]}" | count)"
+cell_decoders() {
+  sed -nE "/^    (pub\\([^)]*\\) )?fn ($1)\\(/,/^    }/p" storage/cells.rs |
+    rg 'codec::read_(formula|result)\(' || [[ $? -eq 1 ]]
+}
+metric cell_accessor_disk_decode_sites cell_decoders 'cell_formula|cell_result'
+metric cell_load_disk_decode_sites cell_decoders load_cells
 printf 'fetch_closures %s\n' "$(rg --no-heading -n -B5 -g '*.rs' 'cell_result_required\(' . | non_test | awk '/cell_formula\(/' | count)"
 metric view_memo collections 'View<' semantic_plan/presentation.rs 1
 metric compiler_memo collections 'Compiler {' sql.rs 0
 metric renderer_memo collections 'Renderer {' sql.rs 0
 metric physical_type_sites rust 'KeyShape|fn physical_uncached|fn known_variant_tag|fn kind_name' sql.rs sql
 metric names_with_type expression 'from_projection|cast_refined_|selected_key_|tuple_left_|tuple_right_|tuple_element_|display_text_' .
-metric raw_casts rust '"CAST\(|CAST\(NULL|TO_DOUBLE\(|TO_DECFLOAT\(|TO_NUMBER\(' "${legacy[@]}"
-printf 'cast_policy_bypass %s\n' "$(rust 'CastPolicy::(Proven|Discriminated|Nullable)' sql.rs sql | awk '!/scalar\.rs:/' | count)"
+metric raw_casts expression '"CAST\(|CAST\(NULL|TO_DOUBLE\(|TO_DECFLOAT\(|TO_NUMBER\(' "${sql[@]}"
+metric raw_casts_legacy expression '"CAST\(|CAST\(NULL|TO_DOUBLE\(|TO_DECFLOAT\(|TO_NUMBER\(' "${legacy[@]}"
+metric raw_try_casts expression 'TRY_CAST\(' "${sql[@]}"
+outside_scalar() { expression -o "$@" "${sql[@]}" | awk '!/^sql\/scalar\.rs:/'; }
+metric cast_policy_variants outside_scalar 'CastPolicy::[[:alnum:]_]+'
+metric cast_policy_bypass outside_scalar '(CastPolicy|Conversion)::[[:alnum:]_]+'
 metric value_kind rust 'value_kind' .
 metric data_tags expression 'product:|tuple_role_tag|fact_domain_label|FACT_TAG|read:\{' .
 metric type_checks rust 'TYPEOF\(' sql.rs sql

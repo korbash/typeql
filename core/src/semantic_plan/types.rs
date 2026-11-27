@@ -7,7 +7,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Default, PartialEq, Hash, Deserialize)]
 pub(crate) enum Type {
@@ -618,11 +618,10 @@ impl Type {
         let Some(products) = self.product_alternatives(null)? else {
             return Ok(None);
         };
-        let mut dtype = if self.disjoint(null)? {
-            Self::empty()
-        } else {
-            null.clone()
-        };
+        let mut values = Vec::new();
+        if !self.disjoint(null)? {
+            values.push(null.clone());
+        }
         let products = products
             .into_iter()
             .map(|(shape, rectangles)| {
@@ -640,11 +639,11 @@ impl Type {
             if products.iter().all(|(_, _, other)| other == path) {
                 for (_, rectangles, _) in &products {
                     for Rectangle(left, right) in rectangles {
-                        dtype = dtype.join(&project_pair(left, right, path, null)?)?;
+                        values.push(project_pair(left, right, path, null)?);
                     }
                 }
                 return Ok(Some(FieldProjection {
-                    dtype,
+                    dtype: Self::join_parts(values)?,
                     alternatives: vec![ProjectionAlternative {
                         roles: shape.iter().map(|field| field.name.clone()).collect(),
                         path: path.clone(),
@@ -655,17 +654,18 @@ impl Type {
         }
         let mut alternatives = BTreeMap::<_, ProjectionAlternative>::new();
         for (shape, rectangles, path) in products {
-            let mut input = Self::empty();
+            let mut input = Vec::new();
             for rectangle in rectangles {
-                dtype = dtype.join(&project_pair(&rectangle.0, &rectangle.1, &path, null)?)?;
+                values.push(project_pair(&rectangle.0, &rectangle.1, &path, null)?);
                 if matches!(field, Field::Named(_)) {
-                    input = input.join(&rectangle.rebuild(shape, null)?)?;
+                    input.push(rectangle.rebuild(shape, null)?);
                 }
             }
             let roles = shape
                 .iter()
                 .map(|field| field.name.clone())
                 .collect::<Vec<_>>();
+            let input = Self::join_parts(input)?;
             if let Some(alternative) = alternatives.get_mut(&roles) {
                 alternative.input = alternative.input.join(&input)?;
             } else {
@@ -676,7 +676,7 @@ impl Type {
             return Ok(None);
         }
         Ok(Some(FieldProjection {
-            dtype,
+            dtype: Self::join_parts(values)?,
             alternatives: alternatives.into_values().collect(),
         }))
     }
@@ -704,11 +704,10 @@ impl Type {
         let Some(products) = self.product_alternatives(null)? else {
             return Ok(self.clone());
         };
-        let mut result = if !self.disjoint(null)? && null.subtype(bound)? {
-            null.clone()
-        } else {
-            Self::empty()
-        };
+        let mut retained = Vec::new();
+        if !self.disjoint(null)? && null.subtype(bound)? {
+            retained.push(null.clone());
+        }
         for (shape, rectangles) in products {
             let path;
             let (sides, roles) = if sides.is_empty() {
@@ -732,11 +731,11 @@ impl Type {
                     Rectangle(left, right.restrict_field(rest, roles, bound, null)?)
                 };
                 if !kept.0.is_empty()? && !kept.1.is_empty()? {
-                    result = result.join(&kept.rebuild(shape, null)?)?;
+                    retained.push(kept.rebuild(shape, null)?);
                 }
             }
         }
-        Ok(result)
+        Self::join_parts(retained)
     }
 
     fn product_alternatives<'a>(&'a self, null: &Self) -> Result<Option<Vec<ProductTerm<'a>>>> {
@@ -769,9 +768,11 @@ impl Type {
         // Keep a finite union as a union of its possible alternatives.
         for (alternatives, other) in [(self, bound), (bound, self)] {
             if let Some(Node::Union { parts }) = alternatives.set_node() {
-                return parts
+                let parts = parts
                     .iter()
-                    .try_fold(Self::empty(), |acc, part| acc.join(&part.restrict(other)?));
+                    .map(|part| part.restrict(other))
+                    .collect::<Result<Vec<_>>>()?;
+                return Self::join_parts(parts);
             }
         }
         self.intersection(bound)
@@ -847,6 +848,35 @@ impl Type {
 
     pub(crate) fn intersection(&self, other: &Self) -> Result<Self> {
         self.combine(other, false)
+    }
+
+    /// A restriction can retain many distinct literal alternatives at once.
+    /// Normalize that union once, without re-proving disjointness of every
+    /// prefix of the same alternatives.
+    fn join_parts(mut parts: Vec<Self>) -> Result<Self> {
+        let null = Self::builtin(BuiltinKind::Null);
+        let mut have_null = false;
+        parts.retain(|part| {
+            if part == &null {
+                return !std::mem::replace(&mut have_null, true);
+            }
+            !matches!(part.set_node(), Some(Node::Empty))
+        });
+        if parts.len() > 1 && Self::distinct_literals(parts.iter().filter(|part| *part != &null)) {
+            let mut kept = Vec::with_capacity(parts.len());
+            for part in parts {
+                if !part.is_empty()? {
+                    kept.push(part);
+                }
+            }
+            if kept.len() < 2 {
+                return Ok(kept.pop().unwrap_or_else(Self::empty));
+            }
+            return Self::combine_parts(kept, true);
+        }
+        parts
+            .into_iter()
+            .try_fold(Self::empty(), |acc, part| acc.join(&part))
     }
 
     /// Union in normal form: an alternative included in another alternative
@@ -929,40 +959,82 @@ impl Type {
                 _ => std::slice::from_ref(value),
             })
             .collect::<Vec<_>>();
-        for side in [None, Some(true), Some(false)] {
-            let mut known = None;
-            let mut literals = std::collections::HashSet::new();
-            let mut distinct = true;
-            for part in &parts {
-                let selected = match (side, part.set_node()) {
-                    (None, _) => *part,
-                    (Some(true), Some(Node::Product { left, .. })) => left,
-                    (Some(false), Some(Node::Product { right, .. })) => right,
-                    _ => {
-                        distinct = false;
-                        break;
-                    }
-                };
-                let Some(Node::Literal { primitive, value }) = selected.set_node() else {
-                    distinct = false;
-                    break;
-                };
-                if known.is_some_and(|carrier| carrier != primitive) || !literals.insert(value) {
-                    distinct = false;
-                    break;
+        if Self::distinct_literals(parts.iter().copied()) {
+            for part in parts {
+                if part.is_empty()? {
+                    return Ok(false);
                 }
-                known = Some(primitive);
             }
-            if distinct {
-                for part in parts {
-                    if part.is_empty()? {
-                        return Ok(false);
-                    }
-                }
-                return Ok(true);
-            }
+            return Ok(true);
         }
         Ok(false)
+    }
+
+    fn distinct_literals<'a>(parts: impl Iterator<Item = &'a Self> + Clone) -> bool {
+        LiteralPosition::ALL.into_iter().any(|position| {
+            let mut known = None;
+            let mut literals = std::collections::HashSet::new();
+            parts.clone().all(|part| {
+                let Some((primitive, value)) = position.literal(part) else {
+                    return false;
+                };
+                if known.is_some_and(|carrier| carrier != primitive) || !literals.insert(value) {
+                    return false;
+                }
+                known = Some(primitive);
+                true
+            })
+        })
+    }
+
+    /// A literal partition has at most one compatible alternative for each
+    /// input. Compare the payload rectangles of that alternative directly
+    /// instead of testing coverage by the complement of the entire union.
+    fn literal_partition_subtype(left: &[Self], right: &[Self]) -> Result<Option<bool>> {
+        let null = Self::builtin(BuiltinKind::Null);
+        for position in LiteralPosition::ALL {
+            let mut by_literal = HashMap::new();
+            let mut has_null = false;
+            for part in right {
+                if part == &null {
+                    has_null = true;
+                } else if let Some((_, value)) = position.literal(part) {
+                    if by_literal.insert(value, part).is_some() {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if by_literal.len() + usize::from(has_null) != right.len() {
+                continue;
+            }
+            let mut pairs = Vec::with_capacity(left.len());
+            for part in left {
+                if part == &null {
+                    pairs.push((part, has_null.then_some(&null)));
+                } else if let Some((_, value)) = position.literal(part) {
+                    pairs.push((part, by_literal.get(value).copied()));
+                } else {
+                    break;
+                }
+            }
+            if pairs.len() != left.len() {
+                continue;
+            }
+            crate::interrupt::charge(left.len() + right.len())?;
+            for (part, target) in pairs {
+                let covered = match target {
+                    Some(target) => part.subtype(target)?,
+                    None => part.is_empty()?,
+                };
+                if !covered {
+                    return Ok(Some(false));
+                }
+            }
+            return Ok(Some(true));
+        }
+        Ok(None)
     }
 
     /// Intersection in normal form: disjoint operands give `Empty` and an
@@ -1016,12 +1088,16 @@ impl Type {
         if top(other) || bottom(self) {
             return Ok(other.clone());
         }
+        Self::combine_parts([self.clone(), other.clone()], union)
+    }
+
+    fn combine_parts(values: impl IntoIterator<Item = Self>, union: bool) -> Result<Self> {
         let mut parts = BTreeMap::new();
-        for value in [self, other] {
+        for value in values {
             let children = match value.set_node() {
                 Some(Node::Union { parts }) if union => parts.as_slice(),
                 Some(Node::Intersection { parts }) if !union => parts.as_slice(),
-                _ => std::slice::from_ref(value),
+                _ => std::slice::from_ref(&value),
             };
             for part in children {
                 parts.insert(crate::storage::canonical_key(part)?, part.clone());
@@ -1087,6 +1163,15 @@ impl Type {
             }
         }
         match (self.set_node(), other.set_node()) {
+            (Some(Node::Union { parts: left }), Some(Node::Union { parts: right })) => {
+                if let Some(covered) = Self::literal_partition_subtype(left, right)? {
+                    return Ok(covered);
+                }
+            }
+            (_, Some(Node::Union { parts })) if parts.contains(self) => return Ok(true),
+            _ => {}
+        }
+        match (self.set_node(), other.set_node()) {
             (Some(Node::Union { parts }), _) => {
                 for part in parts {
                     if !part.subtype(other)? {
@@ -1124,6 +1209,9 @@ impl Type {
 
     pub(crate) fn disjoint(&self, other: &Self) -> Result<bool> {
         match (self.set_node(), other.set_node()) {
+            (Some(Node::Literal { .. }), Some(Node::Literal { .. })) => {
+                return Ok(self != other);
+            }
             (
                 Some(Node::Product {
                     left: a,
@@ -1181,9 +1269,19 @@ impl Type {
                 let union = matches!(node, Node::Union { .. }) != negated;
                 let mut out = if union { Vec::new() } else { vec![Vec::new()] };
                 for part in parts {
-                    let terms = part.dnf(negated)?;
+                    let mut terms = part.dnf(negated)?;
                     if union {
                         out.extend(terms);
+                    } else if terms.is_empty() {
+                        return Ok(Vec::new());
+                    } else if terms.len() == 1 {
+                        // A conjunction of ordinary exclusions is one term.
+                        // Append its atoms without copying its growing prefix.
+                        let atoms = terms.pop().unwrap();
+                        for term in &mut out {
+                            crate::interrupt::charge(1 + atoms.len())?;
+                            term.extend_from_slice(&atoms);
+                        }
                     } else {
                         let mut next = Vec::new();
                         for left in &out {
@@ -1211,6 +1309,30 @@ impl From<Node<Type>> for Type {
 }
 
 type Term<'a> = Vec<(&'a Type, bool)>;
+
+#[derive(Clone, Copy)]
+enum LiteralPosition {
+    Scalar,
+    Left,
+    Right,
+}
+
+impl LiteralPosition {
+    const ALL: [Self; 3] = [Self::Scalar, Self::Left, Self::Right];
+
+    fn literal(self, dtype: &Type) -> Option<(&Type, &Datum)> {
+        let selected = match (self, dtype.set_node()) {
+            (Self::Scalar, _) => dtype,
+            (Self::Left, Some(Node::Product { left, .. })) => left,
+            (Self::Right, Some(Node::Product { right, .. })) => right,
+            _ => return None,
+        };
+        match selected.set_node() {
+            Some(Node::Literal { primitive, value }) => Some((primitive, value)),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Field<'a> {
@@ -1382,6 +1504,16 @@ fn product_rectangles<'a>(
         let nl = left.negate();
         let nr = right.negate();
         for Rectangle(x, y) in rectangles {
+            crate::interrupt::check()?;
+            if x.disjoint(left)? || y.disjoint(right)? {
+                // A different discriminator (or a disjoint payload) excludes
+                // nothing from this rectangle. Keep its axes unchanged instead
+                // of accumulating irrelevant negated bounds on either axis.
+                #[cfg(test)]
+                count_test_rectangles(1);
+                next.push(Rectangle(x, y));
+                continue;
+            }
             // Exclude the rectangle in two disjoint pieces. The second
             // piece only needs the part of x that wasn't emitted first.
             let outside_x = intersect(&x, &nl)?;
@@ -1496,6 +1628,53 @@ fn product_subtraction_prunes_empty_rectangles_during_twenty_subtractions() -> R
     let count = TEST_RECTANGLES.with(|counter| counter.take());
     assert!(possible?);
     assert_eq!(count, Some(20));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn ordered_literal_projection_partitions_fit_the_work_budget() -> Result<()> {
+    fn measure(size: usize) -> Result<usize> {
+        let null = Type::builtin(BuiltinKind::Null);
+        let string = Type::builtin(BuiltinKind::String);
+        let number = Type::builtin(BuiltinKind::Number);
+        let literals = (0..size)
+            .map(|i| string.literal(&format!("part-{i}").into()))
+            .collect::<Result<Vec<_>>>()?;
+        let field = ["left".into()];
+        let original = Type::combine_parts(
+            literals.iter().map(|literal| literal.product(&number)),
+            true,
+        )?;
+        let mut remaining = original.clone();
+        let (result, work) = crate::interrupt::measured_work(|| -> Result<()> {
+            for literal in literals {
+                let selected = remaining.restrict_projection(&field, &literal, &null)?;
+                assert_eq!(selected, literal.product(&number));
+                let excluded = literal.negate().without_null(&null)?;
+                remaining = remaining.restrict_projection(&field, &excluded, &null)?;
+                assert!(remaining.subtype(&original)?);
+            }
+            assert!(remaining.is_empty()?);
+            Ok(())
+        });
+        result?;
+        Ok(work)
+    }
+
+    let sizes = [8, 32, 64, 128];
+    let work = sizes.map(measure).into_iter().collect::<Result<Vec<_>>>()?;
+    eprintln!("literal alternatives {sizes:?}: {work:?} charged operations");
+    for (sizes, work) in sizes.windows(2).zip(work.windows(2)) {
+        assert!(
+            work[1] * sizes[0] * sizes[0] <= work[0] * sizes[1] * sizes[1],
+            "work at {} and {} alternatives was {} and {}",
+            sizes[0],
+            sizes[1],
+            work[0],
+            work[1],
+        );
+    }
     Ok(())
 }
 

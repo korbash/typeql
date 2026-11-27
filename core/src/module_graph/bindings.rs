@@ -463,7 +463,6 @@ impl Graph {
                         store.cell_put_name(&reclaimed, &candidate)?;
                     }
                 }
-                store.retain_recovery_population(&key, &target)?;
                 return Ok(());
             }
         }
@@ -1014,11 +1013,9 @@ impl Graph {
                 &CellName {
                     source: None,
                     cell,
-                    metadata: metadata.clone(),
+                    metadata,
                 },
-            )?;
-            c.store
-                .save_recovery_population(&key, &target, &metadata, true)
+            )
         })
     }
 
@@ -1331,7 +1328,6 @@ impl Graph {
                     ),
                     inputs: vec![CellInput::Cell(target), CellInput::Cell(failure)],
                 })?;
-                store.save_recovery_population(&key, &target, &root.metadata, true)?;
                 store.cell_put_name(
                     &binding,
                     &CellName {
@@ -1348,7 +1344,6 @@ impl Graph {
                 )?;
             } else if let Some(error) = rejected.remove(&key) {
                 store.cell_delete_name(&binding)?;
-                store.drop_recovery_population(&key, &recovery.target.cell(store)?)?;
                 reject_recovery(store, name, root.metadata, &diagnostic, error)?;
             } else {
                 store.cell_delete_name(&diagnostic)?;

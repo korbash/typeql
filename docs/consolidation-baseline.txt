@@ -1,14 +1,28 @@
 Baseline: 16d5089273e02fa493a40739647649f94493b2fa
-Command: scripts/consolidation-counters.sh
+Same inventoried source: c7be6096 (documentation changes only)
+Command: scripts/consolidation-counters.sh [source-tree]
 
+The inventory counts source sites. Graph calls do not measure redb row decodes.
+In the baseline, cell_formula/cell_result open and decode persisted rows;
+cell_result_required wraps cell_result. At 520847d8 the Store and ReadCells
+accessors read the in-memory graph. Production disk decoding is confined to
+graph loading. The old and new accessor names below are kept for comparison.
+
+sql_text and raw_casts count all SQL generator modules, including scalar.rs.
+The legacy metrics preserve the earlier file selection for comparison;
+raw_try_casts counts the separate TRY_CAST spellings. cast_policy_variants
+counts selections of any policy variant outside scalar.rs. cast_policy_bypass
+also counts direct consultation of the conversion classification there.
+
+Historical baseline:
 sql.rs 5135
 sql/branches.rs 1203
 sql/facts.rs 1069
 sql/flat.rs 1590
 sql/relation.rs 2359
 sql/scalar.rs 192
-sql_text 232
-sql_text_with_scalar 242
+sql_text 242
+sql_text_legacy 232
 sql_macro_outside_printer 148
 literal_syntax 14
 legacy_branch_paths 24
@@ -26,6 +40,12 @@ self.required( 16
 cell_formula build=39 compile=13 storage_internal=50 shared_eval=0
 cell_result build=1 compile=0 storage_internal=16 shared_eval=0
 cell_result_required build=54 compile=24 storage_internal=36 shared_eval=0
+formula build=0 compile=0 storage_internal=0 shared_eval=0
+result build=0 compile=0 storage_internal=0 shared_eval=0
+require_result build=0 compile=0 storage_internal=0 shared_eval=0
+require_cell build=0 compile=0 storage_internal=0 shared_eval=0
+cell build=0 compile=0 storage_internal=0 shared_eval=0
+read build=0 compile=0 storage_internal=0 shared_eval=0
 cell_get_name build=18 compile=15 storage_internal=54 shared_eval=0
 cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
 published_bindings build=1 compile=3 storage_internal=0 shared_eval=0
@@ -33,14 +53,24 @@ physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
 failed_recoveries build=0 compile=1 storage_internal=0 shared_eval=0
 cell_dimension_domain build=12 compile=3 storage_internal=3 shared_eval=0
 cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
-fetch_closures 39
+store_cell_accessors 3
+reader_cell_accessors 0
+graph_accessor_names 3
+graph_accessor_declarations 3
+cell_disk_read_paths build=94 compile=37
+cell_accessor_disk_decode_sites 2
+cell_load_disk_decode_sites 0
+fetch_closures 41
 view_memo 13
 compiler_memo 21
 renderer_memo 7
 physical_type_sites 31
 names_with_type 52
-raw_casts 16
-cast_policy_bypass 17
+raw_casts 20
+raw_casts_legacy 16
+raw_try_casts 1
+cast_policy_variants 29
+cast_policy_bypass 30
 value_kind 20
 data_tags 33
 type_checks 7
@@ -51,3 +81,71 @@ semantic_plan/evaluation/inference.rs 98
 relation_validators 1
 sql_error_sites 173
 display_type_errors 9
+
+Gate 4 parent: 520847d861927caf60de9404f963d42e73d485ae
+sql.rs 4697
+sql/branches.rs 1187
+sql/facts.rs 933
+sql/flat.rs 1577
+sql/relation.rs 2365
+sql/scalar.rs 729
+sql_text 229
+sql_text_legacy 185
+sql_macro_outside_printer 105
+literal_syntax 14
+legacy_branch_paths 24
+disjoint_union 0
+disjoint_filters 0
+literal_disjunction 0
+branch_literals 0
+unique_facts 0
+physical_population 2
+compile_plan 9
+nominal_plans 18
+filter_time_read 2
+filter_table_read 2
+self.required( 16
+cell_formula build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result_required build=0 compile=0 storage_internal=0 shared_eval=0
+formula build=19 compile=4 storage_internal=30 shared_eval=0
+result build=0 compile=0 storage_internal=6 shared_eval=0
+require_result build=33 compile=15 storage_internal=28 shared_eval=0
+require_cell build=1 compile=0 storage_internal=5 shared_eval=0
+cell build=3 compile=0 storage_internal=12 shared_eval=11
+read build=27 compile=1 storage_internal=10 shared_eval=59
+cell_get_name build=18 compile=15 storage_internal=53 shared_eval=0
+cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
+published_bindings build=1 compile=2 storage_internal=0 shared_eval=0
+physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
+failed_recoveries build=0 compile=0 storage_internal=0 shared_eval=0
+cell_dimension_domain build=11 compile=2 storage_internal=3 shared_eval=0
+cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
+store_cell_accessors 5
+reader_cell_accessors 2
+graph_accessor_names 6
+graph_accessor_declarations 7
+cell_disk_read_paths build=0 compile=0
+cell_accessor_disk_decode_sites 0
+cell_load_disk_decode_sites 2
+fetch_closures 0
+view_memo 7
+compiler_memo 18
+renderer_memo 7
+physical_type_sites 0
+names_with_type 0
+raw_casts 8
+raw_casts_legacy 0
+raw_try_casts 2
+cast_policy_variants 25
+cast_policy_bypass 27
+value_kind 0
+data_tags 33
+type_checks 5
+disjoint_functions 2
+field_projections 1
+semantic_plan/inference.rs 0
+semantic_plan/evaluation/inference.rs 0
+relation_validators 1
+sql_error_sites 157
+display_type_errors 8

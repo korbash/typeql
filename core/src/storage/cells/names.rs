@@ -1,9 +1,8 @@
 //! One mutable candidate at each exact address. Draft rows use the same keys.
-use super::index::NameIndex;
+use super::index::{NameIndex, RecoverySelector};
 use super::*;
 use crate::semantic_plan::{identity::NominalDeclKey, values::StaticType};
 use crate::storage::bindings::{BindingKind, Contract, PhysicalBinding};
-use crate::storage::ReadCells;
 #[cfg(test)]
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -56,13 +55,20 @@ impl Store {
                 let name = codec::read_candidate(data.value())?;
                 let root = self.name_root(&key, &name);
                 let visible = self.visible_namespace_member(&key, &name);
-                names.set(key, Some(name), root, visible);
+                let recovery = self.recovery_selector(&key, &name)?;
+                names.set(key, Some(name), root, visible, recovery);
             }
             let table = tx.open_table(FILE_SCOPES).map_err(storage_error)?;
             for row in table.iter().map_err(storage_error)? {
                 let (path, data) = row.map_err(storage_error)?;
                 let key = NameKey::FileScope(path.value().into());
-                names.set(key, Some(codec::read_candidate(data.value())?), None, false);
+                names.set(
+                    key,
+                    Some(codec::read_candidate(data.value())?),
+                    None,
+                    false,
+                    None,
+                );
             }
             Ok(names)
         })?;
@@ -163,13 +169,24 @@ impl Store {
         self.name_epoch.set(self.name_epoch.get().wrapping_add(1));
     }
 
-    fn stage_name(&self, draft: &mut Draft, key: NameKey, value: Option<Name>) {
+    fn stage_name(&self, draft: &mut Draft, key: NameKey, value: Option<Name>) -> Result<()> {
         let root = value.as_ref().and_then(|value| self.name_root(&key, value));
         let visible = value
             .as_ref()
             .is_some_and(|name| self.visible_namespace_member(&key, name));
-        draft.names.set(key, value, root, visible);
+        let recovery = value
+            .as_ref()
+            .map(|name| self.recovery_selector(&key, name))
+            .transpose()?
+            .flatten();
+        if let (Some((_, true)), NameKey::Project(ProjectName::Binding(binding))) =
+            (&recovery, &key)
+        {
+            draft.bindings.remove(binding);
+        }
+        draft.names.set(key, value, root, visible, recovery);
         self.names_changed();
+        Ok(())
     }
 
     pub(crate) fn saved_name_context(&self) -> Option<(String, bool)> {
@@ -700,97 +717,46 @@ impl Store {
             DiagnosticSubject::Name(address.clone()),
         )?;
         if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
-            self.stage_name(draft, address.clone(), Some(name.clone()));
-        }
-        if kind == BindingKind::Recovery {
-            self.save_recovery_population(key, &root, &name.metadata, false)?;
+            self.stage_name(draft, address.clone(), Some(name.clone()))?;
         }
         self.stage_contract(&address, key, binding)
     }
 
-    fn recovery_population_key(&self, target: &CellId) -> Result<Option<String>> {
+    /// The population is derived from the canonical recovery binding name.
+    /// A forwarded failure carries the target as the error cell's first input.
+    fn recovery_selector(&self, key: &NameKey, name: &Name) -> Result<Option<RecoverySelector>> {
         use crate::semantic_plan::values::{population_key, population_of};
-        let mut fetch = self.fetch();
-        let (formula, value) = fetch.read(target)?;
-        population_of(value.value)
-            .map(|source| population_key(&source, &formula, fetch))
-            .transpose()
-    }
+        use crate::storage::cell_operation::Operation;
 
-    pub(crate) fn save_recovery_population(
-        &self,
-        binding: &str,
-        target: &CellId,
-        metadata: &NameMetadata,
-        failed: bool,
-    ) -> Result<()> {
-        let Some(key) = self.recovery_population_key(target)? else {
-            return Ok(());
-        };
-        let opposite = NameKey::Project(ProjectName::RecoveryPopulation {
-            key: key.clone(),
-            failed: !failed,
-        });
-        if self.recovery_population_binding(&opposite)?.as_deref() == Some(binding) {
-            self.cell_delete_name(&opposite)?;
-        }
-        self.cell_put_name(
-            &NameKey::Project(ProjectName::RecoveryPopulation { key, failed }),
-            &Name {
-                source: Some(NameKey::Project(ProjectName::Binding(binding.into()))),
-                cell: *target,
-                metadata: NameMetadata::new(
-                    metadata.owner_origin(),
-                    NameProvenance::ImplementationInput,
-                ),
-            },
-        )
-    }
-
-    pub(crate) fn drop_recovery_population(&self, binding: &str, target: &CellId) -> Result<()> {
-        let Some(key) = self.recovery_population_key(target)? else {
-            return Ok(());
-        };
-        for failed in [false, true] {
-            let population = NameKey::Project(ProjectName::RecoveryPopulation {
-                key: key.clone(),
-                failed,
-            });
-            if self.recovery_population_binding(&population)?.as_deref() == Some(binding) {
-                self.cell_delete_name(&population)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn retain_recovery_population(&self, binding: &str, target: &CellId) -> Result<()> {
-        let Some(key) = self.recovery_population_key(target)? else {
-            return Ok(());
-        };
-        let source = NameKey::Project(ProjectName::Binding(binding.into()));
-        for failed in [false, true] {
-            let population = NameKey::Project(ProjectName::RecoveryPopulation {
-                key: key.clone(),
-                failed,
-            });
-            if let Some(stored) = self.cell_stored_name(&population)? {
-                if stored.source.as_ref() == Some(&source) {
-                    self.cell_put_name(&population, &stored)?;
+        if !matches!(key, NameKey::Project(ProjectName::Binding(_)))
+            || !matches!(
+                name.metadata.provenance,
+                NameProvenance::PhysicalBinding {
+                    kind: BindingKind::Recovery,
+                    ..
                 }
+            )
+        {
+            return Ok(None);
+        }
+        let binding = self.require_cell(&name.cell)?;
+        let (target, failed) = match (
+            &binding.formula.operation,
+            binding.formula.inputs.as_slice(),
+        ) {
+            (Operation::Error(_), [Input::Cell(target), Input::Cell(_)]) => {
+                (self.require_cell(target)?, true)
             }
-        }
-        Ok(())
-    }
-
-    fn recovery_population_binding(&self, key: &NameKey) -> Result<Option<String>> {
-        match self.cell_get_name(key)? {
-            None => Ok(None),
-            Some(Name {
-                source: Some(NameKey::Project(ProjectName::Binding(binding))),
-                ..
-            }) => Ok(Some(binding)),
-            Some(_) => Err("recovery population has no binding".into()),
-        }
+            _ => (binding, false),
+        };
+        population_of(target.result.value.clone())
+            .map(|source| {
+                Ok((
+                    population_key(&source, &target.formula, self.fetch())?,
+                    failed,
+                ))
+            })
+            .transpose()
     }
 
     pub(crate) fn selected_recovery(
@@ -798,20 +764,35 @@ impl Store {
         population: &str,
     ) -> Result<Option<(String, super::super::bindings::Recovery)>> {
         for failed in [false, true] {
-            let key = NameKey::Project(ProjectName::RecoveryPopulation {
-                key: population.into(),
-                failed,
-            });
-            let Some(binding) = self.recovery_population_binding(&key)? else {
-                continue;
+            let selector = (population.into(), failed);
+            let candidates = {
+                let revision = self.revision_index.borrow();
+                let current = self.name_draft.borrow();
+                let draft = current.as_ref().map(|draft| &draft.names);
+                revision
+                    .names
+                    .recoveries(&selector)
+                    .filter(|key| draft.is_none_or(|draft| draft.get(key).is_none()))
+                    .chain(
+                        draft
+                            .into_iter()
+                            .flat_map(|draft| draft.recoveries(&selector)),
+                    )
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
             };
-            let Some(contract) = self.checked_physical_binding(&binding)? else {
-                continue;
-            };
-            let Contract::Recovery(recovery) = contract.contract else {
-                return Err("population binding has no recovery contract".into());
-            };
-            return Ok(Some((binding, recovery)));
+            for key in candidates {
+                let NameKey::Project(ProjectName::Binding(binding)) = key else {
+                    unreachable!("recovery selector indexes only binding names");
+                };
+                let Some(contract) = self.checked_physical_binding(&binding)? else {
+                    continue;
+                };
+                let Contract::Recovery(recovery) = contract.contract else {
+                    return Err("population binding has no recovery contract".into());
+                };
+                return Ok(Some((binding, recovery)));
+            }
         }
         Ok(None)
     }
@@ -848,10 +829,9 @@ impl Store {
     ) -> Option<Option<PhysicalBinding>> {
         let current = self.name_draft.borrow();
         let draft = current.as_ref()?;
-        match draft
-            .names
-            .get(&NameKey::Project(ProjectName::Binding(key.into())))?
-        {
+        let address = NameKey::Project(ProjectName::Binding(key.into()));
+        match draft.names.get(&address)? {
+            Some(_) if draft.names.failed_recovery(&address) => Some(None),
             Some(_) => draft.bindings.get(key).cloned().map(Some),
             None => Some(None),
         }
@@ -1129,7 +1109,7 @@ impl Store {
             (contract, key.as_ref())
         {
             if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
-                self.stage_name(draft, (**key).clone(), Some(value.clone()));
+                self.stage_name(draft, (**key).clone(), Some(value.clone()))?;
             }
             self.stage_contract(key, binding, contract)?;
         }
@@ -1190,8 +1170,7 @@ impl Store {
                         draft.bindings.remove(&binding);
                     }
                 }
-                self.stage_name(draft, key.clone(), value);
-                return Ok(());
+                return self.stage_name(draft, key.clone(), value);
             }
         }
         self.store_name(key, value.as_ref())
@@ -1297,9 +1276,13 @@ impl Store {
         if canonical_key(&previous)? == canonical_key(&value)? {
             return Ok(());
         }
+        let recovery = value
+            .map(|name| self.recovery_selector(key, name))
+            .transpose()?
+            .flatten();
         let old = previous.as_ref();
         if let NameKey::Project(ProjectName::Binding(name)) = key {
-            if value.is_none() {
+            if value.is_none() || matches!(&recovery, Some((_, true))) {
                 self.physical_remove(name)?;
             }
         }
@@ -1391,7 +1374,9 @@ impl Store {
         if let Some(stored) = stored {
             let root = self.name_root(key, &stored);
             let visible = self.visible_namespace_member(key, &stored);
-            revision.names.set(key.clone(), Some(stored), root, visible);
+            revision
+                .names
+                .set(key.clone(), Some(stored), root, visible, recovery);
         } else {
             revision.names.remove(key);
         }

@@ -34,11 +34,33 @@ pub fn with_work_budget<T>(request: impl FnOnce() -> T) -> T {
     }
 
     let _restore = Restore(REMAINING.replace(Some(ENGINE_WORK_BUDGET)));
-    request()
+    let result = request();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+        if let Some(work) = work_used().filter(|work| *work > 0) {
+            eprintln!("typeql-engine-work: {work}");
+        }
+    }
+    result
 }
 
 pub(crate) fn check() -> Result<(), crate::CoreError> {
     charge(1)
+}
+
+#[cfg(test)]
+pub(crate) fn measured_work<T>(request: impl FnOnce() -> T) -> (T, usize) {
+    with_work_budget(|| {
+        let result = request();
+        (result, work_used().unwrap())
+    })
+}
+
+#[cfg(any(test, debug_assertions))]
+fn work_used() -> Option<usize> {
+    REMAINING
+        .get()
+        .map(|remaining| ENGINE_WORK_BUDGET - remaining)
 }
 
 pub(crate) fn charge(work: usize) -> Result<(), crate::CoreError> {
