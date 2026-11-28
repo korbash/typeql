@@ -204,6 +204,12 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     /// Ordered logical branches impose their reachability on SQL lookup keys.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ordered_case: bool,
+    /// The branches of a `case` that the planner keeps on the facts of each
+    /// recovered part, by part binding: the branch index and whether its
+    /// condition holds on every fact of the part
+    /// (`sql::planner::reads::case_branches`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) part_branches: Option<PartBranches>,
     /// The binding proves that a vertical table stores this whole population.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inner_join: bool,
@@ -216,6 +222,9 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_plan: Option<P>,
 }
+/// Branches of a `case` kept on each part: `(branch index, always holds)`.
+pub(crate) type PartBranches = BTreeMap<String, Vec<(usize, bool)>>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Branch<E = Id> {
     pub when: E,
@@ -307,6 +316,7 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             metric_type: None,
             negated: false,
             ordered_case: false,
+            part_branches: None,
             inner_join: false,
             nonfinite: false,
             asof: None,
@@ -350,6 +360,7 @@ impl<E, P, S> Metadata<E, P, S> {
             metric_type: self.metric_type,
             negated: self.negated,
             ordered_case: self.ordered_case,
+            part_branches: self.part_branches,
             inner_join: self.inner_join,
             nonfinite: self.nonfinite,
             asof: self.asof,

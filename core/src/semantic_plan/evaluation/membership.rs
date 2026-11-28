@@ -287,12 +287,7 @@ impl Evaluator {
         let inputs = self.check_inputs(formula, fetch)?;
         let receiver = self.check_operand(inputs.first().ok_or("is needs a receiver")?, fetch)?;
         let targets = self.membership_targets(arguments, &inputs, fetch)?;
-        let mut output = kernel::apply_many(receiver, targets, negated, &self.builtins)?;
-        output.returns = super::published_check(
-            output.returns,
-            self.assuming,
-            self.builtins.require("Bool")?,
-        );
+        let output = kernel::apply_many(receiver, targets, negated, &self.builtins)?;
         self.complete_check(output, &inputs)
     }
 

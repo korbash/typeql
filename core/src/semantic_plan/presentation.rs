@@ -597,6 +597,9 @@ impl View<'_> {
                     &mut |_| Ok(plans.next().expect("typed plan visitor order")),
                     &mut |_| Ok(sources.next().expect("typed source visitor order")),
                 )?;
+                if let ExpressionKind::Case { .. } = node.kind {
+                    node.meta.part_branches = self.case_branches(formula)?;
+                }
                 // Pre-group source filters and nullable key checks lower to the
                 // SQL compiler's existing aggregate predicate slot.
                 if let crate::formula::Expression {

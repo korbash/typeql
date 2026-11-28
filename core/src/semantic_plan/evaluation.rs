@@ -40,22 +40,9 @@ pub(crate) use declarations::is_base_declaration;
 #[cfg(test)]
 pub(crate) use selection::NameConflict;
 pub(crate) use selection::{NameBinding, Selection, SelectionCondition};
-/// A published check keeps the type `Bool` even when its operand types
-/// decide it; under branch assumptions the decided literal is kept.
-fn published_check(returns: Type, assuming: bool, boolean: &Type) -> Type {
-    if !assuming && returns.subtype(boolean).unwrap_or(false) && returns != *boolean {
-        boolean.clone()
-    } else {
-        returns
-    }
-}
-
 pub(crate) struct Evaluator {
     builtins: crate::temporal::Types,
     branches: case::BranchMemo,
-    /// Evaluating under branch assumptions: a check that the narrowed types
-    /// decide keeps its literal type. A published check stays `Bool`.
-    assuming: bool,
     rooted_names: Option<selection::RootedNames>,
     validation_names: Option<fn(&crate::storage::CellNameKey) -> Result<Vec<NameBinding>>>,
     cycle_visits: name_cycles::Visits,
@@ -76,7 +63,6 @@ impl Evaluator {
         Ok(Self {
             builtins: types.clone(),
             branches: Default::default(),
-            assuming: false,
             rooted_names: None,
             validation_names: None,
             cycle_visits: Default::default(),

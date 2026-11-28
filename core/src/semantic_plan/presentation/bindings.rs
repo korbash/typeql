@@ -431,6 +431,50 @@ impl View<'_> {
         Ok(lowered)
     }
 
+    /// The branches of a `case` over a recovered population that the planner
+    /// keeps on each part (`sql::planner::reads::case_branches`).
+    pub(super) fn case_branches(
+        &mut self,
+        formula: &CellFormula,
+    ) -> Result<Option<crate::formula::PartBranches>> {
+        if !matches!(formula.operation, Operation::Case) {
+            return Ok(None);
+        }
+        let cells = formula
+            .inputs
+            .iter()
+            .map(|input| match input {
+                CellInput::Cell(cell) => Ok(*cell),
+                CellInput::Name(_) => Err(crate::CoreError::from("case input is not a cell")),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let [receiver, pairs @ .., _default] = cells.as_slice() else {
+            return Ok(None);
+        };
+        let conditions = pairs.iter().step_by(2).copied().collect::<Vec<_>>();
+        // The recovery of the receiver, found as a read of the receiver would
+        // find it; inside the lowering of a recovered population it is that
+        // population's recovery. The decisions are keyed by part bindings, so
+        // they reach only the branches of these parts.
+        let recovery = match self.base_recovery(&Source::Input(*receiver), formula)? {
+            Some(recovery) => Some(recovery),
+            None => self
+                .decoder_scope
+                .as_ref()
+                .map(|(_, recovery)| recovery.clone()),
+        };
+        let Some(recovery) = recovery else {
+            return Ok(None);
+        };
+        crate::sql::planner::reads::case_branches(
+            &recovery,
+            &formula.id()?,
+            &conditions,
+            &mut self.evaluator,
+            &mut self.fetch,
+        )
+    }
+
     /// The recovery selected for the population under a chain of filters.
     fn base_recovery(
         &mut self,
@@ -454,6 +498,10 @@ impl View<'_> {
                             source: Some(source),
                             ..
                         } => (source, formula),
+                        Value::Set {
+                            plan: super::super::values::SetPlan::Static(domain),
+                            ..
+                        } => (Source::Nominal { domain }, formula),
                         Value::Metric(plan) => (plan.source, formula),
                         _ => return Ok(None),
                     }

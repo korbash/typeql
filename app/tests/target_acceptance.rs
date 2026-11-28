@@ -477,7 +477,7 @@ fn c2_saved_basic_calls_recompute_without_consumer_lua() {
             json!({"tag":"compare","operator":">="}),
         ),
         (
-            "i.a:eq(0):and_(false)",
+            "i.a:eq(0):and_(true)",
             "Bool",
             json!({"tag":"boolean","operator":"AND"}),
         ),

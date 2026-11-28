@@ -452,6 +452,23 @@ fn application_inputs(formula: &CellFormula) -> Option<(&CellId, &CellId)> {
     }
 }
 
+/// The metric that an application `x.name` evaluates on the current fact:
+/// `x` is the dimension itself, not another fact reached through a value.
+/// Applying a metric is its formula on that fact, so assumptions about the
+/// fact hold inside the formula.
+fn same_fact_metric(formula: &CellFormula, fetch: &mut Fetch<'_>) -> Result<Option<CellId>> {
+    let (Operation::Member(member), Some((receiver, selected))) =
+        (&formula.operation, application_inputs(formula))
+    else {
+        return Ok(None);
+    };
+    if member.projection {
+        return Ok(None);
+    }
+    let (_, value) = fetch.read(receiver)?;
+    Ok(matches!(value.value, Value::Set { .. }).then_some(*selected))
+}
+
 impl Evaluator {
     /// The type of `cell` on the facts whose `subject` has a value in
     /// `assumed`. Every current-fact input of `cell` that reads `subject` or
@@ -464,9 +481,27 @@ impl Evaluator {
         assumed: &Type,
         fetch: &mut Fetch<'_>,
     ) -> Result<Type> {
+        let types = self.types_assuming(cell, &[*cell], subject, assumed, fetch)?;
+        types[0]
+            .clone()
+            .ok_or_else(|| "cell has no type under the assumptions".into())
+    }
+
+    /// The types of the `inputs` of `cell` on the facts whose `subject` has a
+    /// value in `assumed`. The inputs share one set of assumptions, so a cell
+    /// that several of them read is narrowed once. `None` for an input that
+    /// the narrowing did not reach.
+    pub(crate) fn types_assuming(
+        &mut self,
+        cell: &CellId,
+        inputs: &[CellId],
+        subject: &Term,
+        assumed: &Type,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Vec<Option<Type>>> {
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let mut types = BTreeMap::new();
-        let mut pending = vec![*cell];
+        let mut pending = inputs.to_vec();
         let mut seen = std::collections::BTreeSet::new();
         while let Some(id) = pending.pop() {
             if !seen.insert(id) {
@@ -495,6 +530,7 @@ impl Evaluator {
                     Ok(())
                 })?;
             }
+            pending.extend(same_fact_metric(&formula, fetch)?);
         }
         let bounds = BranchBounds {
             receiver: *cell,
@@ -504,8 +540,19 @@ impl Evaluator {
             enclosing: None,
         };
         let key = bounds.key()?;
-        self.branch_cell(cell, &bounds, &key, fetch)?;
-        Ok(value_type(&self.branches.narrowed[&(key, *cell)].1)?.clone())
+        let mut narrowed = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            // An input that these assumptions make ill-typed stays undecided.
+            narrowed.push(match self.branch_cell(input, &bounds, &key, fetch) {
+                Ok(_) => match self.branches.narrowed.get(&(key.clone(), *input)) {
+                    Some((_, value, _)) => Some(value_type(value)?.clone()),
+                    None => None,
+                },
+                Err(error) if inputs.len() > 1 && !error.invalidates_command() => None,
+                Err(error) => return Err(error),
+            });
+        }
+        Ok(narrowed)
     }
 
     /// Re-evaluate types that depend on the tested fact, preserving every
@@ -537,12 +584,36 @@ impl Evaluator {
             self.branches.nested += usize::from(case);
             let walked = plan.expression.visit_inputs(&mut |input| {
                 if current_fact_input(&formula, input) {
-                    changed |= self.branch_cell(input, bounds, key, fetch)?;
+                    match self.branch_cell(input, bounds, key, fetch) {
+                        Ok(narrowed) => changed |= narrowed,
+                        // A condition or value of a case that these assumptions
+                        // make ill-typed is decided by the case itself: it
+                        // narrows a reachable branch again, where the error is
+                        // reported, and skips an unreachable one.
+                        Err(error) if case && !error.invalidates_command() => {}
+                        Err(error) => return Err(error),
+                    }
                 }
                 Ok(())
             });
             self.branches.nested -= usize::from(case);
             walked?;
+        }
+        // An application on the current fact has the type of the metric's
+        // formula on that fact.
+        let mut metric_type = None;
+        if let Some(metric) = same_fact_metric(&formula, fetch)? {
+            // The metric is valid on its own domain; a formula that these
+            // assumptions make ill-typed narrows nothing.
+            match self.branch_cell(&metric, bounds, key, fetch) {
+                Ok(true) => {
+                    let narrowed = &self.branches.narrowed[&(key.to_owned(), metric)].1;
+                    metric_type = Some(value_type(narrowed)?.clone());
+                }
+                Ok(false) => {}
+                Err(error) if !error.invalidates_command() => {}
+                Err(error) => return Err(error),
+            }
         }
         if changed {
             let narrowed = formula
@@ -571,26 +642,15 @@ impl Evaluator {
                         .ambient
                         .replace((formula.inputs.clone(), bounds.clone()));
                     self.branches.nested += usize::from(case);
-                    let assuming = std::mem::replace(&mut self.assuming, true);
                     let inferred = self.evaluate(&formula, scoped);
-                    self.assuming = assuming;
                     self.branches.nested -= usize::from(case);
                     self.branches.ambient = previous;
-                    match inferred {
-                        // An expression the assumptions make ill-typed is not
-                        // reached on these facts; it keeps its own type.
-                        Ok(inferred) if matches!(inferred.r#type, StaticType::Error) => {
-                            value.clone()
-                        }
-                        Ok(inferred) => inferred,
-                        Err(error) if !error.invalidates_command() => value.clone(),
-                        Err(error) => return Err(error),
-                    }
+                    inferred?
                 }
             };
             self.restrict_cell_result(&mut value, value_type(&inferred)?.clone())?;
         }
-        if let Some(bound) = bounds.types.get(id) {
+        for bound in bounds.types.get(id).into_iter().chain(&metric_type) {
             let narrowed = value_type(&value)?.restrict(bound)?;
             self.restrict_cell_result(&mut value, narrowed)?;
             changed = true;

@@ -248,3 +248,28 @@ fn case_over_independent_base_union_uses_namespace_bindings_and_saved_substituti
         );
     }
 }
+
+/// Gate 7.2: re-typing under assumptions keeps an ill-typed value only when
+/// the case itself proves its branch unreachable. A type error in a reachable
+/// branch is still reported where the branch is written.
+#[test]
+fn a_type_error_in_a_reachable_case_branch_is_still_diagnosed() {
+    let model = Model::new(&[(
+        "demo/model.lua",
+        r#"local tq=require('typeql')
+local ns=tq.namespace('probe')
+ns.Item=tq.dimension()
+tq.use(ns)
+local Item=ns.Item:with_namespace(ns)
+Item:declare('a',tq.Integer|tq.String)
+Item:declare('b',tq.Integer|tq.String)
+Item.x=Item:case{{Item.a:is(tq.String), Item.a:eq(5)}, default=false}
+Item.z=Item:case{{Item.b:is(tq.Integer), Item.a:eq(5)}, default=false}
+return ns.Item
+"#,
+    )]);
+    crate::diagnostic_messages::assert_errors(
+        &model.rebuild(),
+        &["literal type Number is incompatible with expected String"],
+    );
+}

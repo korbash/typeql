@@ -255,22 +255,45 @@ impl Compiler {
                 }
             }
             ExpressionKind::Case { branches, default } => {
+                // The planner decided the branches of this part
+                // (`sql::planner::reads::case_branches`).
+                let part = match &self.plan(scope.union)?.plan {
+                    Plan::Union { partition, .. } => partition.get(scope.index).cloned(),
+                    _ => None,
+                };
+                let decided = part.and_then(|part| {
+                    expression
+                        .meta
+                        .part_branches
+                        .as_ref()
+                        .and_then(|branches| branches.get(&part).cloned())
+                });
                 let mut arms = Vec::new();
                 let mut selected_fallback = None;
-                for arm in branches {
-                    let when = match self.tested_branch(arm.when, scope.union, scope.branches)? {
-                        Some(tested) if tested != scope.index => continue,
-                        Some(_) => None,
-                        None => match self.branch_value(arm.when, scope, memo)? {
-                            Some(when) => match self.constant(when, 0)? {
-                                Some(crate::datum::Datum::Boolean(true)) => None,
-                                Some(
-                                    crate::datum::Datum::Boolean(false) | crate::datum::Datum::Null,
-                                ) => continue,
-                                _ => Some(when),
-                            },
-                            None => return Ok(None),
+                for (index, arm) in branches.iter().enumerate() {
+                    let mut always = match &decided {
+                        Some(kept) => match kept.iter().find(|(kept, _)| *kept == index) {
+                            Some((_, always)) => *always,
+                            None => continue,
                         },
+                        None => false,
+                    };
+                    // Membership of the union fact in a branch population
+                    // stays with its owner until gate 7.4.
+                    if !always {
+                        match self.tested_branch(arm.when, scope.union, scope.branches)? {
+                            Some(tested) if tested != scope.index => continue,
+                            Some(_) => always = true,
+                            None => {}
+                        }
+                    }
+                    let when = if always {
+                        None
+                    } else {
+                        match self.branch_value(arm.when, scope, memo)? {
+                            Some(when) => Some(when),
+                            None => return Ok(None),
+                        }
                     };
                     let Some(then_value) = self.branch_value(arm.then_value, scope, memo)? else {
                         return Ok(None);

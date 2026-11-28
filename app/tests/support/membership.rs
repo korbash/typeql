@@ -48,7 +48,8 @@ fn membership_provider_value_target_and_error_repair_recompute_without_consumer_
             CONSUMER,
             &format!("{}.{name}", if name == "grouped" { "total" } else { "out" }),
         );
-        assert_eq!(label, "Bool", "{hover}");
+        // A total check has a Boolean type, exact when its operand types decide it.
+        assert!(matches!(label.as_str(), "Bool" | "true" | "false"), "{hover}");
         let info = inspect(&model, &first, name);
         assert_eq!(
             info["result"]["value"]["Metric"]["properties"]["nullable"], false,

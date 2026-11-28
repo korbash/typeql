@@ -221,7 +221,12 @@ fn nullable_symbolic_checks_match_the_initial_kernel_and_have_boolean_types_and_
         let StaticType::Metric(dtype) = &r.r#type else {
             panic!()
         };
-        assert_eq!(dtype.result.hash().unwrap(), types["Bool"].hash().unwrap());
+        // A check that the types decide has the literal type of its value.
+        let expected = match want {
+            "true" | "false" => types["Bool"].literal(&(want == "true").into()).unwrap(),
+            _ => types["Bool"].clone(),
+        };
+        assert_eq!(dtype.result.hash().unwrap(), expected.hash().unwrap());
         match (&p.expression, want) {
             (Expr::Node(n), "null" | "nonnull") => assert!(
                 matches!(n.as_ref(),Expression { meta, kind: ExpressionKind::NullCheck {..} } if meta.negated==(want=="nonnull"))
