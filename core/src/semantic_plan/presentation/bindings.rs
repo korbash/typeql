@@ -329,6 +329,141 @@ impl View<'_> {
             .collect())
     }
 
+    /// A read population over a filtered recovered union carries the parts
+    /// the planner selects for its filters (`sql::planner::reads`), once per
+    /// read rather than once per expression that reaches the population.
+    pub(super) fn read_parts(
+        &mut self,
+        formula: &CellFormula,
+        logical: &Source,
+        mut lowered: model::Source,
+    ) -> Result<model::Source> {
+        // The filter under the logical source.
+        let (mut formula, mut logical) = (formula.clone(), logical.clone());
+        loop {
+            match logical {
+                Source::Input(id) => {
+                    let (inner, value) = self.load(&id)?;
+                    let source = match value.value {
+                        Value::Set {
+                            source: Some(source),
+                            ..
+                        } => source,
+                        Value::Metric(plan) => plan.source,
+                        _ => return Ok(lowered),
+                    };
+                    (formula, logical) = (inner, source);
+                }
+                Source::Group { input, .. } => logical = *input,
+                Source::Filter { .. } => break,
+                _ => return Ok(lowered),
+            }
+        }
+        // The conditions of the filter chain: written in the source or held
+        // by the filter cells it reads.
+        let mut conditions = Vec::new();
+        let mut chain = &logical;
+        let input = loop {
+            match chain {
+                Source::Filter {
+                    input, predicate, ..
+                } => {
+                    if let Expr::Input(condition) = predicate {
+                        conditions.push(*condition);
+                    }
+                    match input.as_ref() {
+                        Source::Filter { .. } => chain = input,
+                        Source::Input(parent) => {
+                            conditions.extend(crate::sql::planner::reads::filter_conditions(
+                                parent,
+                                &mut self.fetch,
+                            )?);
+                            break input.as_ref();
+                        }
+                        _ => break input.as_ref(),
+                    }
+                }
+                _ => unreachable!("the walk stops at a filter"),
+            }
+        };
+        let mut target = &mut lowered;
+        while let model::Source::Group { input, .. } = target {
+            target = input;
+        }
+        let model::Source::Filter {
+            input: base, parts, ..
+        } = target
+        else {
+            return Ok(lowered);
+        };
+        let Some(id) = base.plan() else {
+            return Ok(lowered);
+        };
+        let model::Plan::Result {
+            result_source: model::Source::Plan { id: union },
+        } = self.plans[id - 1].plan
+        else {
+            return Ok(lowered);
+        };
+        let model::Plan::Union { partition, .. } = self.plans[union - 1].plan.clone() else {
+            return Ok(lowered);
+        };
+        if partition.is_empty() {
+            return Ok(lowered);
+        }
+        let Some(recovery) = self.base_recovery(input, &formula)? else {
+            return Ok(lowered);
+        };
+        if recovery
+            .parts
+            .iter()
+            .map(|part| &part.binding)
+            .ne(partition.iter())
+        {
+            return Ok(lowered);
+        }
+        *parts = crate::sql::planner::reads::selected_parts(
+            &recovery,
+            &conditions,
+            &mut self.evaluator,
+            &mut self.fetch,
+        )?;
+        Ok(lowered)
+    }
+
+    /// The recovery selected for the population under a chain of filters.
+    fn base_recovery(
+        &mut self,
+        source: &Source,
+        formula: &CellFormula,
+    ) -> Result<Option<Recovery>> {
+        let (mut source, mut formula) = (source.clone(), formula.clone());
+        for _ in 0..crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
+            if !matches!(source, Source::Read { .. }) {
+                let cache = self.source_key(&source, &formula)?;
+                if let Some((_, recovery)) = self.physical.selected_recovery(&cache)? {
+                    return Ok(Some(recovery));
+                }
+            }
+            (source, formula) = match source {
+                Source::Filter { input, .. } => (*input, formula),
+                Source::Input(id) => {
+                    let (formula, value) = self.load(&id)?;
+                    match value.value {
+                        Value::Set {
+                            source: Some(source),
+                            ..
+                        } => (source, formula),
+                        Value::Metric(plan) => (plan.source, formula),
+                        _ => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            };
+        }
+        Ok(None)
+    }
+
     pub(super) fn restrict_inverse(
         &mut self,
         recovery: &Recovery,

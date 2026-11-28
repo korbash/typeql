@@ -277,6 +277,18 @@ impl Evaluator {
             let name = method.map_or("unary", |method| method.name());
             super::source_mismatch(error, name, &inputs, &mut *fetch)
         })?;
+        if matches!(
+            operation,
+            kernel::Operation::Compare(_)
+                | kernel::Operation::Boolean(_)
+                | kernel::Operation::Unary(crate::formula::Operator::Not)
+        ) {
+            output.returns = super::published_check(
+                output.returns,
+                self.assuming,
+                self.builtins.require("Bool")?,
+            );
+        }
         if let Some((head, peers)) = choice {
             let (head, peers) = (head?, peers?);
             let null = self.builtins.require("Null")?.clone();

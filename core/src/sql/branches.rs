@@ -641,6 +641,7 @@ impl Compiler {
         wanted: &BTreeSet<String>,
         alias: &str,
         filters: &[Id],
+        parts: Option<&[usize]>,
     ) -> Result<Option<(Query, Renderer)>> {
         if wanted.contains(FACT) || !matches!(self.plan(plan)?.plan, Plan::Result { .. }) {
             return Ok(None);
@@ -722,11 +723,11 @@ impl Compiler {
                 ..Default::default()
             });
         }
-        let sql = match self.branch_local(&result, &selected, filters, true)? {
+        let sql = match self.branch_local(&result, &selected, filters, parts, true)? {
             Some(sql) => sql,
             None if !filters.is_empty() && selected.len() > base_columns => {
                 let Some(sql) =
-                    self.branch_local(&result, &selected[..base_columns], filters, true)?
+                    self.branch_local(&result, &selected[..base_columns], filters, parts, true)?
                 else {
                     return Ok(None);
                 };
@@ -743,16 +744,15 @@ impl Compiler {
         Ok(Some((sql, renderer)))
     }
 
-    /// SQL of a result population over a disjoint union, evaluated per
-    /// branch and concatenated. `filters` are predicates over the result
-    /// columns moved into every branch; a branch whose filter is a constant
-    /// false or null is dropped. `None` keeps the general plan.
+    /// The filter terms over the result columns rewritten for one branch.
+    /// The branches themselves are the parts the planner selected
+    /// (`active_parts`); a branch is never dropped here.
     fn part_predicates(
         &mut self,
         filters: &[Id],
         scope: &BranchScope<'_>,
         memo: &mut HashMap<Id, Option<Id>>,
-    ) -> Result<Option<(Vec<Id>, bool)>> {
+    ) -> Result<(Vec<Id>, bool)> {
         use crate::datum::Datum;
         let mut pushed = Vec::new();
         let mut incomplete = false;
@@ -766,120 +766,118 @@ impl Compiler {
                     incomplete = true;
                     continue;
                 };
-                match self.constant(term, 0)? {
-                    Some(Datum::Boolean(true)) => {}
-                    Some(Datum::Boolean(false) | Datum::Null) => return Ok(None),
-                    _ => pushed.push(term),
+                if self.constant(term, 0)? != Some(Datum::Boolean(true)) {
+                    pushed.push(term);
                 }
             }
         }
-        Ok(Some((pushed, incomplete)))
+        Ok((pushed, incomplete))
     }
 
-    fn restrict_filtered_population(
+    /// The parts the planner selected for the filters of a population over
+    /// `plan`, if any.
+    pub(super) fn source_parts(source: &Source, plan: Id) -> Option<Vec<usize>> {
+        let mut parts = None;
+        let mut current = source;
+        loop {
+            match current {
+                Source::Filter {
+                    input, parts: own, ..
+                } => {
+                    parts = parts.or_else(|| own.clone());
+                    current = input;
+                }
+                Source::Group { input, .. } => current = input,
+                Source::Plan { id } if *id == plan => return parts,
+                _ => return None,
+            }
+        }
+    }
+
+    /// A filtered population over a recovered union reads the parts the
+    /// planner selected for its filters (`Source::Filter::parts`). The
+    /// selection becomes the union's `active_parts`; the entries and the
+    /// filters are rebound to the restricted population.
+    pub(super) fn selected_parts(
         &mut self,
-        entries: &[Entry],
-        source: &Source,
-        result: &Relation,
-        filters: &[Id],
-    ) -> Result<Option<Query>> {
+        entries: Vec<Entry>,
+        source: Source,
+    ) -> Result<(Vec<Entry>, Source)> {
+        let mut filters = Vec::new();
+        let mut selected = None;
+        let mut base = &source;
+        while let Source::Filter {
+            input,
+            dimension_filter,
+            key,
+            parts,
+        } = base
+        {
+            filters.push((*dimension_filter, key.clone()));
+            selected = selected.or_else(|| parts.clone());
+            base = input;
+        }
+        let (Some(selected), Source::Plan { id: from }) = (selected, base) else {
+            return Ok((entries, source));
+        };
+        let from = *from;
+        let result = self.plan(from)?;
         let Plan::Result {
             result_source: Source::Plan { id: union },
         } = result.plan
         else {
-            return Ok(None);
+            return Ok((entries, source));
         };
-        let plan = self.plan(union)?;
-        let Plan::Union {
-            branches,
-            partition,
-            active_parts,
-        } = &plan.plan
-        else {
-            return Ok(None);
-        };
-        if partition.is_empty() {
-            return Ok(None);
-        }
-        let mut active = Vec::new();
-        for (index, branch) in branches.iter().enumerate() {
-            if active_parts
-                .as_ref()
-                .is_some_and(|parts| !parts.contains(&index))
-            {
-                continue;
-            }
-            let scope = BranchScope {
-                result: result.id,
-                union,
-                branches,
-                index,
-                input: self.branch_input(*branch)?.input,
-            };
-            if self
-                .part_predicates(filters, &scope, &mut HashMap::new())?
-                .is_some()
-            {
-                active.push(index);
-            }
-        }
+        let union = self.plan(union)?;
         let next = self.plans.keys().max().copied().unwrap_or(0) + 1;
         let Some(plans) =
-            result.restrict_parts(&plan, active, next, &mut self.graph.expressions)?
+            result.restrict_parts(&union, selected, next, &mut self.graph.expressions)?
         else {
-            return Ok(None);
+            return Ok((entries, source));
         };
-        let from = result.id;
         let to = plans[1].id;
         self.plans.extend(
             plans
                 .into_iter()
                 .map(|plan| (plan.id, std::sync::Arc::new(plan))),
         );
-        let expressions = entries
+        let roots = entries
             .iter()
             .map(|entry| entry.expression)
             .collect::<Vec<_>>();
-        let expressions = self
-            .graph
-            .expressions
-            .rebind_fields(&expressions, from, to)?;
+        let roots = self.graph.expressions.rebind_fields(&roots, from, to)?;
         let entries = entries
-            .iter()
-            .zip(expressions)
+            .into_iter()
+            .zip(roots)
             .map(|(entry, expression)| Entry {
-                name: entry.name.clone(),
+                name: entry.name,
                 expression,
             })
             .collect();
-        let mut keys = Vec::new();
-        let mut input = source;
-        while let Source::Filter {
-            input: previous,
-            key,
-            ..
-        } = input
-        {
-            keys.push(key.clone());
-            input = previous;
-        }
-        let filters = self.graph.expressions.rebind_fields(filters, from, to)?;
-        let source = filters.into_iter().zip(keys.into_iter().rev()).fold(
-            Source::relation(to),
-            |input, (dimension_filter, key)| Source::Filter {
-                input: Box::new(input),
-                dimension_filter,
+        let mut source = Source::relation(to);
+        for (dimension_filter, key) in filters.into_iter().rev() {
+            source = Source::Filter {
+                input: Box::new(source),
+                dimension_filter: self.graph.expressions.rebind_fields(
+                    &[dimension_filter],
+                    from,
+                    to,
+                )?[0],
                 key,
-            },
-        );
-        Ok(Some(self.compile_entries(entries, source)?))
+                parts: None,
+            };
+        }
+        Ok((entries, source))
     }
 
+    /// `parts` are the parts the planner selected for `filters`
+    /// (`Source::Filter::parts`); the others are not read.
     pub(super) fn branch_local(
         &mut self,
         result: &Relation,
         selected: &[Column],
         filters: &[Id],
+        parts: Option<&[usize]>,
         allow_single: bool,
     ) -> Result<Option<Query>> {
         let Plan::Result {
@@ -905,8 +903,10 @@ impl Compiler {
         let mut resolved = Vec::new();
         for (index, branch) in branches.iter().enumerate() {
             if active_parts
-                .as_ref()
-                .is_some_and(|parts| !parts.contains(&index))
+                .iter()
+                .map(Vec::as_slice)
+                .chain(parts)
+                .any(|parts| !parts.contains(&index))
             {
                 continue;
             }
@@ -922,10 +922,7 @@ impl Compiler {
                 input: input.input,
             };
             let mut memo = HashMap::new();
-            let Some((pushed, incomplete)) = self.part_predicates(filters, &scope, &mut memo)?
-            else {
-                continue;
-            };
+            let (pushed, incomplete) = self.part_predicates(filters, &scope, &mut memo)?;
             if incomplete {
                 return Ok(None);
             }
@@ -1142,7 +1139,7 @@ impl Compiler {
             .chain(filters.iter().copied())
         {
             if self.contains(value, blocked)? {
-                return self.restrict_filtered_population(entries, source, &result, &filters);
+                return Ok(None);
             }
         }
         if !matches!(result.plan, Plan::Result { .. }) {
@@ -1161,12 +1158,12 @@ impl Compiler {
             .collect::<Vec<_>>();
         let alias = self.alias(*id, "q");
         let (sql, mut renderer) = if let Some(stage) =
-            self.branch_row_stage(*id, &expressions, &wanted, &alias, &filters)?
+            self.branch_row_stage(*id, &expressions, &wanted, &alias, &filters, None)?
         {
             stage
         } else {
-            let Some(sql) = self.branch_local(&result, &selected, &filters, false)? else {
-                return self.restrict_filtered_population(entries, source, &result, &filters);
+            let Some(sql) = self.branch_local(&result, &selected, &filters, None, false)? else {
+                return Ok(None);
             };
             (sql, Renderer::at(*id, alias.clone()))
         };

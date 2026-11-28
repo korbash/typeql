@@ -28,6 +28,11 @@ pub enum Source {
         input: Box<Source>,
         dimension_filter: Id,
         key: String,
+        /// The parts of the recovered union under the filters that the
+        /// planner selected (`sql::planner::reads::selected_parts`), carried
+        /// to the previous compiler until step 7 moves the read stage.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Vec<usize>>,
     },
 }
 impl Source {

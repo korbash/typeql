@@ -253,6 +253,8 @@ pub(crate) fn apply_many(
 ) -> Result<super::BinaryValue> {
     crate::metrics::require_scalar(value.shape, "is")?;
     let mut expressions = Vec::new();
+    // The result is a literal when every target decides the value's type.
+    let mut decided = Some(false);
     for (target, population) in targets {
         let check = crate::membership::symbolic(
             &value.value_type,
@@ -260,6 +262,10 @@ pub(crate) fn apply_many(
             types,
             population.as_ref().is_some_and(|p| p.dynamic),
         )?;
+        decided = match (&check, decided) {
+            (crate::membership::Check::Constant(member), Some(any)) => Some(any || *member),
+            _ => None,
+        };
         let populations = population.into_iter().collect::<Vec<_>>();
         expressions.push(build(&check, &value.expression, &populations)?);
     }
@@ -323,10 +329,15 @@ pub(crate) fn apply_many(
             }),
         }
     };
+    let boolean = types.require("Bool")?;
+    let returns = match decided {
+        Some(member) => boolean.literal(&(member != negated).into())?,
+        None => boolean.clone(),
+    };
     Ok(super::BinaryValue {
         expression: finish(expressions),
         source: value.source,
-        returns: types.require("Bool")?.clone(),
+        returns,
         nullable: false,
     })
 }

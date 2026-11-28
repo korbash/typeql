@@ -200,6 +200,11 @@ pub(crate) fn apply(
                 compare_date = (left_date && !right_date, right_date && !left_date);
             }
             returns = types.require("Bool")?.clone();
+            if let (Operator::Equal | Operator::NotEqual, Some(equal)) =
+                (operator, equality(&receiver, b, types)?)
+            {
+                returns = returns.literal(&(equal == (*operator == Operator::Equal)).into())?;
+            }
         }
         Unary(operator) => match operator {
             Operator::Subtract => {
@@ -221,6 +226,9 @@ pub(crate) fn apply(
             Operator::Not => {
                 kind(&receiver, Kind::Boolean, "not")?;
                 returns = types.require("Bool")?.clone();
+                if let Some(value) = truth(&receiver, types)? {
+                    returns = returns.literal(&(!value).into())?;
+                }
             }
             _ => return Err("invalid unary operator".into()),
         },
@@ -232,6 +240,19 @@ pub(crate) fn apply(
                 return Err("invalid boolean operator".into());
             }
             returns = types.require("Bool")?.clone();
+            // `false and x` is false and `true or x` is true for every x.
+            let absorbing = *operator == Operator::Or;
+            let (left, right) = (truth(&receiver, types)?, truth(b, types)?);
+            let value = if left == Some(absorbing) || right == Some(absorbing) {
+                Some(absorbing)
+            } else if left == Some(!absorbing) && right == Some(!absorbing) {
+                Some(!absorbing)
+            } else {
+                None
+            };
+            if let Some(value) = value {
+                returns = returns.literal(&value.into())?;
+            }
         }
         Call(function) => {
             let (name, result, min, max) = function.signature();
@@ -340,6 +361,43 @@ pub(crate) fn apply(
         source: receiver.value.source,
         returns,
         nullable,
+    })
+}
+
+/// The exact type of an operand: a literal keeps its singleton type.
+fn exact(input: &Input) -> &Type {
+    if input.value.literal {
+        &input.value.value_type
+    } else {
+        &input.value.dtype
+    }
+}
+
+/// `a = b` decided by the operand types: disjoint non-null values are never
+/// equal, and two equal singletons always are.
+fn equality(left: &Input, right: &Input, types: &crate::temporal::Types) -> Result<Option<bool>> {
+    let null = types.require("Null")?;
+    let (a, b) = (
+        exact(left).without_null(null)?,
+        exact(right).without_null(null)?,
+    );
+    if a.is_empty()? || b.is_empty()? {
+        return Ok(None);
+    }
+    if a.disjoint(&b)? {
+        return Ok(Some(false));
+    }
+    let singleton = a.finite_literals().is_some_and(|values| values.len() == 1);
+    Ok((singleton && a == b).then_some(true))
+}
+
+/// The truth value of a Boolean operand whose non-null type is one literal.
+fn truth(input: &Input, types: &crate::temporal::Types) -> Result<Option<bool>> {
+    let null = types.require("Null")?;
+    let value = exact(input).without_null(null)?;
+    Ok(match value.finite_literals().as_deref() {
+        Some([(_, value)]) => value.as_bool(),
+        _ => None,
     })
 }
 

@@ -10,6 +10,7 @@ use std::{
 
 mod branches;
 mod facts;
+pub(crate) mod planner;
 mod relation;
 pub(crate) const SHAPE_MATCHES: &str = "matches_value_shape";
 pub(crate) mod scalar;
@@ -2799,6 +2800,7 @@ impl Compiler {
                 input,
                 dimension_filter,
                 key,
+                parts,
             } => {
                 let (input, changed_input) = self.substitute_source(input, from, to, memo)?;
                 let filter = self.substitute(*dimension_filter, from, to, memo)?;
@@ -2807,6 +2809,7 @@ impl Compiler {
                         input: Box::new(input),
                         dimension_filter: filter,
                         key: key.clone(),
+                        parts: parts.clone(),
                     },
                     changed_input || filter != *dimension_filter,
                 )
@@ -3532,7 +3535,7 @@ impl Compiler {
             .into());
         }
         let local = if matches!(p.plan, Plan::Result { .. }) {
-            self.branch_local(&p, &selected, &[], false)?
+            self.branch_local(&p, &selected, &[], None, false)?
         } else {
             None
         };
@@ -4274,9 +4277,34 @@ impl Compiler {
             }
             let wanted = self.required(&expressions, plan)?;
             let alias = self.alias(plan, "q");
-            if let Some((input, renderer)) =
-                self.branch_row_stage(plan, &expressions, &wanted, &alias, &filters)?
-            {
+            // Every filtered measure reads only the parts selected for it.
+            let mut parts = Some(Vec::new());
+            for aggregate in &aggregates {
+                let selected = match self.expr(*aggregate)?.kind {
+                    ExpressionKind::Aggregate {
+                        metric_source: Some(source),
+                        ..
+                    } => Self::source_parts(&source, plan),
+                    _ => None,
+                };
+                parts = parts.zip(selected).map(|(mut parts, selected)| {
+                    parts.extend(selected);
+                    parts
+                });
+            }
+            let parts = parts.filter(|_| !aggregates.is_empty()).map(|mut parts| {
+                parts.sort_unstable();
+                parts.dedup();
+                parts
+            });
+            if let Some((input, renderer)) = self.branch_row_stage(
+                plan,
+                &expressions,
+                &wanted,
+                &alias,
+                &filters,
+                parts.as_deref(),
+            )? {
                 (input, alias, renderer)
             } else {
                 let input = self.compile_plan(plan, Some(wanted))?;
@@ -4365,6 +4393,7 @@ impl Compiler {
         Ok((input, renderer))
     }
     fn compile_entries(&mut self, entries: Vec<Entry>, source: Source) -> Result<Query> {
+        let (entries, source) = self.selected_parts(entries, source)?;
         if let Some(sql) = self.pushed_filter(&entries, &source)? {
             return Ok(sql);
         }

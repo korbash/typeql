@@ -2378,3 +2378,70 @@ return report
         );
     }
 }
+
+/// Gate 7.1: the planner selects the parts of a filtered population by one
+/// narrowing of the discriminator. A filter on the whole key, not on its
+/// discriminator projection, still proves which part holds its facts; the
+/// other parts are not read.
+#[test]
+fn a_filter_on_the_whole_key_reads_only_the_part_it_selects() {
+    let source = r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('route'),tq.namespace('route_tables')
+tq.use(schema)
+local kind
+for _,route in ipairs{'p1','p2','p3'} do
+  local literal=tq.value(tq.String,route)
+  kind=kind and (kind|literal) or literal
+end
+schema.Event=tq.dimension()
+local event=schema.Event:with_namespace(schema)
+event:declare('id',tq.product{route=kind,native=tq.Integer},{inverse=true})
+event:declare('day',tq.Integer)
+local sources={}
+for _,route in ipairs{'p1','p2','p3'} do
+  local name='EVENT_'..route:upper()
+  local stored=schema.Event:filter(event.id.route:eq(route)):materialized_as{database='fixture',table=name,key={'ID'}}
+  stored.ID,stored.DAY=event.id.native,event.day
+  tables[name]=stored
+  sources[#sources+1]=tables[name]
+end
+event:from(sources)
+local output=tq.file_namespace('output')
+output.Rows=schema.Event:filter(event.id:eq(tq.tuple{route='p2',native=5}))
+local rows=output.Rows:with_namespace(output)
+rows.day=event.day
+return rows
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    let shape = sql_execution::profile(&sql);
+    let reads = shape
+        .table_reads()
+        .keys()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        reads,
+        std::collections::BTreeSet::from([r#""fixture"."EVENT_P2""#]),
+        "{sql}"
+    );
+    let table = |name: &str, rows: Value| {
+        json!({"database":"fixture","name":name,"fields":[{"name":"ID","kind":"integer"},
+            {"name":"DAY","kind":"integer"}],"rows":rows})
+    };
+    assert_eq!(
+        sql_execution::check(
+            &json!({
+                "tables": [table("EVENT_P1", json!([{"ID":5,"DAY":1}])),
+                    table("EVENT_P2", json!([{"ID":5,"DAY":2},{"ID":6,"DAY":3}])),
+                    table("EVENT_P3", json!([{"ID":5,"DAY":4}]))],
+                "queries": [{"name":"whole key", "sql": sql, "parameters": [],
+                    "expected": [{"day": 2}]}]
+            }),
+            false
+        ),
+        1
+    );
+}

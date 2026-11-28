@@ -453,6 +453,61 @@ fn application_inputs(formula: &CellFormula) -> Option<(&CellId, &CellId)> {
 }
 
 impl Evaluator {
+    /// The type of `cell` on the facts whose `subject` has a value in
+    /// `assumed`. Every current-fact input of `cell` that reads `subject` or
+    /// a role of it takes the restricted type, and the types that depend on
+    /// it are evaluated again, as on the facts of a `case` branch.
+    pub(crate) fn type_assuming(
+        &mut self,
+        cell: &CellId,
+        subject: &Term,
+        assumed: &Type,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Type> {
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let mut types = BTreeMap::new();
+        let mut pending = vec![*cell];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let mut path = Vec::new();
+            if projection_relative_to(&term(&id, fetch)?, subject, &mut path) {
+                let mut dtype = Some(assumed.clone());
+                for role in &path {
+                    dtype = match dtype {
+                        Some(dtype) => dtype.role_projection(role, &null)?.map(|role| role.dtype),
+                        None => None,
+                    };
+                }
+                if let Some(dtype) = dtype {
+                    types.insert(id, dtype);
+                    continue;
+                }
+            }
+            let (formula, value) = fetch.read(&id)?;
+            if let Value::Metric(plan) = &value.value {
+                plan.expression.visit_inputs(&mut |input| {
+                    if current_fact_input(&formula, input) {
+                        pending.push(*input);
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        let bounds = BranchBounds {
+            receiver: *cell,
+            types,
+            populations: BTreeMap::new(),
+            reachable: true,
+            enclosing: None,
+        };
+        let key = bounds.key()?;
+        self.branch_cell(cell, &bounds, &key, fetch)?;
+        Ok(value_type(&self.branches.narrowed[&(key, *cell)].1)?.clone())
+    }
+
     /// Re-evaluate types that depend on the tested fact, preserving every
     /// declaration and the original execution domain of each expression.
     fn branch_cell(
@@ -516,10 +571,21 @@ impl Evaluator {
                         .ambient
                         .replace((formula.inputs.clone(), bounds.clone()));
                     self.branches.nested += usize::from(case);
+                    let assuming = std::mem::replace(&mut self.assuming, true);
                     let inferred = self.evaluate(&formula, scoped);
+                    self.assuming = assuming;
                     self.branches.nested -= usize::from(case);
                     self.branches.ambient = previous;
-                    inferred?
+                    match inferred {
+                        // An expression the assumptions make ill-typed is not
+                        // reached on these facts; it keeps its own type.
+                        Ok(inferred) if matches!(inferred.r#type, StaticType::Error) => {
+                            value.clone()
+                        }
+                        Ok(inferred) => inferred,
+                        Err(error) if !error.invalidates_command() => value.clone(),
+                        Err(error) => return Err(error),
+                    }
                 }
             };
             self.restrict_cell_result(&mut value, value_type(&inferred)?.clone())?;

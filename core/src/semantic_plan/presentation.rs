@@ -54,6 +54,7 @@ pub(crate) fn project(
         },
         physical: store,
         day: evaluator.builtin("Day").cloned(),
+        evaluator,
         physical_columns: BTreeMap::new(),
         complete_vertical_joins: BTreeSet::new(),
         active_bindings: BTreeSet::new(),
@@ -73,7 +74,10 @@ pub(crate) fn project(
         Value::Set {
             source: Some(source),
             ..
-        } => view.source(cell, &formula, &source)?,
+        } => {
+            let lowered = view.source(cell, &formula, &source)?;
+            view.read_parts(&formula, &source, lowered)?
+        }
         Value::Set {
             plan: super::values::SetPlan::Static(domain),
             ..
@@ -154,6 +158,9 @@ enum PlanKey {
 struct View<'a> {
     physical: &'a crate::storage::Store,
     day: Option<Type>,
+    /// The narrowing engine of this presentation; its branch memo shares
+    /// equal assumption sets between the filters that read one population.
+    evaluator: super::evaluation::Evaluator,
     physical_columns: BTreeMap<(String, CellId), (usize, String)>,
     complete_vertical_joins: BTreeSet<usize>,
     active_bindings: BTreeSet<String>,
@@ -579,7 +586,10 @@ impl View<'_> {
                     .into_iter();
                 let mut sources = sources
                     .into_iter()
-                    .map(|value| Ok(Box::new(self.source(owner, formula, &value)?)))
+                    .map(|value| {
+                        let lowered = self.source(owner, formula, &value)?;
+                        Ok(Box::new(self.read_parts(formula, &value, lowered)?))
+                    })
                     .collect::<Result<Vec<_>>>()?
                     .into_iter();
                 let mut node = node.try_map_refs(
@@ -1372,6 +1382,7 @@ impl View<'_> {
                     key,
                     input: Box::new(input),
                     dimension_filter: predicate,
+                    parts: None,
                 })
             }
             Source::Image { input, key } => {

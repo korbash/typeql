@@ -133,6 +133,7 @@ metric display_type_errors rust DISPLAY_TYPE_ERROR semantic_plan/presentation/di
 # Gate 6a. Every SQL generator module without tests, printer included.
 generation_lines() { cat "${sql[@]}" | count; }
 printf 'generation_code_lines %s\n' "$(generation_lines)"
+printf 'binding_layer_lines %s\n' "$(cat semantic_plan/presentation.rs semantic_plan/presentation/bindings.rs | count)"
 # Lines of the matched expression with the enclosing function, outside the
 # functions named in $2 (an ERE of names) and outside the printer.
 in_functions() {
