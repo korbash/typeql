@@ -1,7 +1,7 @@
 //! Fact labels are lowered only for the output columns of a display request.
 use super::*;
-use crate::formula::{Branch, Operator};
-use crate::model::StorageKind;
+use crate::formula::{Branch, ValueShape};
+use crate::model::{FactDomain, StorageKind};
 use crate::semantic_plan::identity::BuiltinKind;
 use crate::sets::Node;
 use crate::storage::bindings::columns;
@@ -73,18 +73,14 @@ impl View<'_> {
     }
 
     fn display_union(&mut self, carrier: usize, parts: &[Type], unit: &Type) -> Result<usize> {
-        // A fact tag names its nominal root. Alternatives with the same root
-        // use the display of their common ancestor.
+        // Alternatives with the same nominal root use the display of
+        // their common ancestor.
         let mut roots = BTreeMap::new();
         let mut scalar = BTreeSet::new();
         let mut has_unit = false;
         for part in parts {
             if let Some(base) = bindings::nominal_domain(part)? {
-                roots
-                    .entry(base.key()?)
-                    .or_insert_with(|| (base, Vec::new()))
-                    .1
-                    .push(part);
+                roots.entry(base).or_insert_with(Vec::new).push(part);
             } else if part.subtype(unit)? {
                 has_unit = true;
             } else {
@@ -104,8 +100,8 @@ impl View<'_> {
             kinds.insert(StorageKind::String);
             branches.push((when, value, StorageKind::String));
         }
-        for (name, (base, parts)) in roots {
-            let root = Type::Base(base);
+        for (base, parts) in roots {
+            let root = Type::Base(base.clone());
             let common = std::iter::successors(parts.first().copied(), |ty| ty.refinement_parent())
                 .find(|ty| parts.iter().all(|part| part.ancestor(ty)))
                 .unwrap_or(&root);
@@ -120,17 +116,14 @@ impl View<'_> {
                 };
             kinds.insert(kind);
             let key = self.exact_key(carrier)?;
-            let domain = self.display_call("fact_base", key)?;
-            let tag = self.allocate(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Literal { value: name.into() },
-            })?;
             let when = self.allocate(Expression {
-                meta: Default::default(),
-                kind: ExpressionKind::Compare {
-                    operator: Operator::Equal,
-                    left: domain,
-                    right: tag,
+                meta: crate::formula::Metadata {
+                    shape: Some(ValueShape::Domain(FactDomain::Nominal(base))),
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Call {
+                    name: crate::sql::SHAPE_MATCHES.into(),
+                    arguments: vec![key],
                 },
             })?;
             branches.push((when, value, kind));

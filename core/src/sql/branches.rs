@@ -669,7 +669,9 @@ impl Compiler {
                     .is_some_and(|expr| match &expr.kind {
                         ExpressionKind::Case { .. } => expr.meta.ordered_case,
                         ExpressionKind::Call { name, .. } => {
-                            expr.meta.product_field.is_some() || name == "tuple_roles"
+                            expr.meta.product_field.is_some()
+                                || name == SHAPE_MATCHES
+                                    && matches!(&expr.meta.shape, Some(ValueShape::Roles(_)))
                         }
                         _ => false,
                     })

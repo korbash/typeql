@@ -59,12 +59,23 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
     let sql = crate::sql::compile_graph(graph).unwrap().sql;
     assert!(sql.contains("UNION"), "{sql}");
     assert!(sql.contains("__typeql_fact_identity"), "{sql}");
-    for domain in [&a, &b] {
-        let Type::Base(base) = domain else {
-            unreachable!()
-        };
-        assert!(sql.contains(&base.key().unwrap()), "{sql}");
-    }
+    // A and B may have the same stored ID; the short discriminator still
+    // separates them. Adding A twice must reuse its discriminator.
+    let discriminator = |value| {
+        let prefix = format!("{value} AS \"__typeql_fact_identity_");
+        sql.lines()
+            .filter_map(move |line| line.trim().strip_prefix(&prefix))
+    };
+    let root_a = discriminator(1).collect::<Vec<_>>();
+    let root_b = discriminator(2).collect::<Vec<_>>();
+    assert_eq!(root_a.len(), 2, "{sql}");
+    assert_eq!(root_b.len(), 1, "{sql}");
+    assert_eq!(root_a[0], root_a[1]);
+    assert_eq!(root_a[0], root_b[0]);
+    assert!(
+        !sql.contains("base:") && !sql.contains("ARRAY_CONSTRUCT"),
+        "{sql}"
+    );
     cells[&ab].1.validate_inputs(&cells[&ab].0).unwrap();
 }
 #[test]

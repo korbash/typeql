@@ -301,18 +301,17 @@ fn a_recovered_image_fact_is_its_typed_key_like_the_computed_image() {
             name: key_column,
         }
     );
-    // The computed key of the same roles carries the same role tag.
+    // Roles stay in the shape, while the key arguments remain its two leaves.
     let typed = compiler.fact_key(tuple).unwrap().expect("typed tuple");
-    let ExpressionKind::Call { name, arguments } = compiler.expr(typed).unwrap().kind else {
+    let tuple = compiler.expr(typed).unwrap();
+    let ExpressionKind::Call { name, arguments } = tuple.kind else {
         panic!("tuple key")
     };
     assert_eq!(name, "tuple");
-    assert_eq!(arguments[..2], [country, day]);
+    assert_eq!(arguments, [country, day]);
     assert_eq!(
-        compiler.expr(arguments[2]).unwrap().kind,
-        ExpressionKind::Literal {
-            value: "tuple roles country,day".into()
-        }
+        tuple.meta.shape,
+        Some(ValueShape::Roles(vec!["country".into(), "day".into()]))
     );
 }
 
@@ -331,7 +330,8 @@ fn trusted_storage_and_arithmetic_conversions_fail_loudly() {
     let recovered = decode_stored(
         payload.clone(),
         &crate::model::StoredKey::Scalar(PhysicalType::Int),
-        None,
+        &mut Vec::new(),
+        &|_| None,
     )
     .unwrap();
     let operand = decimal_operand(&payload, Some(PhysicalType::Variant)).unwrap();

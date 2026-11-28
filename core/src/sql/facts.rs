@@ -5,16 +5,7 @@ use super::*;
 use crate::formula::ExpressionKind;
 
 pub(super) use crate::model::{FACT_IDENTITY as FACT, FACT_KEY as KEY};
-pub(super) const FACT_TAG: &str = "__typeql_fact_tag";
 const COUNT: &str = "__typeql_fact_variants";
-
-pub(crate) fn tuple_role_tag<'a>(roles: impl IntoIterator<Item = &'a str>) -> String {
-    // Role names are validated identifiers and cannot contain commas.
-    format!(
-        "tuple roles {}",
-        roles.into_iter().collect::<Vec<_>>().join(",")
-    )
-}
 
 pub(super) fn has_fact_domain(plan: &Relation) -> bool {
     matches!(
@@ -88,27 +79,14 @@ impl Compiler {
                 }
             }
             Expression {
-                meta,
+                mut meta,
                 kind:
                     ExpressionKind::Call {
                         name,
                         mut arguments,
                     },
             } if name == "tuple" => {
-                let mut typed = false;
-                if let Some(fields) = &meta.named_fields {
-                    let roles = fields
-                        .iter()
-                        .map(|field| field.name.as_str())
-                        .collect::<Vec<_>>();
-                    arguments.push(self.graph.expressions.add(Expression {
-                        meta: Default::default(),
-                        kind: ExpressionKind::Literal {
-                            value: tuple_role_tag(roles).into(),
-                        },
-                    })?);
-                    typed = true;
-                }
+                let mut typed = meta.named_fields.is_some() || meta.shape.is_some();
                 for value in &mut arguments {
                     if let Some(key) = self.fact_key(*value)? {
                         *value = key;
@@ -118,8 +96,13 @@ impl Compiler {
                 if !typed {
                     return Ok(None);
                 }
+                if let Some(fields) = meta.named_fields.take() {
+                    meta.shape = Some(ValueShape::Roles(
+                        fields.into_iter().map(|f| f.name).collect(),
+                    ));
+                }
                 Expression {
-                    meta: Default::default(),
+                    meta,
                     kind: ExpressionKind::Call { name, arguments },
                 }
             }
@@ -218,13 +201,14 @@ impl Compiler {
                 };
                 // A value tagged after the lookup: the value and its fact key
                 // share one join.
-                if let ExpressionKind::Call { name, arguments } = self.expr(value)?.kind {
-                    if name == KEY && arguments.get(1) == Some(&original) {
+                let keyed = self.expr(value)?;
+                if let ExpressionKind::Call { name, arguments } = keyed.kind {
+                    if name == KEY && arguments.first() == Some(&original) {
                         return Ok(Some(self.graph.expressions.add(Expression {
-                            meta: Default::default(),
+                            meta: keyed.meta,
                             kind: ExpressionKind::Call {
                                 name,
-                                arguments: vec![arguments[0], id],
+                                arguments: vec![id],
                             },
                         })?));
                     }
@@ -392,7 +376,7 @@ impl Compiler {
             StoredKey::Scalar(_) | StoredKey::ScalarUnion { .. } => Ok(value),
             StoredKey::Nominal(base) => self.tag_fact(value, FactDomain::Nominal(base.clone())),
             StoredKey::Product { roles, left, right } => {
-                let mut exact = Vec::with_capacity(3);
+                let mut exact = Vec::with_capacity(2);
                 for (position, part) in [left.as_ref(), right.as_ref()].into_iter().enumerate() {
                     let carrier = match part {
                         StoredKey::Scalar(carrier) => *carrier,
@@ -414,17 +398,11 @@ impl Compiler {
                     })?;
                     exact.push(self.stored_fact_key(leaf, part, true)?);
                 }
-                if !roles.is_empty() {
-                    let roles = roles.iter().map(String::as_str).collect::<Vec<_>>();
-                    exact.push(self.graph.expressions.add(Expression {
-                        meta: Default::default(),
-                        kind: ExpressionKind::Literal {
-                            value: tuple_role_tag(roles).into(),
-                        },
-                    })?);
-                }
                 let tuple = self.graph.expressions.add(Expression {
-                    meta: Default::default(),
+                    meta: crate::formula::Metadata {
+                        shape: (!roles.is_empty()).then(|| ValueShape::Roles(roles.clone())),
+                        ..Default::default()
+                    },
                     kind: ExpressionKind::Call {
                         name: "tuple".into(),
                         arguments: exact,
@@ -512,59 +490,34 @@ impl Compiler {
         Ok((variant(left)?, variant(right)?))
     }
 
-    pub(super) fn tag_fact(&mut self, value: Id, domain: crate::model::FactDomain) -> Result<Id> {
-        let domain = self.fact_domain_label(domain)?;
-        let tag = self.graph.expressions.add(Expression {
-            meta: Default::default(),
-            kind: ExpressionKind::Literal {
-                value: domain.into(),
-            },
-        })?;
+    pub(super) fn tag_fact(&mut self, value: Id, domain: FactDomain) -> Result<Id> {
         self.graph.expressions.add(Expression {
-            meta: Default::default(),
+            meta: crate::formula::Metadata {
+                shape: Some(ValueShape::Domain(domain)),
+                ..Default::default()
+            },
             kind: ExpressionKind::Call {
                 name: KEY.into(),
-                arguments: vec![tag, value],
+                arguments: vec![value],
             },
         })
     }
 
-    fn fact_domain_label(&mut self, key: FactDomain) -> Result<String> {
-        // A nominal tag must survive different SQL requests and bindings.
-        if let FactDomain::Nominal(base) = &key {
-            return base.key();
-        }
-        let next = self.fact_domains.len() + 1;
-        Ok(self
-            .fact_domains
-            .entry(key)
-            .or_insert_with(|| format!("fact{next}"))
-            .clone())
-    }
-    fn fact_names(
-        selected: &[Column],
-        keep_fact: bool,
-        keep_tag: bool,
-    ) -> impl Iterator<Item = &str> {
+    fn fact_names(selected: &[Column], keep_fact: bool) -> impl Iterator<Item = &str> {
         selected
             .iter()
             .map(|column| column.name.as_str())
             .chain(keep_fact.then_some(FACT))
-            .chain(keep_tag.then_some(FACT_TAG))
     }
 
-    fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool, keep_tag: bool) -> Vec<Sql> {
+    fn fact_columns(selected: &[Column], alias: &str, keep_fact: bool) -> Vec<Sql> {
         let mut columns = selected
             .iter()
             .map(|column| projected_column(alias, column).aliased(&column.name))
             .collect::<Vec<_>>();
-        columns.extend(Self::fact_names(&[], keep_fact, keep_tag).map(|name| {
-            if name == FACT {
-                Sql::logical_column(alias, name).aliased(name)
-            } else {
-                Sql::column(alias, name, PhysicalType::Text, false).aliased(name)
-            }
-        }));
+        if keep_fact {
+            columns.push(Sql::logical_column(alias, FACT).aliased(FACT));
+        }
         if columns.is_empty() {
             columns.push(Sql::int(1).aliased("__row"));
         }
@@ -579,7 +532,7 @@ impl Compiler {
             .extend(required.iter().cloned());
         if p.schema
             .iter()
-            .any(|c| [FACT, FACT_TAG, COUNT].contains(&c.name.as_str()))
+            .any(|c| [FACT, COUNT].contains(&c.name.as_str()))
         {
             return Err("one_of input uses a reserved fact identity column".into());
         }
@@ -641,11 +594,11 @@ impl Compiler {
                 .extend(wanted.iter().cloned());
             let sql = self.compile_plan(id, Some(wanted))?;
             let alias = self.alias(id, "f");
-            let domain = self.fact_domain_label(domain)?;
-            let tag = literal(&domain.into())?;
-            let mut columns = Self::fact_columns(&selected, &alias, false, false);
-            columns.push(tag.clone().aliased(FACT_TAG));
-            columns.push(Sql::product([tag, projected_column(&alias, key)]).aliased(FACT));
+            let mut columns = Self::fact_columns(&selected, &alias, false);
+            columns.push(
+                self.identity(domain, projected_column(&alias, key))
+                    .aliased(FACT),
+            );
             let mut select = Select::new(columns);
             select.from = Some(From::aliased(self.cte(&sql, None), &alias));
             select.query()
@@ -671,11 +624,6 @@ impl Compiler {
                 columns.push(value.aliased(&c.name));
             }
             columns.push(Sql::logical_column(&alias, FACT).aliased(FACT));
-            if self.fact_tags(input)?.is_some() {
-                columns.push(
-                    Sql::column(&alias, FACT_TAG, PhysicalType::Text, false).aliased(FACT_TAG),
-                );
-            }
             let predicates = conditions;
             let mut conditions = Vec::new();
             let mut windows = Vec::new();
@@ -726,12 +674,16 @@ impl Compiler {
                     .aliased(&c.name),
                 );
             }
-            let mut components = vec![Sql::logical_column(&l, FACT), Sql::logical_column(&r, FACT)];
-            if !roles.is_empty() {
-                let roles = roles.iter().map(String::as_str).collect::<Vec<_>>();
-                components.push(literal(&tuple_role_tag(roles).into())?);
-            }
-            columns.push(Sql::product(components).aliased(FACT));
+            let shape = if roles.is_empty() {
+                Shape::Product {
+                    roles: None,
+                    arity: 2,
+                }
+            } else {
+                self.value_shape(ValueShape::Roles(roles.clone()))
+            };
+            let components = [Sql::logical_column(&l, FACT), Sql::logical_column(&r, FACT)];
+            columns.push(Sql::value(ValueOp::Product(shape), components).aliased(FACT));
             let mut select = Select::new(columns);
             select.from = Some(From::aliased(self.cte(&ls, None), &l));
             select
@@ -747,25 +699,26 @@ impl Compiler {
         Ok(sql)
     }
 
-    /// Literal tags that start every fact key of a population, when they are
-    /// known statically. A population with its own fact domain is keyed by
-    /// `ARRAY_CONSTRUCT(tag, identity)` in `compile_facts`.
-    pub(super) fn fact_tags(&mut self, plan: Id) -> Result<Option<BTreeSet<String>>> {
+    fn fact_domains(&mut self, plan: Id) -> Result<Option<Vec<FactDomain>>> {
         let relation = self.plan(plan)?;
         if let Some(domain) = relation.fact_domain {
-            return Ok(Some(BTreeSet::from([self.fact_domain_label(domain)?])));
+            return Ok(Some(vec![domain]));
         }
         match relation.plan {
-            Plan::Project { input, .. } => self.fact_tags(input),
+            Plan::Project { input, .. } => self.fact_domains(input),
             Plan::Union { branches, .. } => {
-                let mut tags = BTreeSet::new();
+                let mut domains = Vec::new();
                 for branch in branches {
-                    let Some(branch) = self.fact_tags(branch)? else {
+                    let Some(branch) = self.fact_domains(branch)? else {
                         return Ok(None);
                     };
-                    tags.extend(branch);
+                    for domain in branch {
+                        if !domains.contains(&domain) {
+                            domains.push(domain);
+                        }
+                    }
                 }
-                Ok(Some(tags))
+                Ok(Some(domains))
             }
             _ => Ok(None),
         }
@@ -779,7 +732,7 @@ impl Compiler {
         value: Id,
         candidate: Id,
         source: &Source,
-    ) -> Result<Option<BTreeSet<String>>> {
+    ) -> Result<Option<Vec<FactDomain>>> {
         let ExpressionKind::Field { plan: union, name } = self.expr(value)?.kind else {
             return Ok(None);
         };
@@ -815,7 +768,7 @@ impl Compiler {
         for branch in branches {
             if let Plan::Project { input, conditions } = self.plan(branch)?.plan {
                 if input == population && conditions == filter.into_iter().collect::<Vec<_>>() {
-                    return self.fact_tags(input);
+                    return self.fact_domains(input);
                 }
             }
         }
@@ -831,7 +784,6 @@ impl Compiler {
     ) -> Result<Query> {
         let mut branches = Vec::new();
         let variant = self.population_key_carrier(plan)? == Some(PhysicalType::Variant);
-        let tag = self.fact_tags(plan)?.is_some();
         let Plan::Union {
             active_parts,
             partition,
@@ -871,17 +823,12 @@ impl Compiler {
                 identity
             };
             columns.push(identity.aliased(FACT));
-            if tag {
-                columns.push(
-                    Sql::column(&alias, FACT_TAG, PhysicalType::Text, false).aliased(FACT_TAG),
-                );
-            }
             let mut select = Select::new(columns);
             select.from = Some(From::aliased(self.cte(&sql, None), &alias));
             branches.push(select.query());
         }
         if branches.is_empty() {
-            let mut columns = Self::fact_names(selected, keep_fact, keep_fact && tag)
+            let mut columns = Self::fact_names(selected, keep_fact)
                 .map(|name| Sql::null().aliased(name))
                 .collect::<Vec<_>>();
             if columns.is_empty() {
@@ -900,7 +847,7 @@ impl Compiler {
             return Ok(if keep_fact {
                 union
             } else {
-                let mut select = Select::new(Self::fact_columns(selected, &alias, false, false));
+                let mut select = Select::new(Self::fact_columns(selected, &alias, false));
                 select.from = Some(From::aliased(self.cte(&union, None), &alias));
                 select.query()
             });
@@ -909,14 +856,14 @@ impl Compiler {
         // belonging to different facts remain separate. It is independent of
         // the consumer's choice of columns, including a zero-column count.
         let union = if branches.len() == 1 {
-            let mut select = Select::new(Self::fact_columns(selected, &alias, true, tag));
+            let mut select = Select::new(Self::fact_columns(selected, &alias, true));
             select.distinct = true;
             select.from = Some(From::aliased(self.cte(&branches[0], None), &alias));
             select.query()
         } else {
             Query::union(branches, false)
         };
-        let mut columns = Self::fact_columns(selected, &alias, true, tag);
+        let mut columns = Self::fact_columns(selected, &alias, true);
         columns.push(
             Sql::window(
                 None,
@@ -933,12 +880,7 @@ impl Compiler {
         // Different requested values for one fact violate metric functionality.
         // A dynamic invalid numeric conversion raises a backend error rather
         // than picking an arbitrary row or silently discarding the fact.
-        let mut select = Select::new(Self::fact_columns(
-            selected,
-            &alias,
-            keep_fact,
-            keep_fact && tag,
-        ));
+        let mut select = Select::new(Self::fact_columns(selected, &alias, keep_fact));
         select.from = Some(From::aliased(self.cte(&counted, None), &alias));
         let count = Sql::column(&alias, COUNT, PhysicalType::Int, false);
         select

@@ -167,6 +167,12 @@ pub(crate) struct ProductField {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub(crate) enum ValueShape {
+    Roles(Vec<String>),
+    Domain(crate::model::FactDomain),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
 pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -187,6 +193,8 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     pub(crate) physical_type: Option<crate::model::PhysicalType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) product_field: Option<ProductField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shape: Option<ValueShape>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) display_kinds: Vec<StorageKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -294,6 +302,7 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             value_type: None,
             physical_type: None,
             product_field: None,
+            shape: None,
             display_kinds: Vec::new(),
             metric_type: None,
             negated: false,
@@ -336,6 +345,7 @@ impl<E, P, S> Metadata<E, P, S> {
             value_type: self.value_type,
             physical_type: self.physical_type,
             product_field: self.product_field,
+            shape: self.shape,
             display_kinds: self.display_kinds,
             metric_type: self.metric_type,
             negated: self.negated,

@@ -1,5 +1,5 @@
 //! SQL lowering over a closed graph, with plan IDs for sources and semantic targets.
-use crate::formula::{Aggregate, ExpressionKind, Operator, Window};
+use crate::formula::{Aggregate, ExpressionKind, Operator, ValueShape, Window};
 use crate::model::{FactDomain, StorageKind};
 use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
@@ -11,12 +11,12 @@ use std::{
 mod branches;
 mod facts;
 mod relation;
-pub(crate) use facts::tuple_role_tag;
+pub(crate) const SHAPE_MATCHES: &str = "matches_value_shape";
 pub(crate) mod scalar;
 use facts::{has_fact_domain, FACT, KEY};
 use relation::{
     Binary, Call, Clause, ColumnRef, From, Guard, GuardTest, JoinClause, JoinKey, JoinOperand,
-    Literal, NativeOp, Query, RelationRef, Select, Sql, Unary, ValueOp,
+    Literal, NativeOp, Query, RelationRef, Select, Shape, Sql, Unary, ValueOp,
 };
 use scalar::{recover, typed_null, widen, PhysicalType};
 
@@ -115,36 +115,72 @@ fn decimal_operand(value: &Sql, source: Option<PhysicalType>) -> Result<Sql> {
     recover(value, PhysicalType::Variant, PhysicalType::Decimal)
 }
 
-fn decode_stored(value: Sql, layout: &crate::model::StoredKey, tag: Option<Sql>) -> Result<Sql> {
+fn stored_element(value: Sql, position: usize) -> Sql {
+    Sql::call(Call::Get, [value, Sql::int(position as u64)])
+}
+
+fn decode_stored(
+    value: Sql,
+    layout: &crate::model::StoredKey,
+    path: &mut Vec<usize>,
+    discriminator: &impl Fn(&[usize]) -> Option<Sql>,
+) -> Result<Sql> {
     use crate::model::StoredKey;
     use PhysicalType as P;
     Ok(match layout {
         StoredKey::Scalar(P::Variant) | StoredKey::Nominal(_) => value,
         StoredKey::Scalar(carrier) => recover(&value, P::Variant, *carrier)?,
+        StoredKey::ScalarUnion { kinds, unit: true } if kinds.is_empty() => Sql::case(
+            [(
+                value.is_null(true),
+                Sql::value(ValueOp::Product(Shape::Unit), []),
+            )],
+            Sql::null(),
+        ),
         StoredKey::ScalarUnion { kinds, unit } => {
             let mask = kinds
                 .iter()
                 .fold(0u16, |mask, kind| mask | (1 << (*kind as u8)));
-            Sql::value(
-                ValueOp::Decode { mask, unit: *unit },
-                [value].into_iter().chain(tag),
-            )
+            let tag = discriminator(path).ok_or("mixed physical reading has no discriminator")?;
+            Sql::value(ValueOp::Decode { mask, unit: *unit }, [value, tag])
         }
         StoredKey::Product { left, right, .. } => {
             let mut parts = Vec::new();
             for (position, layout) in [left, right].into_iter().enumerate() {
-                let leaf = Sql::value(
-                    ValueOp::Field {
-                        position,
-                        carrier: P::Variant,
-                    },
-                    [value.clone()],
-                );
-                parts.push(decode_stored(leaf, layout, None)?);
+                path.push(position);
+                let leaf = decode_stored(
+                    stored_element(value.clone(), position),
+                    layout,
+                    path,
+                    discriminator,
+                )?;
+                path.pop();
+                parts.push(leaf);
             }
             Sql::case([(value.is_null(true), Sql::product(parts))], Sql::null())
         }
     })
+}
+
+fn mixed_paths(
+    layout: &crate::model::StoredKey,
+    path: &mut Vec<usize>,
+    paths: &mut Vec<Vec<usize>>,
+) {
+    use crate::model::StoredKey;
+    match layout {
+        StoredKey::ScalarUnion { kinds, unit } if kinds.len() + usize::from(*unit) > 1 => {
+            paths.push(path.clone());
+        }
+        StoredKey::Product { left, right, .. } => {
+            for (position, layout) in [left, right].into_iter().enumerate() {
+                path.push(position);
+                mixed_paths(layout, path, paths);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
 }
 
 fn physical_column_type(column: &Column) -> PhysicalType {
@@ -170,7 +206,7 @@ fn projected_column(alias: &str, column: &Column) -> Sql {
     )
 }
 
-fn read_column(table: &str, column: &Column, tag: Option<&str>) -> Result<Sql> {
+fn read_column(table: &str, column: &Column, tags: &BTreeMap<Vec<usize>, String>) -> Result<Sql> {
     let physical = column
         .physical
         .as_ref()
@@ -185,9 +221,12 @@ fn read_column(table: &str, column: &Column, tag: Option<&str>) -> Result<Sql> {
         return decode_stored(
             raw.typed(PhysicalType::Variant),
             layout,
-            tag.map(|name| {
-                Sql::column(table, name, PhysicalType::Text, true).typed(PhysicalType::Text)
-            }),
+            &mut Vec::new(),
+            &|path| {
+                tags.get(path).map(|name| {
+                    Sql::column(table, name, PhysicalType::Text, true).typed(PhysicalType::Text)
+                })
+            },
         );
     }
     Ok(match column.physical_type {
@@ -352,7 +391,7 @@ struct MetricJoin {
 #[derive(Default)]
 struct PhysicalRead {
     columns: BTreeMap<String, (PhysicalType, bool)>,
-    type_columns: BTreeMap<String, String>,
+    type_columns: BTreeMap<(String, Vec<usize>), String>,
     consumers: usize,
 }
 
@@ -405,7 +444,7 @@ struct Compiler {
     sql_names: HashMap<Query, String>,
     plan_sql: HashMap<(Id, String), Query>,
     compiling: HashSet<(Id, String)>,
-    fact_domains: HashMap<FactDomain, String>,
+    shapes: HashMap<ValueShape, usize>,
     fact_dependencies: HashMap<Id, BTreeSet<String>>,
     reuse_check: HashMap<Id, bool>,
     properties: HashMap<Id, ExpressionProperties>,
@@ -541,6 +580,37 @@ impl Compiler {
         Ok(conditions)
     }
 
+    fn value_shape(&mut self, shape: ValueShape) -> Shape {
+        let next = self.shapes.len();
+        let arity = match &shape {
+            ValueShape::Roles(roles) => Some(roles.len()),
+            ValueShape::Domain(_) => None,
+        };
+        let index = *self.shapes.entry(shape).or_insert(next);
+        arity.map_or(Shape::Identity(index), |arity| Shape::Product {
+            roles: Some(index),
+            arity,
+        })
+    }
+
+    fn tuple_shape(&mut self, expression: &Expression, arity: usize) -> Shape {
+        let roles = expression.meta.shape.clone().or_else(|| {
+            expression.meta.named_fields.as_ref().map(|fields| {
+                ValueShape::Roles(fields.iter().map(|field| field.name.clone()).collect())
+            })
+        });
+        roles.map_or(Shape::Product { roles: None, arity }, |roles| {
+            self.value_shape(roles)
+        })
+    }
+
+    fn identity(&mut self, domain: FactDomain, key: Sql) -> Sql {
+        let Shape::Identity(domain) = self.value_shape(ValueShape::Domain(domain)) else {
+            unreachable!()
+        };
+        Sql::value(ValueOp::Identity(domain), [key])
+    }
+
     fn new(graph: Graph) -> Self {
         let plans = graph
             .plans
@@ -562,7 +632,7 @@ impl Compiler {
             sql_names: HashMap::new(),
             plan_sql: HashMap::new(),
             compiling: HashSet::new(),
-            fact_domains: HashMap::new(),
+            shapes: HashMap::new(),
             fact_dependencies: HashMap::new(),
             reuse_check: HashMap::new(),
             properties: HashMap::new(),
@@ -1309,26 +1379,6 @@ impl Compiler {
         Ok(Some(leaves))
     }
 
-    fn tuple_equality(&mut self, left: Id, right: Id, r: &mut Renderer) -> Result<Option<Sql>> {
-        let (Some(left), Some(right)) = (self.tuple_leaves(left)?, self.tuple_leaves(right)?)
-        else {
-            return Ok(None);
-        };
-        if !left
-            .iter()
-            .map(|(path, _)| path)
-            .eq(right.iter().map(|(path, _)| path))
-        {
-            return Ok(None);
-        }
-        let mut clauses = Vec::new();
-        for ((_, left), (_, right)) in left.into_iter().zip(right) {
-            let (left, right) = self.scalar_pair(left, right, r)?;
-            clauses.push(Sql::value(ValueOp::ComponentEqual, [left, right]));
-        }
-        Ok(Some(Sql::predicates(true, true, clauses)))
-    }
-
     fn utc_day_range(&mut self, day: Id, target: Id, r: &mut Renderer) -> Result<Option<Sql>> {
         let ExpressionKind::Call { name, arguments } = self.expr(day)?.kind else {
             return Ok(None);
@@ -1451,7 +1501,7 @@ impl Compiler {
             Expression {
                 kind: ExpressionKind::Unit {},
                 ..
-            } => Sql::product([]),
+            } => Sql::value(ValueOp::Product(Shape::Unit), []),
             Expression {
                 meta,
                 kind: ExpressionKind::Literal { value, .. },
@@ -1487,13 +1537,6 @@ impl Compiler {
                     }
                 }
                 let (left, right) = self.fact_keys(*left, *right)?;
-                if let Some(equality) = self.tuple_equality(left, right, r)? {
-                    return Ok(if *operator == Operator::Equal {
-                        equality
-                    } else {
-                        Sql::unary(Unary::Not, equality, true)
-                    });
-                }
                 let (left, right) = self.scalar_pair(left, right, r)?;
                 Sql::value(
                     ValueOp::Equal(*operator == Operator::NotEqual),
@@ -1753,13 +1796,13 @@ impl Compiler {
                 let source = candidate_source.as_ref();
                 let tags = self.branch_membership(*value, *candidate, source)?;
                 let (value, candidate) = self.membership_keys(*value, *candidate)?;
-                if let Some(tags) = tags {
-                    let tags = tags
-                        .into_iter()
-                        .map(|tag| literal(&tag.into()))
-                        .collect::<Result<Vec<_>>>()?;
-                    let tag = self.render_fact_tag(value, r)?;
-                    return Ok(Sql::in_list(tag, tags, true));
+                if let Some(domains) = tags {
+                    let value = self.render(value, r)?;
+                    let tests = domains.into_iter().map(|domain| {
+                        let shape = self.value_shape(ValueShape::Domain(domain));
+                        Sql::value(ValueOp::ShapeMatches(shape), [value.clone()])
+                    });
+                    return Ok(Sql::predicates(false, true, tests));
                 }
                 // Facts of one base compare their identities untagged.
                 let (value, candidate) = self.untagged(value, candidate)?;
@@ -1901,14 +1944,6 @@ impl Compiler {
                     let mut values = Vec::new();
                     for value in partition_by.clone() {
                         let key = self.fact_key(value)?.unwrap_or(value);
-                        if !r.overrides.contains_key(&self.key(key)?) {
-                            if let Some(leaves) = self.tuple_leaves(key)? {
-                                for (_, leaf) in leaves {
-                                    values.push(self.render(leaf, r)?);
-                                }
-                                continue;
-                            }
-                        }
                         let rendered = self.render(key, r)?;
                         if self.may_be_null(key)? {
                             null_keys.push(rendered.clone().is_null(false));
@@ -1976,20 +2011,21 @@ impl Compiler {
             return Err("expected a scalar SQL call".into());
         };
         let name = name.as_str();
-        if name == "tuple_roles" {
+        if name == SHAPE_MATCHES {
             let [value] = operands[..] else {
-                return Err("tuple_roles expects one value".into());
+                return Err("shape membership expects one value".into());
             };
-            return self.render_tuple_roles(value, r);
-        }
-        if name == crate::semantic_plan::membership::FACT_TAG {
-            let [value] = operands[..] else {
-                return Err("fact_tag expects one value".into());
-            };
-            let key = self
-                .fact_key(value)?
-                .ok_or("fact_tag expects a fact-valued value")?;
-            return self.render_fact_tag(key, r);
+            let shape = e
+                .meta
+                .shape
+                .clone()
+                .ok_or("shape membership has no layout")?;
+            let value = self.fact_key(value)?.unwrap_or(value);
+            let shape = self.value_shape(shape);
+            return Ok(Sql::value(
+                ValueOp::ShapeMatches(shape),
+                [self.render(value, r)?],
+            ));
         }
         if let Some(slot) = self.tuple_slot(&e.meta, operands)? {
             // An aggregate stage may already have materialized the tuple
@@ -2107,14 +2143,13 @@ impl Compiler {
             SqlSyntax::ConvertTimezone => {
                 Sql::call(Call::ConvertTimezone, [arg(1)?.clone(), arg(0)?.clone()])
             }
-            SqlSyntax::Tuple => Sql::product(args),
-            SqlSyntax::FactKey => Sql::case(
-                [(
-                    arg(1)?.clone().is_null(true),
-                    Sql::product([arg(0)?.clone(), arg(1)?.clone()]),
-                )],
-                Sql::null(),
-            ),
+            SqlSyntax::Tuple => Sql::value(ValueOp::Product(self.tuple_shape(e, args.len())), args),
+            SqlSyntax::FactKey => {
+                let Some(ValueShape::Domain(domain)) = e.meta.shape.clone() else {
+                    return Err("identity has no logical domain".into());
+                };
+                self.identity(domain, arg(0)?.clone())
+            }
             SqlSyntax::UtcDate => scalar::utc_date(arg(0)?),
             SqlSyntax::UtcWeek => scalar::utc_week(arg(0)?)?,
             SqlSyntax::AddSeconds => scalar::add_seconds(
@@ -2136,16 +2171,9 @@ impl Compiler {
                 true,
             ),
             _ if name == "is_unit_key" => Sql::value(ValueOp::IsUnit, [arg(0)?.clone()]),
-            _ if name == "fact_base" => Sql::value(
-                ValueOp::Field {
-                    position: 0,
-                    carrier: PhysicalType::Text,
-                },
-                [arg(0)?.clone()],
-            ),
+            _ if name == "typeof" => arg(0)?.clone().type_name(),
             _ if name == "to_varchar" => widen(arg(0)?, PhysicalType::Variant, PhysicalType::Text)?,
             _ if name == "to_variant" => Sql::value(ValueOp::Variant, [arg(0)?.clone()]),
-            _ if name == "typeof" => arg(0)?.clone().type_name(),
             _ if name == "is_array" => Sql::value(ValueOp::IsProduct, [arg(0)?.clone()]),
             _ if name == "display_date" => {
                 let source = self
@@ -2190,57 +2218,6 @@ impl Compiler {
         })
     }
 
-    fn render_tuple_roles(&mut self, value: Id, renderer: &mut Renderer) -> Result<Sql> {
-        let key = self
-            .fact_key(value)?
-            .ok_or("tuple roles require a named product key")?;
-        let key = self.render(key, renderer)?;
-        Ok(Sql::value(
-            ValueOp::Field {
-                position: 2,
-                carrier: PhysicalType::Text,
-            },
-            [key],
-        ))
-    }
-
-    fn render_fact_tag(&mut self, key: Id, renderer: &mut Renderer) -> Result<Sql> {
-        if let ExpressionKind::Call { name, arguments } = self.expr(key)?.kind {
-            if name == KEY {
-                if let [tag, value] = arguments[..] {
-                    let tag = self.render(tag, renderer)?;
-                    if !self.may_be_null(value)? {
-                        return Ok(tag);
-                    }
-                    let value = self.render(value, renderer)?;
-                    return Ok(Sql::case([(value.is_null(true), tag)], Sql::null()));
-                }
-            }
-        }
-        if let ExpressionKind::Field { plan, name } = self.expr(key)?.kind {
-            if name == KEY
-                && self.fact_tags(plan)?.is_some()
-                && !renderer.overrides.contains_key(&self.key(key)?)
-            {
-                if let Some(alias) = renderer.context.get(&plan) {
-                    return Ok(Sql::column(
-                        alias,
-                        facts::FACT_TAG,
-                        PhysicalType::Text,
-                        false,
-                    ));
-                }
-            }
-        }
-        let key = self.render(key, renderer)?;
-        Ok(Sql::value(
-            ValueOp::Field {
-                position: 0,
-                carrier: PhysicalType::Text,
-            },
-            [key],
-        ))
-    }
     fn property(&mut self, id: Id, e: &Expression, r: &mut Renderer) -> Result<Sql> {
         let Expression {
             meta,
@@ -2303,7 +2280,7 @@ impl Compiler {
         // exact identifier can be used even when an optional metric has
         // guarded the identity with a CASE.
         if let (Some(exact), Some(FactDomain::Nominal(base))) = (typed, &plan.fact_domain) {
-            if self.nominal_carrier(exact, *parent, &base.key()?)? {
+            if self.nominal_carrier(exact, *parent, base)? {
                 if *field_name == identity
                     && matches!(self.expr(exact)?.kind, ExpressionKind::Call { ref name, .. } if name == KEY)
                 {
@@ -2321,7 +2298,12 @@ impl Compiler {
         self.join_property(&plan, rendered, identity, field_name, meta.inner_join, r)
     }
 
-    fn nominal_carrier(&self, key: Id, value: Id, tag: &str) -> Result<bool> {
+    fn nominal_carrier(
+        &self,
+        key: Id,
+        value: Id,
+        base: &crate::semantic_plan::identity::BaseIdentity,
+    ) -> Result<bool> {
         let mut pending = vec![(key, value)];
         let mut seen = HashSet::new();
         while let Some((key, value)) = pending.pop() {
@@ -2331,12 +2313,12 @@ impl Compiler {
             match (&self.expression(key)?.kind, &self.expression(value)?.kind) {
                 (ExpressionKind::Null {}, ExpressionKind::Null {}) => {}
                 (ExpressionKind::Call { name, arguments }, _) if name == KEY => {
-                    let [key_tag, carrier] = arguments.as_slice() else {
+                    let [carrier] = arguments.as_slice() else {
                         return Ok(false);
                     };
                     if *carrier != value
-                        || !matches!(&self.expression(*key_tag)?.kind,
-                            ExpressionKind::Literal { value: crate::datum::Datum::String(text) } if text == tag)
+                        || !matches!(&self.expression(key)?.meta.shape,
+                            Some(ValueShape::Domain(FactDomain::Nominal(root))) if root == base)
                     {
                         return Ok(false);
                     }
@@ -2514,7 +2496,7 @@ impl Compiler {
             if let (Some(FactDomain::Nominal(base)), Some(key)) =
                 (plan.fact_domain, self.fact_key(parent)?)
             {
-                if self.nominal_carrier(key, parent, &base.key()?)? {
+                if self.nominal_carrier(key, parent, &base)? {
                     return Ok(Some(branch.then_value));
                 }
             }
@@ -2630,25 +2612,23 @@ impl Compiler {
             matched.is_null(true),
         )
     }
-    /// Two fact keys with one literal tag are equal exactly when their
-    /// values are: a join compares the values, not tagged arrays.
+    /// Within one statically known domain the key alone establishes identity.
     fn untagged(&mut self, left: Id, right: Id) -> Result<(Id, Id)> {
-        let tagged = |c: &mut Self, id: Id| -> Result<Option<(crate::datum::Datum, Id)>> {
-            let ExpressionKind::Call { name, arguments } = c.expr(id)?.kind else {
+        let identity = |c: &mut Self, id: Id| -> Result<Option<(ValueShape, Id)>> {
+            let expression = c.expr(id)?;
+            let ExpressionKind::Call { name, arguments } = expression.kind else {
                 return Ok(None);
             };
-            let [tag, value] = arguments[..] else {
+            let [value] = arguments[..] else {
                 return Ok(None);
             };
-            if name != KEY {
-                return Ok(None);
-            }
-            Ok(match c.expr(tag)?.kind {
-                ExpressionKind::Literal { value: tag } => Some((tag, value)),
-                _ => None,
+            Ok(if name == KEY {
+                expression.meta.shape.map(|domain| (domain, value))
+            } else {
+                None
             })
         };
-        Ok(match (tagged(self, left)?, tagged(self, right)?) {
+        Ok(match (identity(self, left)?, identity(self, right)?) {
             (Some((a, left)), Some((b, right))) if a == b => (left, right),
             _ => (left, right),
         })
@@ -3166,8 +3146,8 @@ impl Compiler {
         self.cte(&result.query(), Some("asof"))
     }
 
-    /// An inverse over a constructed tuple has one equality per leaf.
-    /// The tuple is present even if any of those leaves is null.
+    /// Keep the local inverse route for constructed tuple keys. The column
+    /// layout supplies the component equalities and their null handling.
     fn tuple_lookup(
         &mut self,
         lookup: Id,
@@ -3195,7 +3175,6 @@ impl Compiler {
             .into_iter()
             .zip(targets)
             .map(|((_, probe), (_, target))| (probe, target));
-        let mut leaves = Vec::new();
         for (probe, target) in pairs {
             let (Some(probe_type), Some(target_type)) =
                 (self.scalar_carrier(probe)?, self.scalar_carrier(target)?)
@@ -3205,7 +3184,6 @@ impl Compiler {
             if target_type == PhysicalType::Variant || probe_type != target_type {
                 return Ok(None);
             }
-            leaves.push((probe, target));
         }
         let key = LookupKey::Metric {
             probe: ProbeKey {
@@ -3217,22 +3195,11 @@ impl Compiler {
         if let Some(found) = renderer.lookups.get(&key) {
             return Ok(Some(found.qualified()));
         }
-        let mut entries = Vec::new();
-        let mut keys = Vec::new();
-        for (index, (probe, target)) in leaves.into_iter().enumerate() {
-            let column = numbered_name("__key_", index);
-            let null_safe = self.may_be_null(probe)? && self.may_be_null(target)?;
-            let probe = self.join_probe(probe, renderer)?.operand;
-            keys.push(JoinKey {
-                probe: probe.guarded_value(),
-                column: column.clone(),
-                null_safe,
-            });
-            entries.push(Entry {
-                name: column,
-                expression: target,
-            });
-        }
+        let probe = self.join_probe(parent, renderer)?.operand.guarded_value();
+        let mut entries = vec![Entry {
+            name: "__key".into(),
+            expression: target,
+        }];
         let name = self
             .expr(lookup)?
             .meta
@@ -3250,9 +3217,9 @@ impl Compiler {
         });
         let input = self.compile_entries(entries, source.clone())?;
         let relation = self.cte(&input, Some(&name));
-        renderer
-            .joins
-            .push(Join::Sql(JoinClause::keys(relation, &alias, keys)));
+        renderer.joins.push(Join::Sql(JoinClause::equal(
+            relation, &alias, probe, "__key",
+        )));
         let result = column.qualified();
         renderer.lookups.insert(key, column);
         Ok(Some(result))
@@ -3417,13 +3384,11 @@ impl Relation {
     }
 }
 
-fn physical_read_label(plan: &Relation) -> Result<Sql> {
-    let Some(FactDomain::PhysicalRead(binding)) = plan.fact_domain.as_ref() else {
-        return Err(crate::CoreError::Internal(
-            "physical read has no fact identity".into(),
-        ));
-    };
-    literal(&format!("read:{binding}").into())
+fn physical_read_domain(plan: &Relation) -> Result<FactDomain> {
+    match &plan.fact_domain {
+        Some(domain @ FactDomain::PhysicalRead(_)) => Ok(domain.clone()),
+        _ => Err("physical read has no fact identity".into()),
+    }
 }
 
 pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
@@ -3443,29 +3408,39 @@ pub(crate) fn compile_graph(graph: Graph) -> Result<CompiledQuery> {
 
 impl Compiler {
     fn read_source_column(&mut self, table: &str, alias: &str, column: &Column) -> Result<Sql> {
-        let tag =
-            if let (Some(physical), Some(crate::model::StoredKey::ScalarUnion { .. })) =
-                (&column.physical, &column.stored_key)
-            {
-                let read = self.reads.entry(table.into()).or_default();
-                let tag =
-                    read.type_columns
-                        .entry(physical.clone())
-                        .or_insert_with(|| {
-                            let mut name = format!("__typeql_kind_{physical}");
-                            while self.graph.plans.iter().any(|plan| {
-                    matches!(&plan.plan, Plan::Table { table: source } if source == table)
-                        && plan.schema.iter().any(|column| column.physical.as_ref() == Some(&name))
-                }) {
-                    name.insert(0, '_');
-                }
-                            name
-                        });
-                Some(tag.as_str())
-            } else {
-                None
-            };
-        read_column(alias, column, tag)
+        let mut tags = BTreeMap::new();
+        if let (Some(physical), Some(layout)) = (&column.physical, &column.stored_key) {
+            let mut paths = Vec::new();
+            mixed_paths(layout, &mut Vec::new(), &mut paths);
+            let read = self.reads.entry(table.into()).or_default();
+            for path in paths {
+                let slot = (physical.clone(), path.clone());
+                let name = if let Some(name) = read.type_columns.get(&slot) {
+                    name.clone()
+                } else {
+                    let mut name = format!("__typeql_kind_{physical}");
+                    for position in path.iter() {
+                        name.push('_');
+                        name.push_str(&position.to_string());
+                    }
+                    while read.type_columns.values().any(|other| *other == name)
+                        || self.graph.plans.iter().any(|plan| {
+                            matches!(&plan.plan, Plan::Table { table: source } if source == table)
+                                && plan
+                                    .schema
+                                    .iter()
+                                    .any(|column| column.physical.as_ref() == Some(&name))
+                        })
+                    {
+                        name.insert(0, '_');
+                    }
+                    read.type_columns.insert(slot, name.clone());
+                    name
+                };
+                tags.insert(path, name);
+            }
+        }
+        read_column(alias, column, &tags)
     }
 
     fn physical_read(
@@ -3496,8 +3471,9 @@ impl Compiler {
                         Sql::column(&alias, name, *physical, *nullable)
                     })
                     .collect::<Vec<_>>();
-                columns.extend(read.type_columns.iter().map(|(name, kind)| {
+                columns.extend(read.type_columns.iter().map(|((name, path), kind)| {
                     let raw = Sql::column(&alias, name, PhysicalType::Variant, true);
+                    let raw = path.iter().copied().fold(raw, stored_element);
                     Sql::call(Call::Typeof, [raw]).aliased(kind)
                 }));
                 if columns.is_empty() {
@@ -3620,12 +3596,10 @@ impl Compiler {
                         for c in &selected {
                             if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
                                 columns.push(
-                                    Sql::product([
-                                        physical_read_label(&p)?,
-                                        literal(&crate::datum::Datum::Unsigned(
-                                            (index + 1) as u64,
-                                        ))?,
-                                    ])
+                                    self.identity(
+                                        physical_read_domain(&p)?,
+                                        Sql::int((index + 1) as u64),
+                                    )
                                     .aliased(&c.name),
                                 );
                                 continue;
@@ -3698,7 +3672,7 @@ impl Compiler {
                     let mut columns = Vec::new();
                     for c in &selected {
                         if c.name == crate::model::READ_IDENTITY && c.physical.is_none() {
-                            let mut identity = vec![physical_read_label(&p)?];
+                            let mut identity = Vec::new();
                             for name in p.row_key.iter().flatten() {
                                 let column = p
                                     .schema
@@ -3707,7 +3681,15 @@ impl Compiler {
                                     .ok_or("row key has no physical column")?;
                                 identity.push(self.read_source_column(table, &alias, column)?);
                             }
-                            columns.push(Sql::product(identity).aliased(&c.name));
+                            let identity = if identity.len() == 1 {
+                                identity.pop().unwrap()
+                            } else {
+                                Sql::product(identity)
+                            };
+                            columns.push(
+                                self.identity(physical_read_domain(&p)?, identity)
+                                    .aliased(&c.name),
+                            );
                             continue;
                         }
                         columns.push(self.read_source_column(table, &alias, c)?.aliased(&c.name));
@@ -3941,29 +3923,6 @@ impl Compiler {
         let key = self.fact_key(id)?.unwrap_or(id);
         let mut values = Vec::new();
         for value in [id, key] {
-            if !renderer.overrides.contains_key(&self.key(value)?) {
-                if let Some(leaves) = self.tuple_leaves(value)? {
-                    let mut found = false;
-                    for (_, leaf) in leaves {
-                        if matches!(
-                            self.expr(leaf)?.kind,
-                            ExpressionKind::Literal { .. }
-                                | ExpressionKind::Null {}
-                                | ExpressionKind::Unit {}
-                        ) {
-                            continue;
-                        }
-                        found = true;
-                        let rendered = self.render(leaf, renderer)?;
-                        if !values.contains(&rendered) {
-                            values.push(rendered);
-                        }
-                    }
-                    if found {
-                        continue;
-                    }
-                }
-            }
             let rendered = self.render(value, renderer)?;
             if !values.contains(&rendered) {
                 values.push(rendered);

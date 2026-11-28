@@ -118,7 +118,9 @@ cast_modes_outside_owner() {
 }
 metric cast_modes_outside_owner cast_modes_outside_owner
 metric value_kind rust 'value_kind' .
-metric data_tags expression 'product:|tuple_role_tag|fact_domain_label|FACT_TAG|read:\{' .
+# Count former row-label literals and their owners, excluding module paths.
+# The historic expression also counted product:: calls and two cache keys.
+metric data_tags expression 'product:[^:]|tuple_role_tag|fact_domain_label|FACT_TAG|read:\{' .
 metric type_checks_legacy_spellings rust 'TYPEOF\(' sql.rs sql
 metric type_checks_typed_constructors expression 'Sql::call\(Call::Typeof' sql.rs sql
 metric type_checks expression 'TYPEOF\(|Sql::call\(Call::Typeof' sql.rs sql

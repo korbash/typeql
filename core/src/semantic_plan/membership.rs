@@ -8,8 +8,6 @@ use crate::{
     membership::Check,
 };
 type Result<T> = std::result::Result<T, crate::CoreError>;
-/// The base tag of a fact key: `GET(key, 0)` in SQL.
-pub(crate) const FACT_TAG: &str = "fact_tag";
 /// A dynamic set carries its actual candidate identity and logical source. Its
 /// conservative type alone never identifies its population.
 pub(crate) struct Population {
@@ -200,10 +198,18 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
                 population.target == *target && population.whole && !population.parameter
             }) =>
         {
-            equal(
-                Expr::call(FACT_TAG, vec![raw.clone()]),
-                literal(base.key()?.into()),
-            )
+            node(Expression {
+                meta: Metadata {
+                    shape: Some(crate::formula::ValueShape::Domain(
+                        crate::model::FactDomain::Nominal(base.clone()),
+                    )),
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Call {
+                    name: crate::sql::SHAPE_MATCHES.into(),
+                    arguments: vec![raw.clone()],
+                },
+            })
         }
         Check::Lookup(target) => {
             let population = populations

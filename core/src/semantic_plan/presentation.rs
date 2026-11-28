@@ -140,6 +140,17 @@ struct Pullback {
     source: model::Source,
     row: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PlanKey {
+    Read(String),
+    Population(String),
+    Union(String),
+    Product(String),
+    Inverse { binding: String, metric: CellId },
+    Implementation { binding: String, population: String },
+    Joined(usize),
+}
+
 struct View<'a> {
     physical: &'a crate::storage::Store,
     day: Option<Type>,
@@ -157,7 +168,7 @@ struct View<'a> {
     fetch: CellOverlay<'a>,
     expressions: Expressions,
     plans: Vec<model::Relation>,
-    nominal_plans: BTreeMap<String, usize>,
+    nominal_plans: BTreeMap<PlanKey, usize>,
     cells: BTreeMap<(Option<String>, usize, CellId), usize>,
     active: BTreeSet<(Option<String>, usize, CellId)>,
 }
@@ -1175,7 +1186,7 @@ impl View<'_> {
                 if distinct.len() == 1 {
                     return self.source(owner, formula, distinct.into_values().next().unwrap());
                 }
-                let key = format!("union:{}", self.source_key(source, formula)?);
+                let key = PlanKey::Union(self.source_key(source, formula)?);
                 let id = if let Some(id) = self.nominal_plans.get(&key) {
                     *id
                 } else {
@@ -1262,7 +1273,7 @@ impl View<'_> {
                 right,
                 roles: names,
             } => {
-                let key = format!("product:{}", self.source_key(source, formula)?);
+                let key = PlanKey::Product(self.source_key(source, formula)?);
                 let id = if let Some(id) = self.nominal_plans.get(&key) {
                     *id
                 } else {
@@ -1365,7 +1376,10 @@ impl View<'_> {
             }
             Source::Image { input, key } => {
                 let source_key = self.source_key(source, formula)?;
-                let plan = if let Some(plan) = self.nominal_plans.get(&source_key) {
+                let plan = if let Some(plan) = self
+                    .nominal_plans
+                    .get(&PlanKey::Population(source_key.clone()))
+                {
                     *plan
                 } else {
                     let input = self.source(owner, formula, input)?;
@@ -1395,7 +1409,8 @@ impl View<'_> {
                     );
                     self.plans[plan - 1].name = "Image".into();
                     self.plans[plan - 1].schema[0].kind = kind;
-                    self.nominal_plans.insert(source_key, plan);
+                    self.nominal_plans
+                        .insert(PlanKey::Population(source_key), plan);
                     plan
                 };
                 Ok(model::Source::relation(plan))

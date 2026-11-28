@@ -83,6 +83,13 @@ pub(super) enum Expression {
     Value(ValueOp, Vec<Sql>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum Shape {
+    Unit,
+    Product { roles: Option<usize>, arity: usize },
+    Identity(usize),
+}
+
 /// Operations whose result layout depends on that of their operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum ValueOp {
@@ -94,7 +101,9 @@ pub(super) enum ValueOp {
     },
     MovablePredicate,
     WindowResult,
-    Product,
+    Product(Shape),
+    Identity(usize),
+    ShapeMatches(Shape),
     Field {
         position: usize,
         carrier: PhysicalType,
@@ -107,7 +116,6 @@ pub(super) enum ValueOp {
     Boolean {
         and: bool,
     },
-    ComponentEqual,
     Arithmetic(Operator),
     In,
     IsUnit,
@@ -219,7 +227,9 @@ impl ValueOp {
             Self::Null => (P::Text, true),
             Self::TypedNull(p) => (p, true),
             Self::Scalar { carrier, nullable } => (carrier, nullable),
-            Self::Product => (P::Variant, false),
+            Self::Product(_) => (P::Variant, false),
+            Self::Identity(_) => (P::Variant, any_null()),
+            Self::ShapeMatches(_) => (P::Bool, false),
             Self::Field { carrier, .. } => (carrier, true),
             Self::Variant | Self::Decode { .. } => (P::Variant, any_null()),
             Self::Case => {
@@ -247,7 +257,7 @@ impl ValueOp {
             | Self::In
             | Self::IsUnit
             | Self::IsProduct => (P::Bool, any_null()),
-            Self::IsNull(_) | Self::ComponentEqual => (P::Bool, false),
+            Self::IsNull(_) => (P::Bool, false),
             Self::Arithmetic(op) => {
                 let binary = NativeOp::Binary {
                     op: Binary::Operator(op),
@@ -451,7 +461,14 @@ impl Sql {
     }
 
     pub(super) fn product(values: impl IntoIterator<Item = Self>) -> Self {
-        Self::value(ValueOp::Product, values)
+        let values = values.into_iter().collect::<Vec<_>>();
+        Self::value(
+            ValueOp::Product(Shape::Product {
+                roles: None,
+                arity: values.len(),
+            }),
+            values,
+        )
     }
 
     pub(super) fn case(branches: impl IntoIterator<Item = (Self, Self)>, fallback: Self) -> Self {
@@ -1782,7 +1799,7 @@ fn reuse_input_lookup(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String
                     };
                     probe.relation == *alias
                         && projection.get(probe.name.as_str()) == Some(value)
-                        && (key.null_safe || value.is_nonnull_literal())
+                        && (key.null_safe || !value.nullable())
                 }) =>
             {
                 aliases.insert(join_alias.clone());

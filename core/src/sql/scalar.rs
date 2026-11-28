@@ -702,7 +702,7 @@ impl Compiler {
                 .as_ref()
                 .is_none_or(|data| data.nullable),
             // A fact key is null exactly when its carrier is null.
-            ExpressionKind::Call { name, arguments } if name == KEY => match arguments.get(1) {
+            ExpressionKind::Call { name, arguments } if name == KEY => match arguments.first() {
                 Some(&carrier) => self.may_be_null(carrier)?,
                 None => false,
             },
@@ -1024,41 +1024,8 @@ pub(super) fn display(value: &Sql, physical: PhysicalType, mask: u8) -> Sql {
             mask,
         ),
         Time => call_with_text(Call::ToChar, value, "HH24:MI:SS.FF9"),
-        Variant => display_variant(value, mask),
+        Variant => render_text(value),
     }
-}
-
-fn display_variant(value: &Sql, mask: u8) -> Sql {
-    use PhysicalType::*;
-    let kind = Sql::call(Call::Typeof, [render_variant(value)]);
-    let mut arms = Vec::new();
-    for (physical, enabled) in [
-        (Bool, mask & 4 != 0),
-        (Date, mask & 1 != 0),
-        (Time, mask & 8 != 0),
-        (Timestamp, mask & 3 != 0),
-        (Double, mask & 16 != 0),
-    ] {
-        if enabled {
-            let payload = cast_scalar(value, Variant, physical, CastMode::GuardedChecked);
-            let text = display(&payload, physical, mask);
-            let tags: &[_] = if physical == Timestamp {
-                &["TIMESTAMP_NTZ", "TIMESTAMP_LTZ", "TIMESTAMP_TZ"]
-            } else {
-                &[physical.variant_tag()]
-            };
-            arms.extend(tags.iter().map(|tag| (Sql::text(*tag), text.clone())));
-        }
-    }
-    if mask & 16 != 0 {
-        let decimal = decimal_variant(value);
-        arms.extend([
-            (Sql::text("DECIMAL"), decimal.clone()),
-            (Sql::text("DECFLOAT"), decimal),
-            (Sql::text("INTEGER"), decimal_fixed(value)),
-        ]);
-    }
-    Sql::native_case(Some(kind), arms, Some(render_text(value)))
 }
 
 pub(super) fn date_literal(value: &Sql, datum: &crate::datum::Datum) -> Option<Sql> {

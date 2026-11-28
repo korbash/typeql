@@ -128,7 +128,7 @@ impl View<'_> {
         // A table joined by identity is read by the identity of the fact of
         // the population (reverse-sources.md «Несколько таблиц одного
         // множества»).
-        if let Some(&population) = self.nominal_plans.get(&format!("joined:{plan}")) {
+        if let Some(&population) = self.nominal_plans.get(&PlanKey::Joined(plan)) {
             let identity = self.plans[population - 1]
                 .identity
                 .clone()
@@ -224,7 +224,7 @@ impl View<'_> {
         Ok(())
     }
     pub(super) fn physical_read(&mut self, key: &str) -> Result<model::Source> {
-        let cache = format!("read:{key}");
+        let cache = PlanKey::Read(key.to_owned());
         if let Some(id) = self.nominal_plans.get(&cache) {
             return Ok(model::Source::relation(*id));
         }
@@ -439,11 +439,15 @@ impl View<'_> {
     ) -> Result<(model::Source, usize, usize)> {
         const KEY: &str = "inverse_key";
         const IDENTITY: &str = "inverse_identity";
-        let cache = format!("inverse:{}:{}", selected.binding, selected.metric.declared);
+        let cache = PlanKey::Inverse {
+            binding: selected.binding.clone(),
+            metric: selected.metric.declared,
+        };
+        let active = format!("inverse:{}:{}", selected.binding, selected.metric.declared);
         let plan = if let Some(&id) = self.nominal_plans.get(&cache) {
             id
         } else {
-            if !self.active_bindings.insert(cache.clone()) {
+            if !self.active_bindings.insert(active.clone()) {
                 return Err("cycle in physical implementation without a terminal read".into());
             }
             let (formula, target) = self.load(&selected.recovery.target.cell(self.physical)?)?;
@@ -485,7 +489,7 @@ impl View<'_> {
                 fact_domain: Some(fact_domain),
                 row_key: None,
             });
-            self.active_bindings.remove(&cache);
+            self.active_bindings.remove(&active);
             self.nominal_plans.insert(cache, id);
             id
         };
@@ -515,7 +519,11 @@ impl View<'_> {
             return Ok(None);
         }
         let cache = self.source_key(population, formula)?;
-        if let Some(id) = self.nominal_plans.get(&cache).copied() {
+        if let Some(id) = self
+            .nominal_plans
+            .get(&PlanKey::Population(cache.clone()))
+            .copied()
+        {
             if wanted.as_ref().is_none_or(|metric| {
                 self.physical_columns
                     .contains_key(&(cache.clone(), *metric))
@@ -559,7 +567,10 @@ impl View<'_> {
         population_plan: Option<usize>,
     ) -> Result<usize> {
         let store = self.physical;
-        let implementation = format!("implementation:{key}:{cache}");
+        let implementation = PlanKey::Implementation {
+            binding: key.to_owned(),
+            population: cache.to_owned(),
+        };
         if let Some(id) = self.nominal_plans.get(&implementation) {
             return Ok(*id);
         }
@@ -662,11 +673,12 @@ impl View<'_> {
         self.nominal_plans.insert(implementation, id);
         match population_plan {
             Some(population) => {
-                self.nominal_plans
-                    .insert(format!("joined:{id}"), population);
+                self.nominal_plans.insert(PlanKey::Joined(id), population);
             }
             None => {
-                self.nominal_plans.entry(cache.to_owned()).or_insert(id);
+                self.nominal_plans
+                    .entry(PlanKey::Population(cache.to_owned()))
+                    .or_insert(id);
             }
         }
         self.active_bindings.remove(key);

@@ -51,7 +51,7 @@ pub(crate) fn project(
     Ok((expression, dtype))
 }
 
-/// Select a role using the exact layout tag when alternatives place it in
+/// Select a role using the product layout when alternatives place it in
 /// different positions.
 pub(crate) fn lower_projection(
     expression: Expr,
@@ -72,24 +72,18 @@ pub(crate) fn lower_projection(
             projection.dtype,
         ));
     }
-    let tag = Expr::call("tuple_roles", vec![expression.clone()]);
     let branches = projection
         .alternatives
         .into_iter()
         .map(|alternative| {
-            let tag_value =
-                crate::sql::tuple_role_tag(alternative.roles.iter().map(String::as_str));
             let when = Expr::Node(Box::new(Expression {
-                meta: Metadata::default(),
-                kind: ExpressionKind::Compare {
-                    operator: crate::formula::Operator::Equal,
-                    left: tag.clone(),
-                    right: Expr::Node(Box::new(Expression {
-                        meta: Metadata::default(),
-                        kind: ExpressionKind::Literal {
-                            value: tag_value.into(),
-                        },
-                    })),
+                meta: Metadata {
+                    shape: Some(crate::formula::ValueShape::Roles(alternative.roles)),
+                    ..Default::default()
+                },
+                kind: ExpressionKind::Call {
+                    name: crate::sql::SHAPE_MATCHES.into(),
+                    arguments: vec![expression.clone()],
                 },
             }));
             let (then_value, _) = project(

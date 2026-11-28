@@ -270,11 +270,67 @@ fn typed_union_parameters_compare_payloads_of_the_same_kind() {
     let query = aggregate_sql(&model, "demo/model.lua");
     let sql = query["sql"].as_str().unwrap();
     let shape = sql_execution::profile(sql);
-    for (parameter, kind) in [(":native_key", "VARCHAR"), (":numeric_key", "INTEGER")] {
-        assert!(
-            shape.occurrences(&format!("filter_literal:{parameter}:{kind}")) > 0,
-            "{sql}"
-        );
+    use sqlparser::{
+        ast::{visit_expressions, BinaryOperator, Expr, Value as SqlValue},
+        dialect::SnowflakeDialect,
+        parser::Parser,
+    };
+    use std::ops::ControlFlow;
+    fn column(expression: &Expr) -> Option<(&str, &str)> {
+        match expression {
+            Expr::CompoundIdentifier(parts) => {
+                let [qualifier, name] = parts.as_slice() else {
+                    return None;
+                };
+                Some((&qualifier.value, &name.value))
+            }
+            Expr::Cast { expr, .. } | Expr::Nested(expr) => column(expr),
+            _ => None,
+        }
+    }
+    fn equality(expression: &Expr) -> Option<(&Expr, &Expr)> {
+        match expression {
+            Expr::Nested(inner) => equality(inner),
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            } => Some((left, right)),
+            _ => None,
+        }
+    }
+    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).unwrap();
+    for (parameter, code) in [(":native_key", "2"), (":numeric_key", "1")] {
+        let mut guarded = 0;
+        let _: ControlFlow<()> = visit_expressions(&statements, |conjunction| {
+            let Expr::BinaryOp {
+                left,
+                op: BinaryOperator::And,
+                right,
+            } = conjunction
+            else {
+                return ControlFlow::Continue(());
+            };
+            if let (Some((kind_column, kind)), Some((payload_column, bind))) =
+                (equality(left), equality(right))
+            {
+                if let (Some((kind_source, kind_name)), Some((payload_source, payload_name))) =
+                    (column(kind_column), column(payload_column))
+                {
+                    if kind_source == payload_source
+                        && kind_name != payload_name
+                        && matches!(kind, Expr::Value(value)
+                            if matches!(&value.value, SqlValue::Number(value,..) if value == code))
+                        && matches!(bind, Expr::Value(value)
+                            if matches!(&value.value, SqlValue::Placeholder(value) if value == parameter))
+                    {
+                        guarded += 1;
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(guarded, 1, "{sql}");
         assert_eq!(
             shape.occurrences(&format!("filter_literal:{parameter}:VARIANT")),
             0,
@@ -286,6 +342,8 @@ fn typed_union_parameters_compare_payloads_of_the_same_kind() {
             "{sql}"
         );
     }
+    assert_eq!(shape.occurrences("cast:DOUBLE"), 0, "{sql}");
+    assert_eq!(shape.occurrences("function:TYPEOF"), 0, "{sql}");
     for (text, number, expected) in [
         ("alpha", json!(7), json!([["text alpha"], ["number seven"]])),
         (
@@ -1765,9 +1823,10 @@ return out
     let shape = sql_execution::query_profile(&sql);
     assert_eq!(shape["computed_join_keys"], 0, "{sql}");
     assert_eq!(shape["joins"], 2, "{sql}");
+    assert_eq!(shape["type_checks"], 1, "{sql}");
     use sqlparser::{
         ast::{
-            visit_expressions, Expr, SelectItem, SetExpr, Statement, UnaryOperator,
+            visit_expressions, Expr, SelectItem, SetExpr, Statement, TableFactor, UnaryOperator,
             Value as SqlValue,
         },
         dialect::SnowflakeDialect,
@@ -1781,6 +1840,67 @@ return out
                 && matches!(expr.as_ref(), Expr::Function(call)
                     if call.name.to_string().eq_ignore_ascii_case("GET")))
     };
+    let [Statement::Query(statement)] = query.as_slice() else {
+        panic!("{sql}")
+    };
+    let ctes = &statement
+        .with
+        .as_ref()
+        .expect("physical read CTE")
+        .cte_tables;
+    let mut kinds = Vec::new();
+    for cte in ctes {
+        let SetExpr::Select(select) = cte.query.body.as_ref() else {
+            continue;
+        };
+        for column in &select.projection {
+            if let SelectItem::ExprWithAlias {
+                expr: Expr::Function(call),
+                alias,
+            } = column
+            {
+                if call.name.to_string().eq_ignore_ascii_case("TYPEOF") {
+                    assert_eq!(select.from.len(), 1, "{sql}");
+                    let TableFactor::Table { name, .. } = &select.from[0].relation else {
+                        panic!("{sql}");
+                    };
+                    assert_eq!(name.to_string(), r#""db"."ENTRIES""#, "{sql}");
+                    let mut reads_key_element = 0;
+                    let _: ControlFlow<()> = visit_expressions(column, |expr| {
+                        if matches!(expr, Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"))
+                        {
+                            reads_key_element += 1;
+                        }
+                        ControlFlow::Continue(())
+                    });
+                    assert_eq!(reads_key_element, 1, "{sql}");
+                    kinds.push((&cte.alias.name.value, &alias.value));
+                }
+            }
+        }
+    }
+    let [(raw_cte, discriminator)] = kinds.as_slice() else {
+        panic!("{sql}")
+    };
+    let mut read_aliases = Vec::new();
+    for cte in ctes {
+        let SetExpr::Select(select) = cte.query.body.as_ref() else {
+            continue;
+        };
+        for from in &select.from {
+            if let TableFactor::Table {
+                name,
+                alias: Some(alias),
+                ..
+            } = &from.relation
+            {
+                if name.to_string() == format!("\"{raw_cte}\"") {
+                    read_aliases.push(&alias.name.value);
+                }
+            }
+        }
+    }
+    assert_eq!(read_aliases.len(), 1, "{sql}");
     let mut raw_casts = 0;
     let mut checked_casts = 0;
     let _: ControlFlow<()> = visit_expressions(&query, |expression| {
@@ -1789,8 +1909,10 @@ return out
             for branch in conditions {
                 if raw_integer_cast(&branch.result)
                     && matches!(&branch.condition, Expr::InList { expr, list, negated: false }
-                        if matches!(expr.as_ref(), Expr::Function(call)
-                            if call.name.to_string().eq_ignore_ascii_case("TYPEOF"))
+                        if matches!(expr.as_ref(), Expr::CompoundIdentifier(parts)
+                            if parts.as_slice().first().map(|name| &name.value) == read_aliases.first().copied()
+                                && parts.get(1).map(|name| &name.value) == Some(*discriminator)
+                                && parts.len() == 2)
                             && list.iter().map(ToString::to_string).collect::<Vec<_>>()
                                 == ["'INTEGER'", "'DECIMAL'"])
                 {

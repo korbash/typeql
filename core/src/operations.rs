@@ -590,7 +590,7 @@ builtins! {
         ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Timestamp;
         ConvertTimezone => "convert_timezone", "Time", 2, 2, SqlSyntax::ConvertTimezone;
         Tuple => "tuple", "", 1, usize::MAX, SqlSyntax::Tuple;
-        FactKey => crate::model::FACT_KEY, "", 2, 2, SqlSyntax::FactKey;
+        FactKey => crate::model::FACT_KEY, "", 1, 1, SqlSyntax::FactKey;
         UtcDate => "utc_date", "Time", 1, 1, SqlSyntax::UtcDate;
         UtcWeek => "utc_week", "Time", 1, 1, SqlSyntax::UtcWeek;
         AddSeconds => "add_elapsed_seconds", "Time", 2, 2, SqlSyntax::AddSeconds;

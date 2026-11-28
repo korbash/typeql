@@ -1,7 +1,7 @@
 //! Proven identities of nominal type leaves. Display names, carriers and runtime
 //! allocation handles cannot establish identity.
 use serde::{Deserialize, Serialize};
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BuiltinKind {
     String,
     Number,
@@ -42,7 +42,7 @@ pub(crate) struct MetricDeclKey {
     pub name: String,
     pub domain: crate::storage::CellId,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) enum BaseIdentity {
     Builtin(BuiltinKind),
     Declared(NominalDeclKey),

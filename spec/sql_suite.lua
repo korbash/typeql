@@ -431,6 +431,10 @@ return {
           actor_cube_row(user_key,nil,'buyer',1), actor_cube_row(bot_key,nil,'buyer',1),
           actor_cube_row(nil,user_key,'seller',1), actor_cube_row(nil,bot_key,'seller',1),
           actor_cube_row(nil,nil,'',2),
+        }, shape={
+          metrics={array_values=0,type_checks=0},
+          excludes={"'product:", "'tuple roles ", "'base:", "'read:"},
+          structure={['function:ARRAY_CONSTRUCT']=0,['function:TO_VARIANT']=0},
         }},
         {selector='sql.nominal_identity.ranked_actors',expected={
           {id=6,actor=null,kind=null},{id=7,actor='shared',kind='interactive'},{id=8,actor=null,kind=null},
