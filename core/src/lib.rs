@@ -100,23 +100,55 @@ impl Engine {
         batch: lua_boundary::DeclarationBatch,
         notification: bool,
     ) -> Result<(), CoreError> {
+        self.0.check_module_failure()?;
         let result: Result<(), CoreError> = self.with(|| {
             let mut graph = self.0.module_graph.borrow_mut();
             if !batch.builtins.is_empty() {
                 graph.register_builtins(batch.builtins)?;
             }
             for fact in batch.records {
-                graph.name_fact(fact)?;
+                let location = fact.location();
+                if let Err(error) = graph.name_fact(fact) {
+                    let error = Self::declaration_failure(error, location);
+                    if error.fails_module() {
+                        self.0.module_failed(error.clone());
+                    }
+                    return Err(error);
+                }
             }
             Ok(())
         });
-        if let Err(error) = &result {
+        if let Some(error) = result.as_ref().err().filter(|error| !error.fails_module()) {
             self.0.fail(error.clone());
             if notification {
                 self.notification_failed(error.clone());
             }
         }
         result
+    }
+    /// An exhausted engine budget is a model diagnostic at the declaration
+    /// where the work stopped: the module fails there and its declarations are
+    /// replaced (semantics §3.3). A cancellation and every other failure of
+    /// the engine still stop the command.
+    fn declaration_failure(
+        error: CoreError,
+        location: Option<lua_boundary::DeclarationLocation>,
+    ) -> CoreError {
+        if !interrupt::exhausted(&error) {
+            return error;
+        }
+        let message = match location {
+            Some(location) => format!("{}:{}: {error}", location.path, location.line),
+            None => error.to_string(),
+        };
+        CoreError::Semantic(error::SemanticError::new(
+            error::SemanticErrorKind::WorkBudget,
+            message,
+        ))
+    }
+    /// The pending located failure of the executing module, if any.
+    pub(crate) fn pending_module_failure(&self) -> Result<(), CoreError> {
+        self.0.check_module_failure()
     }
     pub fn notification_failed(&self, error: CoreError) {
         self.0.notification_failed(error);
@@ -160,6 +192,7 @@ impl Engine {
         message: String,
         dependency: Option<String>,
     ) -> Result<(), CoreError> {
+        self.0.module_finished();
         if dependency.is_none() && self.0.store.module_attempt_error(&module.name)?.is_some() {
             return Ok(());
         }
@@ -322,6 +355,7 @@ impl Engine {
     }
     /// Record the file of a module the builder starts executing.
     pub fn module_executing(&self, module: &str, path: &str) {
+        self.0.module_finished();
         self.0.store.module_executing(module, path)
     }
     pub fn saved_name_scope(

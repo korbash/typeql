@@ -388,3 +388,77 @@ fn a_type_that_doubles_each_step_stops_at_the_size_limit() {
         ["demo/model.lua:7: the result type has more than 65536 nodes"]
     );
 }
+
+/// A union of `parts` literal-discriminated products whose payload types
+/// alternate between Integer and String, read by `body`. A branch value
+/// type-checks only when its case narrows `id` to parts of one payload type.
+fn literal_parts(parts: usize, body: &str) -> String {
+    format!(
+        "{ITEM}tq.use(ns)\nlocal K={parts}\nlocal keys\n\
+         for i=1,K do local key=tq.product{{origin=tq.value(tq.String,'k'..i),native=(i%2==1) and tq.Integer or tq.String}} keys=keys and (keys|key) or key end\n\
+         local Item=ns.Item:with_namespace(ns)\nItem:declare('id',keys)\n\
+         local function val(i) if i%2==1 then return Item.id.native+i else return Item.id.native..('s'..i) end end\n\
+         local function cond(i) return Item.id.origin:eq('k'..i) end\n\
+         {body}\nreturn ns.Item\n"
+    )
+}
+
+fn literal_parts_sites(
+    parts: usize,
+    body: &str,
+    environment: &[(&'static str, &str)],
+) -> Vec<String> {
+    let model = Model::new(
+        &[("demo/model.lua", &literal_parts(parts, body))],
+        environment,
+    );
+    sites(&model.root, &model.rebuild_at(&model.root))
+}
+
+/// Gate 6a: case analysis over the parts of a set fits the engine work budget
+/// at 64 parts whatever the payload types, the branch order, the number of
+/// literals per branch, nesting and a filter that excludes a part. The parent
+/// replayed every earlier exclusion on the whole union for every branch value
+/// and exhausted the budget from 56 parts.
+#[test]
+fn case_over_heterogeneous_literal_parts_fits_the_engine_budget() {
+    let forms = [
+        // Branches in the order of the parts.
+        "local arms={} for i=1,K do arms[#arms+1]={cond(i),val(i)} end\nItem.x=Item:case(arms)",
+        // Branches in another order than the parts.
+        "local arms={} for j=0,K-1 do local i=(j*37)%K+1 arms[#arms+1]={cond(i),val(i)} end\nItem.x=Item:case(arms)",
+        // Two literals of the same payload type per branch.
+        "local arms={} for b=0,K//4-1 do for o=1,2 do local i=4*b+o arms[#arms+1]={Item.id.origin:is('k'..i,'k'..(i+2)),val(i)} end end\nItem.x=Item:case(arms)",
+        // A binary tree of nested cases.
+        "local function range(lo,hi) local t={} for i=lo,hi do t[#t+1]='k'..i end return t end\n\
+         local function tree(lo,hi) if lo==hi then return val(lo) end local mid=(lo+hi)//2 return Item:case{{Item.id.origin:is(range(lo,mid)),tree(lo,mid)},{Item.id.origin:is(range(mid+1,hi)),tree(mid+1,hi)}} end\n\
+         Item.x=tree(1,K)",
+        // A filter that excludes one part, then the remaining branches.
+        "local report=tq.namespace('report')\nreport.Rows=ns.Item:filter(Item.id.origin:is_not('k1'))\nlocal F=report.Rows\n\
+         local arms={} for i=2,K do arms[#arms+1]={cond(i),val(i)} end\nF:with_namespace(report).x=F:case(arms)",
+    ];
+    for form in forms {
+        assert_eq!(
+            literal_parts_sites(64, form, &[]),
+            Vec::<String>::new(),
+            "{form}"
+        );
+    }
+}
+
+/// Gate 6a: an exhausted engine work budget is a diagnostic at the declaration
+/// where the work stopped. The module fails there, like on the Lua budget,
+/// instead of the whole rebuild; a repaired module builds again.
+#[test]
+fn an_exhausted_engine_work_budget_fails_the_module_at_its_declaration() {
+    let case =
+        "local arms={} for i=1,K do arms[#arms+1]={cond(i),val(i)} end\nItem.x=Item:case(arms)";
+    let budget = [("TYPEQL_ENGINE_WORK_BUDGET", "100000")];
+    let model = Model::new(&[("demo/model.lua", &literal_parts(48, case))], &budget);
+    assert_eq!(
+        model.sites(),
+        ["demo/model.lua:13: TypeQL engine work budget of 100000 operations exhausted"]
+    );
+    model.write("demo/model.lua", literal_parts(4, case).as_bytes());
+    assert_eq!(model.sites(), Vec::<String>::new());
+}

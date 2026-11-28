@@ -130,3 +130,40 @@ lines semantic_plan/inference.rs semantic_plan/evaluation/inference.rs
 metric relation_validators rust 'fn validate' sql/relation.rs
 metric sql_error_sites rust 'Err\(|ok_or\(|ok_or_else|CoreError::(Internal|Semantic|Model)' dimension_display.rs semantic_plan/presentation.rs semantic_plan/presentation/*.rs "${sql[@]}"
 metric display_type_errors rust DISPLAY_TYPE_ERROR semantic_plan/presentation/display.rs
+# Gate 6a. Every SQL generator module without tests, printer included.
+generation_lines() { cat "${sql[@]}" | count; }
+printf 'generation_code_lines %s\n' "$(generation_lines)"
+# Lines of the matched expression with the enclosing function, outside the
+# functions named in $2 (an ERE of names) and outside the printer.
+in_functions() {
+  local pattern=$1 excluded=${2:-^$}
+  expression "$pattern" "${sql[@]}" | awk '!/^sql\/relation\/printer\.rs:/' |
+    while IFS=: read -r file line text; do
+      owner=$(awk -v n="$line" 'NR <= n && match($0, /fn [A-Za-z_0-9]+/) { f = substr($0, RSTART + 3, RLENGTH - 3) } NR == n { print f; exit }' "$file")
+      [[ $owner =~ $excluded ]] || printf '%s:%s:%s:%s\n' "$file" "$line" "$owner" "$text"
+    done
+}
+owners() { awk -F: '{ print $1 ":" $3 }' | sort -u; }
+# Equality of two operands: `=`, null-safe equality and join keys. The owners
+# are the functions that decide null safety.
+equality='Operator::Equal\s*[,)]|^\s*Operator::Equal\s*$|Binary::NullSafe\s*[,)]|[^A-Za-z]JoinKey \{'
+equality_sites() { in_functions "$equality" | awk '!/struct JoinKey|== Operator::Equal|operator ==/'; }
+metric equality_builders equality_sites
+metric equality_builder_owners eval 'equality_sites | owners'
+# A static kind printed as text and compared as data.
+metric type_checks_text expression 'ValueOp::TypeName|variant_tag\(|TYPEOF\(|Call::Typeof|Sql::text\("(INTEGER|VARCHAR|DOUBLE|DECIMAL|BOOLEAN|DATE|TIMESTAMP_TZ|TIME|VARIANT|OBJECT|ARRAY)"\)' "${sql[@]}"
+# Casts built without consulting the conversion table in `convert`, including
+# the Year mode kept until step 8.
+cast_builders='cast_scalar|cast_function|checked_function|product_cast|named_physical_conversion'
+casts_outside_table() {
+  in_functions "\\b($cast_builders)\\(|Cast::new\\(|CastMode::LegacyYearNumber" "^(convert|$cast_builders|nullable|may_raise)\$" |
+    awk -v defs="fn ($cast_builders)[(]" '$0 !~ defs'
+}
+metric casts_outside_table casts_outside_table
+# A cast mode or policy chosen outside `convert` while the policy type is
+# closed to the callers.
+cast_mode_choices() {
+  in_functions 'CastPolicy::[A-Z]|CastMode::[A-Z]' '^(convert|nullable|may_raise)$' |
+    awk '!/matches!\(|== CastMode|enum Cast(Mode|Policy)/'
+}
+metric cast_mode_choices cast_mode_choices

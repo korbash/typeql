@@ -7,6 +7,10 @@ pub(crate) struct CoreContext {
     pub module_graph: RefCell<crate::module_graph::Graph>,
     command: std::cell::Cell<bool>,
     failure: RefCell<Option<crate::error::CoreError>>,
+    /// The located failure of the executing module. A declaration batch is a
+    /// notification whose reply Lua does not read, so the next request of the
+    /// module returns it and the module stops there (semantics §3.3).
+    module_failure: RefCell<Option<crate::error::CoreError>>,
     poisoned: std::cell::Cell<bool>,
 }
 impl Default for CoreContext {
@@ -21,6 +25,7 @@ impl CoreContext {
             module_graph: RefCell::new(crate::module_graph::Graph::default()),
             command: std::cell::Cell::new(false),
             failure: RefCell::new(None),
+            module_failure: RefCell::new(None),
             poisoned: std::cell::Cell::new(false),
             store,
         }
@@ -39,6 +44,7 @@ impl CoreContext {
                 }
                 self.store.reset_request();
                 self.failure.borrow_mut().take();
+                self.module_failure.borrow_mut().take();
                 self.store.start_command()?;
                 self.command.set(true);
                 Ok(())
@@ -74,6 +80,18 @@ impl CoreContext {
     pub(crate) fn fail(&self, error: crate::error::CoreError) {
         if self.command.get() && error.invalidates_command() && self.failure.borrow().is_none() {
             *self.failure.borrow_mut() = Some(error);
+        }
+    }
+    pub(crate) fn module_failed(&self, error: crate::error::CoreError) {
+        self.module_failure.borrow_mut().get_or_insert(error);
+    }
+    pub(crate) fn module_finished(&self) {
+        self.module_failure.borrow_mut().take();
+    }
+    pub(crate) fn check_module_failure(&self) -> Result<(), crate::CoreError> {
+        match self.module_failure.borrow().as_ref() {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
         }
     }
     pub(crate) fn notification_failed(&self, error: crate::error::CoreError) {

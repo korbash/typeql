@@ -758,7 +758,17 @@ impl Evaluator {
         };
         let mut refined = value.value.clone();
         let null = self.builtins.require("Null")?.clone();
-        for (condition, matched) in conditions.iter().zip(matched) {
+        // Restriction is intersection, so the order of the assumptions does
+        // not change the result. Apply the matched conditions first: they
+        // select alternatives, and every exclusion then runs on that
+        // narrowed type instead of on the whole union. Replaying i exclusions
+        // on the full type made a case of K branches cost K^3.
+        let assumptions = conditions.iter().zip(matched);
+        let ordered = assumptions
+            .clone()
+            .filter(|(_, matched)| **matched)
+            .chain(assumptions.filter(|(_, matched)| !**matched));
+        for (condition, matched) in ordered {
             if !matched && !value_type(&condition.value)?.disjoint(&null)? {
                 continue;
             }

@@ -149,3 +149,190 @@ semantic_plan/evaluation/inference.rs 0
 relation_validators 1
 sql_error_sites 157
 display_type_errors 8
+
+Gate 6a recount (script with the gate 6a counters, run on archived source trees)
+
+generation_code_lines counts every SQL generator module without tests,
+the printer included. equality_builders counts constructions of `=`,
+null-safe equality and join keys; equality_builder_owners counts the
+functions that contain them. type_checks_text counts static kinds printed as
+text (TypeName, variant_tag, TYPEOF, kind-name literals). casts_outside_table
+counts casts built without the conversion table in `convert`, including the
+Year mode kept until step 8. cast_mode_choices counts cast modes and policies
+chosen outside `convert`.
+
+Gate 6a counters at 520847d8:
+generation_code_lines 11488
+equality_builders 5
+equality_builder_owners 4
+type_checks_text 18
+casts_outside_table 14
+cast_mode_choices 47
+
+Gate 6a counters at 07d335f6:
+generation_code_lines 11488
+equality_builders 5
+equality_builder_owners 4
+type_checks_text 18
+casts_outside_table 14
+cast_mode_choices 47
+
+Step 5: 68ada9a23d961338c69b24105ed51ae66d6d5595
+sql.rs 4645
+sql/branches.rs 1188
+sql/facts.rs 949
+sql/flat.rs 1698
+sql/relation.rs 2362
+sql/scalar.rs 1136
+sql_text 48
+sql_text_legacy 43
+sql_macro_outside_printer 0
+sql_writers_outside_printer 0
+scalar_raw_fragments 0
+literal_syntax 0
+legacy_branch_paths 24
+disjoint_union 0
+disjoint_filters 0
+literal_disjunction 0
+branch_literals 0
+unique_facts 0
+physical_population 2
+compile_plan 9
+nominal_plans 18
+filter_time_read 2
+filter_table_read 2
+self.required( 16
+cell_formula build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result_required build=0 compile=0 storage_internal=0 shared_eval=0
+formula build=19 compile=4 storage_internal=30 shared_eval=0
+result build=0 compile=0 storage_internal=6 shared_eval=0
+require_result build=33 compile=15 storage_internal=28 shared_eval=0
+require_cell build=1 compile=0 storage_internal=7 shared_eval=0
+cell build=3 compile=0 storage_internal=12 shared_eval=11
+read build=27 compile=1 storage_internal=9 shared_eval=59
+cell_get_name build=18 compile=15 storage_internal=52 shared_eval=0
+cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
+published_bindings build=1 compile=2 storage_internal=0 shared_eval=0
+physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
+failed_recoveries build=0 compile=0 storage_internal=0 shared_eval=0
+cell_dimension_domain build=11 compile=2 storage_internal=3 shared_eval=0
+cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
+store_cell_accessors 5
+reader_cell_accessors 2
+graph_accessor_names 6
+graph_accessor_declarations 7
+cell_disk_read_paths build=0 compile=0
+cell_accessor_disk_decode_sites 0
+cell_load_disk_decode_sites 2
+fetch_closures 0
+view_memo 7
+compiler_memo 18
+renderer_memo 7
+physical_type_sites 0
+names_with_type 0
+raw_casts 0
+cast_spellings_sql_modules 4
+raw_casts_legacy 0
+raw_try_casts 2
+cast_policy_variants 0
+cast_policy_bypass 0
+cast_modes_outside_owner 0
+value_kind 0
+data_tags 27
+type_checks_legacy_spellings 0
+type_checks_typed_constructors 3
+type_checks 3
+disjoint_functions 2
+field_projections 1
+semantic_plan/inference.rs 0
+semantic_plan/evaluation/inference.rs 0
+relation_validators 1
+sql_error_sites 157
+display_type_errors 8
+generation_code_lines 12761
+equality_builders 23
+equality_builder_owners 15
+type_checks_text 21
+casts_outside_table 21
+cast_mode_choices 24
+
+Step 6: 1050cfcbee59082647e6a970d1281bf886ff214b
+sql.rs 4604
+sql/branches.rs 1190
+sql/facts.rs 891
+sql/flat.rs 2099
+sql/relation.rs 2379
+sql/scalar.rs 1103
+sql_text 44
+sql_text_legacy 39
+sql_macro_outside_printer 0
+sql_writers_outside_printer 0
+scalar_raw_fragments 0
+literal_syntax 0
+legacy_branch_paths 24
+disjoint_union 0
+disjoint_filters 0
+literal_disjunction 0
+branch_literals 0
+unique_facts 0
+physical_population 2
+compile_plan 9
+nominal_plans 18
+filter_time_read 2
+filter_table_read 2
+self.required( 16
+cell_formula build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result_required build=0 compile=0 storage_internal=0 shared_eval=0
+formula build=19 compile=4 storage_internal=30 shared_eval=0
+result build=0 compile=0 storage_internal=6 shared_eval=0
+require_result build=33 compile=15 storage_internal=28 shared_eval=0
+require_cell build=1 compile=0 storage_internal=7 shared_eval=0
+cell build=3 compile=0 storage_internal=12 shared_eval=11
+read build=27 compile=1 storage_internal=9 shared_eval=59
+cell_get_name build=18 compile=15 storage_internal=52 shared_eval=0
+cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
+published_bindings build=1 compile=2 storage_internal=0 shared_eval=0
+physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
+failed_recoveries build=0 compile=0 storage_internal=0 shared_eval=0
+cell_dimension_domain build=11 compile=2 storage_internal=3 shared_eval=0
+cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
+store_cell_accessors 5
+reader_cell_accessors 2
+graph_accessor_names 6
+graph_accessor_declarations 7
+cell_disk_read_paths build=0 compile=0
+cell_accessor_disk_decode_sites 0
+cell_load_disk_decode_sites 2
+fetch_closures 0
+view_memo 7
+compiler_memo 18
+renderer_memo 7
+physical_type_sites 0
+names_with_type 0
+raw_casts 0
+cast_spellings_sql_modules 4
+raw_casts_legacy 0
+raw_try_casts 2
+cast_policy_variants 0
+cast_policy_bypass 0
+cast_modes_outside_owner 0
+value_kind 0
+data_tags 0
+type_checks_legacy_spellings 0
+type_checks_typed_constructors 1
+type_checks 1
+disjoint_functions 2
+field_projections 1
+semantic_plan/inference.rs 0
+semantic_plan/evaluation/inference.rs 0
+relation_validators 1
+sql_error_sites 159
+display_type_errors 8
+generation_code_lines 13049
+equality_builders 18
+equality_builder_owners 14
+type_checks_text 11
+casts_outside_table 19
+cast_mode_choices 23

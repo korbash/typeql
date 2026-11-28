@@ -56,6 +56,11 @@ impl CoreError {
             .unwrap_or_else(|| "TypeQL core encountered an internal error".into());
         Self::Internal(text)
     }
+    /// A failure of the executing module, located at its declaration, that
+    /// neither aborts the rebuild nor poisons the semantic command.
+    pub fn fails_module(&self) -> bool {
+        matches!(self, Self::Semantic(error) if error.kind == SemanticErrorKind::WorkBudget)
+    }
     pub(crate) fn invalidates_command(&self) -> bool {
         !matches!(
             self,
@@ -130,6 +135,9 @@ pub(crate) enum SemanticErrorKind {
     InvalidBaseDimension,
     /// A formula chain beyond `semantic_plan::depth::MAX_FORMULA_DEPTH`.
     NestingDepth,
+    /// The engine work budget ran out on a declaration. The module fails at
+    /// that declaration; the command and the other modules continue.
+    WorkBudget,
     AmbiguousPhysicalImplementation {
         binding: String,
         candidates: std::collections::BTreeSet<String>,

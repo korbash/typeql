@@ -863,12 +863,15 @@ impl State {
             Err(error) => {
                 // The connection discards replies to notifications. Retain the
                 // failure so the active command cannot publish a partial result.
+                // A module failure is reported by the module itself and replaces
+                // its declarations; the command continues.
+                let record_failure = record_failure && !error.fails_module();
                 if record_failure {
                     if let Some(engine) = self.engines.get(&engine) {
                         engine.engine.notification_failed(error.clone());
                     }
                 }
-                if packet.notification && measured {
+                if packet.notification && measured && !error.fails_module() {
                     self.rebuild_failure.get_or_insert_with(|| error.clone());
                 }
                 Reply::failure(error.code(), error.to_string(), ns)

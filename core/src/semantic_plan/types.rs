@@ -1634,23 +1634,35 @@ fn product_subtraction_prunes_empty_rectangles_during_twenty_subtractions() -> R
 #[cfg(test)]
 #[test]
 fn ordered_literal_projection_partitions_fit_the_work_budget() -> Result<()> {
-    fn measure(size: usize) -> Result<usize> {
+    // Gate 6a: the parts carry the same payload type or alternate between
+    // Integer and String; both partitions cost the same.
+    fn measure(size: usize, mixed: bool) -> Result<usize> {
         let null = Type::builtin(BuiltinKind::Null);
         let string = Type::builtin(BuiltinKind::String);
         let number = Type::builtin(BuiltinKind::Number);
+        let payload = |i: usize| {
+            if mixed && i % 2 == 0 {
+                &string
+            } else {
+                &number
+            }
+        };
         let literals = (0..size)
             .map(|i| string.literal(&format!("part-{i}").into()))
             .collect::<Result<Vec<_>>>()?;
         let field = ["left".into()];
         let original = Type::combine_parts(
-            literals.iter().map(|literal| literal.product(&number)),
+            literals
+                .iter()
+                .enumerate()
+                .map(|(i, literal)| literal.product(payload(i))),
             true,
         )?;
         let mut remaining = original.clone();
         let (result, work) = crate::interrupt::measured_work(|| -> Result<()> {
-            for literal in literals {
+            for (i, literal) in literals.into_iter().enumerate() {
                 let selected = remaining.restrict_projection(&field, &literal, &null)?;
-                assert_eq!(selected, literal.product(&number));
+                assert_eq!(selected, literal.product(payload(i)));
                 let excluded = literal.negate().without_null(&null)?;
                 remaining = remaining.restrict_projection(&field, &excluded, &null)?;
                 assert!(remaining.subtype(&original)?);
@@ -1663,17 +1675,24 @@ fn ordered_literal_projection_partitions_fit_the_work_budget() -> Result<()> {
     }
 
     let sizes = [8, 32, 64, 128];
-    let work = sizes.map(measure).into_iter().collect::<Result<Vec<_>>>()?;
-    eprintln!("literal alternatives {sizes:?}: {work:?} charged operations");
-    for (sizes, work) in sizes.windows(2).zip(work.windows(2)) {
-        assert!(
-            work[1] * sizes[0] * sizes[0] <= work[0] * sizes[1] * sizes[1],
-            "work at {} and {} alternatives was {} and {}",
-            sizes[0],
-            sizes[1],
-            work[0],
-            work[1],
+    for mixed in [false, true] {
+        let work = sizes
+            .map(|size| measure(size, mixed))
+            .into_iter()
+            .collect::<Result<Vec<_>>>()?;
+        eprintln!(
+            "literal alternatives {sizes:?}, mixed payloads {mixed}: {work:?} charged operations"
         );
+        for (sizes, work) in sizes.windows(2).zip(work.windows(2)) {
+            assert!(
+                work[1] * sizes[0] * sizes[0] <= work[0] * sizes[1] * sizes[1],
+                "work at {} and {} alternatives was {} and {}",
+                sizes[0],
+                sizes[1],
+                work[0],
+                work[1],
+            );
+        }
     }
     Ok(())
 }
