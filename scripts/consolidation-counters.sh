@@ -51,7 +51,7 @@ for name in disjoint_union disjoint_filters literal_disjunction branch_literals 
 done
 
 build=(module_graph.rs module_graph recoverability.rs invertibility.rs metric_properties.rs lua_boundary.rs lib.rs operations.rs model.rs)
-compile=(read_model.rs read_model dimension_display.rs semantic_plan/presentation.rs semantic_plan/presentation sql.rs sql explorer)
+compile=(read_model.rs read_model dimension_display.rs sql.rs sql explorer)
 for accessor in cell_formula cell_result cell_result_required formula result require_result require_cell cell read cell_get_name cell_selector_bindings published_bindings physical_binding failed_recoveries cell_dimension_domain cell_display_value; do
   # Match the graph receivers for names also used by layout, binding and SQL builders.
   case $accessor in
@@ -100,7 +100,7 @@ cell_decoders() {
 metric cell_accessor_disk_decode_sites cell_decoders 'cell_formula|cell_result'
 metric cell_load_disk_decode_sites cell_decoders load_cells
 printf 'fetch_closures %s\n' "$(rg --no-heading -n -B5 -g '*.rs' 'cell_result_required\(' . | non_test | awk '/cell_formula\(/' | count)"
-metric view_memo collections 'View<' semantic_plan/presentation.rs 1
+metric view_memo collections 'View<' dimension_display.rs 1
 metric compiler_memo collections 'Compiler {' sql.rs 0
 metric renderer_memo collections 'Renderer {' sql.rs 0
 metric physical_type_sites rust 'KeyShape|fn physical_uncached|fn known_variant_tag|fn kind_name' sql.rs sql
@@ -128,12 +128,12 @@ metric disjoint_functions rust 'fn contradictory|fn disjoint_filters|fn literal_
 metric field_projections rust 'fn project_field|fn projection_paths|fn project_role' .
 lines semantic_plan/inference.rs semantic_plan/evaluation/inference.rs
 metric relation_validators rust 'fn validate' sql/relation.rs
-metric sql_error_sites rust 'Err\(|ok_or\(|ok_or_else|CoreError::(Internal|Semantic|Model)' dimension_display.rs semantic_plan/presentation.rs semantic_plan/presentation/*.rs "${sql[@]}"
-metric display_type_errors rust DISPLAY_TYPE_ERROR semantic_plan/presentation/display.rs
+metric sql_error_sites rust 'Err\(|ok_or\(|ok_or_else|CoreError::(Internal|Semantic|Model)' dimension_display.rs "${sql[@]}"
+metric display_type_errors rust DISPLAY_TYPE_ERROR sql/planner/display.rs
 # Gate 6a. Every SQL generator module without tests, printer included.
 generation_lines() { cat "${sql[@]}" | count; }
 printf 'generation_code_lines %s\n' "$(generation_lines)"
-printf 'binding_layer_lines %s\n' "$(cat semantic_plan/presentation.rs semantic_plan/presentation/bindings.rs | count)"
+printf 'binding_layer_lines %s\n' "$(cat dimension_display.rs sql/planner/reads.rs | count)"
 # Lines of the matched expression with the enclosing function, outside the
 # functions named in $2 (an ERE of names) and outside the printer.
 in_functions() {

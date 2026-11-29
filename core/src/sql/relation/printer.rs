@@ -54,6 +54,8 @@ impl fmt::Display for Sql {
             Expression::Column(column) => {
                 write!(out, "{}.{}", quote(&column.relation), quote(&column.name))
             }
+            // Lookups are joined before printing.
+            Expression::Found(..) => Err(fmt::Error),
         }
     }
 }
@@ -62,9 +64,7 @@ fn print_value(operation: ValueOp, parts: &[Sql], out: &mut fmt::Formatter<'_>) 
     match operation {
         ValueOp::Null => out.write_str("NULL"),
         ValueOp::TypedNull(target) => write!(out, "CAST(NULL AS {})", target.name()),
-        ValueOp::Scalar { .. } | ValueOp::MovablePredicate | ValueOp::WindowResult => {
-            fmt::Display::fmt(&parts[0], out)
-        }
+        ValueOp::Scalar { .. } | ValueOp::WindowResult => fmt::Display::fmt(&parts[0], out),
         // Relational normalization eliminates logical value operations.
         _ => Err(fmt::Error),
     }
@@ -134,8 +134,6 @@ impl fmt::Display for Clause {
         let (label, parts, delimiter) = match self {
             Self::Where(parts) => ("WHERE ", parts, " AND "),
             Self::Group(parts) => ("GROUP BY ", parts, ", "),
-            Self::Having(parts) => ("HAVING ", parts, " AND "),
-            Self::Qualify(parts) => ("QUALIFY ", parts, " AND "),
             Self::Order(parts) => ("ORDER BY ", parts, ", "),
             Self::Limit(limit) => return write!(out, "LIMIT {limit}"),
             Self::GroupingSets { keys, sizes } => {
@@ -238,7 +236,6 @@ impl NativeOp {
                 print_list(out, args, ", ")?;
                 out.write_str(")")
             }
-            Self::CountRows => out.write_str("COUNT(*)"),
             Self::Parenthesized => write!(out, "({})", first()),
             Self::DistinctCount => {
                 out.write_str("COUNT(DISTINCT ")?;

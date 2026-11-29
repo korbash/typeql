@@ -420,6 +420,21 @@ return People
 }
 
 #[test]
+fn chained_filter_image_hover_selects_the_final_saved_cell() {
+    let source = format!("{SETUP}{}", r#"
+local I = Order:filter(Order.purchase_day:is_not()).customer:image()
+I.orders = 2
+local used = I.orders
+return I
+"#);
+    let file = "demo/model.lua";
+    let model = Model::new(&[(file, &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let hover = image_editor_request(&model, file, &source, "textDocument/hover", "I.orders", 4);
+    assert!(hover["contents"]["value"].as_str().is_some_and(|s| s.contains("Number")), "{hover}");
+}
+
+#[test]
 fn local_image_completion_and_hover_resolve_prepared_fields() {
     let source = format!(
         "{SETUP}{}",
@@ -819,7 +834,10 @@ return out
     assert!(!raw.status.success());
     assert_eq!(
         String::from_utf8(raw.stderr).unwrap().trim(),
-        "typeql-lsp: display column pair requires a common SQL scalar type"
+        format!(
+            "typeql-lsp: display column pair requires a common SQL scalar type ({}:6)",
+            model.0.join("demo/model.lua").display()
+        )
     );
     let configured = source.replace(
         "return out",

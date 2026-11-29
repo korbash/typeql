@@ -219,6 +219,26 @@ impl Evaluator {
         } else {
             unreachable!("scalar evaluator requires a unary operator or method");
         };
+        // Decode options before looking at value operands: a nil options table
+        // is an omitted option, not a null argument of the scalar operation.
+        let strict = matches!(
+            operation,
+            kernel::Operation::Date(_)
+                | kernel::Operation::Compare(_)
+                | kernel::Operation::Unary(_)
+                | kernel::Operation::Call(_)
+        ) && method != Some(Method::Contains);
+        // Literal nil equality has its own public diagnostic. A metric whose
+        // result is Null remains an ordinary strict comparison operand.
+        let nil_equality = matches!(method, Some(Method::Eq | Method::Ne))
+            && arguments.iter().any(Syntax::is_null);
+        if strict && !nil_equality {
+            if let Some(result) =
+                self.strict_null(&inputs, arguments.iter().any(Syntax::is_null), fetch)?
+            {
+                return Ok(result);
+            }
+        }
         // The ordinary method adapter anchors a unit receiver on its first
         // non-unit argument before performing source compatibility checks.
         for argument in &arguments {
@@ -412,3 +432,4 @@ impl Evaluator {
         )
     }
 }
+

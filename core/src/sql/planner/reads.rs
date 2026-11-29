@@ -54,20 +54,47 @@ fn part_facts_of(recovery: &Recovery, fetch: &mut dyn ReadCells) -> Result<Optio
     }))
 }
 
-/// The type of a predicate on the facts of a part; `None` when the narrowed
-/// inputs cannot type it, which proves nothing.
-fn predicate_on(
-    condition: &CellId,
+/// The types of `conditions` on the facts of each part, in part order;
+/// `None` for a condition that the narrowing leaves undecided or a part whose
+/// facts are unknown.
+/// The values of the discriminator term on the facts of each part, in part
+/// order (`None` for a part whose facts are unknown or without a
+/// discriminator).
+pub(super) fn facts_of_parts(
+    recovery: &Recovery,
+    fetch: &mut dyn ReadCells,
+) -> Result<Vec<Option<(crate::recoverability::Term, Type)>>> {
+    Ok(match part_facts_of(recovery, fetch)? {
+        Some(parts) => parts
+            .facts
+            .into_iter()
+            .map(|facts| facts.map(|facts| (parts.subject.clone(), facts)))
+            .collect(),
+        None => vec![None; recovery.parts.len()],
+    })
+}
+
+fn types_on_parts(
     parts: &PartFacts,
-    facts: &Type,
+    conditions: &[CellId],
     evaluator: &mut Evaluator,
     fetch: &mut dyn ReadCells,
-) -> Result<Option<Type>> {
-    match evaluator.type_assuming(condition, &parts.subject, facts, fetch) {
-        Ok(predicate) => Ok(Some(predicate)),
-        Err(error) if !error.invalidates_command() => Ok(None),
-        Err(error) => Err(error),
-    }
+) -> Result<Vec<Vec<Option<Type>>>> {
+    parts
+        .facts
+        .iter()
+        .map(|facts| match facts {
+            Some(facts) => evaluator.types_assuming(
+                conditions,
+                &crate::semantic_plan::evaluation::Assumption {
+                    facts: Some((parts.subject.clone(), facts.clone())),
+                    part: None,
+                },
+                fetch,
+            ),
+            None => Ok(vec![None; conditions.len()]),
+        })
+        .collect()
 }
 
 /// The parts of a recovered population that filters with `conditions` can
@@ -77,7 +104,7 @@ fn predicate_on(
 /// predicate does not meet `true`. The type comes from the narrowing of the
 /// evaluator, as on a `case` branch; no SQL expression is evaluated. A part
 /// whose exclusion is not proven is read.
-pub(crate) fn selected_parts(
+pub(super) fn selected_parts(
     recovery: &Recovery,
     conditions: &[CellId],
     evaluator: &mut Evaluator,
@@ -91,68 +118,19 @@ pub(crate) fn selected_parts(
     };
     let truth = Type::builtin(BuiltinKind::Bool).literal(&true.into())?;
     let mut selected = Vec::new();
-    'parts: for (index, facts) in parts.facts.iter().enumerate() {
-        if let Some(facts) = facts {
-            for condition in conditions {
-                if let Some(predicate) = predicate_on(condition, &parts, facts, evaluator, fetch)? {
-                    if predicate.disjoint(&truth)? {
-                        continue 'parts;
-                    }
-                }
-            }
+    for (index, predicates) in types_on_parts(&parts, conditions, evaluator, fetch)?
+        .into_iter()
+        .enumerate()
+    {
+        let mut excluded = false;
+        for predicate in predicates.into_iter().flatten() {
+            excluded |= predicate.disjoint(&truth)?;
         }
-        selected.push(index);
+        if !excluded {
+            selected.push(index);
+        }
     }
     Ok((selected.len() < recovery.parts.len()).then_some(selected))
-}
-
-/// The branches of a `case` over a recovered population that each part keeps,
-/// by part binding, or `None` when no part decides a branch.
-///
-/// On the facts of a part a branch whose condition does not meet `true` is
-/// never taken; a branch whose condition is always `true` is taken whenever it
-/// is reached, so the branches after it are not. The types come from the
-/// narrowing of the evaluator.
-pub(crate) fn case_branches(
-    recovery: &Recovery,
-    case: &CellId,
-    conditions: &[CellId],
-    evaluator: &mut Evaluator,
-    fetch: &mut dyn ReadCells,
-) -> Result<Option<crate::formula::PartBranches>> {
-    let Some(parts) = part_facts_of(recovery, fetch)? else {
-        return Ok(None);
-    };
-    let truth = Type::builtin(BuiltinKind::Bool).literal(&true.into())?;
-    let mut decided = false;
-    let mut branches = crate::formula::PartBranches::new();
-    for (part, facts) in recovery.parts.iter().zip(&parts.facts) {
-        let mut kept = Vec::new();
-        // The conditions share the part's assumptions and are narrowed together.
-        let predicates = match facts {
-            Some(facts) => {
-                match evaluator.types_assuming(case, conditions, &parts.subject, facts, fetch) {
-                    Ok(predicates) => predicates,
-                    Err(error) if !error.invalidates_command() => vec![None; conditions.len()],
-                    Err(error) => return Err(error),
-                }
-            }
-            None => vec![None; conditions.len()],
-        };
-        for (index, predicate) in predicates.into_iter().enumerate() {
-            match predicate {
-                Some(predicate) if predicate.disjoint(&truth)? => decided = true,
-                Some(predicate) if predicate.subtype(&truth)? => {
-                    decided = true;
-                    kept.push((index, true));
-                    break;
-                }
-                _ => kept.push((index, false)),
-            }
-        }
-        branches.insert(part.binding.clone(), kept);
-    }
-    Ok(decided.then_some(branches))
 }
 
 /// The values of the discriminator metric on the facts of a part: the
@@ -201,31 +179,4 @@ fn part_values(part: &RecoveryPart, discriminated: &Type) -> Result<Option<Type>
         }
     }
     Ok(part.bound.clone())
-}
-
-/// The conditions of the chain of filters that defines `domain`.
-pub(crate) fn filter_conditions(domain: &CellId, fetch: &mut dyn ReadCells) -> Result<Vec<CellId>> {
-    use crate::storage::{cell_operation::Operation, CellInput};
-    let mut current = *domain;
-    let mut conditions = Vec::new();
-    loop {
-        let (formula, _) = fetch.read(&current)?;
-        match (&formula.operation, formula.inputs.as_slice()) {
-            (
-                Operation::Call {
-                    method: crate::operations::Method::Filter,
-                    ..
-                },
-                [CellInput::Cell(parent), CellInput::Cell(condition)],
-            ) => {
-                conditions.push(*condition);
-                current = *parent;
-            }
-            (
-                Operation::NamedValue { .. } | Operation::PreparedFields(_),
-                [CellInput::Cell(parent), ..],
-            ) => current = *parent,
-            _ => return Ok(conditions),
-        }
-    }
 }

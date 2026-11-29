@@ -103,8 +103,14 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
     let no_bucket = aggregate_sql(&model, "demo/no_bucket.lua");
     let filtered_input = aggregate_sql(&model, "demo/filtered_input.lua");
     let grouped_input = aggregate_sql(&model, "demo/grouped_input.lua");
-    assert_sql_groups_projected_lookups(grouped["sql"].as_str().unwrap());
-    assert_sql_groups_projected_lookups(grouped_input["sql"].as_str().unwrap());
+    let grouped_sql = grouped["sql"].as_str().unwrap();
+    // The query groups: the check of its grouped projections is not vacuous.
+    assert!(grouped_sql.contains("GROUP BY"), "{grouped_sql}");
+    sql_execution::validate_grouped_projections(grouped_sql);
+    let grouped_sql = grouped_input["sql"].as_str().unwrap();
+    // The query groups: the check of its grouped projections is not vacuous.
+    assert!(grouped_sql.contains("GROUP BY"), "{grouped_sql}");
+    sql_execution::validate_grouped_projections(grouped_sql);
     let ranking = rows["sql"].as_str().unwrap();
     assert!(
         ranking.contains("ORDER BY SUM(") && ranking.contains("DESC NULLS LAST,"),

@@ -20,7 +20,10 @@ mod aggregate;
 mod application;
 mod basic;
 mod case;
-pub(crate) use case::{current_fact_input, FilterBound, PredicateProof};
+pub(crate) use case::{
+    current_fact_input, same_fact_population, Assumption, FilterBound, PartPopulation,
+    PredicateProof,
+};
 mod declarations;
 mod images;
 mod implementation;
@@ -32,6 +35,7 @@ mod product;
 mod scopes;
 mod selection;
 mod support;
+mod strict;
 mod top;
 mod union;
 mod window;
@@ -78,7 +82,7 @@ impl Evaluator {
         self
     }
 
-    pub(super) fn builtin(&self, name: &str) -> Option<&Type> {
+    pub(crate) fn builtin(&self, name: &str) -> Option<&Type> {
         self.builtins.get(name)
     }
 
@@ -239,6 +243,13 @@ impl Evaluator {
                 formula: input_formula,
                 value,
             });
+        }
+        if let Some(result) = self.strict_null(
+            &inputs,
+            literals.iter().flatten().any(|value| value.is_null()),
+            fetch,
+        )? {
+            return Ok(result);
         }
         // A typed constant such as `tq.value(tq.Integer, 1)` is a value on
         // the Unit fact, like an operation over two constants.

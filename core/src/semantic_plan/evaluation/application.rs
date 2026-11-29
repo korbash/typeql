@@ -216,6 +216,7 @@ impl Evaluator {
             selected,
             None,
             false,
+            None,
             fetch,
         )
     }
@@ -229,6 +230,7 @@ impl Evaluator {
         selected: &Completed,
         narrowed: Option<&Type>,
         covered: bool,
+        constraints: Option<&[(crate::recoverability::Term, Type)]>,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let (plan, dtype) = match (&selected.value, &selected.r#type) {
@@ -323,7 +325,14 @@ impl Evaluator {
                 result = result.without_null(self.builtins.require("Null")?)?;
             }
             if matches!(source, Some(Source::Input(_) | Source::Filter { .. })) {
-                result = self.filtered_value_type(receiver_id, selected_id, result, fetch)?;
+                result = match constraints {
+                    Some(constraints) => self.apply_filter_constraints(
+                        &crate::recoverability::term(selected_id, fetch)?,
+                        result,
+                        constraints,
+                    )?,
+                    None => self.filtered_value_type(receiver_id, selected_id, result, fetch)?,
+                };
             }
         }
         // Aggregates already account for empty observations in their result.

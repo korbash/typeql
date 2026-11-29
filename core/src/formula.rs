@@ -174,7 +174,7 @@ pub(crate) enum ValueShape {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
-pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
+pub struct Metadata<E, P, S> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan: Option<P>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,12 +204,6 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     /// Ordered logical branches impose their reachability on SQL lookup keys.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ordered_case: bool,
-    /// The branches of a `case` that the planner keeps on the facts of each
-    /// recovered part, by part binding: the branch index and whether its
-    /// condition holds on every fact of the part
-    /// (`sql::planner::reads::case_branches`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) part_branches: Option<PartBranches>,
     /// The binding proves that a vertical table stores this whole population.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inner_join: bool,
@@ -219,11 +213,7 @@ pub struct Metadata<E = Id, P = Id, S = Box<crate::model::Source>> {
     pub asof: Option<AsofFallback>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_type: Option<S>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target_plan: Option<P>,
 }
-/// Branches of a `case` kept on each part: `(branch index, always holds)`.
-pub(crate) type PartBranches = BTreeMap<String, Vec<(usize, bool)>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Branch<E = Id> {
@@ -236,7 +226,7 @@ pub struct NamedField<E = Id> {
     pub value: E,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
-pub struct Expression<E = Id, P = Id, S = Box<crate::model::Source>> {
+pub struct Expression<E, P, S> {
     #[serde(flatten)]
     pub kind: ExpressionKind<E, P, S>,
     #[serde(flatten)]
@@ -289,7 +279,6 @@ where
                 | ExpressionKind::Call { .. }
                 | ExpressionKind::Aggregate { .. }
                 | ExpressionKind::Window { .. }
-                | ExpressionKind::Property { .. }
         ) {
             meta.name = None;
         }
@@ -316,12 +305,10 @@ impl<E, P, S> Default for Metadata<E, P, S> {
             metric_type: None,
             negated: false,
             ordered_case: false,
-            part_branches: None,
             inner_join: false,
             nonfinite: false,
             asof: None,
             source_type: None,
-            target_plan: None,
         }
     }
 }
@@ -360,12 +347,10 @@ impl<E, P, S> Metadata<E, P, S> {
             metric_type: self.metric_type,
             negated: self.negated,
             ordered_case: self.ordered_case,
-            part_branches: self.part_branches,
             inner_join: self.inner_join,
             nonfinite: self.nonfinite,
             asof: self.asof,
             source_type: self.source_type.map(&mut *source).transpose()?,
-            target_plan: self.target_plan.map(&mut *map_plan).transpose()?,
         })
     }
 }
@@ -379,7 +364,7 @@ impl<E, P, S> Metadata<E, P, S> {
         if let Some(value) = &self.dimension_filter {
             expression(value)?;
         }
-        for value in [&self.plan, &self.target_plan].into_iter().flatten() {
+        for value in self.plan.iter() {
             map_plan(value)?;
         }
         if let Some(fields) = &self.named_fields {
@@ -468,7 +453,7 @@ macro_rules! expression_kinds {
     ($($tag:literal => $variant:ident { $($(#[$attr:meta])* $field:ident: $ty:ty => $role:ident),* $(,)? }),* $(,)?) => {
         #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
         #[serde(tag = "tag", bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
-        pub enum ExpressionKind<E = Id, P = Id, S = Box<crate::model::Source>> {
+        pub enum ExpressionKind<E, P, S> {
             $(#[serde(rename = $tag)] $variant { $($(#[$attr])* $field: $ty),* }),*
         }
 
@@ -543,9 +528,6 @@ expression_kinds! {
         #[serde(default)]
         arguments: Vec<E> => exprs,
     },
-    "exact_key" => ExactKey { value: E => expr },
-    "keyed_value" => KeyedValue { carrier: E => expr, key: E => expr },
-    "top_key" => TopKey { ranked: E => expr },
     "coalesce" => Coalesce {
         #[serde(default)]
         arguments: Vec<E> => exprs,
@@ -593,17 +575,6 @@ expression_kinds! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_source: Option<S> => optional_source,
     },
-    "metric_relation" => MetricRelation {
-        parent: E => expr,
-        key: E => expr,
-        value: E => expr,
-        value_source: S => source,
-    },
-    "property" => Property { parent: E => expr, name: String => data },
-    "group" => Group {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        group_key: Option<E> => optional_expr,
-    },
 }
 
 impl<E, P, S> Expression<E, P, S> {
@@ -635,9 +606,6 @@ impl<E, P, S> Expression<E, P, S> {
 impl<E, P, S> Expression<E, P, S> {
     pub fn tag(&self) -> &'static str {
         self.kind.tag()
-    }
-    pub(crate) fn meta(&self) -> &Metadata<E, P, S> {
-        &self.meta
     }
     pub(crate) fn validate(&self) -> Result<(), crate::CoreError> {
         use Operator as O;
@@ -672,90 +640,11 @@ impl<E, P, S> Expression<E, P, S> {
         Ok(())
     }
 }
-/// Expression indices belong to a single closed SQL graph.
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct Expressions {
-    nodes: BTreeMap<usize, Expression>,
-    next: usize,
-}
-impl Expressions {
-    pub(crate) fn standalone() -> Self {
-        Self {
-            nodes: BTreeMap::new(),
-            next: 1,
-        }
-    }
-    pub fn get(&self, id: usize) -> Option<&Expression> {
-        self.nodes.get(&id)
-    }
-    /// Rebind current-row fields to a projected population, leaving lookup
-    /// scopes and their plans intact.
-    pub(crate) fn rebind_fields(
-        &mut self,
-        roots: &[usize],
-        from: usize,
-        to: usize,
-    ) -> Result<Vec<usize>, crate::CoreError> {
-        use std::collections::{BTreeSet, HashMap};
-        let mut work = roots.to_vec();
-        let mut order = BTreeSet::new();
-        while let Some(id) = work.pop() {
-            if id == 0 || !order.insert(id) {
-                continue;
-            }
-            let node = self.get(id).ok_or("missing projected expression")?;
-            match &node.kind {
-                ExpressionKind::MetricRelation { parent, .. }
-                | ExpressionKind::InQuery { value: parent, .. } => work.push(*parent),
-                _ => node.visit_refs(
-                    &mut |child| {
-                        work.push(*child);
-                        Ok(())
-                    },
-                    &mut |_| Ok(()),
-                    &mut |_| Ok(()),
-                )?,
-            }
-        }
-        let mut mapped = HashMap::new();
-        for id in order {
-            let original = self.get(id).ok_or("missing projected expression")?.clone();
-            let mut replacement = original.clone();
-            let remap = |child| mapped.get(&child).copied().unwrap_or(child);
-            match &mut replacement.kind {
-                ExpressionKind::MetricRelation { parent, .. }
-                | ExpressionKind::InQuery { value: parent, .. } => *parent = remap(*parent),
-                _ => {
-                    replacement =
-                        replacement.try_map_refs(&mut |child| Ok(remap(child)), &mut Ok, &mut Ok)?
-                }
-            }
-            if let ExpressionKind::Field { plan, .. } = &mut replacement.kind {
-                if *plan == from {
-                    *plan = to;
-                }
-            }
-            if replacement != original {
-                mapped.insert(id, self.add(replacement)?);
-            }
-        }
-        Ok(roots
-            .iter()
-            .map(|id| mapped.get(id).copied().unwrap_or(*id))
-            .collect())
-    }
-
-    pub fn add(&mut self, node: Expression) -> Result<usize, crate::CoreError> {
-        node.validate()?;
-        let id = self.next;
-        self.next = id + 1;
-        self.nodes.insert(id, node);
-        Ok(id)
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Nodes that refer to each other, plans and sources by number.
+    type Expression = super::Expression<usize, usize, serde_json::Value>;
     use serde_json::{from_value, to_value};
     #[test]
     fn rejects_unknown_variants_bad_reference_types_and_unknown_fields() {
@@ -785,7 +674,7 @@ mod tests {
         assert!(
             from_value::<Expression>(json!({"tag":"binary","operator":"+","right":1})).is_err()
         );
-        assert!(node.meta().plan.is_none());
+        assert!(node.meta.plan.is_none());
     }
     #[test]
     fn fields_and_call_names_are_not_duplicated_in_metadata_on_reload() {
@@ -829,13 +718,13 @@ mod tests {
             },
             &mut |_| Ok(()),
             &mut |source| {
-                source_links.extend_from_slice(source.dimensions());
+                source_links.push(source["group_key"].clone());
                 Ok(())
             },
         )
         .unwrap();
         assert_eq!(links, vec![1, 2]);
-        assert_eq!(source_links, vec![3]);
+        assert_eq!(source_links, vec![json!(3)]);
         let node = from_value::<Expression>(json!({"tag":"call","name":"tuple","arguments":[],"named_fields":[{"name":"x","value":4}]})).unwrap();
         let mut links = Vec::new();
         node.visit_refs(

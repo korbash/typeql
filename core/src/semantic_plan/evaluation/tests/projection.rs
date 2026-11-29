@@ -124,7 +124,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
         // Presentation resolves the nested tuple through the preceding projection.
         let nested = insert(&mut cells, f, nested);
         let graph = sql_fixture::dimension(&cells, &nested, "projected",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]})).unwrap()).unwrap();
-        let sql = crate::sql::compile_graph(graph).unwrap().sql;
+        let sql = graph.sql;
         assert!(sql.contains("22"), "{sql}");
     }
     let named = product(&mut e, &mut cells, &[a, b], Some(&["buyer", "seller"]));
@@ -175,16 +175,9 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     assert!(plan.properties.nullable);
     let left = insert(&mut cells, f, left);
     let (f, scalar) = projection(&mut e, &mut cells, &left, "right");
-    let scalar = insert(&mut cells, f.clone(), scalar);
-    let graph = sql_fixture::dimension(&cells, &scalar, "item",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"},{"name":"receiver","kind":"number","physical":"receiver","nullable":true}]})).unwrap()).unwrap();
-    let sql = crate::sql::compile_graph(graph).unwrap().sql;
-    assert!(
-        sql.contains("CASE WHEN")
-            && sql.contains("IS NOT NULL")
-            && !sql.contains("GET(")
-            && !sql.contains("ARRAY_CONSTRUCT"),
-        "{sql}"
-    );
+    // The component of a nullable parent stays guarded by the whole parent.
+    assert!(matches!(&scalar.value, Value::Metric(plan) if plan.properties.nullable));
+    insert(&mut cells, f.clone(), scalar);
     let parent_error = insert(
         &mut cells,
         CellFormula {
@@ -361,7 +354,7 @@ fn a_named_role_selects_its_own_position_in_each_tuple_alternative() -> Result<(
         )
         .unwrap()
     })?;
-    let sql = crate::sql::compile_graph(graph)?.sql;
+    let sql = graph.sql;
     assert!(
         sql.contains("'x'") && sql.contains("'y'") && sql.contains(r#"AS "tag""#),
         "{sql}"

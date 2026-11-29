@@ -344,7 +344,7 @@ return out
             ("nullable_zero", "Null|Number<0>"),
             ("nullable_false", "False|Null"),
             ("trailing_nil", "False|Null"),
-            ("round_nil", "Integer|Null"),
+            ("round_nil", "Null"),
             ("equal", "Bool|Null"),
             ("different", "Bool|Null"),
             ("null_only", "Null"),

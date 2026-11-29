@@ -491,7 +491,6 @@ pub(crate) struct InverseBinding {
 }
 
 pub(crate) struct InverseField {
-    pub declared: CellId,
     pub decoded: CellId,
 }
 
@@ -934,17 +933,6 @@ impl Store {
         }
     }
 
-    pub(crate) fn physical_inverse(
-        &self,
-        binding: &str,
-        scope: &Recovery,
-        function: &CellId,
-    ) -> Result<InverseBinding> {
-        self.physical_inverse_among(binding, scope, function, |key| {
-            self.physical_is_declared(key)
-        })
-    }
-
     /// A current, not retiring binding. A recovery binding exists only while
     /// its last validation passed: a rejected one is deleted, so a selected
     /// implementation is valid.
@@ -1042,9 +1030,8 @@ impl Store {
             }
             let target = columns(self, &lookup.recovery.target_selection.cell(self)?)?;
             let decoded = self.recovery_fields(&lookup.recovery)?;
-            let field = |(name, declared): &(String, CellId)| -> Result<InverseField> {
+            let field = |(name, _): &(String, CellId)| -> Result<InverseField> {
                 Ok(InverseField {
-                    declared: *declared,
                     decoded: *decoded
                         .get(name)
                         .ok_or("recovery lost its inverse key field")?,
@@ -1103,9 +1090,8 @@ impl Store {
                 continue;
             }
             let decoded = self.recovery_fields(&recovery)?;
-            let field = |(name, declared): &(String, CellId)| -> Result<InverseField> {
+            let field = |(name, _): &(String, CellId)| -> Result<InverseField> {
                 Ok(InverseField {
-                    declared: *declared,
                     decoded: *decoded
                         .get(name)
                         .ok_or("recovery lost its inverse key field")?,

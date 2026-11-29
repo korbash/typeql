@@ -56,22 +56,10 @@ fn union_preserves_disjoint_nominal_facts_and_deduplicates_type_without_new_base
     };
     let entry = super::dates::scalar(&mut cells, &ab, &dtype, &types["Number"], json!(1), false);
     let graph=sql_fixture::dimension(&cells, &entry, "value",|_,_|serde_json::from_value(json!({"id":0,"tag":"table","name":"facts","table":"fixture.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]})).unwrap()).unwrap();
-    let sql = crate::sql::compile_graph(graph).unwrap().sql;
-    assert!(sql.contains("UNION"), "{sql}");
-    assert!(sql.contains("__typeql_fact_identity"), "{sql}");
-    // A and B may have the same stored ID; the short discriminator still
-    // separates them. Adding A twice must reuse its discriminator.
-    let discriminator = |value| {
-        let prefix = format!("{value} AS \"__typeql_fact_identity_");
-        sql.lines()
-            .filter_map(move |line| line.trim().strip_prefix(&prefix))
-    };
-    let root_a = discriminator(1).collect::<Vec<_>>();
-    let root_b = discriminator(2).collect::<Vec<_>>();
-    assert_eq!(root_a.len(), 2, "{sql}");
-    assert_eq!(root_b.len(), 1, "{sql}");
-    assert_eq!(root_a[0], root_a[1]);
-    assert_eq!(root_a[0], root_b[0]);
+    let sql = graph.sql;
+    // A and B are disjoint parts; A listed twice adds no facts, so the
+    // union has two parts.
+    assert_eq!(sql.matches("UNION ALL").count(), 1, "{sql}");
     assert!(
         !sql.contains("base:") && !sql.contains("ARRAY_CONSTRUCT"),
         "{sql}"

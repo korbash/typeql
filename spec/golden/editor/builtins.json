@@ -13395,7 +13395,22 @@
       "hover",
       33,
       6,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** `{ asia: Asia, market: { channel: Channels, country: Europe } }`\n\n**Metrics**\n- `asia`: `Asia` — full · asia\n- `market`: `{ channel: Channels, country: Europe }` — full · market\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 12,
+            "line": 33
+          },
+          "start": {
+            "character": 6,
+            "line": 33
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -32479,7 +32494,22 @@
       "hover",
       51,
       65,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** `{ asia: Asia, market: { channel: Channels, country: Europe } }`\n\n**Metrics**\n- `asia`: `Asia` — full · asia\n- `market`: `{ channel: Channels, country: Europe }` — full · market\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 71,
+            "line": 51
+          },
+          "start": {
+            "character": 65,
+            "line": 51
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -33828,14 +33858,44 @@
       "hover",
       52,
       96,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** `{ asia: Asia, market: { channel: Channels, country: Europe } }`\n\n**Metrics**\n- `asia`: `Asia` — full · asia\n- `market`: `{ channel: Channels, country: Europe }` — full · market\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 102,
+            "line": 52
+          },
+          "start": {
+            "character": 96,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
       "hover",
       52,
       103,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `{ channel: Channels, country: Europe }`\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → `{ channel: Channels, country: Europe }`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 109,
+            "line": 52
+          },
+          "start": {
+            "character": 103,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -33844,7 +33904,28 @@
       103,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Asia · full · asia",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `asia`"
+            },
+            "kind": 5,
+            "label": "asia",
+            "sortText": "1_asia"
+          },
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -33854,7 +33935,18 @@
       104,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -33864,7 +33956,18 @@
       105,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -33874,7 +33977,18 @@
       106,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -33884,7 +33998,18 @@
       107,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -33894,7 +34019,18 @@
       108,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -33904,7 +34040,18 @@
       109,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -33912,7 +34059,22 @@
       "hover",
       52,
       110,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Europe`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → [`Europe`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)\n\n**Metrics**\n- [`value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7): `String` — full · builtin_schema.value\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 117,
+            "line": 52
+          },
+          "start": {
+            "character": 110,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -33999,7 +34161,22 @@
       "hover",
       52,
       118,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`Nested.market.country.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 123,
+            "line": 52
+          },
+          "start": {
+            "character": 118,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -34008,7 +34185,18 @@
       118,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34018,7 +34206,18 @@
       119,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34028,7 +34227,18 @@
       120,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34038,7 +34248,18 @@
       121,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34048,7 +34269,18 @@
       122,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34058,7 +34290,18 @@
       123,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34308,14 +34551,44 @@
       "hover",
       52,
       139,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** `{ asia: Asia, market: { channel: Channels, country: Europe } }`\n\n**Metrics**\n- `asia`: `Asia` — full · asia\n- `market`: `{ channel: Channels, country: Europe }` — full · market\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 145,
+            "line": 52
+          },
+          "start": {
+            "character": 139,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
       "hover",
       52,
       146,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** `{ channel: Channels, country: Europe }`\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → `{ channel: Channels, country: Europe }`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 152,
+            "line": 52
+          },
+          "start": {
+            "character": 146,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -34324,7 +34597,28 @@
       146,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Asia · full · asia",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `asia`"
+            },
+            "kind": 5,
+            "label": "asia",
+            "sortText": "1_asia"
+          },
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34334,7 +34628,18 @@
       147,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34344,7 +34649,18 @@
       148,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34354,7 +34670,18 @@
       149,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34364,7 +34691,18 @@
       150,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34374,7 +34712,18 @@
       151,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34384,7 +34733,18 @@
       152,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34392,7 +34752,22 @@
       "hover",
       52,
       153,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Channels`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → [`Channels`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)\n\n**Metrics**\n- [`value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7): `String` — full · builtin_schema.value\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 160,
+            "line": 52
+          },
+          "start": {
+            "character": 153,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -34479,7 +34854,22 @@
       "hover",
       52,
       161,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`Nested.market.channel.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 166,
+            "line": 52
+          },
+          "start": {
+            "character": 161,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -34488,7 +34878,18 @@
       161,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34498,7 +34899,18 @@
       162,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34508,7 +34920,18 @@
       163,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34518,7 +34941,18 @@
       164,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34528,7 +34962,18 @@
       165,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34538,7 +34983,18 @@
       166,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34715,14 +35171,44 @@
       "hover",
       52,
       179,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** `{ asia: Asia, market: { channel: Channels, country: Europe } }`\n\n**Metrics**\n- `asia`: `Asia` — full · asia\n- `market`: `{ channel: Channels, country: Europe }` — full · market\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 185,
+            "line": 52
+          },
+          "start": {
+            "character": 179,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
       "hover",
       52,
       186,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Asia`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → [`Asia`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L6)\n\n**Metrics**\n- [`value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7): `String` — full · builtin_schema.value\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 190,
+            "line": 52
+          },
+          "start": {
+            "character": 186,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -34731,7 +35217,28 @@
       186,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Asia · full · asia",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `asia`"
+            },
+            "kind": 5,
+            "label": "asia",
+            "sortText": "1_asia"
+          },
+          {
+            "detail": "{ channel: Channels, country: Europe } · full · market",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `market`"
+            },
+            "kind": 5,
+            "label": "market",
+            "sortText": "1_market"
+          }
+        ]
       }
     ],
     [
@@ -34741,7 +35248,18 @@
       187,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Asia · full · asia",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `asia`"
+            },
+            "kind": 5,
+            "label": "asia",
+            "sortText": "1_asia"
+          }
+        ]
       }
     ],
     [
@@ -34751,7 +35269,18 @@
       188,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Asia · full · asia",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `asia`"
+            },
+            "kind": 5,
+            "label": "asia",
+            "sortText": "1_asia"
+          }
+        ]
       }
     ],
     [
@@ -34761,7 +35290,18 @@
       189,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Asia · full · asia",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `asia`"
+            },
+            "kind": 5,
+            "label": "asia",
+            "sortText": "1_asia"
+          }
+        ]
       }
     ],
     [
@@ -34771,7 +35311,18 @@
       190,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "Asia · full · asia",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** `asia`"
+            },
+            "kind": 5,
+            "label": "asia",
+            "sortText": "1_asia"
+          }
+        ]
       }
     ],
     [
@@ -34779,7 +35330,22 @@
       "hover",
       52,
       191,
-      null
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** `{ asia: Asia, market: { channel: Channels, country: Europe } }` → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`Nested.asia.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 196,
+            "line": 52
+          },
+          "start": {
+            "character": 191,
+            "line": 52
+          }
+        }
+      }
     ],
     [
       "examples/dimensions/builtins.lua",
@@ -34788,7 +35354,18 @@
       191,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34798,7 +35375,18 @@
       192,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34808,7 +35396,18 @@
       193,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34818,7 +35417,18 @@
       194,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34828,7 +35438,18 @@
       195,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [
@@ -34838,7 +35459,18 @@
       196,
       {
         "isIncomplete": false,
-        "items": []
+        "items": [
+          {
+            "detail": "String · full · builtin_schema.value",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`builtin_schema.value`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L7)"
+            },
+            "kind": 5,
+            "label": "value",
+            "sortText": "1_value"
+          }
+        ]
       }
     ],
     [

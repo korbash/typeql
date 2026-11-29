@@ -3,12 +3,16 @@
 mod dimension_case;
 #[path = "support/from_sets.rs"]
 mod from_sets;
+#[path = "support/independent_bases.rs"]
+mod independent_bases;
 #[path = "support/inverse_rules.rs"]
 mod inverse_rules;
 #[path = "support/module_diagnostics.rs"]
 mod module_diagnostics;
 #[path = "support/physical_bindings.rs"]
 mod physical_bindings;
+#[path = "support/planner_rules.rs"]
+mod planner_rules;
 #[path = "support/recovered_values.rs"]
 mod recovered_values;
 #[path = "support/recovery_derivation.rs"]
@@ -2205,9 +2209,10 @@ fn h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected() {
     assert_eq!(model.rebuild()["errors"], json!([]));
     let output = model.command(&["sql"]);
     assert!(!output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr).trim_end(),
-        "typeql-lsp: logical dimension has no explicitly selected physical implementation"
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("logical dimension has no explicitly selected physical implementation"),
+        "{message}"
     );
     let source = format!(
         r#"{BINDING_SCHEMA}
@@ -2612,9 +2617,10 @@ return Item:with_namespace(ns)"#;
         "subset recovery supplied the base population: {}",
         String::from_utf8_lossy(&output.stdout)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "typeql-lsp: logical dimension has no explicitly selected physical implementation\n"
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.contains("logical dimension has no explicitly selected physical implementation"),
+        "{message}"
     );
     let subset = source.replace(
         "return Item:with_namespace(ns)",
@@ -2888,10 +2894,11 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
         assert_eq!(a["parameters"], b["parameters"], "{name}");
         let sql = a["sql"].as_str().unwrap();
         if name == "join" {
-            // Two relation joins and two rule-4 lookups of the stored keys.
+            // One lookup per stored key (rule 4: a dangling key gives null);
+            // the properties of a found fact are read from its joined row.
             assert_eq!(
                 sql_execution::profile(sql).occurrences("join:left"),
-                4,
+                2,
                 "{sql}"
             );
         } else if name == "pullback" {

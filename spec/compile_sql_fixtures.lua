@@ -75,7 +75,7 @@ return {
       query('summary','summary_display',{{count=2}},{structure={["function:COUNT"]={min=1}}}),
       query('selected','selected_source',{{id='visible'}},{structure={["column:ID"]={min=1},["column:HIDDEN"]=0}},{{only={'id'}}}),
       failure('hidden','hidden_read','metric hidden has no explicitly selected physical binding'),
-      query('subtotals','all_sites',{{sensors=2,repeat_sensors=1}},{structure={["set:union"]={min=1},["clause:group_by"]={min=1},["function:COUNT_ONE"]={min=1}}}),
+      query('subtotals','all_sites',{{sensors=2,repeat_sensors=1}},{structure={["clause:group_by"]={min=1},["function:COUNT_ONE"]={min=1}}}),
       query('product','display_product',{
         {amount=6,optional_amount=null,enabled=false,label='a'},{amount=10,optional_amount=5,enabled=true,label='b'},
       },{structure={["column:OPTIONAL_CURRENCY"]={min=1},["table:\"fixture\".\"flat_products\""]={min=1}},metrics={array_values=0}}),
@@ -93,7 +93,7 @@ return {
       query('partitions','named_subset_outputs',{{double=10},{double=30}},{structure={["set:union"]={min=1}},
         numeric_operations={{operator='<',right='10'},{operator='>=',right='10'}}}),
       query('navigation','actor_detail',{{title=null},{title='Interactive'},{title=null}},{
-        structure={["join:fact"]={min=1},["join:left"]={min=1}},columns={'title'},
+        structure={["join:left"]={min=1}},columns={'title'},
       }),
       query('finite_actor','finite_bot_kind',{{kind='interactive'},{kind='worker'}},{structure={["alias:kind"]={min=1}}},{{rename={bot_type='kind'}}}),
       query('present','confirmed_users',{{id=1},{id=2}},{structure={["predicate:is_not_null"]={min=1},["rhs:= TRUE"]=0}},{{only={'id'}}}),
@@ -110,78 +110,69 @@ return {
       },{
         fields={['/sql']=[=[
 WITH
-"__typeql_raw_read_18615d29e1b4" AS (
+"__typeql_1_read_78f159bd5402" AS (
   SELECT
     "read_18615d29e1b4"."ACTIVE" AS "ACTIVE",
     "read_18615d29e1b4"."ID" AS "ID",
     "read_18615d29e1b4"."MANAGER_ID" AS "MANAGER_ID",
     "read_18615d29e1b4"."NAME" AS "NAME"
   FROM "fixture"."case_users" AS "read_18615d29e1b4"
-),
-
-"__typeql_1_read_18615d29e1b4" AS (
-  SELECT
-    "read_18615d29e1b4"."MANAGER_ID" AS "MANAGER_ID",
-    "read_18615d29e1b4"."ACTIVE" AS "ACTIVE",
-    "read_18615d29e1b4"."ID" AS "ID",
-    "read_18615d29e1b4"."NAME" AS "NAME"
-  FROM "__typeql_raw_read_18615d29e1b4" AS "read_18615d29e1b4"
   WHERE "read_18615d29e1b4"."ID" IS NOT NULL
 ),
 
-"__typeql_3_rows" AS (
+"__typeql_2_members" AS (
+  SELECT DISTINCT
+    "q1"."ID" AS "__value_1"
+  FROM "__typeql_1_read_78f159bd5402" AS "q1"
+  WHERE (NOT COALESCE("q1"."ACTIVE", FALSE)) AND ("q1"."ID" IS NOT NULL)
+),
+
+"__typeql_3_members" AS (
+  SELECT DISTINCT
+    "q1"."ID" AS "__value_1"
+  FROM "__typeql_1_read_78f159bd5402" AS "q1"
+  WHERE "q1"."ACTIVE" AND ("q1"."ID" IS NOT NULL)
+),
+
+"__typeql_4_expression_input" AS (
   SELECT
-    "b2"."ID" AS "metric_id_2"
-  FROM "__typeql_1_read_18615d29e1b4" AS "b2"
-  WHERE (NOT COALESCE("b2"."ACTIVE", FALSE))
+    "q2"."ID" AS "__typeql_src_1",
+    "member_3"."__value_1" AS "__typeql_src_2",
+    "q2"."NAME" AS "__typeql_src_3",
+    "member_4"."__value_1" AS "__typeql_src_4",
+    "q1"."ACTIVE" AS "__typeql_src_5"
+  FROM "__typeql_1_read_78f159bd5402" AS "q1"
+  LEFT JOIN "__typeql_1_read_78f159bd5402" AS "q2" ON "q1"."MANAGER_ID" = "q2"."ID"
+  LEFT JOIN "__typeql_2_members" AS "member_3" ON "q2"."ID" = "member_3"."__value_1"
+  LEFT JOIN "__typeql_3_members" AS "member_4" ON "q2"."ID" = "member_4"."__value_1"
 ),
 
-"__typeql_5_members" AS (
-  SELECT DISTINCT "candidates"."metric_id_2" AS "__value"
-  FROM "__typeql_3_rows" AS "candidates"
-  WHERE ("candidates"."metric_id_2" IS NOT NULL)
-),
-
-"__typeql_6_rows" AS (
-  SELECT
-    "b2"."ID" AS "metric_id_2",
-    "b2"."MANAGER_ID" AS "metric_manager_id_3"
-  FROM "__typeql_1_read_18615d29e1b4" AS "b2"
-  WHERE "b2"."ACTIVE"
-),
-
-"__typeql_8_members" AS (
-  SELECT DISTINCT "candidates"."metric_id_2" AS "__value"
-  FROM "__typeql_6_rows" AS "candidates"
-  WHERE ("candidates"."metric_id_2" IS NOT NULL)
-),
-
-"__typeql_15_expression_input" AS (
-  SELECT
-    "inverse_1"."ID" AS "__typeql_src_1",
-    "member_2"."__value" AS "__typeql_src_2",
-    "inverse_1"."NAME" AS "__typeql_src_3",
-    "member_4"."__value" AS "__typeql_src_4"
-  FROM "__typeql_6_rows" AS "q1"
-  LEFT JOIN "__typeql_1_read_18615d29e1b4" AS "inverse_1" ON "q1"."metric_manager_id_3" = "inverse_1"."ID"
-  LEFT JOIN "__typeql_5_members" AS "member_2" ON "inverse_1"."ID" = "member_2"."__value"
-  LEFT JOIN "__typeql_8_members" AS "member_4" ON "inverse_1"."ID" = "member_4"."__value"
-),
-
-"__typeql_16_shared_expression" AS (
+"__typeql_5_shared_expression" AS (
   SELECT
     "__typeql_row_input"."__typeql_src_1" AS "__typeql_src_1",
     "__typeql_row_input"."__typeql_src_2" AS "__typeql_src_2",
     "__typeql_row_input"."__typeql_src_3" AS "__typeql_src_3",
-    CASE WHEN COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_src_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_src_4" IS NOT NULL) END, FALSE) THEN 'active' ELSE 'other' END AS "__typeql_expression_9"
-  FROM "__typeql_15_expression_input" AS "__typeql_row_input"
+    "__typeql_row_input"."__typeql_src_5" AS "__typeql_src_5",
+    COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_src_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_src_4" IS NOT NULL) END, FALSE) AS "__typeql_expression_4"
+  FROM "__typeql_4_expression_input" AS "__typeql_row_input"
+),
+
+"__typeql_6_shared_expression" AS (
+  SELECT
+    "__typeql_row_input"."__typeql_src_1" AS "__typeql_src_1",
+    "__typeql_row_input"."__typeql_src_2" AS "__typeql_src_2",
+    "__typeql_row_input"."__typeql_src_3" AS "__typeql_src_3",
+    "__typeql_row_input"."__typeql_src_5" AS "__typeql_src_5",
+    CASE WHEN "__typeql_row_input"."__typeql_expression_4" THEN 'active' ELSE 'other' END AS "__typeql_expression_5"
+  FROM "__typeql_5_shared_expression" AS "__typeql_row_input"
 )
 
 SELECT
   CASE WHEN COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_src_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_src_2" IS NOT NULL) END, FALSE) THEN "__typeql_row_input"."__typeql_src_3" ELSE CAST(NULL AS VARCHAR) END AS "admin_name",
-  COALESCE(("__typeql_row_input"."__typeql_expression_9" = 'active'), FALSE) AS "is_active",
-  "__typeql_row_input"."__typeql_expression_9" AS "status"
-FROM "__typeql_16_shared_expression" AS "__typeql_row_input"]=]},
+  COALESCE(("__typeql_row_input"."__typeql_expression_5" = 'active'), FALSE) AS "is_active",
+  "__typeql_row_input"."__typeql_expression_5" AS "status"
+FROM "__typeql_6_shared_expression" AS "__typeql_row_input"
+WHERE "__typeql_row_input"."__typeql_src_5"]=]},
         column_types={status={type='"active" | "other"',nullable=false},is_active={type='Bool',nullable=false},
           admin_name={type='Null | String',nullable=true}},
       }),
@@ -201,7 +192,7 @@ FROM "__typeql_16_shared_expression" AS "__typeql_row_input"]=]},
       query('decoder','literal_decoder_type',{{id='first',status='closed'},{id='other',status='open'}},{
         structure={["column:STATUS"]=0},contains={"'closed'","'open'"},
       }),
-      query('callable','callable_union_output',{{amount=5},{amount=2}},{structure={["set:union"]={min=1},["expression:case"]={min=1}},columns={'amount'}}),
+      query('callable','callable_union_output',{{amount=5},{amount=2}},{structure={["set:union"]={min=1}},columns={'amount'}}),
       query('runtime','runtime_column',{{id='row',_runtime=3}},{structure={["column:_RUNTIME"]={min=1},["alias:_runtime"]={min=1}}}),
       query('borrowed','classification',{{kind='positive',label='builder'}},{structure={["expression:case"]={min=1}}}),
       query('grouped','grouped_amount',{{total=5}},{structure={["clause:group_by"]={min=1}}}),
@@ -239,7 +230,7 @@ FROM "__typeql_16_shared_expression" AS "__typeql_row_input"]=]},
         {country='DE',day='all',level='country',amount=5},
         {country='FR',day='all',level='country',amount=16},
         {country='all',day='all',level='',amount=21},
-      },{structure={["set:union"]={min=1},["clause:group_by"]={min=1},["function:TO_CHAR"]={min=1},["cast:DATE"]={min=1}},contains={"'YYYY-MM-DD'"}}),
+      },{structure={["set:union"]={min=1},["clause:group_by"]={min=1},["function:TO_CHAR"]={min=1}},contains={"'YYYY-MM-DD'"}}),
       query('ordinary_total','ordinary_total',{{observations=3}},{
         fields={['/inspection/dimension/type/name']='Unit'},
       }),

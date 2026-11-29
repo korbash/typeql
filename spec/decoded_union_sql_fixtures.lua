@@ -33,7 +33,7 @@ return function(empty)
         {id=3,buyer=42,is_bot=false,position=2},
       }},
       {selector='sql.decoded_union.mixed',expected={{label='42'},{label='42'},{label='43'},{label='0.125'}},shape={
-        metrics={array_values=0, unions=1, type_checks=0},
+        metrics={array_values=0, unions=0, union_alls=1, type_checks=0},
       }},
       {selector='sql.decoded_union.nullable_day',expected={{day='2024-01-01'},{day=null},{day=null}},shape={
         structure={["cast:DATE"]={min=1},["function:TO_CHAR"]=0},
@@ -55,7 +55,7 @@ return function(empty)
       }},
       {selector='sql.decoded_union.year_cube',expected={{year='2024',orders=3},{year='all',orders=3}}},
       {selector='sql.decoded_union.mixed_fact_union',expected={{facts=3}},shape={
-        structure={["clause:partition_by"]={min=1},["predicate:is_not_null"]={min=1},["function:ARRAY_CONSTRUCT"]=0,["function:TO_VARIANT"]=0},
+        structure={["set:union_all"]={min=1},["function:ARRAY_CONSTRUCT"]=0,["function:TO_VARIANT"]=0},
       }},
       {selector='sql.decoded_union.mixed_fact_case',expected={{facts=3}},shape={
         structure={["function:COUNT_DISTINCT"]={min=1},["predicate:is_null"]={min=1},["function:COALESCE"]={min=1},["function:ARRAY_CONSTRUCT"]=0},

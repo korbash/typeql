@@ -12,7 +12,6 @@ pub(crate) mod domains;
 pub(crate) mod evaluation;
 pub(crate) mod identity;
 pub(crate) mod membership;
-pub(crate) mod presentation;
 pub(crate) mod product;
 mod types;
 pub(crate) mod values;

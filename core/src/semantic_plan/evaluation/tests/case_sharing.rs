@@ -128,3 +128,104 @@ fn an_interrupted_engine_thread_stops_evaluation_with_a_cancellation() {
     );
     flag.store(false, std::sync::atomic::Ordering::Release);
 }
+
+/// A known part selects one case arm; disproved arms add no restrictions.
+#[test]
+fn a_known_part_selects_a_case_arm_with_linear_semantic_work() {
+    let measure = |n: i64| {
+        let (types, item) = temporal_types();
+        let mut cells = Cells::new();
+        let rows = domain(&mut cells, &item);
+        let number = types["Number"].clone();
+        let amount =
+            super::application::field(&mut cells, &rows, &item, &number, "amount", false, false);
+        let absent = scalar(&mut cells, &rows, &item, &types["Null"], json!(null), true);
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        let mut inputs = vec![CellInput::Cell(rows)];
+        for i in 1..=n {
+            let condition = CellFormula {
+                operation: Operation::Call {
+                    method: Method::Is,
+                    arguments: vec![Syntax::Scalar(i.into())],
+                },
+                inputs: vec![CellInput::Cell(amount)],
+            };
+            let value = evaluate(&mut evaluator, &condition, &cells);
+            let condition = insert(&mut cells, condition, value);
+            inputs.extend([CellInput::Cell(condition), CellInput::Cell(amount)]);
+        }
+        inputs.push(CellInput::Cell(absent));
+        let guards = inputs[1..inputs.len() - 1]
+            .chunks_exact(2)
+            .map(|pair| {
+                let CellInput::Cell(cell) = pair[0] else {
+                    unreachable!()
+                };
+                cell
+            })
+            .collect::<Vec<_>>();
+        let case = CellFormula {
+            operation: Operation::Case,
+            inputs,
+        };
+        let value = evaluate(&mut evaluator, &case, &cells);
+        let case = insert(&mut cells, case, value);
+        struct Reader {
+            cells: BTreeMap<CellId, std::sync::Arc<crate::storage::GraphCell>>,
+            reads: usize,
+        }
+        impl crate::storage::ReadCells for Reader {
+            fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<crate::storage::GraphCell>> {
+                self.reads += 1;
+                Ok(std::sync::Arc::clone(&self.cells[id]))
+            }
+        }
+        let mut reader = Reader {
+            cells: cells
+                .iter()
+                .map(|(id, (formula, value))| {
+                    (
+                        *id,
+                        crate::storage::GraphCell::new(formula.clone(), value.clone()),
+                    )
+                })
+                .collect(),
+            reads: 0,
+        };
+        let mut evaluator = Evaluator::new(&types).unwrap();
+        for selected in [n, n - 1, n] {
+            let assumed = number.literal(&selected.into()).unwrap();
+            let assumption = crate::semantic_plan::evaluation::Assumption {
+                facts: Some((crate::recoverability::Term::Leaf(amount), assumed.clone())),
+                part: Some(crate::semantic_plan::evaluation::PartPopulation {
+                    included: "known-part".into(),
+                    parents: vec![],
+                    excluded: vec![],
+                    domain: Some(item.clone()),
+                }),
+            };
+            let conditions = evaluator
+                .types_assuming(&guards, &assumption, &mut reader)
+                .unwrap();
+            let boolean = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool);
+            for (i, dtype) in conditions.into_iter().enumerate() {
+                assert_eq!(
+                    dtype,
+                    Some(
+                        boolean
+                            .literal(&((i as i64 + 1 == selected).into()))
+                            .unwrap()
+                    )
+                );
+            }
+            let result = evaluator
+                .types_assuming(&[case], &assumption, &mut reader)
+                .unwrap();
+            assert_eq!(result, vec![Some(assumed)]);
+        }
+        reader.reads
+    };
+    let small = measure(32);
+    let large = measure(64);
+    assert!(large < small * 5 / 2, "32={small}, 64={large}");
+}

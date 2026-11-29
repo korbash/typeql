@@ -1,9 +1,32 @@
 use super::*;
-use crate::semantic_plan::{identity::BuiltinKind, presentation};
+use crate::semantic_plan::identity::BuiltinKind;
 use crate::storage::{
     bindings::{BindingCell, Contract, Recovery, Representation, Storage},
     CellName, NameMetadata, NameOwner, NameProvenance, Store,
 };
+
+/// The storage a test binds a domain to: a table or literal rows with their
+/// columns.
+#[derive(serde::Deserialize)]
+pub(super) struct Relation {
+    identity: Option<String>,
+    #[serde(flatten)]
+    plan: Plan,
+    #[serde(default)]
+    schema: Vec<crate::model::Column>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "tag", rename_all = "snake_case")]
+enum Plan {
+    Table {
+        table: String,
+    },
+    Values {
+        #[serde(default)]
+        rows: Vec<BTreeMap<String, crate::datum::Datum>>,
+    },
+}
 
 fn save(store: &Store, formula: &CellFormula, value: &Completed) -> Result<CellId> {
     let id = store.cell_put(formula)?;
@@ -104,7 +127,7 @@ fn bind(
     cells: &Cells,
     domain: &Type,
     target: CellId,
-    binding: crate::model::Relation,
+    binding: Relation,
 ) -> Result<()> {
     let key = format!("fixture:{}", domain.hash()?);
     let read_key = format!("{key}:read");
@@ -173,7 +196,7 @@ fn bind(
     });
     if identity_cell.is_none() {
         let source = Source::Input(target);
-        let result = if matches!(binding.plan, crate::model::Plan::Values { .. })
+        let result = if matches!(binding.plan, Plan::Values { .. })
             && binding.schema.iter().any(|field| {
                 field.name == identity && domain.storage_kind().is_ok_and(|kind| kind == field.kind)
             }) {
@@ -207,7 +230,7 @@ fn bind(
         )?;
         target_fields.insert(identity.into(), cell);
     }
-    if matches!(binding.plan, crate::model::Plan::Values { .. }) {
+    if matches!(binding.plan, Plan::Values { .. }) {
         for field in &binding.schema {
             if target_fields.contains_key(&field.name) {
                 continue;
@@ -255,7 +278,7 @@ fn bind(
         decoded.insert(name.clone(), id);
     }
     let storage = match binding.plan {
-        crate::model::Plan::Table { table } => {
+        Plan::Table { table } => {
             let (database, table) = table.split_once('.').unwrap();
             Storage::Table {
                 database: database.into(),
@@ -263,7 +286,7 @@ fn bind(
                 key: None,
             }
         }
-        crate::model::Plan::Values { rows } => {
+        Plan::Values { rows } => {
             let rows = rows
                 .into_iter()
                 .enumerate()
@@ -291,7 +314,6 @@ fn bind(
                 .collect();
             Storage::Finite { rows }
         }
-        other => panic!("unsupported fixture plan {other:?}"),
     };
     let target_selection = selection(store, &format!("{key}:target"), &target_fields)?;
     let mut fields = Vec::new();
@@ -352,8 +374,8 @@ pub(super) fn dimension(
     cells: &Cells,
     entry: &CellId,
     name: &str,
-    mut binding: impl FnMut(&CellId, &Type) -> crate::model::Relation,
-) -> Result<crate::sql::Graph> {
+    mut binding: impl FnMut(&CellId, &Type) -> Relation,
+) -> Result<crate::sql::CompiledQuery> {
     let store = Store::memory()?;
     stage(&store, entry, cells)?;
     let mut domains = BTreeMap::new();
@@ -405,7 +427,7 @@ pub(super) fn dimension(
     }
     let (formula, value) = &cells[entry];
     match (&value.value, &value.r#type) {
-        (Value::Set { .. }, _) => presentation::dimension(&store, entry, vec![]),
+        (Value::Set { .. }, _) => crate::sql::planner::compile_metrics(&store, entry, vec![]),
         (Value::Metric(plan), StaticType::Metric(dtype)) => {
             let domain = if matches!(plan.source, Source::Unit) {
                 Type::builtin(BuiltinKind::Unit)
@@ -422,7 +444,7 @@ pub(super) fn dimension(
                 StaticType::Set(domain),
                 formula.inputs.clone(),
             )?;
-            presentation::dimension(&store, &population, vec![(name.into(), *entry)])
+            crate::sql::planner::compile_metrics(&store, &population, vec![(name.into(), *entry)])
         }
         _ => panic!("expected a dimension or metric for SQL"),
     }

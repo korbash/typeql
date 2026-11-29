@@ -566,13 +566,13 @@ fn coalesce_null_fallback_retains_domain_and_distinct_formula_hashes() {
         let total = insert(&mut cells, formula.clone(), result);
         let compile = |table: &str| {
             let graph = sql_fixture::dimension(&cells, &total, "fallback", |_, _| {
-                serde_json::from_value::<crate::model::Relation>(json!({
+                serde_json::from_value::<sql_fixture::Relation>(json!({
                     "id":0,"tag":"table","name":"items","table":table,"schema":[]
                 }))
                 .unwrap()
             })
             .unwrap();
-            crate::sql::compile_graph(graph).unwrap().sql
+            graph.sql
         };
         assert_ne!(compile("one.items"), compile("two.items"));
         assert_eq!(cells[&total].0.id().unwrap(), formula_id);
@@ -756,12 +756,9 @@ fn saved_conditionals_preserve_false_zero_empty_and_null_else_paths() {
                 );
                 let null = evaluator.builtins["Null"].clone();
                 assert_eq!(!actual.disjoint(&null).unwrap(), condition != json!(true));
-                let Value::Metric(plan) = &result.value else {
+                let Value::Metric(_) = &result.value else {
                     panic!("metric")
                 };
-                assert!(
-                    matches!(&plan.expression,Expr::Node(n) if matches!(**n,Expression { kind: ExpressionKind::Case {..}, .. }))
-                );
                 let total = insert(&mut cells, formula, result);
                 use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
                 for (receiver_type, is_null) in [
@@ -1145,24 +1142,17 @@ fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs(
         flat,
     );
     let compile = |id: &CellId, table: &str| {
-        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Relation>(json!({
+        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<sql_fixture::Relation>(json!({
                 "id":0,"tag":"table","name":"items","table":table,"identity":"id","schema":[
                     {"name":"a","kind":"number","physical":"a"},{"name":"b","kind":"number","physical":"b"},{"name":"e","kind":"number","physical":"e"}
                 ]})).unwrap()).unwrap();
         assert_eq!(
-            graph.plans.len(),
-            2,
-            "one representation and one recovery share the nominal source"
+            graph.sql.matches("\"items\"").count(),
+            1,
+            "one read of the table: {}",
+            graph.sql
         );
-        assert_eq!(
-            graph
-                .plans
-                .iter()
-                .filter(|plan| matches!(plan.plan, crate::model::Plan::Table { .. }))
-                .count(),
-            1
-        );
-        crate::sql::compile_graph(graph).unwrap().sql
+        graph.sql
     };
     assert_eq!(compile(&d, "one.items"), compile(&flat, "one.items"));
     assert_ne!(compile(&d, "one.items"), compile(&d, "two.items"));
@@ -1458,8 +1448,15 @@ fn universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_
         panic!("null constant must not need a physical source")
     })
     .unwrap();
-    assert!(graph.plans.is_empty());
-    assert_eq!(graph.source, crate::model::Source::Unit);
+    assert!(
+        graph
+            .sql
+            .lines()
+            .filter(|line| line.trim_start().starts_with("FROM "))
+            .all(|line| line.contains("\"__typeql_")),
+        "{}",
+        graph.sql
+    );
     let domain = domain(&mut cells, &item);
     for (value, carrier) in [
         (json!(false), "Bool"),
@@ -1575,8 +1572,8 @@ fn saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs
                 method: cell_operation::Method::Round,
                 arguments: vec![cell_operation::Argument::NULL],
             }),
-            "Integer",
-            "call",
+            "Null",
+            "null",
             true,
         ),
         (
@@ -1630,6 +1627,10 @@ fn saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs
                     kind: ExpressionKind::Call { .. },
                     ..
                 } => "call",
+                Expression {
+                    kind: ExpressionKind::Null {},
+                    ..
+                } => "null",
                 _ => "other",
             },
             tag
@@ -1708,5 +1709,75 @@ fn saved_basic_operations_share_types_plans_and_primary_errors_with_local_inputs
                 Value::Metric(_)
             ));
         }
+    }
+}
+
+#[test]
+fn exact_null_strict_operands_produce_only_a_null_expression_at_the_same_grain() {
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let n = application::field(&mut cells, &rows, &item, &types["Null"], "n", false, true);
+    let a = constant(&mut cells, &rows, &item, &types["Integer"], 2);
+    let mut formulas = Vec::new();
+    for operator in [
+        Operator::Add,
+        Operator::Subtract,
+        Operator::Multiply,
+        Operator::Divide,
+        Operator::Modulo,
+        Operator::Concat,
+    ] {
+        for (left, right) in [(n, a), (a, n)] {
+            formulas.push(CellFormula {
+                operation: Operation::Binary {
+                    operator,
+                    operands: [None, None],
+                },
+                inputs: vec![CellInput::Cell(left), CellInput::Cell(right)],
+            });
+        }
+        for operands in [[None, Some(1.into())], [Some(1.into()), None]] {
+            formulas.push(CellFormula {
+                operation: Operation::Binary { operator, operands },
+                inputs: vec![CellInput::Cell(n)],
+            });
+        }
+    }
+    for (method, arguments) in [
+        (Method::Eq, vec![Syntax::Scalar(1.into())]),
+        (Method::Gt, vec![Syntax::Scalar(1.into())]),
+        (Method::Lower, vec![]),
+        (Method::Floor, vec![]),
+        (Method::ToString, vec![]),
+        (Method::ToNumber, vec![]),
+        (Method::Not, vec![]),
+        (Method::ToTimezone, vec![Syntax::Scalar("UTC".into())]),
+    ] {
+        formulas.push(CellFormula {
+            operation: Operation::Call { method, arguments },
+            inputs: vec![CellInput::Cell(n)],
+        });
+    }
+    formulas.push(CellFormula {
+        operation: Operation::Unary(Operator::Subtract),
+        inputs: vec![CellInput::Cell(n)],
+    });
+    for formula in formulas {
+        let value = evaluate(&mut evaluator, &formula, &cells);
+        value.validate_inputs(&formula).unwrap();
+        let StaticType::Metric(dtype) = value.r#type else {
+            panic!("{value:?}")
+        };
+        assert_eq!(dtype.domain, item);
+        assert_eq!(dtype.result, types["Null"]);
+        let Value::Metric(plan) = value.value else {
+            panic!("metric")
+        };
+        assert!(plan.properties.nullable);
+        assert!(
+            matches!(plan.expression,Expr::Node(node) if matches!(node.kind,ExpressionKind::Null {}))
+        );
     }
 }

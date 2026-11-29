@@ -136,14 +136,44 @@ pub struct CompiledProjection {
 }
 
 fn compile_projection(store: &Store, mut display: Projection) -> Result<CompiledProjection> {
-    let columns = display
+    let columns: Vec<_> = display
         .columns
         .iter_mut()
         .map(|column| (column.name.clone(), column.application.take()))
         .collect();
-    let graph =
-        crate::semantic_plan::presentation::project(store, &display.dimension.cell, columns)?;
-    let query = crate::sql::compile_graph(graph).map_err(|error| match error {
+    // Where each column is declared, for an error of the query.
+    let places = display
+        .columns
+        .iter()
+        .map(|column| -> Result<_> {
+            let definition = match &column.binding.definition {
+                Some(place) => Some(place.clone()),
+                None => match display.scope.path.as_deref() {
+                    Some(path) => store.prepared_field_definition(
+                        path,
+                        &display.dimension.cell,
+                        &column.cell,
+                        &column.name,
+                    )?,
+                    None => None,
+                },
+            };
+            Ok(definition.map(|place| format!("{}:{}", place.path, place.line)))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let definition = match display.scope.path.as_deref() {
+        Some(path) => store.displayed_dimension_definition(path, &display.dimension.cell)?,
+        None => None,
+    };
+    let population_place = definition.map(|place| format!("{}:{}", place.path, place.line));
+    let query = crate::sql::planner::compile(
+        store,
+        &display.dimension.cell,
+        &columns,
+        &places,
+        population_place.as_deref(),
+    )
+    .map_err(|error| match error {
         CoreError::Internal(message) => CoreError::Read(ReadFailure::SqlLowering { message }),
         error => error,
     })?;

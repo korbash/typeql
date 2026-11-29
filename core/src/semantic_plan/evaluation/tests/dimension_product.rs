@@ -50,7 +50,7 @@ fn compile(cells: &Cells, id: &CellId, table: &str) -> String {
     let graph=sql_fixture::dimension(&cells, id, "value",|_,_|serde_json::from_value(json!({
         "id":0,"tag":"table","name":"items","table":table,"identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]
     })).unwrap()).unwrap();
-    crate::sql::compile_graph(graph).unwrap().sql
+    graph.sql
 }
 #[test]
 fn dimension_products_have_direct_ordered_sources_and_structural_projection_metrics() {
@@ -295,7 +295,7 @@ fn null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values() {
         let value = Json::from(value.clone());
         serde_json::from_value(json!({"id":0,"tag":"values","identity":"value","schema":[{"name":"value","kind":if value.is_boolean(){"boolean"}else if value.is_number(){"number"}else{"string"},"nullable":value.is_null()}],"rows":[{"value":value}]})).unwrap()
     }).unwrap();
-    let sql = crate::sql::compile_graph(graph).unwrap().sql;
+    let sql = graph.sql;
     assert!(sql.contains("FALSE"), "{sql}");
     assert!(sql.matches("CROSS JOIN").count() >= 3, "{sql}");
     assert!(!sql.contains("ARRAY_CONSTRUCT"), "{sql}");

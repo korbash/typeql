@@ -186,58 +186,6 @@ fn grouped_cte_count(sql: &str) -> usize {
         .count()
 }
 
-fn assert_sql_groups_projected_lookups(sql: &str) {
-    use sqlparser::{
-        ast::{Expr, GroupByExpr, Query, SelectItem, SetExpr, Statement},
-        dialect::SnowflakeDialect,
-        parser::Parser,
-    };
-
-    fn check(query: &Query, checked: &mut usize) {
-        if let Some(with) = &query.with {
-            for cte in &with.cte_tables {
-                check(&cte.query, checked);
-            }
-        }
-        let SetExpr::Select(select) = query.body.as_ref() else {
-            return;
-        };
-        let GroupByExpr::Expressions(keys, _) = &select.group_by else {
-            return;
-        };
-        if keys.is_empty() {
-            return;
-        }
-        for item in &select.projection {
-            let SelectItem::ExprWithAlias {
-                expr: Expr::CompoundIdentifier(parts),
-                ..
-            } = item
-            else {
-                continue;
-            };
-            if parts.last().is_some_and(|part| part.value == "__value") {
-                assert!(
-                    keys.contains(&Expr::CompoundIdentifier(parts.clone())),
-                    "{select}"
-                );
-                *checked += 1;
-            }
-        }
-    }
-
-    let mut statements = Parser::parse_sql(&SnowflakeDialect {}, sql).unwrap();
-    let Statement::Query(query) = statements.pop().unwrap() else {
-        panic!("expected a query")
-    };
-    let mut checked = 0;
-    check(&query, &mut checked);
-    assert!(
-        checked > 0,
-        "fixture must project a lookup in a grouped SQL block"
-    );
-}
-
 #[test]
 fn saved_group_and_cube_windows_order_population_keys() {
     let group_entry = WINDOW_GROUP_MODEL.replace(
@@ -282,7 +230,10 @@ fn saved_group_and_cube_windows_order_population_keys() {
         sql_execution::profile(grouped_sql).occurrences("function:LAG") > 0,
         "{grouped_sql}"
     );
-    assert_sql_groups_projected_lookups(plain["sql"].as_str().unwrap());
+    let grouped_sql = plain["sql"].as_str().unwrap();
+    // The query groups: the check of its grouped projections is not vacuous.
+    assert!(grouped_sql.contains("GROUP BY"), "{grouped_sql}");
+    sql_execution::validate_grouped_projections(grouped_sql);
     let cube = aggregate_sql(&model, "demo/cube.lua");
     let sql = cube["sql"].as_str().unwrap();
     let shape = sql_execution::profile(sql);

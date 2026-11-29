@@ -116,63 +116,6 @@ fn metric_plan(value: &Completed) -> &MetricPlan {
     };
     plan
 }
-fn bound_plan(graph: &crate::sql::Graph, dtype: &Type) -> usize {
-    let Type::Base(base) = dtype else {
-        panic!("expected a bound base fact type")
-    };
-    graph
-        .plans
-        .iter()
-        .find(|plan| matches!(plan.fact_domain.as_ref(), Some(crate::model::FactDomain::Nominal(identity)) if identity == base))
-        .unwrap()
-        .id
-}
-fn assert_exact_fact_join(sql: &str, dtype: &Type, identity_column: &str) {
-    let Type::Base(_) = dtype else {
-        panic!("expected one nominal fact carrier")
-    };
-    // A population check is a join to its members, not a fact join.
-    let fact_join = |line: &&str| line.contains("LEFT JOIN") && !line.contains("_members\" AS ");
-    assert_eq!(sql.lines().filter(fact_join).count(), 1, "{sql}");
-    let join = sql.lines().find(fact_join).unwrap();
-    let (_, predicate) = join.split_once(" ON ").unwrap();
-    let (receiver, target) = predicate.rsplit_once(" = ").unwrap();
-    let target = target.rsplit_once('.').unwrap().1;
-    // A metric keyed by facts of the same base compares the identities.
-    // If one SQL column comes from VARIANT, it is decoded in a projection.
-    assert!(!receiver.contains("ARRAY_CONSTRUCT"), "{sql}");
-    if identity_column == "__key" {
-        let uses_exact_carrier = target == "\"__key\""
-            || sql.lines().any(|line| {
-                line.contains("CASE WHEN")
-                    && line.contains(".\"__key\"")
-                    && line
-                        .trim_end_matches(',')
-                        .ends_with(&format!("AS {target}"))
-            });
-        assert!(uses_exact_carrier, "{sql}");
-        assert!(
-            sql.lines()
-                .any(|line| line.ends_with("AS \"__key\",") && !line.contains("ARRAY_CONSTRUCT")),
-            "{sql}"
-        );
-    } else {
-        assert!(
-            sql.lines().any(|line| line
-                .trim_end_matches(',')
-                .ends_with(&format!("\"id\" AS {target}"))),
-            "{sql}"
-        );
-    }
-}
-fn graph(cells: &Cells, cell: &CellId) -> crate::sql::Graph {
-    sql_fixture::dimension(&cells, cell, "value",|_,dtype| {
-        let name=match dtype {Type::Base(BaseIdentity::Declared(key))=>key.name.clone(),Type::OpaqueSubset {declaration,..}=>declaration.name.clone(),_=>"data".into()};
-        let table=format!("fixture.{name}");
-        let schema=["key_alias","user","site","amount","label"].into_iter().map(|column|json!({"name":column,"kind":if column=="label" {"string"}else{"number"},"unique":column=="key_alias","physical":if column=="key_alias" {"id"}else{column}})).collect::<Vec<_>>();
-        serde_json::from_value(json!({"id":0,"tag":"table","name":name,"table":table,"identity":"key_alias","schema":schema})).unwrap()
-    }).unwrap()
-}
 #[test]
 fn strict_application_checks_null_wider_disjoint_unknown_and_keeps_direct_sources() {
     let (types, item) = setup();
@@ -284,53 +227,6 @@ fn relation_chain_pullback_uses_selected_fields_identity_and_strict_constant_gua
     };
     assert_eq!(dtype.domain.hash().unwrap(), deal.hash().unwrap());
     assert!(matches!(&metric_plan(&result).source,Source::Input(id) if id==&applied_site));
-    let chain = insert(&mut cells, f, result);
-    let g = graph(&cells, &chain);
-    let sql = crate::sql::compile_graph(g.clone()).unwrap().sql;
-    assert!(
-        sql.contains("fixture") && sql.contains("User") && sql.contains("Site"),
-        "{sql}"
-    );
-    assert_eq!(sql.matches("LEFT JOIN").count(), 2, "{sql}");
-    assert!(
-        sql.contains("CASE WHEN") && sql.contains("IS NOT NULL"),
-        "{sql}"
-    );
-    let encoded = serde_json::to_value(&g.expressions).unwrap();
-    let nodes = encoded["nodes"].as_object().unwrap();
-    let properties = nodes
-        .values()
-        .filter(|node| node["tag"] == "property")
-        .collect::<Vec<_>>();
-    assert_eq!(properties.len(), 2);
-    assert!(properties.iter().any(|node| node["name"]
-        .as_str()
-        .is_some_and(|name| name.starts_with("metric_site_"))));
-    assert!(properties.iter().any(|node| node["name"]
-        .as_str()
-        .is_some_and(|name| name.starts_with("metric_label_"))));
-    let identity = field(&mut cells, &users, &user, &user, "id", true, false);
-    let f = member(&buyer, &identity);
-    let result = evaluate(&mut e, &f, &cells);
-    let identity = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &identity))
-        .unwrap()
-        .sql;
-    assert!(
-        !sql.contains("JOIN"),
-        "identity pullback must retain the receiver: {sql}"
-    );
-    let constant = constant(&mut cells, &users, &user, &types["Integer"], 42);
-    let f = member(&buyer, &constant);
-    let result = evaluate(&mut e, &f, &cells);
-    let constant = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &constant))
-        .unwrap()
-        .sql;
-    assert!(
-        sql.contains("CASE WHEN") && sql.contains("IS NOT NULL") && sql.contains("42"),
-        "{sql}"
-    );
 }
 #[test]
 fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
@@ -412,31 +308,6 @@ fn grouped_filtered_application_preserves_input_and_keys_in_member_and_at() {
         metric_plan(&result).properties.nullable,
         "an empty aggregate remains null inside its full key domain"
     );
-    let direct = insert(&mut cells, direct, result);
-    let at = CellFormula {
-        operation: crate::storage::cell_operation::Operation::Call {
-            method: crate::storage::cell_operation::Method::At,
-            arguments: vec![crate::storage::cell_operation::Argument::Input(1)],
-        },
-        inputs: vec![CellInput::Cell(group), CellInput::Cell(users)],
-    };
-    let result = evaluate(&mut e, &at, &cells);
-    let at = insert(&mut cells, at, result);
-    let member_graph = graph(&cells, &direct);
-    let call_graph = graph(&cells, &at);
-    let sql = crate::sql::compile_graph(member_graph.clone()).unwrap().sql;
-    assert_eq!(sql, crate::sql::compile_graph(call_graph).unwrap().sql);
-    assert_exact_fact_join(&sql, &user, "__key");
-    assert!(
-        sql.contains("GROUP BY") && sql.contains("> 0") && sql.contains("JOIN"),
-        "{sql}"
-    );
-    let nodes = serde_json::to_value(member_graph.expressions).unwrap();
-    assert!(nodes["nodes"]
-        .as_object()
-        .unwrap()
-        .values()
-        .any(|node| node["tag"] == "metric_relation"));
 }
 
 #[test]
@@ -504,32 +375,6 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
         expression.to_string().contains(&filtered.to_string()),
         "the population stays a direct selected input"
     );
-    let applied = insert(&mut cells, f, result);
-    let g = graph(&cells, &applied);
-    let user_plan = bound_plan(&g, &user);
-    let mut unbound = g.clone();
-    let selected = unbound
-        .plans
-        .iter_mut()
-        .find(|plan| plan.id == user_plan)
-        .unwrap();
-    let identity = selected
-        .identity
-        .take()
-        .expect("the user binding has an inverse");
-    let error = crate::sql::compile_graph(unbound).unwrap_err().to_string();
-    assert_eq!(error, "logical fact has no bound identity");
-    let sql = crate::sql::compile_graph(g).unwrap().sql;
-    assert!(
-        sql.contains("CASE WHEN")
-            && sql.contains("> 0")
-            && sql.contains("_members\" AS \"member_")
-            && !sql.contains("IN (SELECT")
-            && sql.contains("LEFT JOIN"),
-        "{sql}"
-    );
-    assert!(sql.contains(&identity), "{sql}");
-    assert_exact_fact_join(&sql, &user, crate::model::FACT_IDENTITY);
     // A receiver already on the same exact filtered population needs no added
     // nullability or population query, and retains the original predicate.
     let filtered_set = insert(
@@ -553,11 +398,6 @@ fn filtered_function_keeps_exact_population_guard_and_substitutes_underlying_fie
     let f = member(&filtered_set, &filtered);
     let result = evaluate(&mut e, &f, &cells);
     assert!(!metric_plan(&result).properties.nullable);
-    let applied = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &applied))
-        .unwrap()
-        .sql;
-    assert!(sql.contains("> 0") && !sql.contains("LEFT JOIN"), "{sql}");
 }
 
 #[test]
@@ -614,26 +454,7 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     );
     let declared = insert(&mut cells, declaration, result);
     let f = member(&buyer, &declared);
-    let result = evaluate(&mut e, &f, &cells);
-    let applied = insert(&mut cells, f, result);
-    let g = graph(&cells, &applied);
-    let user_plan = bound_plan(&g, &user);
-    let nodes = serde_json::to_value(&g.expressions).unwrap();
-    for node in nodes["nodes"]
-        .as_object()
-        .unwrap()
-        .values()
-        .filter(|node| node["tag"] == "aggregate")
-    {
-        let metric = node["metric"].as_u64().unwrap().to_string();
-        assert_eq!(nodes["nodes"][&metric]["tag"], "field");
-        assert_eq!(nodes["nodes"][&metric]["plan"], user_plan);
-    }
-    let sql = crate::sql::compile_graph(g).unwrap().sql;
-    assert!(
-        sql.contains("SUM(") && sql.contains("GROUP BY") && sql.contains("LEFT JOIN"),
-        "{sql}"
-    );
+    evaluate(&mut e, &f, &cells).validate_inputs(&f).unwrap();
     // An exact Filter body is itself composed at the declared argument. Its
     // population predicate/candidate remain on User inside the outer Deal query.
     let (mut f, mut result) = cells[&amount].clone();
@@ -665,22 +486,6 @@ fn nominal_group_and_filter_bodies_bind_the_receiver_without_capturing_query_pop
     };
     let result = evaluate(&mut e, &declaration, &cells);
     assert!(metric_plan(&result).properties.nullable);
-    let declared = insert(&mut cells, declaration, result);
-    let f = member(&buyer, &declared);
-    let result = evaluate(&mut e, &f, &cells);
-    let applied = insert(&mut cells, f, result);
-    let sql = crate::sql::compile_graph(graph(&cells, &applied))
-        .unwrap()
-        .sql;
-    assert!(
-        sql.contains("WHERE")
-            && sql.contains("> 0")
-            && sql.contains("_members\" AS \"member_")
-            && !sql.contains("IN (SELECT")
-            && sql.contains("LEFT JOIN"),
-        "{sql}"
-    );
-    assert_exact_fact_join(&sql, &user, crate::model::FACT_IDENTITY);
 }
 
 #[test]

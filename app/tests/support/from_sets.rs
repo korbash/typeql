@@ -1686,8 +1686,9 @@ groups.label = groups.detail.label
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
     let shape = sql_execution::profile(&sql);
+    // The text part has no key: only the numeric part reaches the grouping.
     assert!(
-        shape.occurrences("clause:group_by") > 0 && shape.occurrences("set:union_all") > 0,
+        shape.occurrences("clause:group_by") > 0 && shape.occurrences("table:\"db\".\"STRINGS\"") == 0,
         "{sql}"
     );
     assert!(
@@ -1848,80 +1849,51 @@ return out
         .as_ref()
         .expect("physical read CTE")
         .cte_tables;
-    let mut kinds = Vec::new();
-    for cte in ctes {
-        let SetExpr::Select(select) = cte.query.body.as_ref() else {
-            continue;
-        };
-        for column in &select.projection {
-            if let SelectItem::ExprWithAlias {
-                expr: Expr::Function(call),
-                alias,
-            } = column
-            {
-                if call.name.to_string().eq_ignore_ascii_case("TYPEOF") {
-                    assert_eq!(select.from.len(), 1, "{sql}");
-                    let TableFactor::Table { name, .. } = &select.from[0].relation else {
-                        panic!("{sql}");
-                    };
-                    assert_eq!(name.to_string(), r#""db"."ENTRIES""#, "{sql}");
-                    let mut reads_key_element = 0;
-                    let _: ControlFlow<()> = visit_expressions(column, |expr| {
-                        if matches!(expr, Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"))
-                        {
-                            reads_key_element += 1;
-                        }
-                        ControlFlow::Continue(())
-                    });
-                    assert_eq!(reads_key_element, 1, "{sql}");
-                    kinds.push((&cte.alias.name.value, &alias.value));
-                }
-            }
-        }
-    }
-    let [(raw_cte, discriminator)] = kinds.as_slice() else {
-        panic!("{sql}")
+    // The physical read decodes the mixed key once: its only cast reads the
+    // key element under the check of that element's kind.
+    let is_get = |expression: &Expr| {
+        matches!(expression, Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"))
     };
-    let mut read_aliases = Vec::new();
-    for cte in ctes {
-        let SetExpr::Select(select) = cte.query.body.as_ref() else {
-            continue;
-        };
-        for from in &select.from {
-            if let TableFactor::Table {
-                name,
-                alias: Some(alias),
-                ..
-            } = &from.relation
-            {
-                if name.to_string() == format!("\"{raw_cte}\"") {
-                    read_aliases.push(&alias.name.value);
-                }
-            }
-        }
-    }
-    assert_eq!(read_aliases.len(), 1, "{sql}");
+    let kind_check = |condition: &Expr| {
+        matches!(condition, Expr::InList { expr, list, negated: false }
+            if matches!(expr.as_ref(), Expr::Function(call)
+                if call.name.to_string().eq_ignore_ascii_case("TYPEOF")
+                    && call.args.to_string().contains("GET("))
+                && list.iter().map(ToString::to_string).collect::<Vec<_>>()
+                    == ["'INTEGER'", "'DECIMAL'"])
+    };
+    // An unchecked cast anywhere in the query (CTE, main select, WHERE, JOIN
+    // ON) counts: the only one is the checked cast in the read below.
     let mut raw_casts = 0;
-    let mut checked_casts = 0;
     let _: ControlFlow<()> = visit_expressions(&query, |expression| {
         raw_casts += usize::from(raw_integer_cast(expression));
-        if let Expr::Case { conditions, .. } = expression {
-            for branch in conditions {
-                if raw_integer_cast(&branch.result)
-                    && matches!(&branch.condition, Expr::InList { expr, list, negated: false }
-                        if matches!(expr.as_ref(), Expr::CompoundIdentifier(parts)
-                            if parts.as_slice().first().map(|name| &name.value) == read_aliases.first().copied()
-                                && parts.get(1).map(|name| &name.value) == Some(*discriminator)
-                                && parts.len() == 2)
-                            && list.iter().map(ToString::to_string).collect::<Vec<_>>()
-                                == ["'INTEGER'", "'DECIMAL'"])
-                {
-                    checked_casts += 1;
-                }
-            }
-        }
         ControlFlow::Continue(())
     });
+    let mut checked_casts = 0;
+    for cte in ctes {
+        let SetExpr::Select(select) = cte.query.body.as_ref() else {
+            continue;
+        };
+        let reads_entries = matches!(select.from.as_slice(), [from]
+            if matches!(&from.relation, TableFactor::Table { name, .. }
+                if name.to_string() == r#""db"."ENTRIES""#));
+        let _: ControlFlow<()> = visit_expressions(&select.projection, |expression| {
+            if let Expr::Case { conditions, .. } = expression {
+                for branch in conditions {
+                    if reads_entries && raw_integer_cast(&branch.result) && kind_check(&branch.condition) {
+                        let mut gets = 0;
+                        let _: ControlFlow<()> = visit_expressions(&branch.condition, |test| {
+                            gets += usize::from(is_get(test));
+                            ControlFlow::Continue(())
+                        });
+                        assert_eq!(gets, 1, "{sql}");
+                        checked_casts += 1;
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        });
+    }
     assert_eq!((raw_casts, checked_casts), (1, 1), "{sql}");
 
     let [Statement::Query(query)] = query.as_slice() else {
@@ -1945,37 +1917,43 @@ return out
             _ => None,
         })
         .collect::<Vec<_>>();
-    let [Expr::Case {
-        conditions,
-        else_result,
-        ..
-    }] = lookup_keys.as_slice()
-    else {
-        panic!("{sql}");
-    };
-    let [branch] = conditions.as_slice() else {
-        panic!("{sql}");
-    };
-    assert!(
-        matches!(branch.result, Expr::CompoundIdentifier(_)),
-        "{sql}"
-    );
-    assert!(
-        matches!(else_result.as_deref(), Some(Expr::Cast { expr, .. })
-        if matches!(expr.as_ref(), Expr::Value(value) if value.value == SqlValue::Null)),
-        "{sql}"
-    );
-    let mut previous_branches = 0;
-    let _: ControlFlow<()> = visit_expressions(&branch.condition, |test| {
-        if matches!(test, Expr::UnaryOp { op: UnaryOperator::Not, expr }
-            if matches!(expr.as_ref(), Expr::Function(call)
-                if call.name.to_string().eq_ignore_ascii_case("COALESCE")))
-        {
-            previous_branches += 1;
-        }
-        ControlFlow::Continue(())
-    });
-    assert_eq!(previous_branches, 2, "{sql}");
+    // The decoded key cannot fail (its cast is under the kind check above),
+    // so it is looked up as a column; a key that may fail would be computed
+    // only under its branch, after both earlier branches.
+    for key in lookup_keys {
+        let Expr::Case {
+            conditions,
+            else_result,
+            ..
+        } = key
+        else {
+            assert!(matches!(key, Expr::CompoundIdentifier(_)), "{sql}");
+            continue;
+        };
+        let [branch] = conditions.as_slice() else {
+            panic!("{sql}");
+        };
+        assert!(
+            matches!(branch.result, Expr::CompoundIdentifier(_)),
+            "{sql}"
+        );
+        assert!(
+            matches!(else_result.as_deref(), Some(Expr::Cast { expr, .. })
+            if matches!(expr.as_ref(), Expr::Value(value) if value.value == SqlValue::Null)),
+            "{sql}"
+        );
+        let mut previous_branches = 0;
+        let _: ControlFlow<()> = visit_expressions(&branch.condition, |test| {
+            if matches!(test, Expr::UnaryOp { op: UnaryOperator::Not, expr }
+                if matches!(expr.as_ref(), Expr::Function(call)
+                    if call.name.to_string().eq_ignore_ascii_case("COALESCE")))
+            {
+                previous_branches += 1;
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(previous_branches, 2, "{sql}");
+    }
     assert_eq!(
         sql_execution::check(
             &json!({
@@ -2440,6 +2418,422 @@ return rows
                 "queries": [{"name":"whole key", "sql": sql, "parameters": [],
                     "expected": [{"day": 2}]}]
             }),
+            false
+        ),
+        1
+    );
+}
+
+/// Three parts of `Event` stored by route, with one query appended.
+fn routed_parts(query: &str) -> String {
+    format!(
+        r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('route'),tq.namespace('route_tables')
+tq.use(schema)
+local kind
+for _,route in ipairs{{'p1','p2','p3'}} do
+  local literal=tq.value(tq.String,route)
+  kind=kind and (kind|literal) or literal
+end
+schema.Event=tq.dimension()
+local event=schema.Event:with_namespace(schema)
+event:declare('id',tq.product{{route=kind,native=tq.Integer}},{{inverse=true}})
+event:declare('day',tq.Integer)
+local sources={{}}
+for _,route in ipairs{{'p1','p2','p3'}} do
+  local name='EVENT_'..route:upper()
+  local stored=schema.Event:filter(event.id.route:eq(route)):materialized_as{{database='fixture',table=name,key={{'ID'}}}}
+  stored.ID,stored.DAY=event.id.native,event.day
+  tables[name]=stored
+  sources[#sources+1]=tables[name]
+end
+event:from(sources)
+local output=tq.file_namespace('output')
+{query}
+"#
+    )
+}
+
+fn routed_tables() -> Value {
+    let table = |name: &str, rows: Value| {
+        json!({"database":"fixture","name":name,"fields":[{"name":"ID","kind":"integer"},
+            {"name":"DAY","kind":"integer"}],"rows":rows})
+    };
+    json!([
+        table("EVENT_P1", json!([{"ID":1,"DAY":10}])),
+        table("EVENT_P2", json!([{"ID":2,"DAY":20}])),
+        table("EVENT_P3", json!([{"ID":3,"DAY":30}]))
+    ])
+}
+
+fn table_reads(sql: &str) -> std::collections::BTreeSet<String> {
+    sql_execution::profile(sql)
+        .table_reads()
+        .keys()
+        .cloned()
+        .collect()
+}
+
+/// Gate 7.4: membership of the fact in a filtered population of its own
+/// dimension is the filter's predicate on the fact. Narrowed on the facts of
+/// each part, a filter by membership reads only the parts it can keep.
+#[test]
+fn a_filter_by_membership_in_a_part_reads_only_that_part() {
+    let source = routed_parts(
+        r#"
+local late=schema.Event:filter(event.id.route:is('p2','p3'))
+output.Rows=schema.Event:filter(schema.Event:is(late))
+local rows=output.Rows:with_namespace(output)
+rows.day=event.day
+return rows
+"#,
+    );
+    let model = Model::new(&[("demo/model.lua", source.as_str())]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        table_reads(&sql),
+        std::collections::BTreeSet::from([
+            r#""fixture"."EVENT_P2""#.to_owned(),
+            r#""fixture"."EVENT_P3""#.to_owned()
+        ]),
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": routed_tables(), "queries": [{"name":"membership filter",
+                "sql": sql, "parameters": [], "expected": [{"day": 20}, {"day": 30}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+/// Gate 7.4: `x:is(Part)` in a `case` is decided on the facts of each part, so
+/// every part reads its own branch without a condition.
+#[test]
+fn a_case_on_membership_in_parts_takes_one_branch_in_each_part() {
+    let source = routed_parts(
+        r#"
+local first=schema.Event:filter(event.id.route:eq('p1'))
+local second=schema.Event:filter(event.id.route:eq('p2'))
+local rows=schema.Event:with_namespace(output)
+rows.label=event:case{{event:is(first),'one'},{event:is(second),'two'},default='other'}
+return rows
+"#,
+    );
+    let model = Model::new(&[("demo/model.lua", source.as_str())]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::profile(&sql).occurrences("expression:case"),
+        0,
+        "{sql}"
+    );
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": routed_tables(), "queries": [{"name":"membership case",
+                "sql": sql, "parameters": [],
+                "expected": [{"label": "one"}, {"label": "two"}, {"label": "other"}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+/// Gate 7.R: outside parts the reachability of `case` branches is decided by
+/// the narrowing of the `case` itself. A branch whose condition never holds
+/// is left out, and a branch whose condition always holds is the value.
+#[test]
+fn a_case_keeps_only_reachable_branches_outside_parts() {
+    let source = r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('shop'),tq.namespace('shop_tables')
+tq.use(schema)
+schema.Item=tq.dimension()
+local item=schema.Item:with_namespace(schema)
+item:declare('id',tq.Integer,{inverse=true})
+item:declare('kind',tq.value(tq.String,'a')|tq.value(tq.String,'b'))
+local stored=schema.Item:materialized_as{database='fixture',table='ITEMS',key={'ID'}}
+stored.ID,stored.KIND=item.id,item.kind
+tables.ITEMS=stored
+item:from{tables.ITEMS}
+local output=tq.file_namespace('output')
+local rows=schema.Item:with_namespace(output)
+rows.label=item:case{{item.kind:eq('z'),'never'},{item.kind:eq('z'):not_(),'known'},default='other'}
+return rows
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    let shape = sql_execution::profile(&sql);
+    assert_eq!(shape.occurrences("expression:case"), 0, "{sql}");
+    assert!(!sql.contains("'never'") && !sql.contains("'other'"), "{sql}");
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": [{"database":"fixture","name":"ITEMS","fields":[
+                    {"name":"ID","kind":"integer"},{"name":"KIND","kind":"string"}],
+                    "rows":[{"ID":1,"KIND":"a"},{"ID":2,"KIND":"b"}]}],
+                "queries": [{"name":"reachable branches", "sql": sql, "parameters": [],
+                    "expected": [{"label": "known"}, {"label": "known"}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+/// A total read through a tuple on the Unit population counts the facts of
+/// its input, not the one row of Unit.
+#[test]
+fn a_total_inside_a_tuple_on_unit_counts_its_input() {
+    let source = r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('items'),tq.namespace('items_tables')
+tq.use(schema)
+schema.Item=tq.dimension()
+local item=schema.Item:with_namespace(schema)
+item:declare('id',tq.String,{inverse=true})
+local stored=tq.catalog{schema=schema.Item,rows={{ID='a'},{ID='b'}}}
+stored.ID=item.id
+tables.ITEMS=stored
+item:from{tables.ITEMS}
+local summary=tq.Unit:with_namespace(tq.namespace('items_summary'))
+summary.summary=tq.tuple{count=schema.Item:count(),label='summary'}
+local output=tq.Unit:with_namespace(tq.file_namespace('output'))
+output.count=summary.summary.count
+return output
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": [], "queries": [{"name":"total on unit", "sql": sql,
+                "parameters": [], "expected": [{"count": 2}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+/// The fact of a union of bases is identified by its base and its key:
+/// User 42 and Bot 42 are different facts for counting, comparison and
+/// grouping.
+#[test]
+fn facts_of_different_bases_with_one_key_stay_distinct() {
+    let source = r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('actors'),tq.namespace('actors_tables')
+tq.use(schema)
+schema.User=tq.dimension()
+schema.Bot=tq.dimension()
+schema.Deal=tq.dimension()
+local user=schema.User:with_namespace(schema)
+local bot=schema.Bot:with_namespace(schema)
+local deal=schema.Deal:with_namespace(schema)
+user:declare('id',tq.Integer,{inverse=true})
+bot:declare('id',tq.Integer,{inverse=true})
+deal:declare('id',tq.Integer,{inverse=true})
+deal:declare('buyer',tq.Integer)
+deal:declare('human',tq.Bool)
+local users=tq.catalog{schema=schema.User,rows={{ID=42}}}
+users.ID=user.id
+tables.USERS=users
+local bots=tq.catalog{schema=schema.Bot,rows={{ID=42}}}
+bots.ID=bot.id
+tables.BOTS=bots
+local deals=tq.catalog{schema=schema.Deal,rows={{ID=1,BUYER=42,HUMAN=true},{ID=2,BUYER=42,HUMAN=false}}}
+deals.ID,deals.BUYER,deals.HUMAN=deal.id,deal.buyer,deal.human
+tables.DEALS=deals
+user:from{tables.USERS}
+bot:from{tables.BOTS}
+deal:from{tables.DEALS}
+local actor=deal.human:choose(user.id:inverse(deal.buyer),bot.id:inverse(deal.buyer))
+deal.actor=actor
+local output=tq.Unit:with_namespace(tq.file_namespace('output'))
+output.actors=deal.actor:uniq()
+output.deals=schema.Deal:count()
+output.users=schema.Deal:filter(deal.actor:eq(user.id:inverse(deal.buyer))):count()
+return output
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": [], "queries": [{"name":"distinct bases", "sql": sql,
+                "parameters": [], "expected": [{"actors": 2, "deals": 2, "users": 1}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+/// A group metric stored with each fact is the value of that fact: read on
+/// another fact (the manager's total) it is that fact's group, never the
+/// stored column of the current row.
+#[test]
+fn a_stored_group_metric_read_through_a_reference_is_the_referenced_facts() {
+    let source = r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('stored_totals'),tq.namespace('stored_totals_tables')
+tq.use(schema)
+schema.User=tq.dimension()
+schema.Deal=tq.dimension()
+local user=schema.User:with_namespace(schema)
+local deal=schema.Deal:with_namespace(schema)
+user:declare('id',tq.Integer,{inverse=true})
+user:declare('manager',schema.User|nil)
+deal:declare('id',tq.Integer,{inverse=true})
+deal:declare('buyer',schema.User)
+deal:declare('amount',tq.Number)
+user.total=deal.amount:sum{by=deal.buyer}
+local users=schema.User:materialized_as{database='main',table='users'}
+users.ID=user.id
+users.MANAGER=user.manager.id
+users.TOTAL=user.total
+tables.USERS=users
+local deals=schema.Deal:materialized_as{database='main',table='deals'}
+deals.ID=deal.id
+deals.BUYER=deal.buyer.id
+deals.AMOUNT=deal.amount
+tables.DEALS=deals
+user:from{tables.USERS}
+deal:from{tables.DEALS}
+local out=schema.User:with_namespace(tq.file_namespace('out'))
+out.id=user.id
+out.manager_total=user.manager.total
+return out
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": [
+                {"database":"main","name":"users","fields":[{"name":"ID","kind":"number"},{"name":"MANAGER","kind":"number"},{"name":"TOTAL","kind":"number"}],
+                 "rows":[{"ID":1,"MANAGER":2,"TOTAL":10},{"ID":2,"MANAGER":null,"TOTAL":5}]},
+                {"database":"main","name":"deals","fields":[{"name":"ID","kind":"number"},{"name":"BUYER","kind":"number"},{"name":"AMOUNT","kind":"number"}],
+                 "rows":[{"ID":1,"BUYER":1,"AMOUNT":10},{"ID":2,"BUYER":2,"AMOUNT":5}]}],
+             "queries": [{"name":"manager total", "sql": sql, "parameters": [],
+                "expected": [{"id":1,"manager_total":5},{"id":2,"manager_total":null}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+/// Facts of two bases with equal identities are two groups: grouping by a
+/// reference to `User 42 | Bot 42` keeps them apart.
+#[test]
+fn groups_by_a_reference_keep_facts_of_different_bases_with_one_key_apart() {
+    let model = Model::new(&[("demo/model.lua", &actor_groups("tq.Integer", "{ID=42}", "deal.buyer"))]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": [], "queries": [{"name":"two groups", "sql": sql,
+                "parameters": [], "expected": [{"actor": 42, "deals": 1}, {"actor": 42, "deals": 1}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+/// Groups of facts whose bases carry identities of different kinds (User 42
+/// and Bot '42'): the key of a group is its base and a payload column per
+/// kind, so the groups are never merged by a common carrier. The shown
+/// identities are text (semantics §7.8).
+#[test]
+fn groups_by_a_reference_to_identities_of_different_kinds_are_not_merged() {
+    let model = Model::new(&[("demo/model.lua", &actor_groups("tq.String", "{ID='42'}", "deal.bot_key"))]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": [], "queries": [{"name":"two groups of two kinds", "sql": sql,
+                "parameters": [], "expected": [{"actor": "42", "deals": 1}, {"actor": "42", "deals": 1}]}]}),
+            false
+        ),
+        1
+    );
+}
+
+fn actor_groups(bot_id: &str, bot_row: &str, bot_key: &str) -> String {
+    format!(
+        r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('actors'),tq.namespace('actors_tables')
+schema.User=tq.dimension()
+schema.Bot=tq.dimension()
+schema.Deal=tq.dimension()
+local user=schema.User:with_namespace(schema)
+local bot=schema.Bot:with_namespace(schema)
+local deal=schema.Deal:with_namespace(schema)
+user:declare('id',tq.Integer,{{inverse=true}})
+bot:declare('id',{bot_id},{{inverse=true}})
+deal:declare('id',tq.Integer,{{inverse=true}})
+deal:declare('buyer',tq.Integer)
+deal:declare('bot_key',tq.String)
+deal:declare('human',tq.Bool)
+local users=tq.catalog{{schema=schema.User,rows={{{{ID=42}}}}}}
+users.ID=user.id
+tables.USERS=users
+local bots=tq.catalog{{schema=schema.Bot,rows={{{bot_row}}}}}
+bots.ID=bot.id
+tables.BOTS=bots
+local deals=tq.catalog{{schema=schema.Deal,rows={{{{ID=1,BUYER=42,BOT_KEY='42',HUMAN=true}},{{ID=2,BUYER=42,BOT_KEY='42',HUMAN=false}}}}}}
+deals.ID,deals.BUYER,deals.BOT_KEY,deals.HUMAN=deal.id,deal.buyer,deal.bot_key,deal.human
+tables.DEALS=deals
+user:from{{tables.USERS}}
+bot:from{{tables.BOTS}}
+deal:from{{tables.DEALS}}
+local actor=deal.human:choose(user.id:inverse(deal.buyer),bot.id:inverse({bot_key}))
+local groups=actor:image{{'actor'}}
+groups.deals=schema.Deal:count{{by=actor}}
+return groups
+"#
+    )
+}
+
+#[test]
+fn an_image_of_found_facts_has_no_group_for_a_dangling_reference() {
+    // `id⁻¹(uid)` of a uid without a user is null, and an image enumerates
+    // only non-null facts: the dangling deal forms no group (semantics §6).
+    let source = r#"
+local tq=require('typeql')
+local schema,tables=tq.namespace('dangling'),tq.namespace('dangling_tables')
+tq.use(schema)
+schema.User=tq.dimension()
+schema.Deal=tq.dimension()
+local user=schema.User:with_namespace(schema)
+local deal=schema.Deal:with_namespace(schema)
+user:declare('id',tq.Integer,{inverse=true})
+user:declare('name',tq.String)
+deal:declare('id',tq.Integer,{inverse=true})
+deal:declare('uid',tq.Integer)
+local users=tq.catalog{schema=schema.User,rows={{ID=1,NAME='ann'}}}
+users.ID,users.NAME=user.id,user.name
+tables.USERS=users
+local deals=tq.catalog{schema=schema.Deal,rows={{ID=1,UID=1},{ID=2,UID=1},{ID=3,UID=9}}}
+deals.ID,deals.UID=deal.id,deal.uid
+tables.DEALS=deals
+user:from{tables.USERS}
+deal:from{tables.DEALS}
+local buyer=user.id:inverse(deal.uid)
+local buyers=buyer:image{'buyer'}
+buyers.deals=schema.Deal:count{by=buyer}
+buyers.name=buyers.buyer.name
+return buyers
+"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    assert_errors(&model.rebuild(), &[]);
+    let sql = compile(&model);
+    assert_eq!(
+        sql_execution::check(
+            &json!({"tables": [], "queries": [{"name":"dangling reference", "sql": sql,
+                "parameters": [], "expected": [{"buyer": 1, "deals": 2, "id": 1, "name": "ann"}]}]}),
             false
         ),
         1

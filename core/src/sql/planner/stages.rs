@@ -1,0 +1,953 @@
+//! Stages: the facts of a population grouped by a key with the aggregates
+//! computed on each group (an aggregate, the rows of an image), or kept
+//! with a window computed over all of them. A stage is one CTE per grouped
+//! population; a fact reads a column of it by a lookup on its group (or its
+//! identity).
+use super::scope::{Binding, Rows, RowsId, Scope, Union};
+use super::value::{always_null, Shape, Value};
+use super::{defect, unsupported, Planner, Result};
+use crate::formula::ExpressionKind;
+use crate::semantic_plan::values::{Source, Value as Plan};
+use crate::semantic_plan::Expr;
+use crate::sql::relation::{Call, Lookup, LookupKind, RelationRef, ValueOp};
+use crate::sql::{scalar::PhysicalType, Sql};
+use crate::storage::{CellFormula, CellId};
+use std::sync::Arc;
+
+/// The facts of a population grouped by a key (or kept, for a window), with
+/// the columns computed on them; its CTE is built when the query is
+/// finished.
+pub(super) struct Stage {
+    /// The population key of the grouped source (`window:` and the key of
+    /// the population for a window).
+    key: String,
+    /// The select of the input.
+    scope: Scope,
+    /// The key of the groups; without one the stage is a single row (or
+    /// keeps its rows, for a window).
+    group: Option<Value>,
+    group_cell: Option<CellId>,
+    /// The identity of each row of a stage that keeps its rows (a window).
+    identity: Option<Value>,
+    columns: Vec<Sql>,
+    name: String,
+    /// The alias of the rows whose facts are the groups (an image), which
+    /// read the columns without a lookup.
+    image: Option<String>,
+    /// The parts of the input, when it has several.
+    union: Option<Union>,
+}
+
+impl Planner<'_> {
+    /// An aggregate `function` on the current fact of `rows` (or on the key
+    /// value of `receiver`, `total:at(key)`): a column of the stage that
+    /// groups the function's input by its key.
+    pub(super) fn aggregate(
+        &mut self,
+        function: &CellId,
+        receiver: Option<(&CellFormula, &crate::semantic_plan::values::Completed)>,
+        rows: RowsId,
+    ) -> Result<Value> {
+        let (_, value) = self.fetch().read(function)?;
+        let Plan::Metric(plan) = &value.value else {
+            return defect("aggregate of a non-metric");
+        };
+        let Source::Group {
+            group_key: group, ..
+        } = &plan.source
+        else {
+            return defect("aggregate of an ungrouped metric");
+        };
+        let fact = match (group, receiver) {
+            // `total:at(key)` reads the group of a key value.
+            (Some(_), Some((formula, value))) => Some(match value.value {
+                Plan::Metric(_) => self.metric(formula, value, rows)?,
+                _ => self.fact(formula, value, rows)?,
+            }),
+            // The group of the current fact: the recovered fact of the rows,
+            // or the value of an image row.
+            (Some(_), None) => Some(match self.rows(rows).recovered_key() {
+                Some(own) if self.rows(rows).value_binding().is_none() => {
+                    self.fact_of(&own, rows)?
+                }
+                _ => self.fact_of_groups(rows)?,
+            }),
+            // Without a key the stage is one row.
+            (None, _) => None,
+        };
+        self.aggregate_at(function, fact, rows)
+    }
+
+    /// The aggregate `function` of the group whose key is `fact` (the only
+    /// group without a key).
+    pub(super) fn aggregate_at(
+        &mut self,
+        function: &CellId,
+        fact: Option<Value>,
+        rows: RowsId,
+    ) -> Result<Value> {
+        let (index, position) = self.stage_column(function)?;
+        let physical = self.stage_physical(index, position);
+        let column = format!("__value_{}", position + 1);
+        let current = self.rows(rows).clone();
+        if self.stages[index].image.is_some()
+            && self.stages[index].image.as_deref() == current.alias()
+        {
+            return Ok(Value::plain(current.at(&column, physical, true)));
+        }
+        let relation = RelationRef::Cte(self.stages[index].name.clone());
+        let lookup = match fact {
+            Some(fact) => {
+                let group = self.stages[index]
+                    .group
+                    .clone()
+                    .ok_or("a key of groups without a key")?;
+                let (probe, _) = self.meet(&fact, &group);
+                Lookup::equal(relation, probe, "value", false, "metric_")
+            }
+            None => Arc::new(Lookup {
+                relation,
+                kind: LookupKind::Single,
+                hint: "metric_",
+            }),
+        };
+        Ok(Value::plain(
+            Sql::found(&lookup, &column, physical).typed_nullable(physical, true),
+        ))
+    }
+
+    /// The stage of a metric of groups and the position of its column.
+    pub(super) fn stage_column(&mut self, function: &CellId) -> Result<(usize, usize)> {
+        let (formula, value) = self.fetch().read(function)?;
+        let Plan::Metric(plan) = &value.value else {
+            return defect("stage of a non-metric");
+        };
+        let Source::Group { input, group_key } = &plan.source else {
+            return defect("metric of groups without a grouped source");
+        };
+        let population = self.population_key(&plan.source, &formula)?;
+        let key = format!("{population} level {}", self.aggregate_depth(function)?);
+        let index = match self
+            .stages
+            .iter()
+            .position(|stage| stage.key == key)
+            .or_else(|| {
+                self.stages
+                    .iter()
+                    .position(|stage| stage.key == population && stage.image.is_some())
+            }) {
+            Some(index) => {
+                // An image enumerates these groups before a measure is
+                // requested. Its first measure fixes its dependency level;
+                // other levels keep independent stages of the same groups.
+                self.stages[index].key = key.clone();
+                index
+            }
+            None => {
+                let (scope, group, union) =
+                    self.stage_input(&formula, input, group_key.as_ref(), false)?;
+                let name = self.cte_name("aggregate");
+                self.stages.push(Stage {
+                    key: key.clone(),
+                    scope,
+                    group,
+                    group_cell: None,
+                    identity: None,
+                    columns: Vec::new(),
+                    name,
+                    image: None,
+                    union,
+                });
+                self.stages.len() - 1
+            }
+        };
+        let rows = self.stages[index].scope.rows;
+        let rows = self.in_stage(rows, &key);
+        let aggregated = self.metric(&formula, &value, rows)?.sql;
+        Ok((index, self.stage_add(index, aggregated)))
+    }
+
+    /// The dependency depth is a property of the formula DAG, before SQL
+    /// translation. Publications and applications preserve it; each aggregate
+    /// adds a level after every aggregate its operands read.
+    pub(super) fn aggregate_depth(&mut self, cell: &CellId) -> Result<usize> {
+        // Analyze each reachable cell once, in dependency order. The table is
+        // the result of this analysis, never a cache of SQL translations.
+        let mut pending = vec![(*cell, false)];
+        let mut depths = std::collections::BTreeMap::new();
+        while let Some((id, ready)) = pending.pop() {
+            if depths.contains_key(&id) {
+                continue;
+            }
+            let (_, value) = self.fetch().read(&id)?;
+            let mut inputs = Vec::new();
+            value.value.visit_inputs(&mut |input| {
+                inputs.push(*input);
+                Ok(())
+            })?;
+            if !ready {
+                pending.push((id, true));
+                pending.extend(inputs.into_iter().map(|input| (input, false)));
+                continue;
+            }
+            let depth = inputs.iter().map(|input| depths[input]).max().unwrap_or(0);
+            let expression = match &value.value {
+                Plan::Metric(plan) => Some(&plan.expression),
+                Plan::Literal { expression } => Some(expression),
+                _ => None,
+            };
+            let aggregate = matches!(expression, Some(Expr::Node(node)) if matches!(node.kind, ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }));
+            depths.insert(id, depth + usize::from(aggregate));
+        }
+        Ok(depths[cell])
+    }
+
+    fn stage_add(&mut self, index: usize, column: Sql) -> usize {
+        let columns = &mut self.stages[index].columns;
+        match columns.iter().position(|known| *known == column) {
+            Some(position) => position,
+            None => {
+                columns.push(column);
+                columns.len() - 1
+            }
+        }
+    }
+
+    pub(super) fn stage_physical(&self, index: usize, position: usize) -> PhysicalType {
+        self.stages[index].columns[position].physical()
+    }
+
+    pub(super) fn stage_name(&self, index: usize) -> String {
+        self.stages[index].name.clone()
+    }
+
+    pub(super) fn stage_group_physical(&self, index: usize) -> Option<PhysicalType> {
+        self.stages[index]
+            .group
+            .as_ref()
+            .map(|group| group.sql.physical())
+    }
+
+    /// Whether a requested metric is the image's grouping key, by its
+    /// canonical formula term, before any SQL or parameters are produced.
+    pub(super) fn is_group_key(&mut self, function: &CellId, rows: RowsId) -> Result<bool> {
+        let alias = self.rows(rows).alias();
+        let key = self
+            .stages
+            .iter()
+            .find(|stage| stage.image.as_deref() == alias)
+            .and_then(|stage| stage.group_cell);
+        match key {
+            Some(key) => Ok(crate::recoverability::term(function, self.fetch())?
+                == crate::recoverability::term(&key, self.fetch())?),
+            None => Ok(false),
+        }
+    }
+
+    /// The fact of rows whose facts are values (groups, an image).
+    pub(super) fn fact_of_groups(&mut self, rows: RowsId) -> Result<Value> {
+        let current = self.rows(rows).clone();
+        let Some(key) = current
+            .bindings
+            .iter()
+            .find(|(_, binding)| matches!(binding, Binding::Value { .. }))
+            .map(|(key, _)| key.clone())
+        else {
+            return unsupported("the group of a fact of recovered rows");
+        };
+        self.fact_of(&key, rows)
+    }
+
+    /// The rows a stage groups and the key of its groups: the one select of
+    /// the input, or the selects of its parts. A part whose key is always
+    /// null has no group; several remaining parts meet in a union whose
+    /// columns are the values each part gives. The groups of an image are
+    /// its rows, so its key is never replaced by the stored key behind it.
+    pub(super) fn stage_input(
+        &mut self,
+        formula: &CellFormula,
+        input: &Source,
+        key: Option<&Expr>,
+        image: bool,
+    ) -> Result<(Scope, Option<Value>, Option<Union>)> {
+        let mut parts = Vec::new();
+        let mut empty = None;
+        for mut scope in self.rows_of(formula, input, &[])? {
+            let group = match key {
+                Some(key) => {
+                    let group = self.expr(formula, key, scope.rows)?;
+                    if always_null(&group.sql) {
+                        scope.conditions.push(Sql::bool(false));
+                        if empty.is_none() {
+                            empty = Some((scope, group));
+                        }
+                        continue;
+                    }
+                    Some(match image {
+                        true => group,
+                        false => stored_key(group, &mut scope),
+                    })
+                }
+                None => None,
+            };
+            parts.push((scope, group));
+        }
+        if parts.len() == 1 {
+            let (scope, group) = parts.pop().expect("one part");
+            return Ok((scope, group, None));
+        }
+        if parts.is_empty() {
+            if let Some((scope, group)) = empty {
+                return Ok((scope, Some(group), None));
+            }
+            return defect("a population without a typed empty scope");
+        }
+        let name = self.cte_name("parts");
+        let alias = self.alias("q");
+        let rows = self.add_rows(Rows::new(
+            RelationRef::Cte(name.clone()),
+            &alias,
+            Vec::new(),
+        ));
+        let (scopes, groups): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+        let mut union = Union {
+            name,
+            rows,
+            parts: scopes,
+            groups: groups.into_iter().flatten().collect(),
+            columns: Vec::new(),
+        };
+        let group = self.union_group(&mut union)?;
+        Ok((Scope::new(rows), group, Some(union)))
+    }
+
+    /// The group key of a union of parts as its column (none without a key).
+    fn union_group(&mut self, union: &mut Union) -> Result<Option<Value>> {
+        match union.groups.is_empty() {
+            true => Ok(None),
+            false => {
+                let groups = union.groups.clone();
+                self.union_value(union, &groups).map(Some)
+            }
+        }
+    }
+
+    /// The column of a union of parts whose value in each part is `values`:
+    /// laid out alike, the facts of several bases carrying their bases.
+    fn union_value(&mut self, union: &mut Union, values: &[Value]) -> Result<Value> {
+        let tagged = super::value::alike_tagged(values);
+        let sqls = self.alike(values);
+        let column = union.column(&self.rows[union.rows], sqls)?;
+        let base = match values
+            .iter()
+            .map(Value::bases)
+            .collect::<Vec<_>>()
+            .concat()
+            .as_slice()
+        {
+            [base, rest @ ..] if rest.iter().all(|other| other == base) => Some(base.clone()),
+            _ => None,
+        };
+        Ok(match (tagged, base) {
+            (true, _) => Value {
+                sql: column,
+                shape: Shape::Tagged,
+            },
+            (false, Some(base)) => Value::fact(column, Some(base), None),
+            (false, None) => Value::plain(column),
+        })
+    }
+
+    /// The value of the aggregate node on `rows` (the rows of a stage, or
+    /// the union of the parts of its input).
+    pub(super) fn aggregated(
+        &mut self,
+        formula: &CellFormula,
+        node: &super::values::Node,
+        name: crate::formula::Aggregate,
+        metric: &Expr,
+        rows: RowsId,
+    ) -> Result<Sql> {
+        use crate::formula::Aggregate;
+        // On the union of parts the aggregated value is computed in each
+        // part.
+        let alias = self.rows(rows).alias().map(str::to_owned);
+        let value = match self.stages.iter().position(|stage| {
+            stage
+                .union
+                .as_ref()
+                .is_some_and(|union| self.rows[union.rows].alias() == alias.as_deref())
+        }) {
+            Some(index) => {
+                // The value in a part may read other aggregates of the same
+                // stage, which add their own columns to the union.
+                let parts = self.stages[index]
+                    .union
+                    .as_ref()
+                    .map(|union| union.parts.iter().map(|part| part.rows).collect::<Vec<_>>());
+                let mut values = Vec::new();
+                for part in parts.unwrap_or_default() {
+                    values.push(self.expr(formula, metric, part)?);
+                }
+                let mut union = self.stages[index]
+                    .union
+                    .take()
+                    .ok_or("union of a stage without parts")?;
+                let value = self.union_value(&mut union, &values);
+                self.stages[index].union = Some(union);
+                value?
+            }
+            None => self.expr(formula, metric, rows)?,
+        };
+        let value = match value.tagged() {
+            true => self.tag(&value),
+            false => value.sql,
+        };
+        let physical = value.physical();
+        let boolean = node.meta.metric_type == Some(crate::model::StorageKind::Boolean);
+        let bool_int = |value| {
+            Sql::native_case(
+                Some(value),
+                [
+                    (Sql::bool(true), Sql::int(1)),
+                    (Sql::bool(false), Sql::int(0)),
+                ],
+                None,
+            )
+        };
+        let aggregate = match name {
+            Aggregate::Avg if physical == PhysicalType::Int => Sql::call(
+                Call::Avg,
+                [crate::sql::decimal_operand(&value, Some(physical))?],
+            ),
+            Aggregate::Uniq => Sql::value(ValueOp::DistinctCount, [value]),
+            Aggregate::Count => Sql::value(ValueOp::Count, [value]),
+            Aggregate::Sum if boolean => Sql::call(Call::Sum, [bool_int(value)]),
+            Aggregate::Min | Aggregate::Max if boolean => Sql::native_case(
+                Some(Sql::call(Call::aggregate(name), [bool_int(value)])),
+                [
+                    (Sql::int(1), Sql::bool(true)),
+                    (Sql::int(0), Sql::bool(false)),
+                ],
+                None,
+            ),
+            name => Sql::call(Call::aggregate(name), [value]),
+        };
+        Ok(aggregate.group_aggregate())
+    }
+
+    /// The rows of an image: the stage grouping its input by the key, whose
+    /// aggregates of the same input and key are columns of it.
+    pub(super) fn image(
+        &mut self,
+        formula: &CellFormula,
+        source: &Source,
+        input: &Source,
+        key: &Expr,
+    ) -> Result<Scope> {
+        let image = self.population_key(source, formula)?;
+        let grouped = self.population_key(
+            &Source::Group {
+                input: Box::new(input.clone()),
+                group_key: Some(key.clone()),
+            },
+            formula,
+        )?;
+        let (scope, group, union) = self.stage_input(formula, input, Some(key), true)?;
+        let group = group.ok_or("image without a key")?;
+        let name = self.cte_name("image");
+        let alias = self.alias("q");
+        let mut rows = Rows::new(
+            RelationRef::Cte(name.clone()),
+            &alias,
+            vec![(
+                image.clone(),
+                Binding::Value {
+                    physical: group.sql.physical(),
+                    group: Some(std::sync::Arc::new(group.clone())),
+                },
+            )],
+        );
+        rows.domain = match group.bases().as_slice() {
+            [base] if !group.tagged() => Some(base.clone()),
+            _ => None,
+        };
+        rows.whole = Some(image);
+        self.stages.push(Stage {
+            key: grouped,
+            scope,
+            group: Some(group),
+            group_cell: match key {
+                Expr::Input(cell) => Some(*cell),
+                _ => None,
+            },
+            identity: None,
+            columns: Vec::new(),
+            name,
+            image: Some(alias),
+            union,
+        });
+        let rows = self.add_rows(rows);
+        Ok(Scope::new(rows))
+    }
+
+    /// The window of a node on `rows`: on the rows themselves when they are
+    /// every fact of the window's population; otherwise in a stage of that
+    /// population, read by a lookup on the fact's identity.
+    pub(super) fn windowed(
+        &mut self,
+        formula: &CellFormula,
+        node: &super::values::Node,
+        rows: RowsId,
+    ) -> Result<Sql> {
+        let Some(population) = &node.meta.source_type else {
+            return defect("window without a population");
+        };
+        let key = self.population_key(population, formula)?;
+        let current = self.rows(rows).clone();
+        let mut depth = 0;
+        Expr::Node(Box::new(node.clone())).visit_inputs(&mut |input| {
+            depth = depth.max(
+                self.aggregate_depth(input)
+                    .map_err(|failure| match failure {
+                        super::Failure::Error(error) => error,
+                        _ => crate::CoreError::Internal("window dependency analysis failed".into()),
+                    })?,
+            );
+            Ok(())
+        })?;
+        if depth == 0 && current.whole.as_deref() == Some(key.as_str()) && current.part.is_none() {
+            return self.window(node, &mut |planner, expr| {
+                planner.expr(formula, expr, rows).map(|value| value.sql)
+            });
+        }
+        self.window_stage(formula, node, population, &key, rows)
+    }
+
+    /// The window of `node` with operands translated by `operand`.
+    fn window(
+        &mut self,
+        node: &super::values::Node,
+        operand: &mut dyn FnMut(&mut Self, &Expr) -> Result<Sql>,
+    ) -> Result<Sql> {
+        let ExpressionKind::Window {
+            name,
+            metric,
+            arguments,
+            partition_by,
+            order_by,
+        } = &node.kind
+        else {
+            return defect("window of another expression");
+        };
+        let mut args = Vec::new();
+        if *name != crate::formula::Window::RowNumber {
+            args.push(operand(self, metric)?);
+        }
+        for argument in arguments {
+            args.push(operand(self, argument)?);
+        }
+        // A fact whose partition key is null belongs to no partition and
+        // gets null, like a dropped grouping key.
+        let mut partition = Vec::new();
+        let mut missing = Vec::new();
+        for key in partition_by {
+            let key = operand(self, key)?;
+            if key.nullable() {
+                missing.push(key.clone().is_null(false));
+            }
+            partition.push(key);
+        }
+        let mut order = Vec::new();
+        for key in order_by {
+            order.push(Sql::value(
+                ValueOp::Order { nulls_last: true },
+                [operand(self, key)?],
+            ));
+        }
+        let window = Sql::value(
+            ValueOp::WindowResult,
+            [Sql::window(Some(*name), args, partition, order, false)],
+        );
+        Ok(if missing.is_empty() {
+            window
+        } else {
+            Sql::case(
+                [(Sql::predicates(false, false, missing), Sql::null())],
+                window,
+            )
+        })
+    }
+
+    /// A window over all facts of `population` computed in a stage of their
+    /// rows (the union of its parts when it has several), keyed by each
+    /// fact's identity; a fact reads its value by a lookup on its identity.
+    fn window_stage(
+        &mut self,
+        formula: &CellFormula,
+        node: &super::values::Node,
+        population: &Source,
+        key: &str,
+        rows: RowsId,
+    ) -> Result<Sql> {
+        if self.rows(rows).binding(key).is_none() {
+            return unsupported("a window over a population the rows do not hold");
+        }
+        let mut depth = 0;
+        Expr::Node(Box::new(node.clone())).visit_inputs(&mut |input| {
+            depth = depth.max(
+                self.aggregate_depth(input)
+                    .map_err(|failure| match failure {
+                        super::Failure::Error(error) => error,
+                        _ => crate::CoreError::Internal("window dependency analysis failed".into()),
+                    })?,
+            );
+            Ok(())
+        })?;
+        let stage_key = format!("window:{key} level {depth}");
+        let index = match self.stages.iter().position(|stage| stage.key == stage_key) {
+            Some(index) => index,
+            None => {
+                let (scope, _, mut union) = self.stage_input(formula, population, None, false)?;
+                let identity = match &mut union {
+                    Some(union) => {
+                        let mut facts = Vec::new();
+                        for part in union.parts.iter().map(|part| part.rows).collect::<Vec<_>>() {
+                            facts.push(self.fact_of(key, part)?);
+                        }
+                        self.union_value(union, &facts)?
+                    }
+                    None => self.fact_of(key, scope.rows)?,
+                };
+                let name = self.cte_name("window");
+                self.stages.push(Stage {
+                    key: stage_key,
+                    scope,
+                    group: None,
+                    group_cell: None,
+                    identity: Some(identity),
+                    columns: Vec::new(),
+                    name,
+                    image: None,
+                    union,
+                });
+                self.stages.len() - 1
+            }
+        };
+        // The window on the stage rows: each operand computed in every part.
+        let stage_rows = self.filtered(self.stages[index].scope.rows);
+        let window = self.window(node, &mut |planner, expr| {
+            let parts = planner.stages[index]
+                .union
+                .as_ref()
+                .map(|union| union.parts.iter().map(|part| part.rows).collect::<Vec<_>>());
+            match parts {
+                Some(parts) => {
+                    let values = parts
+                        .into_iter()
+                        .map(|part| planner.expr(formula, expr, part))
+                        .collect::<Result<Vec<_>>>()?;
+                    let mut union = planner.stages[index]
+                        .union
+                        .take()
+                        .ok_or("window without its parts")?;
+                    let value = planner.union_value(&mut union, &values);
+                    planner.stages[index].union = Some(union);
+                    value.map(|value| value.sql)
+                }
+                None => planner
+                    .expr(formula, expr, stage_rows)
+                    .map(|value| value.sql),
+            }
+        });
+        let window = window?;
+        let physical = window.physical();
+        let position = self.stage_add(index, window);
+        // The fact of the current rows, found on its identity.
+        let fact = self.fact_of(key, rows)?;
+        let identity = self.stages[index]
+            .identity
+            .clone()
+            .ok_or("window stage without identities")?;
+        let (probe, _) = self.meet(&fact, &identity);
+        let lookup = Lookup::equal(
+            RelationRef::Cte(self.stages[index].name.clone()),
+            probe,
+            "__key_1",
+            false,
+            "window_",
+        );
+        Ok(
+            Sql::found(&lookup, &format!("__value_{}", position + 1), physical)
+                .typed_nullable(physical, true),
+        )
+    }
+
+    /// `top`: the `limit` values of the input with the largest totals of
+    /// `by` keep their value; any other value is `other`; null stays null.
+    pub(super) fn top(
+        &mut self,
+        formula: &CellFormula,
+        node: &super::values::Node,
+        rows: RowsId,
+    ) -> Result<Value> {
+        let ExpressionKind::Top {
+            value: ranked,
+            by,
+            other,
+            limit,
+            input_source,
+        } = &node.kind
+        else {
+            return defect("top of another expression");
+        };
+        let Some(source) = input_source else {
+            return defect("top without its input");
+        };
+        // The values and weights of the input, in one select or in the union
+        // of its parts' selects, laid out alike with the probe.
+        let inputs = self.rows_of(formula, source, &[])?;
+        let probe = self.expr(formula, ranked, rows)?;
+        let mut values = Vec::new();
+        let mut weights = Vec::new();
+        for scope in &inputs {
+            values.push(self.expr(formula, ranked, scope.rows)?);
+            weights.push(self.expr(formula, by, scope.rows)?.sql);
+        }
+        values.push(probe.clone());
+        let mut laid = self.alike(&values);
+        let probe_sql = laid.pop().expect("probe");
+        let weighed = weights
+            .first()
+            .map(Sql::physical)
+            .unwrap_or(PhysicalType::Decimal);
+        let (scope, candidate, weight) = match inputs.len() {
+            1 => {
+                let mut scope = inputs.into_iter().next().expect("one select");
+                let candidate = laid.pop().expect("candidate");
+                scope.conditions.push(candidate.clone().is_null(true));
+                (scope, candidate, weights.pop().expect("weight"))
+            }
+            _ => {
+                let mut selects = Vec::new();
+                for ((mut scope, candidate), weight) in inputs.into_iter().zip(laid).zip(weights) {
+                    scope.conditions.push(candidate.clone().is_null(true));
+                    selects.push(self.select(
+                        vec![candidate.aliased("__input_1"), weight.aliased("__input_2")],
+                        scope,
+                    )?);
+                }
+                let physical = probe_sql.physical();
+                let relation = self.cte(
+                    &crate::sql::relation::Query::union(selects, true),
+                    "top_input",
+                );
+                let alias = self.alias("q");
+                let rows = self.add_rows(Rows::new(relation, &alias, Vec::new()));
+                let candidate = match physical {
+                    PhysicalType::Variant => self.rows(rows).logical("__input_1"),
+                    physical => self.rows(rows).at("__input_1", physical, true),
+                };
+                let weight = Sql::column(&alias, "__input_2", weighed, true);
+                (Scope::new(rows), candidate, weight)
+            }
+        };
+        let select =
+            crate::sql::relation::Select::new(vec![candidate.clone().aliased("__value_1")]);
+        let clauses = vec![
+            crate::sql::relation::Clause::Group(vec![candidate.clone()]),
+            crate::sql::relation::Clause::Order(vec![
+                Sql::native(
+                    crate::sql::relation::NativeOp::Order {
+                        ascending: false,
+                        nulls_last: true,
+                    },
+                    [Sql::call(Call::Sum, [weight])],
+                ),
+                Sql::value(ValueOp::Order { nulls_last: false }, [candidate]),
+            ]),
+            crate::sql::relation::Clause::Limit(*limit),
+        ];
+        let query = self.select_from(select, scope, clauses)?;
+        let candidates = self.cte(&query, "top");
+        let lookup = Lookup::equal(candidates, probe_sql.clone(), "__value_1", false, "top_");
+        let matched = Sql::found(&lookup, "__value_1", probe_sql.physical());
+        let other = self.expr(formula, other, rows)?;
+        Ok(self.choice(
+            vec![
+                (matched.is_null(true), probe),
+                (probe_sql.is_null(false), Value::null()),
+            ],
+            other,
+        ))
+    }
+
+    /// The CTE of every stage: the union of its parts, then the grouped
+    /// select with its columns.
+    pub(super) fn finish_stages(&mut self, root: &crate::sql::relation::Query) -> Result<()> {
+        fn dependencies(query: &crate::sql::relation::Query) -> std::collections::HashSet<String> {
+            let names = std::cell::RefCell::new(std::collections::HashSet::new());
+            query.map_ctes(&|name| {
+                names.borrow_mut().insert(name.to_owned());
+                None
+            });
+            query.map_selects(&mut |mut select| {
+                select.expressions_mut(|value| {
+                    value.visit_lookups(&mut |lookup| {
+                        if let RelationRef::Cte(name) = &lookup.relation {
+                            names.borrow_mut().insert(name.clone());
+                        }
+                    })
+                });
+                select
+            });
+            names.into_inner()
+        }
+        let scope_query = |scope: &Scope, values: Vec<Sql>| {
+            let mut select = crate::sql::relation::Select::new(values);
+            select.from = Some(crate::sql::relation::From::plain(
+                self.rows(scope.rows).relation.clone(),
+            ));
+            select.joins = scope.joins.clone();
+            select.clauses.push(crate::sql::relation::Clause::Where(
+                scope
+                    .conditions
+                    .iter()
+                    .chain(&scope.read_conditions)
+                    .cloned()
+                    .collect(),
+            ));
+            select.query()
+        };
+        let mut edges = std::collections::HashMap::new();
+        for (name, query) in &self.ctes {
+            edges.insert(name.clone(), dependencies(query));
+        }
+        for stage in &self.stages {
+            let values = stage
+                .columns
+                .iter()
+                .cloned()
+                .chain(stage.group.iter().map(|value| value.sql.clone()))
+                .chain(stage.identity.iter().map(|value| value.sql.clone()))
+                .collect();
+            let mut reads = dependencies(&scope_query(&stage.scope, values));
+            if let Some(union) = &stage.union {
+                reads.insert(union.name.clone());
+                let mut inputs = std::collections::HashSet::new();
+                for (index, part) in union.parts.iter().enumerate() {
+                    inputs.extend(dependencies(&scope_query(
+                        part,
+                        union
+                            .columns
+                            .iter()
+                            .map(|values| values[index].clone())
+                            .collect(),
+                    )));
+                }
+                edges.insert(union.name.clone(), inputs);
+            }
+            edges.insert(stage.name.clone(), reads);
+        }
+        let mut pending = dependencies(root).into_iter().collect::<Vec<_>>();
+        let mut used = std::collections::HashSet::new();
+        while let Some(name) = pending.pop() {
+            if used.insert(name.clone()) {
+                if let Some(reads) = edges.get(&name) {
+                    pending.extend(reads.iter().cloned());
+                }
+            }
+        }
+        for stage in std::mem::take(&mut self.stages) {
+            if !used.contains(&stage.name) {
+                continue;
+            }
+            let scope = stage.scope;
+            if let Some(union) = stage.union {
+                let mut selects = Vec::new();
+                for (index, part) in union.parts.into_iter().enumerate() {
+                    let mut projection = union
+                        .columns
+                        .iter()
+                        .enumerate()
+                        .map(|(position, values)| {
+                            values[index]
+                                .clone()
+                                .aliased(&format!("__input_{}", position + 1))
+                        })
+                        .collect::<Vec<_>>();
+                    if projection.is_empty() {
+                        projection.push(Sql::int(1).aliased("__row"));
+                    }
+                    selects.push(self.select(projection, part)?);
+                }
+                self.ctes.push((
+                    union.name,
+                    crate::sql::relation::Query::union(selects, true),
+                ));
+            }
+            let group = stage.group.map(|group| match group.tagged() {
+                true => self.tag(&group),
+                false => group.sql,
+            });
+            let identity = stage.identity.map(|identity| match identity.tagged() {
+                true => self.tag(&identity),
+                false => identity.sql,
+            });
+            let mut projection = group
+                .iter()
+                .map(|group| group.clone().aliased("value"))
+                .collect::<Vec<_>>();
+            projection.extend(
+                identity
+                    .iter()
+                    .map(|identity| identity.clone().aliased("__key_1")),
+            );
+            projection.extend(
+                stage.columns.iter().enumerate().map(|(index, column)| {
+                    column.clone().aliased(&format!("__value_{}", index + 1))
+                }),
+            );
+            if projection.is_empty() {
+                projection.push(Sql::int(1).aliased("__row"));
+            }
+            let clauses = group
+                .map(|group| crate::sql::relation::Clause::Group(vec![group]))
+                .into_iter()
+                .collect();
+            let query = self.select_with(projection, scope, clauses)?;
+            self.ctes.push((stage.name, query));
+        }
+        Ok(())
+    }
+}
+
+/// A group key that is a reference found by a lookup groups by the stored
+/// key the lookup probes: the facts the stage is joined to are exactly the
+/// found ones, so a key without a fact matches none of them.
+fn stored_key(group: Value, scope: &mut Scope) -> Value {
+    use crate::sql::relation::Expression;
+    let unshared = super::values::unshared(&group.sql);
+    let found = match unshared.0.as_ref() {
+        Expression::Value(ValueOp::Scalar { .. }, parts) => &parts[0],
+        _ => unshared,
+    };
+    let Expression::Found(lookup, column) = found.0.as_ref() else {
+        return group;
+    };
+    let LookupKind::Keys { keys, inner: false } = &lookup.kind else {
+        return group;
+    };
+    let [key] = keys.as_slice() else {
+        return group;
+    };
+    if key.column != column.name || key.probe.as_column().is_none() {
+        return group;
+    }
+    let probe = key.probe.clone();
+    let replaced = found.clone();
+    for condition in &mut scope.conditions {
+        *condition = condition.rewrite(&mut |node| (*node == replaced).then(|| probe.clone()));
+    }
+    group.map(|_| probe)
+}

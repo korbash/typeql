@@ -212,7 +212,10 @@ return v
     );
     assert_eq!(
         compile(&failing)["error"]["message"],
-        "unknown materialized_as option tabel"
+        format!(
+            "unknown materialized_as option tabel in displayed dimension ({}:11)",
+            failing.0.join("demo/items.lua").display()
+        )
     );
 }
 

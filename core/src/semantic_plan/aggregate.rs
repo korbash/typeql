@@ -48,7 +48,9 @@ pub(crate) fn apply(
         crate::metrics::require_ordered(&receiver.dtype, name, types)?;
     }
     let kind = receiver.dtype.storage_kind()?;
+    let no_observations = !count_facts && receiver.dtype.subtype(types.require("Null")?)?;
     if matches!(method, Method::Sum | Method::Avg)
+        && !no_observations
         && kind != crate::storage_kind::StorageKind::Number
     {
         let hint = if kind == crate::storage_kind::StorageKind::Boolean {
@@ -61,7 +63,7 @@ pub(crate) fn apply(
     // A non-nullable metric says nothing about the number of source facts.
     // An ungrouped, unfiltered Unit source is known to contain its one fact.
     let nullable = key.is_some() || !receiver.source_key.is_unit() || receiver.nullable;
-    let temporal = if matches!(method, Method::Sum | Method::Avg) {
+    let temporal = if matches!(method, Method::Sum | Method::Avg) && !no_observations {
         crate::temporal::operation(method, &receiver.value_type, &receiver.dtype, types)?
     } else {
         None
@@ -166,6 +168,9 @@ fn result_type(
     number: &super::Type,
     null: &super::Type,
 ) -> Result<super::Type> {
+    if input.subtype(null)? {
+        return Ok(null.clone());
+    }
     let input = input.without_null(null)?;
     if matches!(method, Method::Count | Method::Uniq) {
         return Ok(integer.clone());

@@ -3,6 +3,7 @@ use super::index::{NameIndex, RecoverySelector};
 use super::*;
 use crate::semantic_plan::{identity::NominalDeclKey, values::StaticType};
 use crate::storage::bindings::{BindingKind, Contract, PhysicalBinding};
+use crate::storage::cell_operation::Operation;
 #[cfg(test)]
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -1181,6 +1182,18 @@ impl Store {
         if let NameKey::Project(ProjectName::Parked { key: exact, .. }) = key {
             return self.cell_current_domain_key(exact, cell);
         }
+        // A saved local descriptor is addressed by its source site and cell.
+        // It follows a replacement just as a publication follows its domain;
+        // retaining the old cell in the address differs from a cold build.
+        if let NameKey::Project(ProjectName::LocalDimension { path, reference }) = key {
+            let (site, _) = reference.rsplit_once(':').ok_or_else(|| {
+                crate::CoreError::Internal("local dimension name without its saved site".into())
+            })?;
+            return Ok(NameKey::Project(ProjectName::LocalDimension {
+                path: path.clone(),
+                reference: format!("{site}:{cell}"),
+            }));
+        }
         if !matches!(
             key,
             NameKey::Metric {
@@ -1240,7 +1253,13 @@ impl Store {
                 None => self.cell_put_name(&target, &candidate)?,
                 // Equal domains of one module: wait at the parked address,
                 // like a cold build that publishes both (`cell_park_duplicate`).
-                Some(holder) if owner(&holder) == owner(&candidate) => {
+                Some(holder)
+                    if owner(&holder) == owner(&candidate)
+                        && !matches!(
+                            &target,
+                            NameKey::Project(ProjectName::LocalDimension { .. })
+                        ) =>
+                {
                     self.cell_park_duplicate(&target, &candidate, &holder)?
                 }
                 // Another module's publication is ordered by the names table.
@@ -2527,6 +2546,115 @@ mod side_effect_exports_tests {
 }
 
 impl Store {
+    /// Locate the returned local dimension itself, rather than one of its
+    /// fields or another dimension with an equal upper type.
+    pub(crate) fn displayed_dimension_definition(
+        &self,
+        path: &str,
+        dimension: &CellId,
+    ) -> Result<Option<DeclarationLocation>> {
+        let path = self.canonical_file_path(path);
+        let mut dimension = *dimension;
+        loop {
+            let mut places = Vec::new();
+            for user in self.cell_users(&dimension)? {
+                let User::Name { key, .. } = user else {
+                    continue;
+                };
+                let priority = match &key {
+                    NameKey::Project(ProjectName::LocalDimension { path: file, .. })
+                        if file == &path =>
+                    {
+                        0
+                    }
+                    NameKey::Object { .. } => 1,
+                    _ => continue,
+                };
+                if let Some(binding) = self
+                    .cell_get_name(&key)?
+                    .filter(|binding| binding.cell == dimension)
+                {
+                    places.extend(
+                        binding
+                            .metadata
+                            .definition()
+                            .cloned()
+                            .map(|place| (priority, place)),
+                    );
+                }
+            }
+            places.sort_by(|(a, x), (b, y)| {
+                a.cmp(b).then(x.path.cmp(&y.path)).then(x.line.cmp(&y.line))
+            });
+            if let Some((_, place)) = places.into_iter().next() {
+                return Ok(Some(place));
+            }
+            let Some(formula) = self.formula(&dimension)? else {
+                return Ok(None);
+            };
+            if !matches!(
+                formula.operation,
+                Operation::NamedValue { .. }
+                    | Operation::PreparedFields(_)
+                    | Operation::Interface(_)
+            ) {
+                return Ok(None);
+            }
+            let Some(Input::Cell(input)) = formula.inputs.first() else {
+                return Ok(None);
+            };
+            dimension = *input;
+        }
+    }
+
+    /// Prepared metrics have no publication key. Their source location is
+    /// carried by a saved local descriptor of the displayed dimension.
+    pub(crate) fn prepared_field_definition(
+        &self,
+        path: &str,
+        dimension: &CellId,
+        cell: &CellId,
+        name: &str,
+    ) -> Result<Option<DeclarationLocation>> {
+        let Some(formula) = self.formula(dimension)? else {
+            return Ok(None);
+        };
+        let shown = super::operation::prepared_descriptor(formula, |id| {
+            self.formula(id)?
+                .ok_or_else(|| "missing prepared formula".into())
+        })?;
+        let Some(shown) = shown else {
+            return Ok(None);
+        };
+        let path = self.canonical_file_path(path);
+        let mut definition: Option<DeclarationLocation> = None;
+        for (_, binding) in self.cell_name_prefix(&NameKey::local_dimension_prefix(&path))? {
+            let Some(location) = binding.metadata.definition() else {
+                continue;
+            };
+            let Some(formula) = self.formula(&binding.cell)? else {
+                continue;
+            };
+            let fields = super::operation::prepared_descriptor(formula, |id| {
+                self.formula(id)?
+                    .ok_or_else(|| "missing prepared formula".into())
+            })?;
+            if fields.is_some_and(|descriptor| {
+                descriptor == shown
+                    && descriptor
+                        .1
+                        .iter()
+                        .any(|(field, value)| field == name && value == cell)
+            }) && definition
+                .as_ref()
+                .is_none_or(|earlier| location.line < earlier.line)
+            {
+                definition = Some(location.clone());
+            }
+        }
+        Ok(definition)
+    }
+
     pub(crate) fn cell_local_dimension(
         &self,
         path: &str,
@@ -2556,6 +2684,33 @@ impl Store {
             }
             candidates.insert(value.cell);
         }
+        if candidates.len() < 2 {
+            return Ok(candidates.first().copied());
+        }
+        // A chained constructor records its intermediate dimensions too.
+        // The saved local denotes the final cell, not each constructor on
+        // that source line. Remove candidates used by another candidate.
+        let mut intermediates = BTreeSet::new();
+        for candidate in &candidates {
+            let mut pending = vec![*candidate];
+            let mut visited = BTreeSet::new();
+            while let Some(cell) = pending.pop() {
+                if !visited.insert(cell) {
+                    continue;
+                }
+                if let Some(formula) = self.formula(&cell)? {
+                    for input in &formula.inputs {
+                        if let crate::storage::CellInput::Cell(input) = input {
+                            if input != candidate && candidates.contains(input) {
+                                intermediates.insert(*input);
+                            }
+                            pending.push(*input);
+                        }
+                    }
+                }
+            }
+        }
+        candidates.retain(|cell| !intermediates.contains(cell));
         Ok((candidates.len() == 1).then(|| *candidates.first().unwrap()))
     }
 }

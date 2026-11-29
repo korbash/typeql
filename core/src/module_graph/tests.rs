@@ -614,9 +614,8 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
     }
     let note = store.cell_name("fixtures", "note").unwrap().unwrap().cell;
     let graph =
-        crate::semantic_plan::presentation::dimension(&store, &unit, vec![("note".into(), note)])
-            .unwrap();
-    let sql = crate::sql::compile_graph(graph).unwrap().sql;
+        crate::sql::planner::compile_metrics(&store, &unit, vec![("note".into(), note)]).unwrap();
+    let sql = graph.sql;
     assert!(
         sql.contains("'' AS \"note\"") && !sql.contains("ARRAY_CONSTRUCT"),
         "{sql}"

@@ -640,8 +640,8 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
     let amount = field(&mut cells, "amount", &types["Integer"], false);
     let key = field(&mut cells, "buyer", &nullable, true);
     let compile = |cells: &Cells, id: &CellId| {
-        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<crate::model::Relation>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"},{"name":"amount","kind":"number","physical":"amount"},{"name":"buyer","kind":"string","nullable":true,"physical":"buyer"},{"name":"flag","kind":"boolean","physical":"flag"}]})).unwrap()).unwrap();
-        crate::sql::compile_graph(graph).unwrap().sql
+        let graph=sql_fixture::dimension(&cells, id, "total",|_,_|serde_json::from_value::<sql_fixture::Relation>(json!({"id":0,"tag":"table","name":"facts","table":"db.facts","identity":"id","schema":[{"name":"id","kind":"number","physical":"id"},{"name":"amount","kind":"number","physical":"amount"},{"name":"buyer","kind":"string","nullable":true,"physical":"buyer"},{"name":"flag","kind":"boolean","physical":"flag"}]})).unwrap()).unwrap();
+        graph.sql
     };
     for (receiver, method, wanted) in [
         (&amount, "sum", "SUM("),
@@ -725,4 +725,42 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
         sql.contains("WHERE") && sql.contains("FALSE") && sql.contains("IS NOT NULL"),
         "source predicate and key filter must both precede grouping: {sql}"
     );
+}
+
+#[test]
+fn exact_null_aggregates_have_null_results_and_preserve_group_sources() {
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let n = application::field(&mut cells, &rows, &item, &types["Null"], "n", false, true);
+    for method in [
+        Method::Sum,
+        Method::Count,
+        Method::Uniq,
+        Method::Avg,
+        Method::Min,
+        Method::Max,
+    ] {
+        let formula = CellFormula {
+            operation: Operation::Call {
+                method,
+                arguments: vec![],
+            },
+            inputs: vec![CellInput::Cell(n)],
+        };
+        let result = evaluate(&mut evaluator, &formula, &cells);
+        let StaticType::Metric(dtype) = &result.r#type else {
+            panic!("{result:?}")
+        };
+        assert_eq!(dtype.result, types["Null"], "{method:?}");
+        assert_eq!(dtype.domain, types["Unit"], "{method:?}");
+        let Value::Metric(plan) = &result.value else {
+            panic!("{result:?}")
+        };
+        assert!(
+            matches!(&plan.source, Source::Group { input, group_key: None } if matches!(input.as_ref(), Source::Input(cell) if *cell == n))
+        );
+        assert!(plan.properties.nullable);
+    }
 }

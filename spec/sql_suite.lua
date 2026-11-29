@@ -244,33 +244,33 @@ local function robux()
       }),
     },
     queries={
-      {selector='sql.robux.queries.recent', view='sql.robux.output', expected=recent, shape=shape(6000, 4)},
+      {selector='sql.robux.queries.recent', view='sql.robux.output', expected=recent, shape=shape(6000, 3)},
       -- Parts whose source literal contradicts the filter are not read; the
       -- two withdrawal parts share one read of their table.
       {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape={
-        metrics={bytes=1036, variant_joins=0, fact_joins=0, union_alls=0},
+        metrics={bytes=755, variant_joins=0, fact_joins=0, union_alls=0},
         structure={['table:"fixture"."back_withdrawals"']=1, ['table:"fixture"."superpasses"']=0,
           ['table:"fixture"."gift_cards"']=0, ['column:_fact_key']=0, ["rhs:= 'gamepass'"]=0},
       }},
       -- Every conjunct of a filter chain reaches each part's rows.
       {selector='sql.robux.queries.range', view='sql.robux.output', expected=range, shape={
-        metrics={bytes=3535, variant_joins=0, fact_joins=0, union_alls=3},
+        metrics={bytes=3242, variant_joins=0, fact_joins=0, union_alls=3},
         structure={['table:"fixture"."back_withdrawals"']=1, ['table:"fixture"."superpasses"']=1,
           ['table:"fixture"."gift_cards"']=1, ['column:_fact_key']=0,
-          [filter]=4, ["rhs:< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=4},
+          [filter]=3, ["rhs:< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=3},
       }},
       {selector='sql.robux.queries.count', view='sql.robux.count', expected={{value=#all}}, shape=shape(4000, 0)},
       -- Windows rank the whole population in their own stages; the filter
       -- only moves into the branches of the displayed rows.
       {selector='sql.robux.queries.recent', view='sql.robux.ranked', expected=ranks, shape={
         metrics={variant_joins=0, windows=3, service_windows=0, unions=0},
-        structure={[filter]=4, ['ordering:asc_nulls_last']=4},
+        structure={[filter]=3, ['ordering:asc_nulls_last']=4},
         column_types={rank={nullable=false}, user_rank={nullable=true}},
       }},
       -- A filter on a window is not moved below it: per branch the window
       -- would rank only that branch.
       {selector='sql.robux.queries.top3', view='sql.robux.output', expected={all[8], all[5], all[3]},
-        shape={structure={['rhs:<= 3']=1}}},
+        shape={metrics={windows=1}, structure={['rhs:<= 3']=4}}},
     },
   }
 end

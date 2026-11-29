@@ -4,11 +4,16 @@ use crate::formula::{Operator, Window};
 #[path = "relation/scalar_nodes.rs"]
 mod scalar_nodes;
 pub(super) use scalar_nodes::{Binary, Call, Literal, NativeOp, Unary};
+#[path = "relation/lookup.rs"]
+mod lookup;
 #[path = "relation/printer.rs"]
 mod printer;
+#[path = "relation/share.rs"]
+mod share;
+pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
 #[cfg(test)]
 pub(super) use printer::indent;
-pub use printer::{qualified, quote};
+pub(in crate::sql) use share::{finish_select, temporal_lookup};
 
 use std::{
     cmp::Ordering,
@@ -81,6 +86,9 @@ pub(super) enum Expression {
     GroupAggregate(Sql),
     Shared(usize, Sql),
     Value(ValueOp, Vec<Sql>),
+    /// A column of the row a lookup finds (`relation/lookup.rs`); hoisted
+    /// into a join before the select is finished.
+    Found(Arc<Lookup>, ColumnRef),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -99,7 +107,6 @@ pub(super) enum ValueOp {
         carrier: PhysicalType,
         nullable: bool,
     },
-    MovablePredicate,
     WindowResult,
     Product(Shape),
     Identity(usize),
@@ -191,6 +198,7 @@ impl Expression {
             Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
                 value.may_raise()
             }
+            Self::Found(lookup, _) => lookup.may_raise(),
             Self::Column(_)
             | Self::Literal(_)
             | Self::Parameter { .. }
@@ -203,7 +211,7 @@ impl Expression {
         use PhysicalType as P;
         match self {
             Self::Literal(value) => (value.physical(), false),
-            Self::Column(column) => (column.physical, column.nullable),
+            Self::Column(column) | Self::Found(_, column) => (column.physical, column.nullable),
             Self::FlattenValue => (P::Variant, true),
             Self::AllColumns(_) => (P::Variant, false),
             Self::Parameter {
@@ -251,12 +259,9 @@ impl ValueOp {
                     .unwrap_or(P::Text),
                 args.iter().all(Sql::nullable),
             ),
-            Self::MovablePredicate
-            | Self::Equal(_)
-            | Self::Boolean { .. }
-            | Self::In
-            | Self::IsUnit
-            | Self::IsProduct => (P::Bool, any_null()),
+            Self::Equal(_) | Self::Boolean { .. } | Self::In | Self::IsUnit | Self::IsProduct => {
+                (P::Bool, any_null())
+            }
             Self::IsNull(_) => (P::Bool, false),
             Self::Arithmetic(op) => {
                 let binary = NativeOp::Binary {
@@ -349,9 +354,7 @@ impl Sql {
 
     pub(super) fn constant(&self) -> Option<&Literal> {
         match self.0.as_ref() {
-            Expression::Value(ValueOp::Scalar { .. } | ValueOp::MovablePredicate, operands) => {
-                operands[0].constant()
-            }
+            Expression::Value(ValueOp::Scalar { .. }, operands) => operands[0].constant(),
             Expression::Literal(literal) => Some(literal),
             _ => None,
         }
@@ -706,9 +709,7 @@ impl Sql {
 
     pub(super) fn is_untyped_null(&self) -> bool {
         match self.0.as_ref() {
-            Expression::Value(ValueOp::Scalar { .. } | ValueOp::MovablePredicate, operands) => {
-                operands[0].is_untyped_null()
-            }
+            Expression::Value(ValueOp::Scalar { .. }, operands) => operands[0].is_untyped_null(),
             Expression::Value(ValueOp::Null, _) => true,
             _ => false,
         }
@@ -754,6 +755,10 @@ impl Sql {
                 | Expression::Literal(_)
                 | Expression::Parameter { .. } => {}
                 Expression::Column(column) => visit(column),
+                // The keys of a lookup read columns of the select.
+                Expression::Found(lookup, _) => {
+                    lookup.visit_probes(&mut |probe| walk(probe, visit, seen))
+                }
                 Expression::Alias { value, .. }
                 | Expression::GroupAggregate(value)
                 | Expression::Shared(_, value) => walk(value, visit, seen),
@@ -792,6 +797,17 @@ impl Sql {
                     rewrite(value, map, memo).map(Sql::group_aggregate)
                 }
                 Expression::Column(column) => map(column),
+                Expression::Found(lookup, column) => {
+                    let mut changed = false;
+                    let lookup = lookup.map_probes(&mut |probe| match rewrite(probe, map, memo) {
+                        Some(replacement) => {
+                            changed = true;
+                            replacement
+                        }
+                        None => probe.clone(),
+                    });
+                    changed.then(|| Sql::new(Expression::Found(lookup, column.clone())))
+                }
                 Expression::Value(_, parts) | Expression::Native(_, parts) => {
                     let mut replacements = parts
                         .iter()
@@ -839,7 +855,6 @@ pub(super) struct Guard {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum GuardTest {
     Branch { when: Sql, selected: bool },
-    Conjunction(Vec<Sql>),
     Condition(Sql),
 }
 
@@ -847,17 +862,21 @@ impl Guard {
     pub(super) fn condition(&self) -> Sql {
         let test = match &self.test {
             GuardTest::Branch { when, selected } => {
-                let test = Sql::value(
-                    ValueOp::Coalesce,
-                    [when.clone(), Sql::bool(false).typed(PhysicalType::Bool)],
-                );
+                // A null condition does not select the branch.
+                let test = if when.nullable() {
+                    Sql::value(
+                        ValueOp::Coalesce,
+                        [when.clone(), Sql::bool(false).typed(PhysicalType::Bool)],
+                    )
+                } else {
+                    when.clone()
+                };
                 if *selected {
                     test
                 } else {
                     Sql::unary(Unary::Not, test, false)
                 }
             }
-            GuardTest::Conjunction(parts) => Sql::predicates(true, false, parts.clone()),
             GuardTest::Condition(condition) => condition.clone(),
         };
         if let Some(outer) = &self.outer {
@@ -894,7 +913,7 @@ enum Node {
     Union { inputs: Vec<Query>, all: bool },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum RelationRef {
     Cte(String),
     Table(String),
@@ -923,22 +942,7 @@ impl From {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct JoinOperand {
-    pub(super) value: Sql,
-    pub(super) guard: Option<Arc<Guard>>,
-}
-
-impl JoinOperand {
-    pub(super) fn guarded_value(&self) -> Sql {
-        match &self.guard {
-            Some(guard) => Sql::case([(guard.condition(), self.value.clone())], Sql::null()),
-            None => self.value.clone(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct JoinKey {
     pub(super) probe: Sql,
     pub(super) column: String,
@@ -1042,8 +1046,6 @@ pub(super) enum Clause {
     Where(Vec<Sql>),
     Group(Vec<Sql>),
     GroupingSets { keys: Vec<Sql>, sizes: Vec<usize> },
-    Having(Vec<Sql>),
-    Qualify(Vec<Sql>),
     Order(Vec<Sql>),
     Limit(u64),
 }
@@ -1053,8 +1055,6 @@ impl Clause {
         match self {
             Self::Where(parts)
             | Self::Group(parts)
-            | Self::Having(parts)
-            | Self::Qualify(parts)
             | Self::Order(parts)
             | Self::GroupingSets { keys: parts, .. } => parts,
             Self::Limit(_) => &[],
@@ -1122,8 +1122,6 @@ impl Select {
             match clause {
                 Clause::Where(parts)
                 | Clause::Group(parts)
-                | Clause::Having(parts)
-                | Clause::Qualify(parts)
                 | Clause::Order(parts)
                 | Clause::GroupingSets { keys: parts, .. } => parts.iter_mut().for_each(&mut visit),
                 Clause::Limit(_) => {}
@@ -1202,60 +1200,15 @@ impl Query {
         Self(Arc::new(node), hash.finish())
     }
 
-    /// A filtered reader may scan the table directly while other readers of
-    /// the same table keep their own population. This requires raw columns
-    /// throughout, since a decoded column may need an intermediate stage.
-    pub(super) fn filter_table_read(
-        &self,
-        table: String,
-        scope: &str,
-        mut predicates: Vec<Sql>,
-    ) -> Option<Self> {
-        let Node::Select(select) = self.0.as_ref() else {
-            return None;
-        };
-        if !select.joins.is_empty()
-            || select
-                .clauses
-                .iter()
-                .any(|clause| !matches!(clause, Clause::Where(_)))
-        {
-            return None;
+    /// The query with every select rewritten by `map`.
+    pub(super) fn map_selects(&self, map: &mut dyn FnMut(Select) -> Select) -> Self {
+        match self.0.as_ref() {
+            Node::Select(select) => map(select.clone()).query(),
+            Node::Union { inputs, all } => Self::union(
+                inputs.iter().map(|input| input.map_selects(map)).collect(),
+                *all,
+            ),
         }
-        let mut select = select.clone();
-        let from = select.from.as_mut()?;
-        let alias = from.alias.as_deref()?;
-        let columns = select
-            .projection
-            .iter()
-            .map(|column| match column.0.as_ref() {
-                Expression::Alias { name, value } => Some((name.as_str(), value.as_column()?)),
-                _ => None,
-            })
-            .collect::<Option<HashMap<_, _>>>()?;
-        for predicate in &mut predicates {
-            let mut direct = true;
-            predicate.visit_columns(&mut |column| {
-                direct &= column.relation == scope
-                    && columns
-                        .get(column.name.as_str())
-                        .is_some_and(|raw| raw.relation == alias);
-            });
-            if !direct {
-                return None;
-            }
-            predicate.map_columns(&|column| {
-                let raw = columns.get(column.name.as_str())?;
-                Some(raw.at(alias, &raw.name))
-            });
-        }
-        from.relation = RelationRef::Table(table);
-        if let Some(Clause::Where(existing)) = select.clauses.first_mut() {
-            existing.extend(predicates);
-        } else {
-            select.clauses.push(Clause::Where(predicates));
-        }
-        Some(select.query())
     }
 
     pub(super) fn map_ctes(&self, replace: &impl Fn(&str) -> Option<RelationRef>) -> Self {
@@ -1901,6 +1854,34 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
     (result, query.map_ctes(&|name| aliases.get(name).cloned()))
 }
 
+/// `select` with the relations it reads renamed by position.
+fn canonical_aliases(select: &Select) -> Select {
+    let mut select = select.clone();
+    let mut names = HashMap::<String, String>::new();
+    if let Some(alias) = select.from.as_mut().and_then(|from| from.alias.as_mut()) {
+        names.insert(alias.clone(), "__level_input_0".into());
+        *alias = "__level_input_0".into();
+    }
+    for (index, join) in select.joins.iter_mut().enumerate() {
+        let (JoinClause::Cross(target)
+        | JoinClause::Equal { target, .. }
+        | JoinClause::Temporal { target, .. }) = join;
+        if let Some(alias) = target.alias.as_mut() {
+            let name = format!("__level_input_{}", index + 1);
+            names.insert(alias.clone(), name.clone());
+            *alias = name;
+        }
+    }
+    select.expressions_mut(|value| {
+        value.map_columns(&|column| {
+            names
+                .get(&column.relation)
+                .map(|name| column.at(name, &column.name))
+        })
+    });
+    select
+}
+
 /// Group levels over equal inputs together. A level mask preserves the
 /// difference between NULL in the data and an omitted grouping expression.
 fn combine_grouping_sets(
@@ -1912,9 +1893,18 @@ fn combine_grouping_sets(
         keys: Vec<Sql>,
     }
 
+    // Levels compare with their relations named by position, so that equal
+    // inputs read under different aliases are one input.
+    let canonical = ctes
+        .iter()
+        .map(|(_, query)| match query.0.as_ref() {
+            Node::Select(select) => Some(canonical_aliases(select)),
+            Node::Union { .. } => None,
+        })
+        .collect::<Vec<_>>();
     let mut candidates = HashMap::<(Query, Vec<Sql>), Vec<Level>>::new();
-    for (position, (_, query)) in ctes.iter().enumerate() {
-        let Node::Select(select) = query.0.as_ref() else {
+    for (position, select) in canonical.iter().enumerate() {
+        let Some(select) = select else {
             continue;
         };
         if select.distinct
@@ -2022,9 +2012,7 @@ fn combine_grouping_sets(
             for key in &all {
                 mask = 2 * mask + u64::from(!keys.contains(key));
             }
-            let Node::Select(level) = ctes[position].1 .0.as_ref() else {
-                unreachable!()
-            };
+            let level = canonical[position].as_ref().expect("a level is a select");
             let projected = level
                 .projection
                 .iter()
@@ -2075,291 +2063,25 @@ fn combine_grouping_sets(
     (normalized, output)
 }
 
-/// Move predicates to the inputs that determine them. A shared producer
-/// retains its own population when it has more than one reader.
-fn push_predicates(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Query)>, Query) {
-    let mut uses = HashMap::<String, usize>::new();
-    let mut demand = HashMap::<String, Vec<Vec<Sql>>>::new();
-
-    fn count(query: &Query, uses: &mut HashMap<String, usize>) {
-        match query.0.as_ref() {
-            Node::Union { inputs, .. } => inputs.iter().for_each(|input| count(input, uses)),
-            Node::Select(select) => {
-                for from in select
-                    .from
-                    .iter()
-                    .chain(select.joins.iter().map(JoinClause::target))
-                {
-                    if let RelationRef::Cte(name) = &from.relation {
-                        *uses.entry(name.clone()).or_default() += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    fn resolve(select: &Select, alias: &str, predicate: &Sql) -> Option<Sql> {
-        if select.projection.iter().any(Sql::contains_window)
-            || select
-                .clauses
-                .iter()
-                .any(|clause| matches!(clause, Clause::Qualify(_) | Clause::Limit(_)))
-        {
-            return None;
-        }
-        let grain = select.clauses.iter().find_map(|clause| match clause {
-            Clause::Group(keys) => Some(keys),
-            _ => None,
-        });
-        let aggregated = select.projection.iter().any(Sql::contains_group_aggregate);
-        let mut present = false;
-        let mut valid = true;
-        let mut predicate = predicate.clone();
-        let mut replacements = HashMap::new();
-        predicate.visit_columns(&mut |column| {
-            if column.relation != alias {
-                valid = false;
-                return;
-            }
-            present = true;
-            let value = select
-                .projection
-                .iter()
-                .find_map(|value| match value.0.as_ref() {
-                    Expression::Alias { name, value } if name == &column.name => Some(value),
-                    Expression::Column(previous) if previous.name == column.name => Some(value),
-                    _ => None,
-                });
-            let Some(value) = value else {
-                valid = false;
-                return;
-            };
-            // Restrict substitution to direct projections. Repeating a
-            // computed value here could grow SQL or move a window or cast.
-            if value.as_column().is_none()
-                || (aggregated || grain.is_some())
-                    && !grain.is_some_and(|keys| keys.contains(value))
-            {
-                valid = false;
-                return;
-            }
-            replacements.insert(column.clone(), value.clone());
-        });
-        if present && valid {
-            predicate.map_columns(&|column| replacements.get(column).cloned());
-            Some(predicate)
-        } else {
-            None
-        }
-    }
-
-    fn translate(query: &Query, alias: &str, predicate: &Sql) -> Option<Vec<Sql>> {
-        match query.0.as_ref() {
-            Node::Select(select) => Some(vec![resolve(select, alias, predicate)?]),
-            Node::Union { inputs, .. } => {
-                let mut branches = Vec::new();
-                for input in inputs {
-                    branches.extend(translate(input, alias, predicate)?);
-                }
-                Some(branches)
-            }
-        }
-    }
-
-    // A shared producer can absorb only predicates implied by every read.
-    // A null-extending join or an unfiltered reader contributes an empty set.
-    fn shareable(
-        query: &Query,
-        producers: &HashMap<String, Query>,
-        uses: &HashMap<String, usize>,
-        shared: &mut HashMap<String, HashSet<Vec<Sql>>>,
-    ) {
-        match query.0.as_ref() {
-            Node::Union { inputs, .. } => {
-                for input in inputs {
-                    shareable(input, producers, uses, shared);
-                }
-            }
-            Node::Select(select) => {
-                let readers =
-                    select
-                        .from
-                        .iter()
-                        .map(|from| (from, true))
-                        .chain(select.joins.iter().map(|join| {
-                            (
-                                join.target(),
-                                matches!(
-                                    join,
-                                    JoinClause::Cross(_) | JoinClause::Equal { inner: true, .. }
-                                ),
-                            )
-                        }));
-                for (from, eligible) in readers {
-                    let RelationRef::Cte(name) = &from.relation else {
-                        continue;
-                    };
-                    let Some(producer) = producers.get(name).filter(|_| uses[name] > 1) else {
-                        continue;
-                    };
-                    let mut predicates = HashSet::new();
-                    if let Some(alias) = from.alias.as_ref().filter(|_| eligible) {
-                        for clause in &select.clauses {
-                            if let Clause::Where(parts) = clause {
-                                for predicate in parts.iter().filter(|predicate| {
-                                    matches!(
-                                        predicate.0.as_ref(),
-                                        Expression::Value(ValueOp::MovablePredicate, _)
-                                    )
-                                }) {
-                                    predicates.extend(translate(producer, alias, predicate));
-                                }
-                            }
-                        }
-                    }
-                    shared
-                        .entry(name.clone())
-                        .and_modify(|common| {
-                            common.retain(|predicate| predicates.contains(predicate));
-                        })
-                        .or_insert(predicates);
-                }
-            }
-        }
-    }
-
-    fn install(query: &Query, predicates: &mut impl Iterator<Item = Sql>) -> Query {
-        match query.0.as_ref() {
-            Node::Union { inputs, all } => Query::union(
-                inputs
-                    .iter()
-                    .map(|input| install(input, predicates))
-                    .collect(),
-                *all,
-            ),
-            Node::Select(select) => {
-                let mut select = select.clone();
-                let predicate = predicates.next().unwrap();
-                if let Some(Clause::Where(parts)) = select
-                    .clauses
-                    .iter_mut()
-                    .find(|clause| matches!(clause, Clause::Where(_)))
-                {
-                    if !parts.contains(&predicate) {
-                        parts.push(predicate);
-                    }
-                } else {
-                    select.clauses.insert(0, Clause::Where(vec![predicate]));
-                }
-                select.query()
-            }
-        }
-    }
-
-    // Traverse from consumers to producers in dependency order.
-    fn move_from(
-        query: &Query,
-        producers: &HashMap<String, Query>,
-        uses: &HashMap<String, usize>,
-        shared: &HashMap<String, HashSet<Vec<Sql>>>,
-        demand: &mut HashMap<String, Vec<Vec<Sql>>>,
-    ) -> Query {
-        match query.0.as_ref() {
-            Node::Union { inputs, all } => Query::union(
-                inputs
-                    .iter()
-                    .map(|input| move_from(input, producers, uses, shared, demand))
-                    .collect(),
-                *all,
-            ),
-            Node::Select(select) => {
-                let mut select = select.clone();
-                for from in select
-                    .from
-                    .iter()
-                    .chain(select.joins.iter().filter_map(|join| match join {
-                        JoinClause::Cross(from)
-                        | JoinClause::Equal {
-                            target: from,
-                            inner: true,
-                            ..
-                        } => Some(from),
-                        _ => None,
-                    }))
-                {
-                    let RelationRef::Cte(name) = &from.relation else {
-                        continue;
-                    };
-                    let Some(alias) = &from.alias else {
-                        continue;
-                    };
-                    if uses[name] != 1 && shared.get(name).is_none_or(HashSet::is_empty) {
-                        continue;
-                    }
-                    let Some(input) = producers.get(name) else {
-                        continue;
-                    };
-                    for clause in &mut select.clauses {
-                        if let Clause::Where(parts) = clause {
-                            parts.retain(|predicate| {
-                                if !matches!(
-                                    predicate.0.as_ref(),
-                                    Expression::Value(ValueOp::MovablePredicate, _)
-                                ) {
-                                    return true;
-                                }
-                                if let Some(translated) = translate(input, alias, predicate) {
-                                    if uses[name] == 1 || shared[name].contains(&translated) {
-                                        demand.entry(name.clone()).or_default().push(translated);
-                                        return false;
-                                    }
-                                }
-                                true
-                            });
-                        }
-                    }
-                }
-                select
-                    .clauses
-                    .retain(|clause| !matches!(clause, Clause::Where(parts) if parts.is_empty()));
-                select.query()
-            }
-        }
-    }
-
-    count(&query, &mut uses);
-    for (_, input) in &ctes {
-        count(input, &mut uses);
-    }
-    let producers = ctes.iter().cloned().collect::<HashMap<_, _>>();
-    let mut shared = HashMap::new();
-    shareable(&query, &producers, &uses, &mut shared);
-    for (_, input) in &ctes {
-        shareable(input, &producers, &uses, &mut shared);
-    }
-    let output = move_from(&query, &producers, &uses, &shared, &mut demand);
-    let mut result = Vec::new();
-    for (name, mut input) in ctes.into_iter().rev() {
-        for predicates in demand.remove(&name).into_iter().flatten() {
-            input = install(&input, &mut predicates.into_iter());
-        }
-        result.push((
-            name,
-            move_from(&input, &producers, &uses, &shared, &mut demand),
-        ));
-    }
-    result.reverse();
-    (result, output)
-}
-
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
     let (ctes, query) = flat::normalize(ctes, query)?;
     let (ctes, query) = merge_projections(ctes, query);
     let (ctes, query) = simplify_sources(ctes, query);
     let (ctes, query) = remove_constant_join_keys(ctes, query);
     let (ctes, query) = reuse_input_lookup(ctes, query);
-    let (ctes, query) = push_predicates(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
+    // Share only expressions observed by the output. Otherwise a dead
+    // alternative can become a shared projection kept by a carried wildcard.
+    let mut requirements = HashMap::new();
+    let query = query.retain_outputs(&Columns::All, &mut requirements);
+    let mut needed_ctes = Vec::new();
+    for (name, input) in ctes.into_iter().rev() {
+        if let Some(needed) = requirements.remove(&name) {
+            needed_ctes.push((name, input.retain_outputs(&needed, &mut requirements)));
+        }
+    }
+    needed_ctes.reverse();
+    let (ctes, query) = share::physical_expressions(needed_ctes, query);
     let mut requirements = HashMap::new();
     let query = query.retain_outputs(&Columns::All, &mut requirements);
     query.validate_joins()?;

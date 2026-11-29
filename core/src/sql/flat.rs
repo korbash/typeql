@@ -38,8 +38,8 @@ enum Layout {
 struct ScalarLayout {
     physical: PhysicalType,
     nullable: bool,
-    // The old planner requests alignment at its existing annotations.
-    // Scalar metadata is always available, even at the other sites.
+    // An explicit carrier can refine the SQL node's physical type. Without
+    // one, its own physical type still participates in layout alignment.
     align_as: Option<PhysicalType>,
 }
 
@@ -193,7 +193,10 @@ fn predicates(and: bool, wrapped: bool, terms: impl IntoIterator<Item = Sql>) ->
     }
 }
 
-fn scalar_case(branches: impl IntoIterator<Item = (Sql, Sql)>, mut fallback: Sql) -> Sql {
+fn case_parts<T>(
+    branches: impl IntoIterator<Item = (Sql, T)>,
+    mut fallback: T,
+) -> (Vec<(Sql, T)>, T) {
     let mut arms = Vec::new();
     for (when, then) in branches {
         match (when.constant_bool(), when.is_untyped_null()) {
@@ -205,6 +208,11 @@ fn scalar_case(branches: impl IntoIterator<Item = (Sql, Sql)>, mut fallback: Sql
             _ => arms.push((when, then)),
         }
     }
+    (arms, fallback)
+}
+
+fn scalar_case(branches: impl IntoIterator<Item = (Sql, Sql)>, fallback: Sql) -> Sql {
+    let (arms, fallback) = case_parts(branches, fallback);
     if arms.is_empty() {
         return fallback;
     }
@@ -408,20 +416,16 @@ impl Layout {
                     .collect(),
             )),
             (Self::Scalar(left), Self::Scalar(right)) => {
-                let align_as = match (left.align_as, right.align_as) {
-                    (None, known) | (known, None) => known,
-                    (Some(a), Some(b)) => {
-                        let common = a.common(b);
-                        if common == PhysicalType::Variant && a != b {
-                            return Ok(Self::Flat(common_slots(self.slots(), other.slots())));
-                        }
-                        Some(common)
-                    }
-                };
+                let a = left.align_as.unwrap_or(left.physical);
+                let b = right.align_as.unwrap_or(right.physical);
+                let common = a.common(b);
+                if common == PhysicalType::Variant && a != b {
+                    return Ok(Self::Flat(common_slots(self.slots(), other.slots())));
+                }
                 Ok(Self::Scalar(ScalarLayout {
-                    physical: align_as.unwrap_or_else(|| left.physical.common(right.physical)),
+                    physical: common,
                     nullable: left.nullable || right.nullable,
-                    align_as,
+                    align_as: Some(common),
                 }))
             }
             _ => Ok(Self::Flat(common_slots(self.slots(), other.slots()))),
@@ -739,8 +743,13 @@ impl Value {
             Layout::Scalar(layout) => {
                 let value = match (self, &layout.align_as) {
                     (Self::Null, Some(physical)) => null_of(*physical),
-                    (Self::Scalar(value, Some(from)), Some(to)) if from != *to => {
-                        widen_payload(&value, from, *to)?
+                    (Self::Scalar(value, from), Some(to)) => {
+                        let from = from.unwrap_or_else(|| value.physical());
+                        if from == *to {
+                            value
+                        } else {
+                            widen_payload(&value, from, *to)?
+                        }
                     }
                     (value, _) => value.scalar()?,
                 };
@@ -766,6 +775,11 @@ impl Value {
         let mut layout = layouts.next().unwrap_or(Layout::Null);
         for next in layouts {
             layout = layout.common(&next)?;
+        }
+        // A choice with no value in any alternative is still absent. It
+        // must not introduce the default Text carrier of a SQL NULL case.
+        if matches!(layout, Layout::Null) {
+            return Ok(Self::Null);
         }
         if let Layout::Flat(slots) = &layout {
             let values = values
@@ -830,6 +844,25 @@ fn coalesce(mut values: Vec<Sql>) -> Sql {
 fn null_test(value: &Sql, negated: bool) -> Sql {
     if value.constant().is_some() || value.is_untyped_null() {
         return Sql::bool((!value.is_untyped_null()) == negated);
+    }
+    // `(CASE WHEN p THEN <literal> END) IS NOT NULL` is `p` for a test `p`
+    // that is never null (a presence witness).
+    if let Expression::Native(
+        NativeOp::Case {
+            simple: false,
+            fallback: false,
+        },
+        arms,
+    ) = value.0.as_ref()
+    {
+        if let [when, then] = arms.as_slice() {
+            if then.is_nonnull_literal() && !when.nullable() {
+                return match negated {
+                    true => when.clone(),
+                    false => Sql::unary(Unary::Not, when.clone(), true),
+                };
+            }
+        }
     }
     Sql::native(
         NativeOp::IsNull {
@@ -1000,9 +1033,10 @@ fn union_scalar_equality(union: &Value, scalar: &Value) -> Result<Option<Sql>> {
     let Value::Flat(slots) = union else {
         return Ok(None);
     };
-    let Value::Scalar(probe, Some(probe_type)) = scalar else {
+    let Value::Scalar(probe, probe_type) = scalar else {
         return Ok(None);
     };
+    let probe_type = &probe_type.unwrap_or_else(|| probe.physical());
     if *probe_type == PhysicalType::Variant || slots.keys().any(|slot| !slot.path.is_empty()) {
         return Ok(None);
     }
@@ -1147,6 +1181,7 @@ fn lower_expression(value: &Sql, scope: &Scope<'_>) -> Result<Value> {
             Ok(Value::Scalar(Sql::native(*op, parts), None))
         }
         Expression::Value(op, args) => operation(*op, args, scope),
+        Expression::Found(..) => Err(invalid("lookup was not joined before lowering")),
     }
 }
 
@@ -1187,9 +1222,6 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             Value::Scalar(value, existing) => Value::Scalar(value, existing.or(Some(physical))),
             value => value,
         }),
-        ValueOp::MovablePredicate => {
-            scalar(Sql::value(op, [get(0)?.scalar()?]), PhysicalType::Bool)
-        }
         ValueOp::WindowResult => Ok(match get(0)? {
             Value::Scalar(value, physical) => Value::Scalar(Sql::value(op, [value]), physical),
             Value::Flat(slots) => Value::Flat(
@@ -1285,11 +1317,19 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             let (fallback, arms) = args
                 .split_last()
                 .ok_or_else(|| invalid("CASE has no result"))?;
+            let mut branches = Vec::new();
+            for arm in arms.chunks_exact(2) {
+                branches.push((expression(&arm[0], scope)?.scalar()?, &arm[1]));
+            }
+            // Simplify literal SQL guards before combining layouts. An
+            // absent fact's display guard can select NULL unconditionally;
+            // its unreachable label contributes no scalar alternative.
+            let (branches, fallback) = case_parts(branches, fallback);
             let mut conditions = Vec::new();
             let mut results = Vec::new();
-            for arm in arms.chunks_exact(2) {
-                conditions.push(expression(&arm[0], scope)?.scalar()?);
-                results.push(expression(&arm[1], scope)?);
+            for (condition, result) in branches {
+                conditions.push(condition);
+                results.push(expression(result, scope)?);
             }
             results.push(expression(fallback, scope)?);
             Value::merge(results, |mut values| {
@@ -1988,9 +2028,7 @@ fn lower(
             for clause in &mut output.clauses {
                 let (values, split) = match clause {
                     Clause::Group(values) => (values, true),
-                    Clause::Where(values) | Clause::Having(values) | Clause::Qualify(values) => {
-                        (values, false)
-                    }
+                    Clause::Where(values) => (values, false),
                     Clause::Order(terms) => {
                         *terms = terms
                             .iter()

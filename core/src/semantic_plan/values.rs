@@ -317,7 +317,7 @@ impl Source {
     }
 }
 impl Value {
-    fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
+    pub(crate) fn visit_inputs(&self, visit: &mut impl FnMut(&CellId) -> Result<()>) -> Result<()> {
         match self {
             Value::Metric(metric) => {
                 metric.source.visit_inputs(visit)?;

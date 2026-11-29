@@ -159,7 +159,6 @@ pub(in crate::sql) enum Binary {
 pub(in crate::sql) enum NativeOp {
     Call(Call),
     DistinctCount,
-    CountRows,
     Parenthesized,
     Unary {
         op: Unary,
@@ -213,7 +212,6 @@ impl NativeOp {
             Self::Call(function) => function.physical(args),
             Self::Cast(cast) => cast.target(),
             Self::DistinctCount
-            | Self::CountRows
             | Self::Window {
                 name: Some(Window::RowNumber),
                 ..
@@ -237,22 +235,12 @@ impl NativeOp {
                 _ => P::Bool,
             },
             Self::Case { simple, fallback } => {
-                let mut results = args[usize::from(simple)..].iter().skip(1).step_by(2);
-                let kind = if fallback {
-                    results
-                        .next()
-                        .map(Sql::physical)
-                        .into_iter()
-                        .chain(
-                            args.last()
-                                .filter(|arg| !arg.is_literal_null())
-                                .map(Sql::physical),
-                        )
-                        .chain(results.map(Sql::physical))
-                        .reduce(P::common)
-                } else {
-                    results.map(Sql::physical).reduce(P::common)
-                };
+                let results = args[usize::from(simple)..].iter().skip(1).step_by(2);
+                let kind = results
+                    .chain(args.last().filter(|_| fallback))
+                    .filter(|arg| !arg.is_literal_null())
+                    .map(Sql::physical)
+                    .reduce(P::common);
                 kind.unwrap_or(P::Text)
             }
             Self::Coalesce => args
@@ -270,7 +258,6 @@ impl NativeOp {
             Self::Call(function) => function.nullable(args),
             Self::IsNull { .. }
             | Self::DistinctCount
-            | Self::CountRows
             | Self::Binary {
                 op: Binary::NullSafe,
                 ..

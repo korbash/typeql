@@ -223,7 +223,7 @@ impl Graph {
         self.values.insert(next, descriptor);
         Ok(())
     }
-    fn record_local_dimension(
+    pub(in crate::module_graph) fn record_local_dimension(
         &self,
         site: &ExpressionSite,
         construction: Option<DeclarationLocation>,

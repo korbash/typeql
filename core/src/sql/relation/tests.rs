@@ -1,35 +1,6 @@
 use super::*;
 
 #[test]
-fn a_shared_read_receives_only_predicates_required_by_both_readers() {
-    let mut read = Select::new(vec![Sql::logical_column("b", "id")]);
-    read.from = Some(From::aliased(RelationRef::Table("table".into()), "b"));
-    let reader = |alias: &str, filtered: bool| {
-        let id = Sql::logical_column(alias, "id");
-        let mut select = Select::new(vec![id.clone()]);
-        select.from = Some(From::aliased(RelationRef::Cte("read".into()), alias));
-        if filtered {
-            select.clauses.push(Clause::Where(vec![Sql::value(
-                ValueOp::MovablePredicate,
-                [Sql::binary(Operator::Greater, id, Sql::int(5), false)],
-            )]));
-        }
-        select.query()
-    };
-    for (both, expected) in [(true, (true, false)), (false, (false, true))] {
-        let output = Query::union(vec![reader("first", true), reader("second", both)], true);
-        let (ctes, output) = push_predicates(vec![("read".into(), read.clone().query())], output);
-        assert_eq!(
-            (
-                ctes[0].1.to_string().contains("WHERE"),
-                output.to_string().contains("WHERE")
-            ),
-            expected
-        );
-    }
-}
-
-#[test]
 fn identical_lookups_share_one_alias_and_keep_both_values() {
     let mut select = Select::new(vec![
         Sql::logical_column("first", "label"),

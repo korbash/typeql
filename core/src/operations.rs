@@ -415,9 +415,52 @@ pub fn builtin_method_construction(
     (construction.adapter.then(|| method.name()), dimension)
 }
 
+/// A call of a plan expression as SQL reads it: the one table that names
+/// the calls the engine writes into plans (`Expr::call`).
+#[derive(Clone, Copy)]
+pub(crate) enum SqlCall<'a> {
+    Scalar(ScalarCall),
+    /// The start of the `unit` period of a moment (in UTC with `utc`).
+    Period {
+        unit: &'a str,
+        utc: bool,
+    },
+    /// The number of `unit` boundaries between two moments.
+    DateDiff(&'a str),
+}
+
+impl<'a> SqlCall<'a> {
+    pub(crate) fn from_name(name: &'a str) -> Option<Self> {
+        if let Some(call) = ScalarCall::from_name(name) {
+            return Some(Self::Scalar(call));
+        }
+        if let Some(unit) = name.strip_prefix("utc_period_") {
+            return Some(Self::Period { unit, utc: true });
+        }
+        if let Some(unit) = name.strip_prefix("period_") {
+            return Some(Self::Period { unit, utc: false });
+        }
+        name.strip_prefix("datediff_").map(Self::DateDiff)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SqlSyntax {
     Function,
+    /// A checked conversion by a function of the dialect.
+    Conversion,
+    /// A number shown as text.
+    NumberText,
+    /// The text of a value (of a mixed carrier).
+    Text,
+    /// Whether a key is Unit.
+    IsUnit,
+    /// A value carried as `VARIANT`.
+    Variant,
+    /// The name of the physical type of a value.
+    TypeName,
+    /// Whether a value is a product.
+    IsProduct,
     Cast(crate::model::PhysicalType),
     Number,
     Timestamp,
@@ -577,16 +620,24 @@ builtins! {
         SplitPart => "split_part", "String", 3, 3, SqlSyntax::Function;
         Contains => "contains", "Bool", 2, 2, SqlSyntax::Function;
         CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Text);
-        NumberText => "number_text", "String", 1, 1, SqlSyntax::Function;
-        ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Function;
+        NumberText => "number_text", "String", 1, 1, SqlSyntax::NumberText;
+        ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Text;
         ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Number;
         CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Decimal);
         CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Bool);
         CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Date);
         CastTime => "cast_time", "TimeOfDay", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Time);
         CastTimestamp => "cast_timestamp", "Time", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Timestamp);
-        ToDate => "to_date", "Date", 1, 2, SqlSyntax::Function;
-        ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Function;
+        ToDate => "to_date", "Date", 1, 2, SqlSyntax::Conversion;
+        ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Conversion;
+        ToDouble => "to_double", "Number", 1, 1, SqlSyntax::Conversion;
+        ToTimestampTz => "to_timestamp_tz", "Time", 1, 1, SqlSyntax::Conversion;
+        IsUnitKey => "is_unit_key", "Bool", 1, 1, SqlSyntax::IsUnit;
+        ToVariant => "to_variant", "", 1, 1, SqlSyntax::Variant;
+        TypeOf => "typeof", "String", 1, 1, SqlSyntax::TypeName;
+        IsArray => "is_array", "Bool", 1, 1, SqlSyntax::IsProduct;
+        Mod => "mod", "Number", 2, 2, SqlSyntax::Function;
+        Hour => "hour", "Number", 1, 1, SqlSyntax::Function;
         ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Timestamp;
         ConvertTimezone => "convert_timezone", "Time", 2, 2, SqlSyntax::ConvertTimezone;
         Tuple => "tuple", "", 1, usize::MAX, SqlSyntax::Tuple;

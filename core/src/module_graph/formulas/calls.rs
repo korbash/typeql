@@ -11,6 +11,11 @@ impl Graph {
             .and_then(|receiver| self.call_recipe(&syntax, receiver))
             .and_then(|recipe| self.complete_expression(&syntax.site, "", recipe));
         match outcome {
+            Ok(()) if matches!(syntax.method.as_deref(), Some("filter" | "defined")) => {
+                // These set constructors have no prepared fields, but their
+                // saved declaration site still locates population failures.
+                self.record_local_dimension(&syntax.site, syntax.site.location.clone())
+            }
             Ok(()) => Ok(()),
             Err(error) if !error.invalidates_command() => {
                 self.constructor_error(&syntax.site, "", error.to_string())
