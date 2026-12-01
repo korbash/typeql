@@ -126,7 +126,7 @@ fn deep_formula_check(depth: usize) -> (std::path::PathBuf, serde_json::Value) {
     fs::write(
         dir.join("model.lua"),
         format!(
-            "local tq=require('typeql')\nlocal ns=tq.namespace('deep')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number)\nlocal e=Item.amount for i=1,{depth} do e=e+1 end Item.big=e\nreturn Item\n"
+            "local tq=require('typeql')\nlocal ns=tq.namespace('deep')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number);Item:declare('id',tq.Integer,{{inverse=true}});local t=Item:materialized_as{{database='fixture',table='ITEMS'}};t.ID=Item.id;t.AMOUNT=Item.amount;ns.ITEMS=t;Item:from{{ns.ITEMS}}\nlocal e=Item.amount for i=1,{depth} do e=e+1 end Item.big=e\nreturn Item\n"
         ),
     )
     .unwrap();
@@ -186,4 +186,43 @@ fn fifty_thousand_chained_operations_report_the_nesting_diagnostic() {
     let (dir, report) = deep_formula_check(50000);
     assert_eq!(report["errors"], nesting_error(&dir));
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn preview_compile_rejects_declaration_errors_like_sql_and_check() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let dir = crate::temp_project::TempProject::new("typeql compile declaration failure");
+    fs::write(
+        dir.join("typeql.json"),
+        json!({"library":sdk,"entrypoint":"project"}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("project.lua"),
+        r#"
+local tq=require('typeql')
+local out=tq.Unit:with_namespace(tq.namespace('output'))
+out.bad=out:literal(1,tq.Integer)+'invalid'
+return out
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
+            .args(args)
+            .current_dir(&dir)
+            .env("TYPEQL_SELECTED_LAUNCHER", "test")
+            .env_remove("TYPEQL_ROOT")
+            .output()
+            .unwrap()
+    };
+    let check = run(&["check"]);
+    assert!(!check.status.success(), "{check:?}");
+    let sql = run(&["sql"]);
+    assert!(!sql.status.success(), "{sql:?}");
+    let packet = json!({"selector":{"path":dir.join("project.lua")}}).to_string();
+    let preview = run(&["preview", "--compile", &packet]);
+    assert!(!preview.status.success(), "{preview:?}");
+    assert_eq!(preview.stderr, sql.stderr);
+    assert!(run(&["owner", "stop"]).status.success());
 }

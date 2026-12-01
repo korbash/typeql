@@ -156,6 +156,33 @@ impl PublishedModel {
         Store::reader(self)?.cell_errors(path)
     }
 
+    pub fn checked_diagnostics(
+        &self,
+        path: Option<&str>,
+    ) -> Result<Vec<crate::CellDiagnostic>, CoreError> {
+        self.with_reader(|store, engine| {
+            let mut diagnostics = store.cell_errors(path)?;
+            let diagnosed = store
+                .cell_diagnostic_names(None)?
+                .into_iter()
+                .filter(|(_, name)| name.metadata.diagnostic().is_some())
+                .map(|(_, name)| name.cell)
+                .collect();
+            let files = match path {
+                Some(path) => vec![path.to_owned()],
+                None => store.returned_view_paths()?,
+            };
+            for file in files {
+                if let Some(diagnostic) =
+                    crate::dimension_display::check_returned(store, engine, &file, &diagnosed)?
+                {
+                    diagnostics.push(diagnostic);
+                }
+            }
+            Ok(diagnostics)
+        })
+    }
+
     pub fn document_diagnostics(
         &self,
         path: &str,
@@ -165,8 +192,7 @@ impl PublishedModel {
         let errors = if source.model {
             // Diagnostic locations still reside in Name metadata. Keep the
             // original metadata presentation for rebuild and inspect.
-            store
-                .cell_errors(Some(path))?
+            self.checked_diagnostics(Some(path))?
                 .into_iter()
                 .map(|row| SavedDiagnostic {
                     range: row.site.range,
@@ -1308,9 +1334,11 @@ impl TypePresentation {
         _store: &Store,
         path: &str,
     ) -> Result<Self, CoreError> {
-        let rows = engine.with(|| {
-            crate::context::with(|context| context.module_graph.borrow().visible_types(path))
-        })?;
+        engine.with(|| Self::active(path))
+    }
+    pub(crate) fn active(path: &str) -> Result<Self, CoreError> {
+        let rows =
+            crate::context::with(|context| context.module_graph.borrow().visible_types(path))?;
         let mut types = Self::default();
         for (name, dtype, definition) in rows {
             types.definitions.push(definition);
@@ -1326,6 +1354,13 @@ impl TypePresentation {
     pub(crate) fn owned(
         &self,
         _engine: &crate::Engine,
+        store: &Store,
+        dtype: &crate::semantic_plan::Type,
+    ) -> Result<PresentedType, CoreError> {
+        self.with_definitions(store, dtype)
+    }
+    pub(crate) fn with_definitions(
+        &self,
         store: &Store,
         dtype: &crate::semantic_plan::Type,
     ) -> Result<PresentedType, CoreError> {
@@ -1371,7 +1406,7 @@ impl TypePresentation {
         };
         self.describe_type(dtype, definition.as_ref())
     }
-    fn describe_type(
+    pub(crate) fn describe_type(
         &self,
         dtype: &crate::semantic_plan::Type,
         fallback: Option<&DeclarationLocation>,
@@ -1662,7 +1697,7 @@ mod saved_explorer_tests {
             .err()
             .unwrap()
             .to_string()
-            .contains("SQL"));
+            .contains("dimension display requires the request file scope"));
         engine.with(|| {
             engine.0.command(crate::Transaction::Begin).unwrap();
             store.cell_unbind("sample", "first").unwrap();

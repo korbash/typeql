@@ -1038,6 +1038,24 @@ impl Store {
         Ok(None)
     }
 
+    pub(crate) fn returned_view_paths(&self) -> Result<Vec<String>> {
+        let mut paths = Vec::new();
+        for module in self.module_inventory()? {
+            if self.module_definition(&module.name)?.is_some_and(|module| {
+                matches!(
+                    module.output,
+                    Some(ModuleOutput::Symbolic {
+                        shape: LogicalShape::Dimension,
+                        ..
+                    })
+                )
+            }) {
+                paths.push(module.path);
+            }
+        }
+        Ok(paths)
+    }
+
     pub(super) fn module_export_names(&self, name: &str) -> Result<Vec<CellNameKey>> {
         Ok(self
             .module_definition(name)?

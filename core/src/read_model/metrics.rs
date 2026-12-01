@@ -219,7 +219,33 @@ pub(crate) fn metric_ambiguity(
         .iter()
         .map(|candidate| {
             let (key, cell) = &candidates[candidate.id - 1];
-            selection_binding(store, key.as_ref(), cell, name, path)
+            let mut binding = selection_binding(store, key.as_ref(), cell, name, path)?;
+            {
+                let same_name = candidates
+                    .iter()
+                    .filter(|(other, _)| {
+                        other.as_ref().and_then(|key| key.member())
+                            == key.as_ref().and_then(|key| key.member())
+                    })
+                    .count();
+                if same_name > 1 {
+                    if let StaticType::Metric(dtype) = store.require_result(cell)?.r#type {
+                        let domain = TypePresentation::active(path.unwrap_or(""))?
+                            .with_definitions(store, &dtype.domain)?
+                            .name;
+                        binding.exported_name = format!("{domain}.{}", binding.exported_name);
+                    }
+                }
+            }
+            if matches!(context, crate::AmbiguityContext::DimensionDisplay) {
+                binding.definition = binding
+                    .definition
+                    .filter(|place| store.diagnostic_place(place).is_some());
+                if let Some(place) = &mut binding.definition {
+                    place.path = store.canonical_file_path(&place.path);
+                }
+            }
+            Ok(binding)
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
     Ok(CoreError::Read(crate::ReadFailure::AmbiguousMetric {

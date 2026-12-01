@@ -80,6 +80,11 @@ impl Model {
         );
         serde_json::from_slice(&output.stdout).unwrap()
     }
+    fn check(&self) -> Value {
+        let output = self.command(&["check"]);
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)))
+    }
     fn rpc(&self, method: &str, params: Value) -> Value {
         let reply = self.rpc_reply(method, params);
         assert!(reply.get("error").is_none(), "{reply}");
@@ -501,10 +506,39 @@ return out
         "{sql}"
     );
     assert!(sql.contains("CAST('2026-06-01' AS DATE)"), "{sql}");
-    assert!(
-        sql.contains("TO_CHAR(CAST('2026-06-01' AS DATE), 'YYYY-MM-DD')"),
-        "{sql}"
-    );
+    {
+        use sqlparser::{
+            ast::{Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Visit, Visitor},
+            dialect::SnowflakeDialect,
+            parser::Parser,
+        };
+        struct DateFormat(bool);
+        impl Visitor for DateFormat {
+            type Break = ();
+            fn pre_visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+                if let Expr::Function(function) = expr {
+                    if function.name.to_string().eq_ignore_ascii_case("TO_CHAR") {
+                        if let FunctionArguments::List(args) = &function.args {
+                            if let Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(Expr::Value(
+                                value,
+                            )))) = args.args.get(1)
+                            {
+                                self.0 |= matches!(&value.value, sqlparser::ast::Value::SingleQuotedString(format) if format == "YYYY-MM-DD");
+                            }
+                        }
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            }
+        }
+        let ast = Parser::parse_sql(&SnowflakeDialect {}, sql).unwrap();
+        let mut format = DateFormat(false);
+        let _ = ast.visit(&mut format);
+        assert!(
+            format.0,
+            "date projection must use canonical day formatting: {sql}"
+        );
+    }
     let fixture = json!({"tables":[],"queries":[{
         "name":"typed literal representations",
         "sql":sql,"parameters":query["parameters"],"expected":[
@@ -677,7 +711,7 @@ fn d9_ambiguity_is_an_error_and_inapplicable_names_are_not_columns() {
     ]);
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
-    let path = typeql_lsp::platform::normalized(&model.0.join("demo/model.lua"));
+    let path = "demo/model.lua";
     assert_eq!(
         error.trim_end(),
         format!("typeql-lsp: ambiguous metric a in dimension display: core.a ({path}:1), other.a ({path}:1)")
@@ -2123,7 +2157,7 @@ return Item"#
     assert!(!output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "typeql-lsp: SQL: saved file has no returned dimension\n"
+        "typeql-lsp: saved file has no returned dimension\n"
     );
 }
 
@@ -2141,18 +2175,17 @@ return Item"#;
     let output = model.command(&["sql"]);
     assert!(!output.status.success());
     let path = typeql_lsp::platform::normalized(&model.0.join("demo/model.lua"));
-    let storage = typeql_lsp::platform::normalized(&model.0.join("demo/storage.lua"));
-    let diagnostic = format!("ambiguous metric amount in dimension display: alternative.amount ({path}:3), core.amount ({storage}:4)");
+    let diagnostic = "ambiguous metric amount in dimension display: alternative.amount (demo/model.lua:3), core.amount (demo/storage.lua:4)";
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        format!("typeql-lsp: SQL: {diagnostic}\n")
+        format!("typeql-lsp: {diagnostic}\n")
     );
     let check = model.command(&["check"]);
     assert_eq!(check.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&check.stdout).unwrap();
     assert_eq!(
         report["errors"],
-        json!([{"path": path, "message": diagnostic}])
+        json!([{"path": path, "line": 4, "message": diagnostic}])
     );
 }
 
@@ -2190,7 +2223,7 @@ fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
     assert!(!output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "typeql-lsp: metric label has no explicitly selected physical binding\n"
+        "typeql-lsp: no storage is selected for metric label in display column label (demo/model.lua:8)\n"
     );
     let stored = missing.replace(
         "dwh.ITEMS=source;",
@@ -2210,10 +2243,7 @@ fn h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected() {
     let output = model.command(&["sql"]);
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        message.contains("logical dimension has no explicitly selected physical implementation"),
-        "{message}"
-    );
+    assert!(message.contains("no storage is selected"), "{message}");
     let source = format!(
         r#"{BINDING_SCHEMA}
 dwh.ITEMS=source
@@ -2618,10 +2648,7 @@ return Item:with_namespace(ns)"#;
         String::from_utf8_lossy(&output.stdout)
     );
     let message = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        message.contains("logical dimension has no explicitly selected physical implementation"),
-        "{message}"
-    );
+    assert!(message.contains("no storage is selected"), "{message}");
     let subset = source.replace(
         "return Item:with_namespace(ns)",
         "return Positive:with_namespace(ns)",

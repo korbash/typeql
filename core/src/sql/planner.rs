@@ -32,10 +32,26 @@ use scope::{Rows, RowsId, Scope};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use value::Value;
 
+pub(crate) struct DisplayedPopulation {
+    pub name: String,
+    pub definition: String,
+    pub location: String,
+}
+impl std::fmt::Display for DisplayedPopulation {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} ({})", self.name, self.location)
+    }
+}
+
 /// Why the planner did not build a query: a form it does not translate (a
 /// query error, listed in the transitional debts) or an error.
 pub(super) enum Failure {
     Unsupported(String),
+    NoStorage {
+        message: String,
+        population: String,
+        definition: Option<String>,
+    },
     /// A displayed value whose type has no common SQL scalar form
     /// (semantics §7.8); the display column names it.
     Undisplayable,
@@ -50,7 +66,8 @@ impl<E: Into<crate::CoreError>> std::convert::From<E> for Failure {
 
 pub(super) type Result<T> = std::result::Result<T, Failure>;
 
-/// A form of a query the planner does not translate.
+/// A model form rejected by checked returned-view preparation, using this
+/// same compiler. An explicit request for another view gets the same error.
 pub(super) fn unsupported<T>(what: impl Into<String>) -> Result<T> {
     Err(Failure::Unsupported(what.into()))
 }
@@ -67,7 +84,8 @@ pub(crate) fn compile(
     root: &CellId,
     columns: &[(String, Option<(CellFormula, Completed)>)],
     places: &[Option<String>],
-    population_place: Option<&str>,
+    population_place: Option<&DisplayedPopulation>,
+    diagnostic_path: Option<&str>,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     let mut temporary = BTreeMap::new();
     for (_, column) in columns {
@@ -80,6 +98,7 @@ pub(crate) fn compile(
     }
     let mut planner = Planner {
         store,
+        diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
         fetch: CellOverlay {
             store,
             local: &temporary,
@@ -116,6 +135,7 @@ pub(crate) fn compile(
             }))
         }
         Err(Failure::Undisplayable) => Err(crate::CoreError::from(display::DISPLAY_TYPE_ERROR)),
+        Err(Failure::NoStorage { message, .. }) => Err(message.into()),
         Err(Failure::Error(error)) => Err(error),
     }
 }
@@ -139,11 +159,12 @@ pub(crate) fn compile_metrics(
         columns.push((name, Some((formula, value))));
     }
     let places = vec![None; columns.len()];
-    compile(store, root, &columns, &places, None)
+    compile(store, root, &columns, &places, None, None)
 }
 
 pub(super) struct Planner<'a> {
     store: &'a Store,
+    diagnostic_path: String,
     fetch: CellOverlay<'a>,
     reads: rows::Reads,
     ctes: Vec<(String, Query)>,
@@ -216,29 +237,32 @@ impl Planner<'_> {
 
     /// A named query; an equal query is the same CTE. The lookups of its
     /// selects are joined first.
-    fn cte(&mut self, query: &Query, hint: &str) -> super::relation::RelationRef {
-        let query = self.with_lookups(query);
-        if let Some((name, _)) = self.ctes.iter().find(|(_, known)| *known == query) {
+    fn cte(&mut self, query: &Query, hint: &str) -> Result<super::relation::RelationRef> {
+        let query = query.try_rewrite_selects(&mut |select| {
+            super::relation::hoist_lookups(select, &mut |hint| self.alias(hint))
+                .map(Select::query)
+        })?;
+        Ok(self.name_cte(&query, hint))
+    }
+
+    /// Relational operators create stages after joining their lookups.
+    fn name_cte(&mut self, query: &Query, hint: &str) -> super::relation::RelationRef {
+        if let Some((name, _)) = self.ctes.iter().find(|(_, known)| known == query) {
             return super::relation::RelationRef::Cte(name.clone());
         }
         let name = self.cte_name(hint);
-        self.ctes.push((name.clone(), query));
+        self.ctes.push((name.clone(), query.clone()));
         super::relation::RelationRef::Cte(name)
     }
 
-    /// The query with the lookups of each select joined.
-    fn with_lookups(&mut self, query: &Query) -> Query {
-        let planner = std::cell::RefCell::new(&mut *self);
-        query.map_selects(&mut |select| {
-            super::relation::hoist_lookups(select, &mut |hint| planner.borrow_mut().alias(hint))
-        })
-    }
-
     /// A row subexpression that the relational pass may compute once.
-    fn shared(&mut self, value: Sql, arithmetic: bool) -> Sql {
+    fn shared(&mut self, value: Sql) -> Sql {
+        if !value.row_dependent() {
+            return value;
+        }
         let next = self.shared.len() + 1;
         let key = *self.shared.entry(value.clone()).or_insert(next);
-        if arithmetic {
+        if value.local_failure() {
             self.overflowable.insert(key);
         }
         value.shared(key)
@@ -337,7 +361,6 @@ impl Planner<'_> {
         };
         let key = key.to_owned();
         self.derive_with(id, format!("bind:{key}"), with, |rows| {
-            rows.bindings.retain(|(known, _)| *known != key);
             rows.bindings.push((key, binding));
         })
     }
@@ -355,6 +378,15 @@ impl Planner<'_> {
             return id;
         }
         self.derive(id, "filtered".into(), |rows| rows.whole = None)
+    }
+
+    /// Operands read before SQL can evaluate windows must read their
+    /// window values from the preceding population stage.
+    fn before_window(&mut self, id: RowsId) -> RowsId {
+        if self.rows(id).before_window {
+            return id;
+        }
+        self.derive(id, "before window".into(), |rows| rows.before_window = true)
     }
 
     /// The rows `id` whose facts belong to `part`.
@@ -391,18 +423,36 @@ impl Planner<'_> {
         root: &CellId,
         columns: &[(String, Option<(CellFormula, Completed)>)],
         places: &[Option<String>],
-        population_place: Option<&str>,
+        population_place: Option<&DisplayedPopulation>,
     ) -> Result<Query> {
         // Population failures describe the displayed set before any column
         // is read. A column's location would misattribute their cause.
         let scopes =
             self.populations(root)
                 .map_err(|failure| match (failure, population_place) {
+                    (
+                        Failure::NoStorage {
+                            message,
+                            population,
+                            definition,
+                        },
+                        Some(place),
+                    ) => Failure::NoStorage {
+                        message: if definition.as_deref() == Some(place.definition.as_str()) {
+                            message
+                        } else if population == place.name {
+                            format!("{message} returned at {}", place.location)
+                        } else {
+                            format!("{message} for displayed set {place}")
+                        },
+                        population,
+                        definition,
+                    },
                     (Failure::Unsupported(form), Some(place)) => {
-                        Failure::Unsupported(format!("{form} in displayed dimension ({place})"))
+                        Failure::Unsupported(format!("{form} for displayed set {place}"))
                     }
                     (Failure::Error(crate::CoreError::Invalid(message)), Some(place)) => {
-                        Failure::Error(format!("{message} in displayed dimension ({place})").into())
+                        Failure::Error(format!("{message} for displayed set {place}").into())
                     }
                     (failure, _) => failure,
                 })?;
@@ -419,7 +469,7 @@ impl Planner<'_> {
                 // A form the planner does not build names the column and
                 // where it is declared.
                 let shown = self
-                    .shown(root, column, scope.rows)
+                    .shown(root, column, &scope)
                     .map_err(|failure| match failure {
                         Failure::Unsupported(form) => Failure::Unsupported(match place {
                             Some(place) => format!("{form} in display column {name} ({place})"),
@@ -431,6 +481,15 @@ impl Planner<'_> {
                             )),
                             None => display::type_error_of(name),
                         }),
+                        Failure::NoStorage { message, .. }
+                        | Failure::Error(crate::CoreError::Invalid(message)) => {
+                            Failure::Error(crate::CoreError::Invalid(match place {
+                                Some(place) => {
+                                    format!("{message} in display column {name} ({place})")
+                                }
+                                None => format!("{message} in display column {name}"),
+                            }))
+                        }
                         failure => failure,
                     });
                 projection.push(shown?);
@@ -514,7 +573,7 @@ impl Planner<'_> {
         match selects.len() {
             1 => Ok(selects.pop().expect("one select")),
             _ => {
-                let rows = self.cte(&Query::union(selects, true), "rows");
+                let rows = self.cte(&Query::union(selects, true), "rows")?;
                 let alias = self.alias("q");
                 let projection = columns
                     .iter()
@@ -537,16 +596,13 @@ impl Planner<'_> {
         &mut self,
         root: &CellId,
         column: &Option<(CellFormula, Completed)>,
-        rows: RowsId,
+        scope: &Scope,
     ) -> Result<Sql> {
+        let rows = scope.rows;
         let shown = match column {
             None => self.displayed_fact(root, rows),
             Some((formula, value)) => {
                 let mut dtype = value_type(value)?.clone();
-                // Whether the column can be shown follows from its type.
-                if !self.displayable(&dtype)? {
-                    return Err(Failure::Undisplayable);
-                }
                 let shown = self.metric(formula, value, rows)?;
                 // Only a choice between alternatives is shown by the one the
                 // part takes.
@@ -585,8 +641,11 @@ impl Planner<'_> {
                 }
                 self.displayed(shown, &dtype, rows)
             }
-        };
-        shown
+        }?;
+        // A projection may be moved below WHERE by later relational work.
+        // Keep the surviving population on fallible display inputs too,
+        // including the declared components that are placed before display.
+        Ok(self.on_population(Value::plain(shown), scope).sql)
     }
 
     /// The select of `projection` over the rows of `scope`.
@@ -613,27 +672,53 @@ impl Planner<'_> {
         mut scope: Scope,
         clauses: Vec<super::relation::Clause>,
     ) -> Result<Query> {
+        Self::share_population_guard(&select.projection, &mut scope);
+        scope
+            .read_conditions
+            .append(&mut scope.local_read_conditions);
         let rows = self.rows(scope.rows).clone();
         let Some(alias) = rows.alias().map(str::to_owned) else {
             return defect("a select over found rows");
         };
+        let read_guard = Self::read_condition(&scope).and_then(|guard| {
+            let super::relation::Expression::Shared(key, _) = guard.0.as_ref() else {
+                return None;
+            };
+            let mut used = false;
+            for value in select.projection.iter().chain(&scope.conditions).chain(
+                clauses
+                    .iter()
+                    .flat_map(super::relation::Clause::expressions),
+            ) {
+                value.visit_shared(&mut HashSet::new(), &mut |candidate, _| {
+                    used |= candidate == *key
+                });
+            }
+            used.then(|| key.clone())
+        });
         let filtered = match rows.bindings.iter().find_map(|(_, binding)| match binding {
             scope::Binding::Read { binding } if !scope.read_conditions.is_empty() => {
                 Some(binding.clone())
             }
             _ => None,
         }) {
-            Some(binding) => self.filtered_read(&binding, &alias, scope.read_conditions.clone())?,
+            Some(binding) => self.filtered_read(
+                &binding,
+                &rows.relation,
+                &alias,
+                scope.read_conditions.clone(),
+                read_guard.is_some(),
+            )?,
             None => None,
         };
-        let relation = match filtered {
-            Some(relation) => {
+        let (relation, guard_column) = match filtered {
+            Some((relation, guard_column)) => {
                 scope.read_conditions.clear();
-                relation
+                (relation, guard_column)
             }
             None => {
                 scope.conditions.append(&mut scope.read_conditions);
-                rows.relation.clone()
+                (rows.relation.clone(), None)
             }
         };
         select.from = Some(From::aliased(relation, &alias));
@@ -646,16 +731,25 @@ impl Planner<'_> {
                 )));
         }
         select.clauses.extend(clauses);
+        if let (Some(key), Some(column)) = (&read_guard, guard_column) {
+            select.expressions_mut(|value| {
+                *value = value.replace_shared(&|candidate| {
+                    (candidate == *key).then(|| {
+                        Sql::column(&alias, &column, super::scalar::PhysicalType::Bool, true)
+                    })
+                });
+            });
+        }
         let select = {
             let planner = std::cell::RefCell::new(&mut *self);
-            super::relation::hoist_lookups(select, &mut |hint| planner.borrow_mut().alias(hint))
+            super::relation::hoist_lookups(select, &mut |hint| planner.borrow_mut().alias(hint))?
         };
         let overflowable = self.overflowable.clone();
         let planner = std::cell::RefCell::new(&mut *self);
         Ok(super::relation::finish_select(
             select,
             &|key| overflowable.contains(&key),
-            &mut |query, hint| planner.borrow_mut().cte(query, hint),
+            &mut |query, hint| planner.borrow_mut().name_cte(query, hint),
             &mut |input, target, key, fallback, carrier| {
                 Ok(super::relation::temporal_lookup(
                     input,
@@ -663,7 +757,7 @@ impl Planner<'_> {
                     key,
                     fallback,
                     carrier,
-                    &mut |query, hint| planner.borrow_mut().cte(query, hint),
+                    &mut |query, hint| planner.borrow_mut().name_cte(query, hint),
                 ))
             },
         )?)
@@ -677,6 +771,7 @@ impl Planner<'_> {
         let finished = self.finish_stages(root);
         let finished = match finished {
             Ok(()) => Ok(()),
+            Err(Failure::NoStorage { message, .. }) => Err(message.into()),
             Err(Failure::Error(error)) => Err(error),
             Err(Failure::Undisplayable) => Err(crate::CoreError::from(display::DISPLAY_TYPE_ERROR)),
             Err(Failure::Unsupported(form)) => {
@@ -686,8 +781,25 @@ impl Planner<'_> {
             }
         };
         finished?;
-        let mut ctes = std::mem::take(&mut self.reads).finish()?;
-        ctes.extend(dependency_order(std::mem::take(&mut self.ctes))?);
+        let stages = dependency_order(std::mem::take(&mut self.ctes))?;
+        let reads = std::cell::RefCell::new(HashSet::new());
+        let record = |name: &str| {
+            reads.borrow_mut().insert(name.to_owned());
+            None
+        };
+        root.map_ctes(&record);
+        for (name, query) in stages.iter().rev() {
+            if reads.borrow().contains(name) {
+                query.map_ctes(&record);
+            }
+        }
+        let reachable = reads.into_inner();
+        let overflowable = |key| self.overflowable.contains(&key);
+        let mut ctes =
+            std::mem::take(&mut self.reads).finish(&reachable, &overflowable)?;
+        // A discarded lookup can leave behind a wildcard stage whose read
+        // was also discarded. Lower only the stages of the live plan.
+        ctes.extend(stages.into_iter().filter(|(name, _)| reachable.contains(name)));
         Ok(ctes)
     }
 }

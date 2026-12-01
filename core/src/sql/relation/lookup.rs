@@ -3,6 +3,9 @@
 //! the lookup. A pass over each select turns the distinct lookups it reads
 //! into joins: equal lookups (relation, kind and every key) are one join.
 use super::*;
+#[path = "lookup/coverage.rs"]
+mod coverage;
+use coverage::{Coverage, Region};
 
 /// The row of `relation` that a fact of the select finds.
 #[derive(Debug)]
@@ -97,6 +100,10 @@ impl Lookup {
         self.probes().into_iter().any(Sql::may_raise)
     }
 
+    pub(in crate::sql) fn has_fallible_probe(&self) -> bool {
+        self.probes().into_iter().any(Sql::row_may_raise)
+    }
+
     /// The same lookup with every key probe rewritten.
     pub(in crate::sql) fn map_probes(&self, map: &mut dyn FnMut(&Sql) -> Sql) -> Arc<Self> {
         let kind = match &self.kind {
@@ -184,29 +191,53 @@ impl Sql {
     /// The value with every node rewritten bottom up by `map` (which returns
     /// `None` to keep a node), the probes of lookups included.
     pub(in crate::sql) fn rewrite(&self, map: &mut dyn FnMut(&Sql) -> Option<Sql>) -> Sql {
+        self.rewrite_original(&mut |_, rebuilt| map(rebuilt))
+    }
+
+    pub(in crate::sql) fn rewrite_original(
+        &self,
+        map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
+    ) -> Sql {
+        self.rewrite_memo(true, false, map, &mut HashMap::new())
+    }
+
+    pub(in crate::sql) fn rewrite_local(
+        &self,
+        map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
+    ) -> Sql {
+        self.rewrite_memo(false, false, map, &mut HashMap::new())
+    }
+
+    fn rewrite_memo(
+        &self,
+        probes: bool,
+        strip_demand: bool,
+        map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
+        memo: &mut HashMap<*const Expression, Sql>,
+    ) -> Sql {
         fn walk(
             value: &Sql,
-            map: &mut dyn FnMut(&Sql) -> Option<Sql>,
+            probes: bool,
+            strip_demand: bool,
+            map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
             memo: &mut HashMap<*const Expression, Sql>,
         ) -> Sql {
             let address = Arc::as_ptr(&value.0);
             if let Some(known) = memo.get(&address) {
                 return known.clone();
             }
+            let mut child = |value: &Sql| walk(value, probes, strip_demand, map, memo);
             let rebuilt = match value.0.as_ref() {
-                Expression::Found(lookup, column) => {
-                    let lookup = lookup.map_probes(&mut |probe| walk(probe, map, memo));
+                Expression::Found(lookup, column) if probes => {
+                    let lookup = lookup.map_probes(&mut child);
                     Sql::new(Expression::Found(lookup, column.clone()))
                 }
-                Expression::Alias { name, value } => walk(value, map, memo).aliased(name),
-                Expression::Shared(key, value) => walk(value, map, memo).shared(*key),
-                Expression::GroupAggregate(value) => walk(value, map, memo).group_aggregate(),
-                Expression::Value(op, parts) => {
-                    Sql::value(*op, parts.iter().map(|part| walk(part, map, memo)))
-                }
-                Expression::Native(op, parts) => {
-                    Sql::native(*op, parts.iter().map(|part| walk(part, map, memo)))
-                }
+                Expression::Alias { name, value } => child(value).aliased(name),
+                Expression::Shared(key, value) => child(value).marked(key.clone()),
+                Expression::GroupAggregate(value) => child(value).group_aggregate(),
+                Expression::Value(ValueOp::LookupDemand, parts) if strip_demand => child(&parts[0]),
+                Expression::Value(op, parts) => Sql::value(*op, parts.iter().map(child)),
+                Expression::Native(op, parts) => Sql::native(*op, parts.iter().map(child)),
                 _ => value.clone(),
             };
             let rebuilt = if rebuilt == *value {
@@ -214,11 +245,11 @@ impl Sql {
             } else {
                 rebuilt
             };
-            let result = map(&rebuilt).unwrap_or(rebuilt);
+            let result = map(value, &rebuilt).unwrap_or(rebuilt);
             memo.insert(address, result.clone());
             result
         }
-        walk(self, map, &mut HashMap::new())
+        walk(self, probes, strip_demand, map, memo)
     }
 }
 
@@ -285,69 +316,1121 @@ fn null_without(value: &Sql, lookup: &Arc<Lookup>) -> bool {
     }
 }
 
-/// The select with every lookup its expressions read joined once: each
-/// distinct lookup becomes a join after the joins its keys read, and its
-/// columns become columns of that join.
+enum DemandNode {
+    Value(Vec<usize>),
+    Branch {
+        value: usize,
+        use_site: Sql,
+        test: usize,
+        condition: Sql,
+    },
+}
+
+#[derive(Default)]
+struct DemandGraph {
+    postorder: Vec<DemandNode>,
+    expressions: HashMap<*const Expression, usize>,
+    lookups: HashMap<Arc<Lookup>, usize>,
+}
+
+impl DemandGraph {
+    fn lookup(&mut self, lookup: &Arc<Lookup>) -> Result<usize> {
+        if let Some(&known) = self.lookups.get(lookup) {
+            return Ok(known);
+        }
+        crate::interrupt::planning_charge(1)?;
+        let probes = lookup
+            .probes()
+            .into_iter()
+            .map(|probe| self.expression(probe))
+            .collect::<Result<Vec<_>>>()?;
+        let id = self.postorder.len();
+        self.postorder.push(DemandNode::Value(probes));
+        self.lookups.insert(lookup.clone(), id);
+        Ok(id)
+    }
+
+    fn expression(&mut self, sql: &Sql) -> Result<usize> {
+        let address = Arc::as_ptr(&sql.0);
+        if let Some(&known) = self.expressions.get(&address) {
+            return Ok(known);
+        }
+        crate::interrupt::planning_charge(1)?;
+        let node = match sql.0.as_ref() {
+            Expression::Found(lookup, _) => DemandNode::Value(vec![self.lookup(lookup)?]),
+            Expression::Value(ValueOp::LookupDemand, parts) => DemandNode::Branch {
+                use_site: sql.clone(),
+                value: self.expression(&parts[0])?,
+                test: self.expression(&parts[1])?,
+                condition: parts[1].clone(),
+            },
+            Expression::Alias { value, .. }
+            | Expression::Shared(_, value)
+            | Expression::GroupAggregate(value) => DemandNode::Value(vec![self.expression(value)?]),
+            Expression::Value(_, parts) | Expression::Native(_, parts) => DemandNode::Value(
+                parts
+                    .iter()
+                    .map(|part| self.expression(part))
+                    .collect::<Result<_>>()?,
+            ),
+            _ => DemandNode::Value(Vec::new()),
+        };
+        let id = self.postorder.len();
+        self.postorder.push(node);
+        self.expressions.insert(address, id);
+        Ok(id)
+    }
+
+    /// Each shared definition is traversed under the union of its incoming
+    /// demands, so a diamond in the expression DAG is never expanded into
+    /// all paths to the definition.
+    fn conditions(&self, roots: Vec<usize>, coverage: &mut Coverage) -> Result<Vec<Demand>> {
+        let mut demands = vec![None; self.postorder.len()];
+        for root in roots {
+            demands[root] = Some(Demand::Always);
+        }
+        for (index, node) in self.postorder.iter().enumerate().rev() {
+            let demand = demands[index].clone().unwrap();
+            let mut add = |child, additional: Demand, coverage: &mut Coverage| -> Result<()> {
+                let slot: &mut Option<Demand> = &mut demands[child];
+                *slot = Some(match slot.take() {
+                    Some(previous) => previous.or(additional, coverage)?,
+                    None => additional,
+                });
+                Ok(())
+            };
+            match node {
+                DemandNode::Value(parts) => {
+                    for &part in parts {
+                        add(part, demand.clone(), coverage)?;
+                    }
+                }
+                DemandNode::Branch {
+                    value,
+                    test,
+                    condition,
+                    ..
+                } => {
+                    add(*test, demand.clone(), coverage)?;
+                    add(*value, demand.under(condition, coverage)?, coverage)?;
+                }
+            }
+        }
+        Ok(demands.into_iter().map(Option::unwrap).collect())
+    }
+}
+
+/// Boolean demand is separate from SQL's scalar CASE. Two incoming demands
+/// can become known independently, even when either reads a lookup gated by
+/// the other. Keep the connectives so scheduling can use the known part.
+struct Guard {
+    sql: Sql,
+    region: Region,
+    kind: GuardKind,
+}
+
+enum GuardKind {
+    Test,
+    And(Arc<Guard>, Sql),
+    Or(Arc<Guard>, Arc<Guard>),
+}
+
+#[derive(Clone)]
+enum Demand {
+    Always,
+    When(Arc<Guard>),
+}
+
+impl Demand {
+    fn under(self, condition: &Sql, coverage: &mut Coverage) -> Result<Self> {
+        if condition.constant_bool() == Some(true) {
+            return Ok(self);
+        }
+        let region = coverage.true_rows(condition)?;
+        Ok(match self {
+            Self::Always => Self::When(Arc::new(Guard {
+                sql: condition.clone(),
+                region,
+                kind: GuardKind::Test,
+            })),
+            Self::When(outer) if outer.sql == *condition => Self::When(outer),
+            Self::When(outer) => {
+                let both = coverage.and(outer.region, region)?;
+                if both == outer.region {
+                    Self::When(outer)
+                } else {
+                    Self::When(Arc::new(Guard {
+                        sql: Sql::case([(outer.sql.clone(), condition.clone())], Sql::bool(false))
+                            .component(None),
+                        region: both,
+                        kind: GuardKind::And(outer, condition.clone()),
+                    }))
+                }
+            }
+        })
+    }
+
+    fn or(self, other: Self, coverage: &mut Coverage) -> Result<Self> {
+        let (Self::When(left), Self::When(right)) = (self, other) else {
+            return Ok(Self::Always);
+        };
+        let region = coverage.or(left.region, right.region)?;
+        Ok(if region == left.region {
+            Self::When(left)
+        } else if region == right.region {
+            Self::When(right)
+        } else if let Some(sql) = coverage.independent(region) {
+            if region == Region::ALL {
+                Self::Always
+            } else {
+                Self::When(Arc::new(Guard {
+                    sql,
+                    region,
+                    kind: GuardKind::Test,
+                }))
+            }
+        } else {
+            Self::When(Arc::new(Guard {
+                sql: Sql::case([(left.sql.clone(), Sql::bool(true))], right.sql.clone())
+                    .component(None),
+                region,
+                kind: GuardKind::Or(left, right),
+            }))
+        })
+    }
+
+    fn region(&self) -> Region {
+        match self {
+            Self::Always => Region::ALL,
+            Self::When(guard) => guard.region,
+        }
+    }
+
+    fn sql(&self) -> Option<&Sql> {
+        match self {
+            Self::Always => None,
+            Self::When(guard) => Some(&guard.sql),
+        }
+    }
+}
+
+fn when(test: Sql, value: Sql) -> Sql {
+    match (test.constant_bool(), value.constant_bool()) {
+        (Some(false), _) | (_, Some(false)) => Sql::bool(false),
+        (Some(true), _) => value,
+        (_, Some(true)) if !test.nullable() => test,
+        _ => Sql::case([(test, value)], Sql::bool(false)),
+    }
+}
+
+fn either(left: Sql, right: Sql) -> Sql {
+    match (left.constant_bool(), right.constant_bool()) {
+        (Some(true), _) | (_, Some(true)) => Sql::bool(true),
+        (Some(false), _) => right,
+        (_, Some(false)) if !left.nullable() => left,
+        _ => Sql::case([(left, Sql::bool(true))], right),
+    }
+}
+
+// A readiness test may itself inspect a fallible branch condition. Such
+// a test is computed under the permission of the lookup that requires it.
+fn share_test(test: Sql) -> Sql {
+    if test.local_failure() {
+        test
+    } else {
+        test.component(None)
+    }
+}
+
+#[derive(Default)]
+struct Components {
+    index: HashMap<Arc<Lookup>, usize>,
+    stack: Vec<Arc<Lookup>>,
+    live: HashSet<Arc<Lookup>>,
+    ordered: Vec<Vec<Arc<Lookup>>>,
+}
+
+impl Components {
+    /// Tarjan's algorithm yields each component after its dependencies.
+    fn connect(
+        &mut self,
+        lookup: &Arc<Lookup>,
+        edges: &HashMap<Arc<Lookup>, Vec<Arc<Lookup>>>,
+    ) -> Result<usize> {
+        crate::interrupt::planning_charge(1 + edges[lookup].len())?;
+        let index = self.index.len();
+        self.index.insert(lookup.clone(), index);
+        self.stack.push(lookup.clone());
+        self.live.insert(lookup.clone());
+        let mut low = index;
+        for next in &edges[lookup] {
+            let bound = match self.index.get(next) {
+                None => self.connect(next, edges)?,
+                Some(&prior) if self.live.contains(next) => prior,
+                Some(_) => continue,
+            };
+            low = low.min(bound);
+        }
+        if low == index {
+            let start = self.stack.iter().rposition(|item| item == lookup).unwrap();
+            let component = self.stack.split_off(start);
+            for item in &component {
+                self.live.remove(item);
+            }
+            self.ordered.push(component);
+        }
+        Ok(low)
+    }
+}
+
+/// A lookup in a cyclic component can become readable in different stages
+/// for different facts. A stage's permission is independent of whether the
+/// lookup found a row, or whether the found row had NULL in a column.
+enum Joined {
+    Direct(String),
+    Staged {
+        columns: Vec<(Region, Sql, String)>,
+        ready: Sql,
+        region: Region,
+    },
+}
+
+impl Joined {
+    fn region(&self) -> Region {
+        match self {
+            Self::Direct(_) => Region::ALL,
+            Self::Staged { region, .. } => *region,
+        }
+    }
+
+    fn column(&self, lookup: &Lookup, column: &ColumnRef) -> Sql {
+        let leaf = |alias: &str| column.at(alias, &column.name);
+        match self {
+            Self::Direct(alias) => leaf(alias),
+            Self::Staged { columns, .. } => {
+                let masked_matches_null = matches!(&lookup.kind, LookupKind::Keys { keys, .. }
+                    if keys.iter().all(|key| key.null_safe));
+                if masked_matches_null {
+                    Sql::case(
+                        columns
+                            .iter()
+                            .map(|(_, guard, alias)| (guard.clone(), leaf(alias))),
+                        Sql::null(),
+                    )
+                    .component(None)
+                } else if let [(_, _, alias)] = columns.as_slice() {
+                    leaf(alias)
+                } else {
+                    Sql::value(
+                        ValueOp::Coalesce,
+                        columns.iter().map(|(_, _, alias)| leaf(alias)),
+                    )
+                    .component(None)
+                }
+            }
+        }
+    }
+}
+
+struct Resolution<'a> {
+    joined: &'a HashMap<Arc<Lookup>, Joined>,
+    partial: bool,
+    values: HashMap<*const Expression, Sql>,
+    readiness: HashMap<*const Expression, Sql>,
+    use_sites: HashMap<*const Expression, Sql>,
+}
+
+impl Resolution<'_> {
+    fn new(joined: &HashMap<Arc<Lookup>, Joined>, partial: bool) -> Resolution<'_> {
+        Resolution {
+            joined,
+            partial,
+            values: HashMap::new(),
+            readiness: HashMap::new(),
+            use_sites: HashMap::new(),
+        }
+    }
+
+    fn value(&mut self, value: &Sql) -> Sql {
+        value.rewrite_memo(
+            false,
+            true,
+            &mut |original, node| {
+                if let Some(value) = self.use_sites.get(&Arc::as_ptr(&original.0)) {
+                    return Some(value.clone());
+                }
+                match node.0.as_ref() {
+                    Expression::Found(lookup, column) => Some(
+                        self.joined
+                            .get(lookup)
+                            .map_or_else(Sql::null, |joined| joined.column(lookup, column)),
+                    ),
+                    Expression::Shared(
+                        SharedKey::Planned(key) | SharedKey::GuardedPlanned(key, _),
+                        definition,
+                    ) if self.partial && original != node => {
+                        // Earlier stages can bind a lookup to a different
+                        // column than the finished expression does.
+                        Some(
+                            definition
+                                .clone()
+                                .marked(SharedKey::VersionedPlanned(*key, definition.clone())),
+                        )
+                    }
+                    _ => None,
+                }
+            },
+            &mut self.values,
+        )
+    }
+
+    /// Sufficient permission to evaluate the scalar, preserving laziness of
+    /// CASE, including when a condition is available and evaluates to NULL.
+    fn ready(&mut self, value: &Sql) -> Result<Sql> {
+        let address = Arc::as_ptr(&value.0);
+        if let Some(known) = self.readiness.get(&address) {
+            return Ok(known.clone());
+        }
+        crate::interrupt::planning_charge(1)?;
+        let ready = match value.0.as_ref() {
+            Expression::Found(lookup, _) => match self.joined.get(lookup) {
+                Some(Joined::Direct(_)) => Sql::bool(true),
+                Some(Joined::Staged { ready, .. }) => ready.clone(),
+                None => Sql::bool(false),
+            },
+            Expression::Alias { value, .. }
+            | Expression::Shared(_, value)
+            | Expression::GroupAggregate(value) => self.ready(value)?,
+            Expression::Value(ValueOp::LookupDemand, parts) => self.ready(&parts[0])?,
+            Expression::Value(ValueOp::Case, parts) => {
+                let (fallback, cases) = parts.split_last().unwrap();
+                let otherwise = self.ready(fallback)?;
+                self.case_ready(None, cases, otherwise)?
+            }
+            Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
+                let offset = usize::from(*simple);
+                let end = parts.len() - usize::from(*fallback);
+                let otherwise = if *fallback {
+                    self.ready(&parts[end])?
+                } else {
+                    Sql::bool(true)
+                };
+                self.case_ready((*simple).then(|| &parts[0]), &parts[offset..end], otherwise)?
+            }
+            Expression::Value(ValueOp::Coalesce, parts)
+            | Expression::Native(NativeOp::Coalesce, parts) => {
+                let mut ready = Sql::bool(true);
+                for part in parts.iter().rev() {
+                    let part_ready = self.ready(part)?;
+                    if ready.constant_bool() != Some(true) {
+                        let present = self.value(part).is_null(true);
+                        ready = either(present, ready);
+                    }
+                    ready = share_test(when(part_ready, ready));
+                }
+                ready
+            }
+            Expression::Value(_, parts) | Expression::Native(_, parts) => {
+                let mut ready = Sql::bool(true);
+                for part in parts {
+                    ready = share_test(when(ready, self.ready(part)?));
+                }
+                ready
+            }
+            _ => Sql::bool(true),
+        };
+        self.readiness.insert(address, ready.clone());
+        Ok(ready)
+    }
+
+    fn case_ready(&mut self, subject: Option<&Sql>, arms: &[Sql], mut ready: Sql) -> Result<Sql> {
+        for arm in arms.rchunks_exact(2) {
+            let test_ready = self.ready(&arm[0])?;
+            let then_ready = self.ready(&arm[1])?;
+            if then_ready != ready {
+                let test = self.value(&arm[0]);
+                let test = subject.map_or_else(
+                    || test.clone(),
+                    |subject| {
+                        Sql::binary(Operator::Equal, self.value(subject), test.clone(), false)
+                    },
+                );
+                ready = Sql::case([(test, then_ready)], ready);
+            }
+            ready = share_test(when(test_ready, ready));
+        }
+        if let Some(subject) = subject {
+            ready = share_test(when(self.ready(subject)?, ready));
+        }
+        Ok(ready)
+    }
+}
+
+/// Compute the available part of the original guard graph. Regions compare
+/// across rounds because they refer to logical expressions, not join aliases.
+struct Available<'a> {
+    coverage: &'a mut Coverage,
+    joined: &'a HashMap<Arc<Lookup>, Joined>,
+    values: HashMap<Sql, Region>,
+    demands: HashMap<*const Guard, Region>,
+    proved: HashMap<Region, Region>,
+}
+
+impl<'a> Available<'a> {
+    fn new(coverage: &'a mut Coverage, joined: &'a HashMap<Arc<Lookup>, Joined>) -> Self {
+        Self {
+            coverage,
+            joined,
+            values: HashMap::new(),
+            demands: HashMap::new(),
+            proved: HashMap::new(),
+        }
+    }
+
+    fn ready(&mut self, value: &Sql) -> Result<Region> {
+        if let Some(&known) = self.values.get(value) {
+            return Ok(known);
+        }
+        crate::interrupt::planning_charge(1)?;
+        let region = match value.0.as_ref() {
+            Expression::Found(lookup, _) => self
+                .joined
+                .get(lookup)
+                .map_or(Region::EMPTY, Joined::region),
+            Expression::Alias { value, .. }
+            | Expression::Shared(_, value)
+            | Expression::GroupAggregate(value) => self.ready(value)?,
+            Expression::Value(ValueOp::LookupDemand, parts) => self.ready(&parts[0])?,
+            Expression::Value(ValueOp::Case, parts) => {
+                let (fallback, cases) = parts.split_last().expect("CASE has a default");
+                self.case(None, cases, Some(fallback))?
+            }
+            Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
+                let offset = usize::from(*simple);
+                let end = parts.len() - usize::from(*fallback);
+                self.case(
+                    (*simple).then(|| &parts[0]),
+                    &parts[offset..end],
+                    parts.get(end),
+                )?
+            }
+            Expression::Value(ValueOp::Coalesce, parts)
+            | Expression::Native(NativeOp::Coalesce, parts) => {
+                let mut pending = Region::ALL;
+                let mut ready = Region::EMPTY;
+                for part in parts {
+                    let part_ready = self.ready(part)?;
+                    pending = self.coverage.and(pending, part_ready)?;
+                    let is_null = self.coverage.null_rows(part)?;
+                    let present = self.coverage.except(pending, is_null)?;
+                    ready = self.coverage.or(ready, present)?;
+                    pending = self.coverage.and(pending, is_null)?;
+                }
+                self.coverage.or(ready, pending)?
+            }
+            Expression::Value(_, parts) | Expression::Native(_, parts) => {
+                let mut ready = Region::ALL;
+                for part in parts {
+                    let part_ready = self.ready(part)?;
+                    ready = self.coverage.and(ready, part_ready)?;
+                    if ready == Region::EMPTY {
+                        break;
+                    }
+                }
+                ready
+            }
+            _ => Region::ALL,
+        };
+        self.values.insert(value.clone(), region);
+        Ok(region)
+    }
+
+    fn case(
+        &mut self,
+        subject: Option<&Sql>,
+        arms: &[Sql],
+        otherwise: Option<&Sql>,
+    ) -> Result<Region> {
+        let mut pending = match subject {
+            Some(subject) => self.ready(subject)?,
+            None => Region::ALL,
+        };
+        let mut ready = Region::EMPTY;
+        for arm in arms.chunks_exact(2) {
+            let when_ready = self.ready(&arm[0])?;
+            pending = self.coverage.and(pending, when_ready)?;
+            if pending == Region::EMPTY {
+                break;
+            }
+            let test = subject.map_or_else(
+                || arm[0].clone(),
+                |subject| Sql::binary(Operator::Equal, subject.clone(), arm[0].clone(), false),
+            );
+            let yes = self.coverage.true_rows(&test)?;
+            let selected = self.coverage.and(pending, yes)?;
+            let body = self.ready(&arm[1])?;
+            let result = self.coverage.and(selected, body)?;
+            ready = self.coverage.or(ready, result)?;
+            pending = self.coverage.except(pending, yes)?;
+        }
+        if let Some(otherwise) = otherwise {
+            let fallback = self.ready(otherwise)?;
+            pending = self.coverage.and(pending, fallback)?;
+        }
+        self.coverage.or(ready, pending)
+    }
+
+    fn test(&mut self, value: &Sql) -> Result<Region> {
+        let available = self.ready(value)?;
+        let yes = self.coverage.true_rows(value)?;
+        self.coverage.and(available, yes)
+    }
+
+    fn demand(&mut self, guard: &Arc<Guard>) -> Result<Region> {
+        let address = Arc::as_ptr(guard);
+        if let Some(&region) = self.demands.get(&address) {
+            return Ok(region);
+        }
+        crate::interrupt::planning_charge(1)?;
+        let region = match &guard.kind {
+            GuardKind::Test => self.test(&guard.sql)?,
+            GuardKind::And(left, right) => {
+                let left = self.demand(left)?;
+                if left == Region::EMPTY {
+                    left
+                } else {
+                    let right = self.test(right)?;
+                    self.coverage.and(left, right)?
+                }
+            }
+            GuardKind::Or(left, right) => {
+                let left = self.demand(left)?;
+                let right = self.demand(right)?;
+                self.coverage.or(left, right)?
+            }
+        };
+        self.demands.insert(address, region);
+        Ok(region)
+    }
+
+    /// If a test is unavailable, use only those facts on which both
+    /// outcomes would permit the read. This removes dependencies that
+    /// cancel across alternatives of a demand.
+    fn known(&mut self, region: Region) -> Result<Region> {
+        let Some(node) = self.coverage.node(region) else {
+            return Ok(region);
+        };
+        if let Some(&known) = self.proved.get(&region) {
+            return Ok(known);
+        }
+        crate::interrupt::planning_charge(1)?;
+        let test = self.coverage.test(node.atom).clone();
+        let readiness = self.ready(&test)?;
+        let no = self.known(node.no)?;
+        let yes = self.known(node.yes)?;
+        let known = self.coverage.decision(node.atom, no, yes)?;
+        let known = if readiness == Region::ALL {
+            known
+        } else {
+            let when_ready = self.coverage.and(readiness, known)?;
+            let either = self.coverage.and(no, yes)?;
+            self.coverage.or(when_ready, either)?
+        };
+        self.proved.insert(region, known);
+        Ok(known)
+    }
+
+    /// Throughout this restriction a test can refer directly to the stage
+    /// that already provides its lookup, without rereading its permission.
+    fn scalar(&mut self, resolve: &mut Resolution<'_>, value: &Sql, within: Region) -> Result<Sql> {
+        let mut found = Vec::new();
+        dependencies(value, &mut |lookup| found.push(lookup.clone()))?;
+        let mut aliases = HashMap::new();
+        for lookup in found {
+            if let Some(Joined::Staged { columns, .. }) = self.joined.get(&lookup) {
+                for (region, _, alias) in columns {
+                    if self.coverage.except(within, *region)? == Region::EMPTY {
+                        aliases.insert(lookup.clone(), alias.as_str());
+                        break;
+                    }
+                }
+            }
+        }
+        if aliases.is_empty() {
+            return Ok(resolve.value(value));
+        }
+        Ok(value.rewrite_memo(
+            false,
+            true,
+            &mut |original, node| match node.0.as_ref() {
+                Expression::Found(lookup, column) => {
+                    Some(if let Some(alias) = aliases.get(lookup) {
+                        column.at(alias, &column.name)
+                    } else {
+                        self.joined
+                            .get(lookup)
+                            .map_or_else(Sql::null, |known| known.column(lookup, column))
+                    })
+                }
+                Expression::Shared(
+                    SharedKey::Planned(key) | SharedKey::GuardedPlanned(key, _),
+                    value,
+                ) if original != node => Some(
+                    value
+                        .clone()
+                        .marked(SharedKey::VersionedPlanned(*key, value.clone())),
+                ),
+                _ => None,
+            },
+            &mut HashMap::new(),
+        ))
+    }
+
+    fn guard(
+        &mut self,
+        resolve: &mut Resolution<'_>,
+        guard: &Arc<Guard>,
+        within: Region,
+    ) -> Result<Sql> {
+        let available = self.demand(guard)?;
+        if self.coverage.and(within, available)? == Region::EMPTY {
+            return Ok(Sql::bool(false));
+        }
+        if self.coverage.except(within, available)? == Region::EMPTY {
+            return Ok(Sql::bool(true));
+        }
+        Ok(match &guard.kind {
+            GuardKind::Test => self.guard_test(resolve, &guard.sql, within)?,
+            GuardKind::And(left, right) => {
+                let scope = self.demand(left)?;
+                let prefix = self.coverage.and(within, scope)?;
+                let left = self.guard(resolve, left, within)?;
+                let right = self.guard_test(resolve, right, prefix)?;
+                when(left, right)
+            }
+            GuardKind::Or(left, right) => {
+                let scope = self.demand(left)?;
+                let rest = self.coverage.except(within, scope)?;
+                let left = self.guard(resolve, left, within)?;
+                let right = self.guard(resolve, right, rest)?;
+                either(left, right)
+            }
+        }
+        .component(None))
+    }
+
+    fn guard_test(
+        &mut self,
+        resolve: &mut Resolution<'_>,
+        value: &Sql,
+        within: Region,
+    ) -> Result<Sql> {
+        let yes = self.test(value)?;
+        if self.coverage.and(within, yes)? == Region::EMPTY {
+            return Ok(Sql::bool(false));
+        }
+        if self.coverage.except(within, yes)? == Region::EMPTY {
+            return Ok(Sql::bool(true));
+        }
+        let ready = self.ready(value)?;
+        let allowed = self.coverage.and(within, ready)?;
+        let test = self.scalar(resolve, value, allowed)?;
+        if allowed == within {
+            Ok(test)
+        } else {
+            Ok(when(resolve.ready(value)?, test))
+        }
+    }
+}
+
+/// Lookups read by this expression after the demand annotations have been
+/// erased. The annotation's test is only needed if it survives in a key.
+fn dependencies(value: &Sql, visit: &mut impl FnMut(&Arc<Lookup>)) -> Result<()> {
+    let mut pending = vec![value];
+    let mut seen = HashSet::new();
+    while let Some(value) = pending.pop() {
+        if !seen.insert(Arc::as_ptr(&value.0)) {
+            continue;
+        }
+        crate::interrupt::planning_charge(1)?;
+        match value.0.as_ref() {
+            Expression::Found(lookup, _) => visit(lookup),
+            Expression::Alias { value, .. }
+            | Expression::Shared(_, value)
+            | Expression::GroupAggregate(value) => pending.push(value),
+            Expression::Value(ValueOp::LookupDemand, parts) => pending.push(&parts[0]),
+            Expression::Value(_, parts) | Expression::Native(_, parts) => {
+                pending.extend(parts.iter().rev());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn append_join(lookup: &Lookup, name: &str, staged: bool, joins: &mut Vec<JoinClause>) {
+    let target = From::aliased(lookup.relation.clone(), name);
+    joins.push(match &lookup.kind {
+        LookupKind::Keys { keys, inner } => JoinClause::Equal {
+            target,
+            keys: keys.clone(),
+            inner: *inner && !staged,
+        },
+        LookupKind::Single => JoinClause::Cross(target),
+        LookupKind::Temporal { probe, next } => JoinClause::Temporal {
+            target,
+            probe: probe.clone(),
+            fallback: if *next {
+                crate::formula::AsofFallback::Next
+            } else {
+                crate::formula::AsofFallback::None
+            },
+        },
+    });
+}
+
+/// Each lookup encountered on a fact is first demanded by a test or a key
+/// whose own lookups already ran on that fact. Within a cyclic component,
+/// advance these per-fact dependencies in order. With k distinct lookups,
+/// at most k stages can discover a new lookup on any fact.
+fn stage_component<'a>(
+    keys: &[Arc<Lookup>],
+    demand: &impl Fn(&Arc<Lookup>) -> &'a Demand,
+    coverage: &mut Coverage,
+    joined: &mut HashMap<Arc<Lookup>, Joined>,
+    joins: &mut Vec<JoinClause>,
+    alias: &mut dyn FnMut(&str) -> String,
+) -> Result<()> {
+    loop {
+        crate::interrupt::planning_charge(keys.len())?;
+        let mut resolve = Resolution::new(joined, true);
+        let mut available = Available::new(coverage, joined);
+        let mut pending = Vec::new();
+        for lookup in keys {
+            let before = joined.get(lookup).map_or(Region::EMPTY, Joined::region);
+            let request = demand(lookup);
+            if available.coverage.except(request.region(), before)? == Region::EMPTY {
+                continue;
+            }
+            let mut probe_region = Region::ALL;
+            for probe in lookup.probes() {
+                let ready = available.ready(probe)?;
+                probe_region = available.coverage.and(probe_region, ready)?;
+            }
+            let mut compact = available.coverage.is_total(request.region())?;
+            let ordered = |available: &mut Available<'_>| match request {
+                Demand::Always => Ok(Region::ALL),
+                Demand::When(condition) => available.demand(condition),
+            };
+            let mut region = if compact {
+                available.known(request.region())?
+            } else {
+                ordered(&mut available)?
+            };
+            let mut discovered = available.coverage.and(region, probe_region)?;
+            let mut added = available.coverage.except(discovered, before)?;
+            if compact && !available.coverage.is_total(added)? {
+                compact = false;
+                region = ordered(&mut available)?;
+                discovered = available.coverage.and(region, probe_region)?;
+                added = available.coverage.except(discovered, before)?;
+            }
+            if added == Region::EMPTY {
+                continue;
+            }
+            let (active, ready) = if compact {
+                let condition = available.coverage.render(added)?;
+                let active = Resolution::new(joined, true)
+                    .value(&condition)
+                    .component(None);
+                let permission = match joined.get(lookup) {
+                    Some(Joined::Staged { ready, .. }) => {
+                        either(ready.clone(), active.clone()).component(None)
+                    }
+                    _ => active.clone(),
+                };
+                (active, permission)
+            } else {
+                let within = available.coverage.except(Region::ALL, before)?;
+                let mut active = match request {
+                    Demand::Always => Sql::bool(true),
+                    Demand::When(condition) => available.guard(&mut resolve, condition, within)?,
+                };
+                if available.coverage.except(region, probe_region)? != Region::EMPTY {
+                    for probe in lookup.probes() {
+                        active = when(active, resolve.ready(probe)?);
+                    }
+                }
+                let ready = match joined.get(lookup) {
+                    Some(Joined::Staged { ready, .. })
+                        if available.coverage.and(discovered, before)? != Region::EMPTY =>
+                    {
+                        active = Sql::case([(ready.clone(), Sql::bool(false))], active);
+                        either(ready.clone(), active.clone()).component(None)
+                    }
+                    Some(Joined::Staged { ready, .. }) => {
+                        either(ready.clone(), active.clone()).component(None)
+                    }
+                    _ => active.clone(),
+                };
+                (active, ready)
+            };
+            let active = active.component(None);
+            let mut probes = lookup
+                .probes()
+                .into_iter()
+                .map(|probe| {
+                    let value = available.scalar(&mut resolve, probe, added)?;
+                    Ok(Sql::case([(active.clone(), value)], Sql::null()))
+                })
+                .collect::<Result<Vec<_>>>()?
+                .into_iter();
+            let rewritten = lookup.map_probes(&mut |_| probes.next().expect("one value per probe"));
+            let complete = available.coverage.or(before, added)?;
+            pending.push((lookup.clone(), rewritten, complete, added, active, ready));
+        }
+        if pending.is_empty() {
+            let blocked = keys
+                .iter()
+                .filter_map(|key| {
+                    let before = joined.get(key).map_or(Region::EMPTY, Joined::region);
+                    match available.coverage.except(demand(key).region(), before) {
+                        Ok(Region::EMPTY) => None,
+                        remaining => Some(remaining.map(|_| key)),
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if !blocked.is_empty() {
+                let labels = blocked
+                    .iter()
+                    .map(|key| {
+                        let mut inputs = std::collections::BTreeSet::new();
+                        for probe in key.probes() {
+                            probe.visit_columns(&mut |column| {
+                                inputs.insert(column.name.clone());
+                            });
+                        }
+                        format!(
+                            "{:?} ({})",
+                            key.relation,
+                            inputs.into_iter().collect::<Vec<_>>().join(", ")
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                return Err(crate::CoreError::Read(
+                    crate::ReadFailure::CyclicLookupGuards {
+                        searches: labels,
+                        location: None,
+                    },
+                ));
+            }
+            break;
+        }
+        for (lookup, rewritten, complete, added, active, ready) in pending {
+            let name = alias(lookup.hint);
+            append_join(&rewritten, &name, true, joins);
+            let entry = joined.entry(lookup).or_insert_with(|| Joined::Staged {
+                columns: Vec::new(),
+                ready: Sql::bool(false),
+                region: Region::EMPTY,
+            });
+            let Joined::Staged {
+                columns,
+                ready: permission,
+                region,
+            } = entry
+            else {
+                return Err(crate::CoreError::Internal(
+                    "lookup staged after its final join".into(),
+                ));
+            };
+            *permission = ready;
+            *region = complete;
+            columns.push((added, active, name));
+        }
+    }
+    Ok(())
+}
+
+/// A scalar projection or presence test can read the stage covering its
+/// entire annotated use. Specialize that leaf once at the annotation;
+/// compound expressions retain their shared definitions.
+fn lookup_leaf(value: &Sql) -> Option<&Arc<Lookup>> {
+    match value.0.as_ref() {
+        Expression::Found(lookup, _) => Some(lookup),
+        Expression::Shared(_, value) | Expression::Alias { value, .. } => lookup_leaf(value),
+        Expression::Value(
+            ValueOp::Scalar { .. } | ValueOp::Identity(_) | ValueOp::IsNull(_),
+            parts,
+        )
+        | Expression::Native(NativeOp::IsNull { .. }, parts) => lookup_leaf(&parts[0]),
+        Expression::Value(ValueOp::Case, parts)
+            if parts.len() == 3 && parts[2].is_literal_null() =>
+        {
+            let when = lookup_leaf(&parts[0])?;
+            let then = lookup_leaf(&parts[1])?;
+            (when == then).then_some(when)
+        }
+        _ => None,
+    }
+}
+
+fn specialize_uses(
+    graph: &DemandGraph,
+    conditions: &[Demand],
+    coverage: &mut Coverage,
+    joined: &HashMap<Arc<Lookup>, Joined>,
+) -> Result<HashMap<*const Expression, Sql>> {
+    let mut sites = HashMap::new();
+    if !joined
+        .values()
+        .any(|entry| matches!(entry, Joined::Staged { .. }))
+    {
+        return Ok(sites);
+    }
+    for (node, parent) in graph.postorder.iter().zip(conditions) {
+        let DemandNode::Branch {
+            use_site,
+            condition,
+            ..
+        } = node
+        else {
+            continue;
+        };
+        let Expression::Value(ValueOp::LookupDemand, parts) = use_site.0.as_ref() else {
+            continue;
+        };
+        let body = &parts[0];
+        let Some(lookup) = lookup_leaf(body) else {
+            continue;
+        };
+        let Some(Joined::Staged { columns, .. }) = joined.get(lookup) else {
+            continue;
+        };
+        let own = coverage.true_rows(condition)?;
+        let within = coverage.and(parent.region(), own)?;
+        for (region, _, alias) in columns {
+            if within != Region::EMPTY && coverage.except(within, *region)? == Region::EMPTY {
+                let value = body.rewrite_memo(
+                    false,
+                    true,
+                    &mut |original, rebuilt| match rebuilt.0.as_ref() {
+                        Expression::Found(_, column) => Some(column.at(alias, &column.name)),
+                        Expression::Shared(
+                            SharedKey::Planned(key) | SharedKey::GuardedPlanned(key, _),
+                            value,
+                        ) if original != rebuilt => Some(
+                            value
+                                .clone()
+                                .marked(SharedKey::VersionedPlanned(*key, value.clone())),
+                        ),
+                        _ => None,
+                    },
+                    &mut HashMap::new(),
+                );
+                sites.insert(Arc::as_ptr(&use_site.0), value);
+                break;
+            }
+        }
+    }
+    Ok(sites)
+}
+
 pub(in crate::sql) fn hoist_lookups(
     mut select: Select,
     alias: &mut dyn FnMut(&str) -> String,
-) -> Select {
-    let mut joined = HashMap::<Arc<Lookup>, String>::new();
-    let mut joins = Vec::new();
-    fn resolve(
-        value: &Sql,
-        joined: &mut HashMap<Arc<Lookup>, String>,
-        joins: &mut Vec<JoinClause>,
-        alias: &mut dyn FnMut(&str) -> String,
-    ) -> Sql {
-        if !value.reads_lookup() {
-            return value.clone();
-        }
-        value.rewrite(&mut |node| {
-            let Expression::Found(lookup, column) = node.0.as_ref() else {
-                return None;
-            };
-            let name = match joined.get(lookup) {
-                Some(name) => name.clone(),
-                None => {
-                    // The probes were resolved bottom up already.
-                    let name = alias(lookup.hint);
-                    let target = From::aliased(lookup.relation.clone(), &name);
-                    joins.push(match &lookup.kind {
-                        LookupKind::Keys { keys, inner } => JoinClause::Equal {
-                            target,
-                            keys: keys.clone(),
-                            inner: *inner,
-                        },
-                        LookupKind::Single => JoinClause::Cross(target),
-                        LookupKind::Temporal { probe, next } => JoinClause::Temporal {
-                            target,
-                            probe: probe.clone(),
-                            fallback: if *next {
-                                crate::formula::AsofFallback::Next
-                            } else {
-                                crate::formula::AsofFallback::None
-                            },
-                        },
-                    });
-                    joined.insert(lookup.clone(), name.clone());
-                    name
-                }
-            };
-            Some(Sql::column(
-                &name,
-                &column.name,
-                column.physical,
-                column.nullable,
-            ))
-        })
-    }
+) -> Result<Select> {
+    let mut expressions = Vec::new();
     select.expressions_mut(|value| {
-        let simplified = without_redundant_presence(value);
-        *value = resolve(&simplified, &mut joined, &mut joins, alias);
+        if value.reads_lookup() {
+            *value = without_redundant_presence(value);
+            expressions.push(value.clone());
+        }
     });
-    select.joins.extend(joins);
-    select
+    if expressions.is_empty() {
+        return Ok(select);
+    }
+    let mut graph = DemandGraph::default();
+    let roots = expressions
+        .iter()
+        .map(|value| graph.expression(value))
+        .collect::<Result<Vec<_>>>()?;
+    let mut coverage = Coverage::default();
+    let conditions = graph.conditions(roots, &mut coverage)?;
+    let demand = |lookup: &Arc<Lookup>| &conditions[graph.lookups[lookup]];
+    let mut edges = HashMap::new();
+    for lookup in graph.lookups.keys() {
+        let mut depends_on = Vec::new();
+        let mut seen = HashSet::new();
+        let mut record = |other: &Arc<Lookup>| {
+            if seen.insert(other.clone()) {
+                depends_on.push(other.clone());
+            }
+        };
+        for probe in lookup.probes() {
+            dependencies(probe, &mut record)?;
+        }
+        if lookup.probes().into_iter().any(Sql::local_failure) {
+            if let Some(guard) = demand(lookup).sql() {
+                dependencies(guard, &mut record)?;
+            }
+        }
+        edges.insert(lookup.clone(), depends_on);
+    }
+    let mut components = Components::default();
+    let mut roots = Vec::new();
+    for value in &expressions {
+        dependencies(value, &mut |lookup| roots.push(lookup.clone()))?;
+    }
+    for lookup in roots {
+        if !components.index.contains_key(&lookup) {
+            components.connect(&lookup, &edges)?;
+        }
+    }
+    let mut joined = HashMap::new();
+    for component in components.ordered {
+        let lookup = &component[0];
+        if component.len() > 1 || edges[lookup].contains(lookup) {
+            stage_component(
+                &component,
+                &demand,
+                &mut coverage,
+                &mut joined,
+                &mut select.joins,
+                alias,
+            )?;
+        } else {
+            let mut resolve = Resolution::new(&joined, false);
+            let guard = if lookup.probes().into_iter().any(Sql::local_failure) {
+                demand(lookup).sql().map(|value| resolve.value(value))
+            } else {
+                None
+            };
+            let rewritten = lookup.map_probes(&mut |probe| {
+                let value = resolve.value(probe);
+                match &guard {
+                    Some(guard)
+                        if value.local_failure()
+                            && !value.guarded_arm().is_some_and(|(own, _)| own == guard) =>
+                    {
+                        Sql::case([(guard.clone(), value)], Sql::null())
+                    }
+                    _ => value,
+                }
+            });
+            let name = alias(lookup.hint);
+            append_join(&rewritten, &name, false, &mut select.joins);
+            joined.insert(lookup.clone(), Joined::Direct(name));
+        }
+    }
+    let mut resolve = Resolution::new(&joined, false);
+    resolve.use_sites = specialize_uses(&graph, &conditions, &mut coverage, &joined)?;
+    select.expressions_mut(|value| {
+        if graph.expressions.contains_key(&Arc::as_ptr(&value.0)) {
+            *value = resolve.value(value);
+        }
+    });
+    Ok(select)
 }
 
 #[cfg(test)]
@@ -368,7 +1451,8 @@ mod tests {
         let joined = hoist_lookups(select, &mut |_| {
             count += 1;
             format!("q{count}")
-        });
+        })
+        .unwrap();
         assert_eq!(joined.joins.len(), 1);
     }
     #[test]

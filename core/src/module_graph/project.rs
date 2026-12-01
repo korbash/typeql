@@ -486,7 +486,10 @@ impl Graph {
             if !retiring && (previous.metadata.is_exported() || !initial_declaration) {
                 return Err(crate::error::SemanticError::new(
                     crate::error::SemanticErrorKind::DuplicateDeclaration,
-                    format!("duplicate export {namespace}.{name}"),
+                    format!(
+                        "duplicate export {}.{name}",
+                        crate::storage::NameNamespace::from(namespace.as_str()).diagnostic()
+                    ),
                 )
                 .into());
             }

@@ -106,12 +106,16 @@ pub(super) fn complete_at_subject(
                 crate::storage::CURRENT_CELLS,
             )?;
             let mut related = Vec::new();
-            for (key, cell) in chosen {
+            let labels = crate::context::with(|c| {
+                c.store
+                    .metric_diagnostic_labels(chosen.iter().map(|(key, cell)| (key, cell)))
+            })?;
+            for ((key, cell), label) in chosen.iter().zip(labels) {
                 for binding in crate::context::with(|c| c.store.cell_get_name(&key))?
                     .into_iter()
-                    .filter(|binding| binding.cell == cell)
+                    .filter(|binding| &binding.cell == cell)
                 {
-                    related.extend(binding.metadata.related(Some(key.to_string())));
+                    related.extend(binding.metadata.related(Some(label.clone())));
                 }
             }
             diagnostic.related = related;

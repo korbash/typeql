@@ -109,7 +109,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 67; // Recovery population selectors live only in the revision index.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 42; // Resolve chained local dimensions by their saved cells.
+pub(crate) const SEMANTICS_VERSION: u32 = 46; // Numeric text is the selected database native conversion.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -580,6 +580,20 @@ impl Store {
             });
         canonical_project_path(path, root.as_deref())
     }
+    /// SQL diagnostics name declarations in the project, without exposing
+    /// implementation locations in the selected SDK.
+    pub(crate) fn diagnostic_place(&self, place: &DeclarationLocation) -> Option<String> {
+        let path = self.canonical_file_path(&place.path);
+        if Path::new(&path).is_absolute()
+            || path.starts_with("lua/typeql/")
+            || path.starts_with("typeql/")
+        {
+            None
+        } else {
+            Some(format!("{path}:{}", place.line))
+        }
+    }
+
     /// Module namespaces are relative to the model, independent of checkout and
     /// source positions. The call site's module owns its nominal declarations.
     pub(crate) fn module_namespace(&self, path: &str) -> String {

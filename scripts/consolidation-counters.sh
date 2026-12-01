@@ -153,8 +153,7 @@ metric equality_builders equality_sites
 metric equality_builder_owners eval 'equality_sites | owners'
 # A static kind printed as text and compared as data.
 metric type_checks_text expression 'ValueOp::TypeName|variant_tag\(|TYPEOF\(|Call::Typeof|Sql::text\("(INTEGER|VARCHAR|DOUBLE|DECIMAL|BOOLEAN|DATE|TIMESTAMP_TZ|TIME|VARIANT|OBJECT|ARRAY)"\)' "${sql[@]}"
-# Casts built without consulting the conversion table in `convert`, including
-# the Year mode kept until step 8.
+# Casts built without consulting the conversion table in `convert`.
 cast_builders='cast_scalar|cast_function|checked_function|product_cast|named_physical_conversion'
 casts_outside_table() {
   in_functions "\\b($cast_builders)\\(|Cast::new\\(|CastMode::LegacyYearNumber" "^(convert|$cast_builders|nullable|may_raise)\$" |
@@ -168,3 +167,25 @@ cast_mode_choices() {
     awk '!/matches!\(|== CastMode|enum Cast(Mode|Policy)/'
 }
 metric cast_mode_choices cast_mode_choices
+
+# SQL refusals are separate from wrapping sites in sql_error_sites. A source
+# count is not evidence that check rejects every model that cannot be lowered.
+metric unsupported_sql_classes expression '\bunsupported\(' sql/planner
+metric legacy_year_modes expression 'LegacyYearNumber' sql
+metric returned_view_preparation_owners expression 'fn check_returned\(' dimension_display.rs
+metric displayability_preflights expression 'fn displayable\(' sql/planner
+metric json_scalar_encoders expression 'fn json_scalar\(' sql/scalar.rs
+# Runtime acceptance is evidence, not a count of error constructors. Supply the
+# complete probe records; keep request errors (files without a returned view)
+# separate from successful-check/model-SQL failures.
+if [[ -n ${TYPEQL_PHASE_AUDIT:-} ]]; then
+  node - "$TYPEQL_PHASE_AUDIT" <<'JS'
+const fs = require('fs');
+const rows = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const afterCheck = rows.filter(r => r.check_rc === 0 && r.sql_rc !== 0);
+const request = afterCheck.filter(r => /saved file has no returned dimension/.test(r.error || r.sql_err || ''));
+console.log('model_only_query_refusals', afterCheck.length - request.length);
+console.log('request_only_query_refusals', request.length);
+console.log('phase_boundary_models', rows.length);
+JS
+fi

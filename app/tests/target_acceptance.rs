@@ -183,7 +183,7 @@ fn c4_provider_name_repair_rebuilds_errors_without_consumer_lua() {
     }
     let unrelated_errors = lsp.inspect(203, json!({"module":"demo.unrelated"}));
     let cause = original.as_deref().unwrap();
-    assert_cli_model_error(&lsp, &[cause, "no metric other_missing"]);
+    assert_cli_model_error_and_unstored_view(&lsp, &[cause, "no metric other_missing"]);
     let repaired = provider.replace(
         "return {namespace",
         "Item:declare('missing_metric',tq.Number)\nreturn {namespace",
@@ -251,6 +251,17 @@ fn assert_current_safe_interface(lsp: &mut Lsp) {
     let safe = module_cell(&lsp.report(), "demo.provider", "safe");
     let result = lsp.inspect(209, json!({"cell":safe}));
     assert!(result["result"]["value"]["Metric"].is_object(), "{result}");
+}
+
+fn assert_cli_model_error_and_unstored_view(lsp: &Lsp, expected: &[&str]) {
+    let mut checked = expected.to_vec();
+    checked.push("no storage is selected for set Item (demo/provider.lua:3)");
+    crate::diagnostic_messages::assert_cli_model_error_with_check(
+        lsp.run(&["check"]),
+        lsp.run(&["sql"]),
+        &checked,
+        expected,
+    );
 }
 
 fn assert_cli_model_error(lsp: &Lsp, expected: &[&str]) {
@@ -790,8 +801,15 @@ fn c2_same_name_and_domain_with_different_call_arguments_reports_duplicate_publi
     );
     let checked = lsp.run(&["check"]);
     assert!(!checked.status.success());
-    let report = serde_json::from_slice(&checked.stdout).unwrap();
-    assert!(has_error(&report, "duplicate export target.a"), "{report}");
+    let report: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(
+        messages(&report["errors"]).collect::<Vec<_>>(),
+        [
+            "duplicate export target.a",
+            "no storage is selected for set Item (demo/provider.lua:1)"
+        ],
+        "{report}"
+    );
     assert_eq!(owned_name_cell(&lsp.report(), "demo.left", "a"), accepted);
 }
 
@@ -1046,7 +1064,7 @@ fn assert_saved_scalar_type_error(expression: &str, expected_cause: &str) {
         &uses["result"]["value"]["Error"]["message"], cause,
         "dependent must preserve primary cause"
     );
-    assert_cli_model_error(&lsp, &[expected_cause; 2]);
+    assert_cli_model_error_and_unstored_view(&lsp, &[expected_cause; 2]);
     let errors = lsp.inspect(227, json!({"module":"demo.consumer"}));
     assert!(!errors.as_object().unwrap().is_empty());
     let old_errors = errors
@@ -1265,7 +1283,7 @@ fn c4_saved_products_preserve_original_errors_and_repair_independently_without_l
     );
     assert_eq!(uses["result"]["value"]["Error"]["message"], cause);
     let expected = cause.as_str().unwrap();
-    assert_cli_model_error(
+    assert_cli_model_error_and_unstored_view(
         &lsp,
         &[
             expected,

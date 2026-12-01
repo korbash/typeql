@@ -2,7 +2,7 @@
 //! and of each kind of expression node. A node's physical type and
 //! nullability come from its children.
 use super::scope::RowsId;
-use super::value::{row_may_raise, Shape, Value};
+use super::value::{Shape, Value};
 use super::{defect, guard, unsupported, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
 use crate::semantic_plan::values::{Completed, Value as Plan};
@@ -36,6 +36,7 @@ impl Planner<'_> {
 
     /// The translation of a cell on `rows`: once per cell and rows.
     pub(super) fn cell(&mut self, id: &CellId, rows: RowsId) -> Result<Value> {
+        crate::interrupt::planning_charge(1)?;
         if let Some(known) = self.values.get(&(*id, rows)) {
             return Ok(known.clone());
         }
@@ -190,7 +191,8 @@ impl Planner<'_> {
         let holds = Sql::native(
             crate::sql::relation::NativeOp::Coalesce,
             [holds, Sql::bool(false)],
-        );
+        )
+        .component(None);
         let value = guard::guarded(value, &holds);
         Ok(self.choice(vec![(holds, value)], Value::null()))
     }
@@ -248,8 +250,10 @@ impl Planner<'_> {
                     Some(rows),
                 ))
             }
-            Some(super::scope::Binding::Read { .. }) => unsupported("the fact of a read row"),
-            None => unsupported("the fact of a population the rows do not hold"),
+            // require_public_fact excludes execution-local read identities;
+            // recovery supplies a logical identity before facts are read.
+            Some(super::scope::Binding::Read { .. }) => defect("the fact of a read row"),
+            None => unsupported("a fact from a set unavailable in this view"),
         }
     }
 
@@ -259,20 +263,19 @@ impl Planner<'_> {
             ExpressionKind::Case { .. }
                 | ExpressionKind::Coalesce { .. }
                 | ExpressionKind::Binary { .. }
+                | ExpressionKind::Boolean { .. }
         );
-        let arithmetic = matches!(node.kind, ExpressionKind::Binary { .. });
         let result = self.node_value(formula, node, rows)?;
-        // A value that fails on no row (a guarded conversion carries its
-        // guard) may be computed once, out of the expression.
+        // Placement keeps fallible values after filters and under their guards.
+        // Totality belongs to the typed SQL node, not to this expression kind.
         // A flat test of a column against literals costs less than a stage.
         Ok(
             if shared
-                && !row_may_raise(&result.sql)
-                && matches!(result.shape, Shape::Plain)
+                && (result.sql.physical() != PhysicalType::Variant
+                    || matches!(result.shape, Shape::Plain))
                 && !super::value::flat_test(&result.sql)
             {
-                let sql = self.shared(result.sql, arithmetic);
-                Value::plain(sql)
+                result.map(|sql| self.shared(sql))
             } else {
                 result
             },
@@ -345,9 +348,10 @@ impl Planner<'_> {
                 let and = *operator == Operator::And;
                 let op = ValueOp::Boolean { and };
                 let right = self.sql(formula, right, rows)?;
-                if !row_may_raise(&right) {
+                if !right.row_may_raise() {
                     return Ok(Value::plain(Sql::value(op, [left, right])));
                 }
+                let left = left.component(None);
                 // An operand that may fail is evaluated only where the left
                 // operand does not already decide the result.
                 let (stop, decided) = if and {
@@ -433,11 +437,9 @@ impl Planner<'_> {
                     let [operand] = arguments.as_slice() else {
                         return defect("shape test of several values");
                     };
-                    let shape = node
-                        .meta
-                        .shape
-                        .clone()
-                        .ok_or("shape membership has no layout")?;
+                    let shape = node.meta.shape.clone().ok_or_else(|| {
+                        crate::CoreError::Internal("shape membership has no layout".into())
+                    })?;
                     let operand = self.expr(formula, operand, rows)?;
                     // A fact has a base where the alternative taken is a
                     // fact of that base.
@@ -491,24 +493,30 @@ impl Planner<'_> {
                 Value::plain(super::value::missing(&operand, node.meta.negated))
             }
             ExpressionKind::Coalesce { arguments } => {
-                let mut values: Vec<Sql> = Vec::new();
+                let mut values = Vec::new();
                 for argument in arguments {
-                    let rendered = self.sql(formula, argument, rows)?;
-                    if values.is_empty() || !row_may_raise(&rendered) {
-                        values.push(rendered);
-                        continue;
-                    }
-                    // A later operand that may fail is evaluated only where
-                    // every earlier one is null.
-                    let missing = Sql::predicates(
-                        true,
-                        false,
-                        values.iter().map(|known| known.clone().is_null(false)),
-                    );
-                    let rendered = guard::guard_sql(&rendered, &missing);
-                    values.push(Sql::case([(missing, rendered)], Sql::null()));
+                    values.push(self.sql(formula, argument, rows)?);
                 }
-                Value::plain(Sql::value(ValueOp::Coalesce, values))
+                if !values.iter().skip(1).any(Sql::row_may_raise) {
+                    Value::plain(Sql::value(ValueOp::Coalesce, values))
+                } else {
+                    let mut values = values.into_iter();
+                    let mut result = values.next().unwrap_or_else(Sql::null);
+                    for value in values {
+                        // The preceding result is the one decision shared by
+                        // both the null check and the fallback. No prefix list.
+                        let previous = result.component(None);
+                        let value = if value.row_may_raise() {
+                            let missing = previous.clone().is_null(false).component(None);
+                            let value = guard::guard_sql(&value, &missing);
+                            Sql::case([(missing, value)], Sql::null())
+                        } else {
+                            value
+                        };
+                        result = Sql::value(ValueOp::Coalesce, [previous, value]);
+                    }
+                    Value::plain(result)
+                }
             }
             ExpressionKind::Case { branches, default } => {
                 return self.case(formula, branches, default, rows)
@@ -606,7 +614,7 @@ impl Planner<'_> {
                 Value::plain(self.aggregated(formula, node, *name, metric, rows)?)
             }
             ExpressionKind::Top { .. } => self.top(formula, node, rows)?,
-            ExpressionKind::Window { .. } => Value::plain(self.windowed(formula, node, rows)?),
+            ExpressionKind::Window { .. } => self.windowed(formula, node, rows)?,
         })
     }
 
@@ -634,21 +642,53 @@ impl Planner<'_> {
                 Some(guard) => guard::guard_sql(&when, &guard.condition()),
                 None => when,
             };
-            let selected = guard::branch(outer.as_ref(), &when, true);
-            let then_value = self.expr(formula, &branch.then_value, rows)?;
-            arms.push((
-                when.clone(),
-                guard::guarded(then_value, &selected.condition()),
-            ));
+            arms.push((when.clone(), self.expr(formula, &branch.then_value, rows)?));
             outer = Some(guard::branch(outer.as_ref(), &when, false));
         }
-        let otherwise = self.expr(formula, default, rows)?;
-        let otherwise = match &outer {
-            Some(guard) => guard::guarded(otherwise, &guard.condition()),
-            None => otherwise,
-        };
+        let mut otherwise = self.expr(formula, default, rows)?;
         if arms.is_empty() {
             return Ok(otherwise);
+        }
+        let carriers = arms
+            .iter()
+            .map(|(_, value)| value)
+            .chain(std::iter::once(&otherwise))
+            .filter(|value| !value.always_null())
+            .map(|value| value.sql.physical())
+            .collect::<std::collections::BTreeSet<_>>();
+        let multi = carriers.len() > 1;
+        // One selected-arm number names the whole decision. A component of
+        // arm k reads equality with this number, never a copied prefix.
+        let selected = Sql::case(
+            arms.iter()
+                .enumerate()
+                .map(|(index, (when, _))| (when.clone(), Sql::int(index as i64 + 1))),
+            Sql::int(0),
+        )
+        .component(None);
+        let only_condition = (arms.len() == 1).then(|| arms[0].0.clone());
+        let selects = |index| match (&only_condition, index) {
+            (Some(when), 1) => when.clone(),
+            (Some(when), 0) => Sql::unary(
+                Unary::Not,
+                Sql::value(ValueOp::Coalesce, [when.clone(), Sql::bool(false)]),
+                true,
+            ),
+            _ => Sql::binary(Operator::Equal, selected.clone(), Sql::int(index), true),
+        };
+        for (index, (_, value)) in arms.iter_mut().enumerate() {
+            let condition = selects(index as i64 + 1);
+            *value = guard::guarded(value.clone(), &condition);
+            if multi && value.sql.physical() != PhysicalType::Variant {
+                let guard = value.sql.local_failure().then_some(&condition);
+                value.sql = value.sql.clone().component(guard);
+            }
+        }
+        let condition = selects(0);
+        otherwise = guard::guarded(otherwise, &condition);
+        if multi && otherwise.sql.physical() != PhysicalType::Variant {
+            let guard = otherwise.sql.local_failure().then_some(&condition);
+            otherwise.sql = otherwise.sql.clone().component(guard);
         }
         Ok(self.choice(arms, otherwise))
     }

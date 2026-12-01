@@ -82,15 +82,20 @@ return {
       {id=5, is_bot=false, is_user=false, nobuyer=true},
       {id=6, is_bot=false, is_user=false, nobuyer=true},
       {id=7, is_bot=false, is_user=false, nobuyer=true},
-    }, shape=shape(2039, {semi_joins=0, fact_joins=0, computed_join_keys=0},
+    }, shape=shape(1895, {semi_joins=0, fact_joins=0, computed_join_keys=0},
       reads{shape_orders=1, shape_users=1, shape_bots=1, ['LEFT JOIN']=2})},
     -- The CARD part contradicts `kind = 'cash'`: it is not read.
     {selector='sql.shapes.queries.cash_big', view='sql.shapes.purchases', expected={
       {id=3, amount=16}, {id=5, amount=40},
-    }, shape=shape(362, {union_alls=0}, reads{shape_card=0, shape_cash=1, ['LEFT JOIN']=0})},
+    }, shape=shape(375, {union_alls=0}, {['table:"fixture"."shape_card"']=0, ['table:"fixture"."shape_cash"']=1, ['LEFT JOIN']=0,
+      ['read_predicate:"fixture"."shape_cash":AMOUNT:>']=1})},
     -- Every conjunct of a filter chain reaches each part's read.
     {selector='sql.shapes.queries.range', view='sql.shapes.purchases', expected={
       {id=1, amount=20}, {id=3, amount=16}, {id=4, amount=15},
-    }, shape=shape(923, {union_alls=1}, {['rhs:>= 10.0']=2, ['rhs:< 30.0']=2})},
+    }, shape=shape(975, {union_alls=1}, {['rhs:>= 10.0']=2, ['rhs:< 30.0']=2,
+      ['read_predicate:"fixture"."shape_card":AMOUNT:>=']=1,
+      ['read_predicate:"fixture"."shape_card":AMOUNT:<']=1,
+      ['read_predicate:"fixture"."shape_cash":AMOUNT:>=']=1,
+      ['read_predicate:"fixture"."shape_cash":AMOUNT:<']=1})},
   },
 }

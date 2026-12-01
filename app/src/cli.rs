@@ -210,6 +210,14 @@ struct SavedSql {
     inspection: Value,
 }
 
+fn check_declarations(model: &crate::model_builder::ModelBuilder) -> Result<()> {
+    let errors = model.rebuild_errors(|| false)?;
+    if errors.as_array().is_some_and(|errors| !errors.is_empty()) {
+        return Err(errors.to_string());
+    }
+    Ok(())
+}
+
 fn compile_saved(
     model: &crate::model_builder::ModelBuilder,
     request: DisplayRequest,
@@ -236,53 +244,15 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         if !args.is_empty() {
             return Err(format!("usage: typeql {command}"));
         }
-        let entrypoint = (command == "check").then(|| w.entrypoint_path()).flatten();
         let model = crate::model_builder::ModelBuilder::shared(w)?;
-        let mut report = model.rebuild(|| false)?;
-        let mut errors = report["errors"]
+        let report = if command == "check" {
+            model.check(|| false)?
+        } else {
+            model.rebuild(|| false)?
+        };
+        let errors = report["errors"]
             .as_array()
             .is_some_and(|errors| !errors.is_empty());
-        if let Some(entrypoint) = entrypoint.filter(|_| !errors) {
-            let path = crate::platform::normalized(&entrypoint);
-            let request = || DisplayRequest {
-                selector: DisplayTarget::File { path: path.clone() },
-                scope: None,
-            };
-            let display = model.execute_saved(
-                SavedRequest::Explorer(Box::new(ExplorerRequest::Display(request()))),
-                || false,
-            );
-            let failure = match display {
-                Ok(_) => model
-                    .execute_saved(
-                        SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request()))),
-                        || false,
-                    )
-                    .err()
-                    .filter(|failure| {
-                        matches!(
-                            failure.data,
-                            Some(typeql_core::ReadFailure::SqlLowering { .. })
-                        )
-                    }),
-                Err(failure)
-                    if matches!(
-                        failure.data,
-                        Some(typeql_core::ReadFailure::AmbiguousMetric {
-                            context: typeql_core::AmbiguityContext::DimensionDisplay,
-                            ..
-                        })
-                    ) =>
-                {
-                    Some(failure)
-                }
-                Err(_) => None,
-            };
-            if let (Some(failure), Some(diagnostics)) = (failure, report["errors"].as_array_mut()) {
-                diagnostics.push(json!({"path": path, "message": failure.message}));
-                errors = true;
-            }
-        }
         println!("{report}");
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
@@ -302,10 +272,7 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             scope: None,
         };
         let model = crate::model_builder::ModelBuilder::shared(w)?;
-        let errors = model.rebuild_errors(|| false)?;
-        if errors.as_array().is_some_and(|errors| !errors.is_empty()) {
-            return Err(errors.to_string());
-        }
+        check_declarations(&model)?;
         let compiled = compile_saved(&model, request)?;
         if as_json {
             println!("{}", saved::wire(compiled)?);
@@ -319,6 +286,9 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             [name, mode] if mode == "--inspect" => inspect_saved(w, name, true)?,
             [mode, _] if mode == "--explorer" || mode == "--compile" => {
                 let model = crate::model_builder::ModelBuilder::shared(w)?;
+                if mode == "--compile" {
+                    check_declarations(&model)?;
+                }
                 let request = crate::requests::explorer_args(args)?;
                 let contract = crate::requests::explorer_contract(&request);
                 let reply =

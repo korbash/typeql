@@ -388,6 +388,7 @@ impl Worker {
             && std::env::var("TYPEQL_LSP_TRUST_PROJECT").as_deref() != Ok("1");
     }
     pub fn set_cancellation(&mut self, flag: Arc<AtomicBool>) {
+        typeql_core::interrupt::install(flag.clone());
         self.cancellation = Some(flag);
     }
     fn cancelled(&self) -> bool {
@@ -576,6 +577,12 @@ impl Worker {
         let core_error = RequestFailure::from;
         match request {
             SavedRequest::Editor(request) => read_editor(&host, request).map(SavedReply::Editor),
+            SavedRequest::Check => host
+                .published()?
+                .checked_diagnostics(None)
+                .map_err(core_error)
+                .and_then(|reply| crate::saved::wire(reply).map_err(RequestFailure::from))
+                .map(SavedReply::Checked),
             SavedRequest::Diagnostic { path } => {
                 let (source, errors) = host
                     .published()?

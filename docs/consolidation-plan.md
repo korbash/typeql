@@ -44,7 +44,7 @@
 | 6 | Раскладка значений как функция типа | метки типа в колонках данных | меток: 33 → 0; построителей равенства: 9 → 2 |
 | 6а | Сужение ветвей `case` и бюджет движка | повтор всех прежних исключений ветвей на полном объединении для каждого значения ветви; падение процесса при исчерпании бюджета | `case` по 64 и 128 частям с разными типами значений, в другом порядке ветвей, с двумя литералами на ветвь, вложенный и после `is_not` собирается без исчерпания бюджета; исчерпание бюджета — диагностика модуля с местом объявления; в скрипте счётчики `generation_code_lines`, `equality_builders`/`equality_builder_owners` (цель шага 6 — 2 владельца, сейчас 14), `type_checks_text`, `casts_outside_table`, `cast_mode_choices` |
 | 7 | Планирование проходами над представлением | `sql/branches.rs` целиком и прежний компилятор в `sql.rs`, `sql/facts.rs` | `branches.rs`: 1 187 → 0 строк; ссылок на прежние пути: 24 → 0; `physical_population`: 2 → 0 в гейте 7.8; ориентир объёма: `generation_code_lines` ≤ 9 000, `binding_layer_lines` (`semantic_plan/presentation.rs` и `presentation/bindings.rs`) ≤ 600 |
-| 8 | Сборка отклоняет всё, что не может построить SQL | проверки модели в генерации SQL | отказов модели только при запросе: около 30 → 0 |
+| 8 | `check` отклоняет возвращаемый вид, для которого SQL не строится | отдельная проверка CLI и предикат displayable; проверки модели доступны общему пути подготовки вида | отказов модели только при запросе возвращаемого вида: 156 → 0 (1617 проб) |
 | 9 | Проверка представления в компиляторе | правила, живущие только в тестовом исполнителе | правил в компиляторе: 1 → 6 |
 
 Числа объёма шага 7 — ориентир, а не условие приёмки: важнее один владелец
@@ -157,23 +157,23 @@
   однострочного пути для восстановления с частями — нарушение контракта
   вызывающего кода; публичный запрос разделяет эти случаи до вызова.
 
-| Класс отказа (`SQL is not built for …`) | Владелец отказа |
-|---|---|
-| `a metric of a population the rows do not hold` | `core/src/sql/planner/apply.rs` |
-| `a joined table that is not a single read` | `core/src/sql/planner/apply.rs` |
-| `the property {name} of a population the rows do not hold` | `core/src/sql/planner/apply.rs` |
-| `a recovered union with joined tables` | `core/src/sql/planner/rows.rs` |
-| `a part of a recovered union of several selects` | `core/src/sql/planner/rows.rs` |
-| `a recovered population of several selects` | `core/src/sql/planner/rows.rs` |
-| `a recovered population whose rows are joined` | `core/src/sql/planner/rows.rs` |
-| `the column {name} of values without a common layout` | `core/src/sql/planner/rows.rs` |
-| `the group of a fact of recovered rows` | `core/src/sql/planner/stages.rs` |
-| `a window over a population the rows do not hold` | `core/src/sql/planner/stages.rs` |
-| `the fact of a read row` | `core/src/sql/planner/values.rs` |
-| `the fact of a population the rows do not hold` | `core/src/sql/planner/values.rs` |
-| `a lookup into a population of several selects` | `core/src/sql/planner/lookups.rs` |
-| `a lookup into joined rows` | `core/src/sql/planner/lookups.rs` |
-| `a discriminated key outside the read` | `core/src/sql/planner/lookups.rs` |
+| Исходный класс шага 7 | Владелец в `core/src/sql/planner/` | Судьба в шаге 8 |
+|---|---|---|
+| `a metric whose input set is unavailable in this view` | `apply.rs` | Диагностика `check` возвращаемого вида |
+| `a joined table that is not a single read` | `apply.rs` | `defect`: joined recovery создаёт только Read/Filter(Read) |
+| `property {name}, which is not stored for this set` | `apply.rs` | Диагностика `check` возвращаемого вида |
+| `a recovered union with joined tables` | `rows.rs` | `defect`: derivation создаёт parts или joins, не оба |
+| `a part of a recovered union of several selects` | `rows.rs` | `defect`: derive_part создаёт один Read/Filter(Read) |
+| `a recovered population of several selects` | `rows.rs` | `defect`: части отделены до однострочного recovery |
+| `a recovered population whose rows are joined` | `rows.rs` | `defect`: вертикальные таблицы в Binding, не Scope.joins |
+| `the column {name} of values without a common layout` | `rows.rs` | Диагностика `check` возвращаемого вида |
+| `the group of a fact of recovered rows` | `stages.rs` | `defect`: fact_of_groups вызывается на Binding::Value |
+| `a window over a population the rows do not hold` | `stages.rs` | `defect`: источник устанавливает применение; иначе отказ класса 1 |
+| `the fact of a read row` | `values.rs` | `defect`: физические строки не являются публичными фактами |
+| `a fact from a set unavailable in this view` | `values.rs` | Диагностика `check` возвращаемого вида |
+| `a lookup into a population of several selects` | `lookups.rs` | Перевод: обычный список целей включает все scopes фильтра |
+| `a lookup into joined rows` | `lookups.rs` | `defect`: inverse требует доказанной полной инъективности |
+| `a discriminated key outside the read` | `lookups.rs` | `defect`: правило 4 создаёт selected только на том же Read |
 
 Объединения вычисленных множеств, фильтры их членов, перестановки
 произведений, метрики производных объединений через ссылки и роли образов,
@@ -186,18 +186,52 @@
 - **Принятое состояние.** Быстрые пути шага 4а (литеральные разбиения
   объединений) и рост вложенного `case` с показателем около 2,4 по числу
   частей приняты как есть; отдельной задачи нет.
-- **Шаг 8.** Особый режим `LegacyYearNumber` сохраняет прежнее поведение
-  известного дефекта `Year:to_number()`, и проверка неподдерживаемого
-  приведения делает для него исключение. Оба остаются до шага 8 по решению
-  владельца и учитываются счётчиком `casts_outside_table`.
+- **Шаг 8, решение владельца.** Гарантия SQL относится к возвращаемому
+  виду; публикация для формул не требует показа. Кортеж имеет стандартный
+  JSON-показ по §7.8. Проверку выполняет тот же компилятор, включая
+  понижение и печать. Классы `defect` в таблице обоснованы конструкторами
+  derivation, Rows и Lookup, а не отсутствием в пробах. Контрольные модели
+  и тесты перечислены в описи шага 8.
+- **Преобразование Year.** `Year:to_number()` выбирает операцию извлечения
+  календарного года (`YearNumber` → SQL `YEAR`). Режим `LegacyYearNumber`,
+  особое приведение Date → Number и исключение при проверке приведения
+  удалены. Тип результата — `Number`, отсутствие значения сохраняется.
+
+## Граница фаз шага 8
+
+По решению владельца гарантия относится к виду, возвращаемому файлом.
+`check` и диагностика файла в LSP готовят его тем же `dimension_display::compile`,
+что явный запрос: выбор колонок, планировщик, понижение и печать. Ошибка
+становится диагностикой на `return`; сообщение сохраняет место колонки.
+`rebuild` сохраняет контракт пересборки графа объявлений: пригодность объекта
+для формул не зависит от возможности его показа. Публикация без возврата
+не требует физического хранения. Внешний запрос другого вида может быть
+ошибкой самого запроса с тем же сообщением, что дал бы возвращающий файл.
+
+SQL и результат подготовки не сохраняются. Нет второго предиката переводимости.
+Семантическая волна идёт по существующим `cells.users` и `names.users`;
+проверяемый вид готовится из текущей ревизии без производной таблицы и флага
+готовности. Изменение чужой таблицы или `from` поэтому меняет диагностику
+потребителя при следующей проверке. Проверка охватывает возвращаемые виды загруженных модулей.
+
+Все перечисленные выше модельные отказы планировщика проходят через тот же
+путь при `check`; нарушения инварианта сохраняют Internal. Их синтаксическое число не является счётчиком отказов только
+при запросе. Проверки строк находятся в `planner_rules` и `independent_bases`,
+отрицательные модели — `an_unsupported_stored_layout_names_the_column_and_its_declaration`,
+`a_missing_ancestor_property_is_diagnosed_on_the_returned_view`,
+`a_fact_of_an_unheld_population_is_diagnosed_on_return`. Общая проверка —
+`every_checked_returned_view_in_the_phase_boundary_corpus_builds_sql`,
+перепроверка после изменения другого файла —
+`returned_view_check_recomputes_after_another_modules_storage_changes`.
 
 ## Валидация преобразований в шаге 8
 
 В шаге 8 `Year:to_number()` возвращает календарный год как `Number`.
-Набор соответствия на Snowflake должен проверять преобразование
+Набор соответствия на Snowflake (`51_year_to_number`) проверяет преобразование
 `2026-01-01` в `2026`. Архивный результат `[[null]]` фиксирует известный
-дефект. Из календарных уровней метод объявлен только у `Year`; у
-`Day`, `Week`, `Month` и `Quarter` его нет.
+дефект. Среди календарных типов извлечение года разрешено только для семантического
+`Year`; `Day`, `Time`, `Hour`, `Week`, `Month` и `Quarter` отклоняются
+проверкой преобразований на объявлении, включая хранимые колонки.
 
 ## Проверка
 
@@ -210,3 +244,23 @@
   [Исходная линия](consolidation-baseline.txt) содержит пересчёт на
   `16d50892`, замеры после шага 4 на `520847d8` и пересчёт шагов 5–6
   (`68ada9a2`, `1050cfcb`) со счётчиками гейта 6а.
+
+## Граница исполнения
+
+Подготовка возвращаемого вида идёт через очередь сохранённых запросов на
+стеке движка; диагностика LSP использует ту же очередь. Перевод на check
+и явном SQL-запросе получает один SQL-бюджет, включая вызванные им
+семантические доказательства. Печать не ограничивается числом байт.
+Нарушения инвариантов Rows, Stage, Lookup и скалярного понижения дают Internal,
+а достижимые отказы модели сохраняют колонку или множество и относительное
+место объявления. Обратный поиск проверяет наличие строки до восстановления
+всего факта, в том числе кортежного. Окно переносит раскладку и базы значения,
+а физическое выделение общих выражений не переносит служебный ORDER как скаляр.
+Повторная сборка типовых тегов сохраняет NULL всего кортежа после окна
+или lookup: null-компоненты не подменяют отсутствие самого факта.
+
+Позиционные кортежи из трёх и более компонент требуют отдельной смены
+представления: бинарное произведение и свёртка `product::apply` сейчас
+отождествляют плоскую тройку с вложенной парой. Исправление одного показа
+не исправило бы равенство и группировку. Этот пункт отложен; перед реализацией требуется изменить формат типа/формулы и
+поднять SEMANTICS_VERSION. Именованные кортежи упорядочивает Rust по именам ролей.

@@ -41,3 +41,17 @@ without needing to create a Snowflake table.
 Case 23 filters out the observation with no buyer before building the cube
 levels, as specified in semantics §6. Its amount contributes to none of the
 subtotals or the grand total. Case 24 checks the grand total over empty input.
+
+Case 32 compares the native spelling of numeric text only on rows whose
+`w` identifies the numeric branch. The string branch includes `"007"`
+and compares its text exactly.
+
+Case 51 checks `Year:to_number()`: `2026-01-01` yields `2026`,
+`1999-01-01` yields `1999`, and a missing year stays `null`.
+The operation extracts the calendar year rather than parsing the date as a number.
+
+Case 52 checks compact JSON display of named, positional and nested tuples,
+including null components, quote/backslash escaping, Unit, Bool, dates,
+mixed scalar branches, reference roles with and without `_value`, and facts
+whose identity is a tuple.
+The same scalar printer is exercised by the SQLite conformance adapter.

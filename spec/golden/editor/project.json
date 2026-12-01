@@ -5871,6 +5871,2476 @@
       "examples/project.lua",
       "hover",
       14,
+      6,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `example_storage`"
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      14,
+      16,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `typeql`"
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      14,
+      19,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
+        },
+        "range": {
+          "end": {
+            "character": 28,
+            "line": 14
+          },
+          "start": {
+            "character": 19,
+            "line": 14
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      19,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Any",
+            "kind": 7,
+            "label": "Any",
+            "sortText": "1_Any"
+          },
+          {
+            "detail": "Bool",
+            "kind": 7,
+            "label": "Bool",
+            "sortText": "1_Bool"
+          },
+          {
+            "detail": "CalendarDuration",
+            "kind": 7,
+            "label": "CalendarDuration",
+            "sortText": "1_CalendarDuration"
+          },
+          {
+            "detail": "Day",
+            "kind": 7,
+            "label": "Date",
+            "sortText": "1_Date"
+          },
+          {
+            "detail": "Time",
+            "kind": 7,
+            "label": "DateTime",
+            "sortText": "1_DateTime"
+          },
+          {
+            "detail": "Day",
+            "kind": 7,
+            "label": "Day",
+            "sortText": "1_Day"
+          },
+          {
+            "detail": "Days",
+            "kind": 7,
+            "label": "Days",
+            "sortText": "1_Days"
+          },
+          {
+            "detail": "Duration",
+            "kind": 7,
+            "label": "Duration",
+            "sortText": "1_Duration"
+          },
+          {
+            "detail": "Empty",
+            "kind": 7,
+            "label": "Empty",
+            "sortText": "1_Empty"
+          },
+          {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
+            "detail": "Hour",
+            "kind": 7,
+            "label": "Hour",
+            "sortText": "1_Hour"
+          },
+          {
+            "detail": "Hours",
+            "kind": 7,
+            "label": "Hours",
+            "sortText": "1_Hours"
+          },
+          {
+            "detail": "Integer",
+            "kind": 7,
+            "label": "Integer",
+            "sortText": "1_Integer"
+          },
+          {
+            "detail": "Minute",
+            "kind": 7,
+            "label": "Minute",
+            "sortText": "1_Minute"
+          },
+          {
+            "detail": "Minutes",
+            "kind": 7,
+            "label": "Minutes",
+            "sortText": "1_Minutes"
+          },
+          {
+            "detail": "Month",
+            "kind": 7,
+            "label": "Month",
+            "sortText": "1_Month"
+          },
+          {
+            "detail": "Months",
+            "kind": 7,
+            "label": "Months",
+            "sortText": "1_Months"
+          },
+          {
+            "detail": "Number",
+            "kind": 7,
+            "label": "Number",
+            "sortText": "1_Number"
+          },
+          {
+            "detail": "Quarter",
+            "kind": 7,
+            "label": "Quarter",
+            "sortText": "1_Quarter"
+          },
+          {
+            "detail": "Quarters",
+            "kind": 7,
+            "label": "Quarters",
+            "sortText": "1_Quarters"
+          },
+          {
+            "detail": "Second",
+            "kind": 7,
+            "label": "Second",
+            "sortText": "1_Second"
+          },
+          {
+            "detail": "Seconds",
+            "kind": 7,
+            "label": "Seconds",
+            "sortText": "1_Seconds"
+          },
+          {
+            "detail": "String",
+            "kind": 7,
+            "label": "String",
+            "sortText": "1_String"
+          },
+          {
+            "detail": "Time",
+            "kind": 7,
+            "label": "Time",
+            "sortText": "1_Time"
+          },
+          {
+            "detail": "TimeOfDay",
+            "kind": 7,
+            "label": "TimeOfDay",
+            "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
+          },
+          {
+            "detail": "Unit",
+            "kind": 7,
+            "label": "Unit",
+            "sortText": "1_Unit"
+          },
+          {
+            "detail": "Week",
+            "kind": 7,
+            "label": "Week",
+            "sortText": "1_Week"
+          },
+          {
+            "detail": "Weeks",
+            "kind": 7,
+            "label": "Weeks",
+            "sortText": "1_Weeks"
+          },
+          {
+            "detail": "Year",
+            "kind": 7,
+            "label": "Year",
+            "sortText": "1_Year"
+          },
+          {
+            "detail": "Years",
+            "kind": 7,
+            "label": "Years",
+            "sortText": "1_Years"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "catalog",
+            "sortText": "1_catalog"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "days",
+            "sortText": "1_days"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "dimension",
+            "sortText": "1_dimension"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "file_namespace",
+            "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "hours",
+            "sortText": "1_hours"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "minutes",
+            "sortText": "1_minutes"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "months",
+            "sortText": "1_months"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "one_of",
+            "sortText": "1_one_of"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "product",
+            "sortText": "1_product"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "quarters",
+            "sortText": "1_quarters"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "seconds",
+            "sortText": "1_seconds"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "set_default_namespace",
+            "sortText": "1_set_default_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "tuple",
+            "sortText": "1_tuple"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "use",
+            "sortText": "1_use"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "value",
+            "sortText": "1_value"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "weeks",
+            "sortText": "1_weeks"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "witness",
+            "sortText": "1_witness"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "years",
+            "sortText": "1_years"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      20,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      23,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      24,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      25,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      26,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      27,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      14,
+      28,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      15,
+      6,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 11,
+            "line": 15
+          },
+          "start": {
+            "character": 6,
+            "line": 15
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      15,
+      14,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 15
+          },
+          "start": {
+            "character": 14,
+            "line": 15
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      15,
+      19,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**method:** `materialized_as(...)`\n\n**Capability:** `typeql.dimensions`\n\n**Result:** `source`\n\n**Arguments:** 1"
+        },
+        "range": {
+          "end": {
+            "character": 34,
+            "line": 15
+          },
+          "start": {
+            "character": 19,
+            "line": 15
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      19,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "as_type",
+            "sortText": "3_as_type"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "case",
+            "sortText": "3_case"
+          },
+          {
+            "detail": "Common function · Nullable",
+            "kind": 2,
+            "label": "coalesce",
+            "sortText": "3_coalesce"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "count",
+            "sortText": "3_count"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "declare",
+            "sortText": "3_declare"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "defined",
+            "sortText": "3_defined"
+          },
+          {
+            "detail": "Common function · Comparable",
+            "kind": 2,
+            "label": "eq",
+            "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "from",
+            "sortText": "3_from"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "is",
+            "sortText": "3_is"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "is_not",
+            "sortText": "3_is_not"
+          },
+          {
+            "detail": "Common function · Window",
+            "kind": 2,
+            "label": "lag",
+            "sortText": "3_lag"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "literal",
+            "sortText": "3_literal"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          },
+          {
+            "detail": "Common function · Comparable",
+            "kind": 2,
+            "label": "ne",
+            "sortText": "3_ne"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "parameter",
+            "sortText": "3_parameter"
+          },
+          {
+            "detail": "Common function · Window",
+            "kind": 2,
+            "label": "row_number",
+            "sortText": "3_row_number"
+          },
+          {
+            "detail": "Common function · Dimension",
+            "kind": 2,
+            "label": "top",
+            "sortText": "3_top"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "uniq",
+            "sortText": "3_uniq"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "with_namespace",
+            "sortText": "3_with_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      20,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      23,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      24,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      25,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      26,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      27,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      28,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      29,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      30,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      31,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      32,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      33,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      15,
+      34,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      16,
+      0,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 5,
+            "line": 16
+          },
+          "start": {
+            "character": 0,
+            "line": 16
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      16,
+      6,
+      null
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      6,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.adjusted",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L13)"
+            },
+            "kind": 5,
+            "label": "adjusted",
+            "sortText": "1_adjusted"
+          },
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          },
+          {
+            "detail": "Number · full · example.next_amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L10)"
+            },
+            "kind": 5,
+            "label": "next_amount",
+            "sortText": "1_next_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      7,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      8,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      16,
+      11,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 15,
+            "line": 16
+          },
+          "start": {
+            "character": 11,
+            "line": 16
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      16,
+      16,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\nInvertible on its image.\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 16
+          },
+          "start": {
+            "character": 16,
+            "line": 16
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      16,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.adjusted",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L13)"
+            },
+            "kind": 5,
+            "label": "adjusted",
+            "sortText": "1_adjusted"
+          },
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          },
+          {
+            "detail": "Number · full · example.next_amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L10)"
+            },
+            "kind": 5,
+            "label": "next_amount",
+            "sortText": "1_next_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      17,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      16,
+      18,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      17,
+      0,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 5,
+            "line": 17
+          },
+          "start": {
+            "character": 0,
+            "line": 17
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      17,
+      6,
+      null
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      6,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.adjusted",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L13)"
+            },
+            "kind": 5,
+            "label": "adjusted",
+            "sortText": "1_adjusted"
+          },
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          },
+          {
+            "detail": "Number · full · example.next_amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L10)"
+            },
+            "kind": 5,
+            "label": "next_amount",
+            "sortText": "1_next_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      7,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      8,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      9,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      10,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      11,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      12,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      17,
+      15,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 19,
+            "line": 17
+          },
+          "start": {
+            "character": 15,
+            "line": 17
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      17,
+      20,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`Number`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L5)\n\nDeclared at [`amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 26,
+            "line": 17
+          },
+          "start": {
+            "character": 20,
+            "line": 17
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      20,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.adjusted",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L13)"
+            },
+            "kind": 5,
+            "label": "adjusted",
+            "sortText": "1_adjusted"
+          },
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          },
+          {
+            "detail": "Number · full · example.next_amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L10)"
+            },
+            "kind": 5,
+            "label": "next_amount",
+            "sortText": "1_next_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.adjusted",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L13)"
+            },
+            "kind": 5,
+            "label": "adjusted",
+            "sortText": "1_adjusted"
+          },
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      23,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      24,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      25,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      17,
+      26,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      18,
+      0,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 5,
+            "line": 18
+          },
+          "start": {
+            "character": 0,
+            "line": 18
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      18,
+      6,
+      null
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      6,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.adjusted",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L13)"
+            },
+            "kind": 5,
+            "label": "adjusted",
+            "sortText": "1_adjusted"
+          },
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          },
+          {
+            "detail": "Number · full · example.next_amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L10)"
+            },
+            "kind": 5,
+            "label": "next_amount",
+            "sortText": "1_next_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      7,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      8,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      9,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      10,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      11,
+      {
+        "isIncomplete": false,
+        "items": []
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      18,
+      14,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 18,
+            "line": 18
+          },
+          "start": {
+            "character": 14,
+            "line": 18
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      18,
+      19,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**metric:** [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\n**Domain:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5) → [`String`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L4)\n\nDeclared at [`label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n**Functions**\n`contains()`, `lower()`, `regexp_like()`, `split_part()`, `strip()`, `substring()`, `to_boolean()`, `to_date()`, `to_datetime()`, `to_number()`, `to_time()`, `upper()`\n\n**Common functions**\n`..()`, `as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 24,
+            "line": 18
+          },
+          "start": {
+            "character": 19,
+            "line": 18
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      19,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Number · full · example.adjusted",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.adjusted`](file://$SDK_ROOT/examples/project.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L13)"
+            },
+            "kind": 5,
+            "label": "adjusted",
+            "sortText": "1_adjusted"
+          },
+          {
+            "detail": "Number · full · example.amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.amount`](file://$SDK_ROOT/examples/project.lua#L8)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L8)"
+            },
+            "kind": 5,
+            "label": "amount",
+            "sortText": "1_amount"
+          },
+          {
+            "detail": "Number · full · example.id",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.id`](file://$SDK_ROOT/examples/project.lua#L7)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L7)"
+            },
+            "kind": 5,
+            "label": "id",
+            "sortText": "1_id"
+          },
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          },
+          {
+            "detail": "Number · full · example.next_amount",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.next_amount`](file://$SDK_ROOT/examples/project.lua#L10)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L10)"
+            },
+            "kind": 5,
+            "label": "next_amount",
+            "sortText": "1_next_amount"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      20,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      23,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      18,
+      24,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "String · full · example.label",
+            "documentation": {
+              "kind": "markdown",
+              "value": "\n\n**Binding:** [`example.label`](file://$SDK_ROOT/examples/project.lua#L9)\n\n**Imported in:** [`$SDK_ROOT/examples/project.lua`](file://$SDK_ROOT/examples/project.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/project.lua#L9)"
+            },
+            "kind": 5,
+            "label": "label",
+            "sortText": "1_label"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      19,
+      0,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `example_storage`"
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      19,
+      8,
+      null
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      19,
+      8,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      19,
+      9,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      19,
+      10,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      19,
+      11,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      19,
+      12,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      19,
+      13,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      19,
+      16,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 21,
+            "line": 19
+          },
+          "start": {
+            "character": 16,
+            "line": 19
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      20,
+      0,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**dimension:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\nDeclared at [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example.Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `declare()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+        },
+        "range": {
+          "end": {
+            "character": 4,
+            "line": 20
+          },
+          "start": {
+            "character": 0,
+            "line": 20
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      20,
+      5,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**method:** `from(...)`\n\n**Capability:** `typeql.dimensions`\n\n**Result:** `receiver`\n\n**Arguments:** 3"
+        },
+        "range": {
+          "end": {
+            "character": 9,
+            "line": 20
+          },
+          "start": {
+            "character": 5,
+            "line": 20
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      5,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "as_type",
+            "sortText": "3_as_type"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "case",
+            "sortText": "3_case"
+          },
+          {
+            "detail": "Common function · Nullable",
+            "kind": 2,
+            "label": "coalesce",
+            "sortText": "3_coalesce"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "count",
+            "sortText": "3_count"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "declare",
+            "sortText": "3_declare"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "defined",
+            "sortText": "3_defined"
+          },
+          {
+            "detail": "Common function · Comparable",
+            "kind": 2,
+            "label": "eq",
+            "sortText": "3_eq"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "from",
+            "sortText": "3_from"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "is",
+            "sortText": "3_is"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "is_not",
+            "sortText": "3_is_not"
+          },
+          {
+            "detail": "Common function · Window",
+            "kind": 2,
+            "label": "lag",
+            "sortText": "3_lag"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "literal",
+            "sortText": "3_literal"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "materialized_as",
+            "sortText": "3_materialized_as"
+          },
+          {
+            "detail": "Common function · Comparable",
+            "kind": 2,
+            "label": "ne",
+            "sortText": "3_ne"
+          },
+          {
+            "detail": "Common function · Symbol",
+            "kind": 2,
+            "label": "parameter",
+            "sortText": "3_parameter"
+          },
+          {
+            "detail": "Common function · Window",
+            "kind": 2,
+            "label": "row_number",
+            "sortText": "3_row_number"
+          },
+          {
+            "detail": "Common function · Dimension",
+            "kind": 2,
+            "label": "top",
+            "sortText": "3_top"
+          },
+          {
+            "detail": "Common function · AggregateAny",
+            "kind": 2,
+            "label": "uniq",
+            "sortText": "3_uniq"
+          },
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "with_namespace",
+            "sortText": "3_with_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      6,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "from",
+            "sortText": "3_from"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      7,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "from",
+            "sortText": "3_from"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      8,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "from",
+            "sortText": "3_from"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      9,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Common function · Dimensions",
+            "kind": 2,
+            "label": "from",
+            "sortText": "3_from"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      20,
+      10,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**namespace:** `example_storage`"
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      20,
+      18,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**table:** `example.ITEMS`\n\n**Rows:** [`Item`](file://$SDK_ROOT/examples/project.lua#L5)\n\n**Binding:** [`example_storage.ITEMS`](file://$SDK_ROOT/examples/project.lua#L20)\n\n**Columns**\n`ID`, `AMOUNT`, `LABEL`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`adjusted`](file://$SDK_ROOT/examples/project.lua#L13): `Number` — full · example.adjusted\n- [`amount`](file://$SDK_ROOT/examples/project.lua#L8): `Number` — full · example.amount\n- [`id`](file://$SDK_ROOT/examples/project.lua#L7): `Number` — full · example.id\n- [`label`](file://$SDK_ROOT/examples/project.lua#L9): `String` — full · example.label\n- [`next_amount`](file://$SDK_ROOT/examples/project.lua#L10): `Number` — full · example.next_amount\n\n**Functions**\n`with_inverse()`"
+        },
+        "range": {
+          "end": {
+            "character": 23,
+            "line": 20
+          },
+          "start": {
+            "character": 18,
+            "line": 20
+          }
+        }
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      18,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      19,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      20,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "completion",
+      20,
+      23,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "table",
+            "kind": 22,
+            "label": "ITEMS",
+            "sortText": "1_ITEMS"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/project.lua",
+      "hover",
+      21,
       7,
       {
         "contents": {
@@ -5880,11 +8350,11 @@
         "range": {
           "end": {
             "character": 11,
-            "line": 14
+            "line": 21
           },
           "start": {
             "character": 7,
-            "line": 14
+            "line": 21
           }
         }
       }

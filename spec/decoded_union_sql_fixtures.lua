@@ -48,7 +48,7 @@ return function(empty)
       },shape={
         contains={"'YYYY-MM-DD'"},excludes={"'YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM'"},
       }},
-      {selector='sql.decoded_union.fixed_decimal_text',expected={
+      {selector='sql.decoded_union.fixed_decimal_text',native_numeric_text_columns={'plain','mixed'},expected={
         {plain='42',mixed='42'},
         {plain='-123456789012345678901234567890.12345678',mixed='-123456789012345678901234567890.12345678'},
         {plain='0.000000000000000000000125',mixed='0.000000000000000000000125'},
@@ -63,12 +63,12 @@ return function(empty)
       {selector='sql.decoded_union.canonical_amount',expected={
         {amount='all'}, {amount='42'}, {amount='0.125'},
       },shape={
-        structure={["function:RTRIM"]={min=1},["function:ARRAY_CONSTRUCT"]=0,["function:TYPEOF"]=0},
+        structure={["function:TO_VARCHAR"]={min=1},["function:RTRIM"]=0,["function:ARRAY_CONSTRUCT"]=0,["function:TYPEOF"]=0},
       }},
-      {selector='sql.decoded_union.canonical_ratio',expected={
+      {selector='sql.decoded_union.canonical_ratio',native_numeric_text_columns={'ratio','tenth'},expected={
         {ratio='summary',tenth='0.1'}, {ratio='21',tenth='other'}, {ratio='0.0625',tenth='other'},
       },shape={
-        structure={["operator:/"]={min=1},["function:RTRIM"]={min=1},["function:ARRAY_CONSTRUCT"]=0,["function:TYPEOF"]=0},
+        structure={["operator:/"]={min=1},["function:TO_VARCHAR"]={min=1},["function:RTRIM"]=0,["function:ARRAY_CONSTRUCT"]=0,["function:TYPEOF"]=0},
       }},
       {selector='sql.decoded_union.unit_equality',expected={
         {id=1,rolled=true}, {id=2,rolled=false}, {id=3,rolled=false},

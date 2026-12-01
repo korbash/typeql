@@ -82,13 +82,9 @@ fn a_fallible_conversion_is_guarded_where_each_input_is_evaluated() {
             .is_some_and(|(guard, cast)| guard < cast)
             && line.contains(" AS NUMBER(38,0)) END")
     };
-    for prefix in ["PARTITION BY ", "WHERE (", "GROUP BY "] {
-        let arm = query.lines().find_map(|line| line.split_once(prefix));
-        assert!(arm.is_some_and(|(_, arm)| checked_arm(arm)), "{query}");
-    }
     let key = query
         .lines()
-        .find(|line| checked_arm(line) && line.contains(r#" AS "__typeql_lookup_key_"#))
+        .find(|line| checked_arm(line) && line.contains(r#" AS "k"#))
         .and_then(|line| line.rsplit_once(" AS "))
         .map(|(_, name)| name.trim_end_matches(','))
         .expect(&query);
@@ -97,6 +93,10 @@ fn a_fallible_conversion_is_guarded_where_each_input_is_evaluated() {
         .find(|line| line.contains("JOIN \"details\""))
         .expect(&query);
     assert!(join.contains(key), "{query}");
-    assert_eq!(query.matches("CAST(").count(), 4, "{query}");
+    for prefix in ["PARTITION BY ", "WHERE (", "GROUP BY "] {
+        let reader = query.lines().find_map(|line| line.split_once(prefix));
+        assert!(reader.is_some_and(|(_, reader)| reader.contains(key)), "{query}");
+    }
+    assert_eq!(query.matches("CAST(").count(), 1, "{query}");
     assert!(!query.contains("TRY_"), "{query}");
 }

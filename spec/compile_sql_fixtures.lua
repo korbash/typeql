@@ -74,13 +74,13 @@ return {
       }),
       query('summary','summary_display',{{count=2}},{structure={["function:COUNT"]={min=1}}}),
       query('selected','selected_source',{{id='visible'}},{structure={["column:ID"]={min=1},["column:HIDDEN"]=0}},{{only={'id'}}}),
-      failure('hidden','hidden_read','metric hidden has no explicitly selected physical binding'),
+      failure('hidden','hidden_read','no storage is selected for metric hidden in display column value (contracts.lua:50)'),
       query('subtotals','all_sites',{{sensors=2,repeat_sensors=1}},{structure={["clause:group_by"]={min=1},["function:COUNT_ONE"]={min=1}}}),
       query('product','display_product',{
         {amount=6,optional_amount=null,enabled=false,label='a'},{amount=10,optional_amount=5,enabled=true,label='b'},
       },{structure={["column:OPTIONAL_CURRENCY"]={min=1},["table:\"fixture\".\"flat_products\""]={min=1}},metrics={array_values=0}}),
       query('roles','joined_roles',roles,{structure={["join:cross"]={min=1},["alias:buyer_email"]={min=1},["alias:seller_email"]={min=1}}}),
-      failure('unbound','unbound','no explicitly selected physical implementation'),
+      failure('unbound','unbound','no storage is selected for set A (contracts.lua:124)'),
       query('renamed','label_provider',{{labelled='hello',is_bot=false}},{structure={["function:LOWER"]={min=1},["alias:labelled"]={min=1}}},
         {{only={'label','is_bot'}},{rename={label='labelled'}}}),
       query('aliases','membership_aliases',{{id='a'},{id='b'}},{structure={["clause:where"]={min=1}}},{{only={'id'}}}),
@@ -108,6 +108,7 @@ return {
         {status='other',is_active=false,admin_name='Boris'},
         {status='active',is_active=true,admin_name=null},
       },{
+        structure={['table:"fixture"."case_users"']=1},
         fields={['/sql']=[=[
 WITH
 "__typeql_1_read_78f159bd5402" AS (
@@ -120,59 +121,52 @@ WITH
   WHERE "read_18615d29e1b4"."ID" IS NOT NULL
 ),
 
-"__typeql_2_members" AS (
-  SELECT DISTINCT
-    "q1"."ID" AS "__value_1"
-  FROM "__typeql_1_read_78f159bd5402" AS "q1"
-  WHERE (NOT COALESCE("q1"."ACTIVE", FALSE)) AND ("q1"."ID" IS NOT NULL)
+"__typeql_2_read_78f159bd5402" AS (
+  SELECT
+    "scan"."ID" AS "ID"
+  FROM "__typeql_1_read_78f159bd5402" AS "scan"
+  WHERE (NOT COALESCE("scan"."ACTIVE", FALSE))
+),
+
+"__typeql_4_read_78f159bd5402" AS (
+  SELECT
+    "scan"."ID" AS "ID",
+    "scan"."MANAGER_ID" AS "MANAGER_ID"
+  FROM "__typeql_1_read_78f159bd5402" AS "scan"
+  WHERE "scan"."ACTIVE"
 ),
 
 "__typeql_3_members" AS (
   SELECT DISTINCT
     "q1"."ID" AS "__value_1"
-  FROM "__typeql_1_read_78f159bd5402" AS "q1"
-  WHERE "q1"."ACTIVE" AND ("q1"."ID" IS NOT NULL)
+  FROM "__typeql_2_read_78f159bd5402" AS "q1"
+  WHERE ("q1"."ID" IS NOT NULL)
 ),
 
-"__typeql_4_expression_input" AS (
+"__typeql_5_members" AS (
+  SELECT DISTINCT
+    "q1"."ID" AS "__value_1"
+  FROM "__typeql_4_read_78f159bd5402" AS "q1"
+  WHERE ("q1"."ID" IS NOT NULL)
+),
+
+"__typeql_7_row" AS (
   SELECT
-    "q2"."ID" AS "__typeql_src_1",
-    "member_3"."__value_1" AS "__typeql_src_2",
-    "q2"."NAME" AS "__typeql_src_3",
-    "member_4"."__value_1" AS "__typeql_src_4",
-    "q1"."ACTIVE" AS "__typeql_src_5"
-  FROM "__typeql_1_read_78f159bd5402" AS "q1"
+    "q2"."ID" AS "c1",
+    "member_3"."__value_1" AS "c3",
+    "q2"."NAME" AS "c4",
+    CASE WHEN COALESCE(CASE WHEN ("q2"."ID" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("member_4"."__value_1" IS NOT NULL) END, FALSE) THEN 'active' ELSE 'other' END AS "v1"
+  FROM "__typeql_4_read_78f159bd5402" AS "q1"
   LEFT JOIN "__typeql_1_read_78f159bd5402" AS "q2" ON "q1"."MANAGER_ID" = "q2"."ID"
-  LEFT JOIN "__typeql_2_members" AS "member_3" ON "q2"."ID" = "member_3"."__value_1"
-  LEFT JOIN "__typeql_3_members" AS "member_4" ON "q2"."ID" = "member_4"."__value_1"
-),
-
-"__typeql_5_shared_expression" AS (
-  SELECT
-    "__typeql_row_input"."__typeql_src_1" AS "__typeql_src_1",
-    "__typeql_row_input"."__typeql_src_2" AS "__typeql_src_2",
-    "__typeql_row_input"."__typeql_src_3" AS "__typeql_src_3",
-    "__typeql_row_input"."__typeql_src_5" AS "__typeql_src_5",
-    COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_src_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_src_4" IS NOT NULL) END, FALSE) AS "__typeql_expression_4"
-  FROM "__typeql_4_expression_input" AS "__typeql_row_input"
-),
-
-"__typeql_6_shared_expression" AS (
-  SELECT
-    "__typeql_row_input"."__typeql_src_1" AS "__typeql_src_1",
-    "__typeql_row_input"."__typeql_src_2" AS "__typeql_src_2",
-    "__typeql_row_input"."__typeql_src_3" AS "__typeql_src_3",
-    "__typeql_row_input"."__typeql_src_5" AS "__typeql_src_5",
-    CASE WHEN "__typeql_row_input"."__typeql_expression_4" THEN 'active' ELSE 'other' END AS "__typeql_expression_5"
-  FROM "__typeql_5_shared_expression" AS "__typeql_row_input"
+  LEFT JOIN "__typeql_3_members" AS "member_3" ON "q2"."ID" = "member_3"."__value_1"
+  LEFT JOIN "__typeql_5_members" AS "member_4" ON "q2"."ID" = "member_4"."__value_1"
 )
 
 SELECT
-  CASE WHEN COALESCE(CASE WHEN ("__typeql_row_input"."__typeql_src_1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("__typeql_row_input"."__typeql_src_2" IS NOT NULL) END, FALSE) THEN "__typeql_row_input"."__typeql_src_3" ELSE CAST(NULL AS VARCHAR) END AS "admin_name",
-  COALESCE(("__typeql_row_input"."__typeql_expression_5" = 'active'), FALSE) AS "is_active",
-  "__typeql_row_input"."__typeql_expression_5" AS "status"
-FROM "__typeql_6_shared_expression" AS "__typeql_row_input"
-WHERE "__typeql_row_input"."__typeql_src_5"]=]},
+  CASE WHEN COALESCE(CASE WHEN ("r"."c1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("r"."c3" IS NOT NULL) END, FALSE) THEN "r"."c4" ELSE CAST(NULL AS VARCHAR) END AS "admin_name",
+  COALESCE(("r"."v1" = 'active'), FALSE) AS "is_active",
+  "r"."v1" AS "status"
+FROM "__typeql_7_row" AS "r"]=]},
         column_types={status={type='"active" | "other"',nullable=false},is_active={type='Bool',nullable=false},
           admin_name={type='Null | String',nullable=true}},
       }),

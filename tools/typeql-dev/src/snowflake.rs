@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
 
+#[path = "../../../spec/snowflake_conformance/numeric_text.rs"]
+mod numeric_text;
+
 struct Project {
     root: PathBuf,
     launcher: PathBuf,
@@ -184,28 +187,7 @@ fn decimal(value: &Value) -> Option<String> {
     } else {
         return None;
     };
-    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().ok()?),
-        None => (text, 0),
-    };
-    let negative = mantissa.starts_with('-');
-    let mantissa = mantissa.trim_start_matches(['+', '-']);
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    if whole.is_empty() && fraction.is_empty() {
-        return None;
-    }
-    let digits = format!("{whole}{fraction}");
-    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let digits = digits.trim_start_matches('0');
-    let coefficient = digits.trim_end_matches('0');
-    if coefficient.is_empty() {
-        return Some("0".into());
-    }
-    let scale = exponent
-        .checked_sub(i32::try_from(fraction.len()).ok()?)?
-        .checked_add(i32::try_from(digits.len() - coefficient.len()).ok()?)?;
+    let (negative, coefficient, scale) = numeric_text::decimal_parts(text)?;
     let sign = if negative { "-" } else { "" };
     Some(format!("{sign}{coefficient}e{scale}"))
 }
@@ -235,6 +217,22 @@ fn rows(rows: &Value, columns: &[Value]) -> Result<BTreeMap<String, usize>> {
         *counts.entry(serde_json::to_string(&row)?).or_insert(0) += 1;
     }
     Ok(counts)
+}
+
+// Only explicitly declared numeric-text outputs admit decimal/exponent variants.
+// Ordinary text, booleans and exact typed numeric columns retain their contracts.
+fn native_numeric_text_rows(input: &Value, columns: &[Value], contract: &Value) -> Value {
+    let mut result = input.clone();
+    let names = columns
+        .iter()
+        .map(|column| column["name"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    if let Some(rows) = result.as_array_mut() {
+        for row in rows {
+            numeric_text::normalize_row(row, &names, contract);
+        }
+    }
+    result
 }
 
 pub(super) fn run(sdk: &Path, args: &[String]) -> Result<()> {
@@ -394,7 +392,14 @@ fn run_cases(sdk: &Path, selected: &[String], journal: &mut impl Write) -> Resul
                 } else {
                     &columns == expected_columns
                 };
-                if !columns_match || rows(&result["rows"], actual)? != rows(&expected_rows, actual)?
+                if !columns_match
+                    || rows(
+                        &native_numeric_text_rows(&result["rows"], actual, expected),
+                        actual,
+                    )? != rows(
+                        &native_numeric_text_rows(&expected_rows, actual, expected),
+                        actual,
+                    )?
                 {
                     return Err(format!(
                         "expected {expected}, got {}",
@@ -431,6 +436,43 @@ fn run_cases(sdk: &Path, selected: &[String], journal: &mut impl Write) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_text_contract_compares_values_only_on_declared_columns() {
+        let columns = [
+            json!({"name":"native","type":"type/Text"}),
+            json!({"name":"literal","type":"type/Text"}),
+        ];
+        let contract = json!({"native_numeric_text_columns":["native"]});
+        let normalize = |v| native_numeric_text_rows(&v, &columns, &contract);
+        assert_eq!(
+            normalize(json!([["0.00000000000000000001", "text"]])),
+            normalize(json!([["1e-20", "text"]]))
+        );
+        assert_ne!(
+            normalize(json!([["0.5", "1e-20"]])),
+            normalize(json!([["0.5", "0.00000000000000000001"]]))
+        );
+        assert_ne!(
+            normalize(json!([["0.5", "text"]])),
+            normalize(json!([["0.6", "text"]]))
+        );
+    }
+
+    #[test]
+    fn numeric_text_contract_keeps_numeric_looking_text_in_mixed_rows() {
+        let columns = [json!({"name":"value"}), json!({"name":"kind"})];
+        let contract = json!({
+            "native_numeric_text_columns":["value"],
+            "native_numeric_text_when":{"column":"kind","values":[1]}
+        });
+        let normalize = |rows| native_numeric_text_rows(&rows, &columns, &contract);
+        assert_eq!(
+            normalize(json!([["7.00", 1]])),
+            normalize(json!([["7", 1]]))
+        );
+        assert_ne!(normalize(json!([["007", 2]])), normalize(json!([["7", 2]])));
+    }
 
     #[test]
     fn rows_compare_instant_and_number_values_exactly() {

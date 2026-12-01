@@ -336,3 +336,284 @@ equality_builder_owners 14
 type_checks_text 11
 casts_outside_table 19
 cast_mode_choices 23
+
+Step 8: checked returned views, tuple JSON display and calendar-year extraction
+Base: f51f7b32cb4ba121e1d90b2d50de66ee403d487d
+The owner-approved guarantee covers each saved returned view, not every
+possible externally requested projection of published declarations. check
+uses the ordinary compiler through lowering and printing; preparation is
+transient. The separate CLI preflight and displayable predicate are gone.
+
+Complete audit of 1617 step-7 models: 1361 previous successful row multisets
+are unchanged; 153 tuple refusals now execute; 3 missing-storage refusals
+are located check diagnostics. The 6 remaining successful-check SQL errors
+select files without returned dimensions and are request errors.
+model_only_query_refusals: 156 -> 0 (returned-view contract)
+Source error-site counts below are not this runtime acceptance counter.
+
+Step 8 base, measured with the current source inventory script:
+sql.rs 214
+sql/branches.rs 0
+sql/facts.rs 0
+sql/flat.rs 2137
+sql/relation.rs 2101
+sql/scalar.rs 870
+sql_text 62
+sql_text_legacy 7
+sql_macro_outside_printer 0
+sql_writers_outside_printer 0
+scalar_raw_fragments 0
+literal_syntax 0
+legacy_branch_paths 0
+disjoint_union 0
+disjoint_filters 0
+literal_disjunction 0
+branch_literals 0
+unique_facts 0
+physical_population 0
+compile_plan 0
+nominal_plans 0
+filter_time_read 0
+filter_table_read 0
+self.required( 0
+cell_formula build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result_required build=0 compile=0 storage_internal=0 shared_eval=0
+formula build=19 compile=4 storage_internal=36 shared_eval=0
+result build=0 compile=0 storage_internal=6 shared_eval=0
+require_result build=33 compile=14 storage_internal=28 shared_eval=0
+require_cell build=1 compile=0 storage_internal=7 shared_eval=0
+cell build=3 compile=0 storage_internal=12 shared_eval=12
+read build=27 compile=1 storage_internal=9 shared_eval=67
+cell_get_name build=18 compile=15 storage_internal=53 shared_eval=0
+cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
+published_bindings build=1 compile=2 storage_internal=0 shared_eval=0
+physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
+failed_recoveries build=0 compile=0 storage_internal=0 shared_eval=0
+cell_dimension_domain build=11 compile=2 storage_internal=3 shared_eval=0
+cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
+store_cell_accessors 5
+reader_cell_accessors 2
+graph_accessor_names 6
+graph_accessor_declarations 7
+cell_disk_read_paths build=0 compile=0
+cell_accessor_disk_decode_sites 0
+cell_load_disk_decode_sites 2
+fetch_closures 0
+view_memo 0
+compiler_memo 0
+renderer_memo 0
+physical_type_sites 0
+names_with_type 0
+raw_casts 0
+cast_spellings_sql_modules 4
+raw_casts_legacy 0
+raw_try_casts 2
+cast_policy_variants 0
+cast_policy_bypass 2
+cast_modes_outside_owner 0
+value_kind 0
+data_tags 2
+type_checks_legacy_spellings 0
+type_checks_typed_constructors 0
+type_checks 0
+disjoint_functions 2
+field_projections 1
+semantic_plan/inference.rs 0
+semantic_plan/evaluation/inference.rs 0
+relation_validators 1
+sql_error_sites 91
+display_type_errors 1
+generation_code_lines 14396
+binding_layer_lines 576
+equality_builders 17
+equality_builder_owners 15
+type_checks_text 9
+casts_outside_table 18
+cast_mode_choices 22
+unsupported_sql_classes 15
+legacy_year_modes 6
+
+Step 8 candidate (complete probe audit):
+sql.rs 214
+sql/branches.rs 0
+sql/facts.rs 0
+sql/flat.rs 2183
+sql/relation.rs 2106
+sql/scalar.rs 863
+sql_text 63
+sql_text_legacy 7
+sql_macro_outside_printer 0
+sql_writers_outside_printer 0
+scalar_raw_fragments 0
+literal_syntax 0
+legacy_branch_paths 0
+disjoint_union 0
+disjoint_filters 0
+literal_disjunction 0
+branch_literals 0
+unique_facts 0
+physical_population 0
+compile_plan 0
+nominal_plans 0
+filter_time_read 0
+filter_table_read 0
+self.required( 0
+cell_formula build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result_required build=0 compile=0 storage_internal=0 shared_eval=0
+formula build=19 compile=4 storage_internal=36 shared_eval=0
+result build=0 compile=0 storage_internal=6 shared_eval=0
+require_result build=33 compile=15 storage_internal=28 shared_eval=0
+require_cell build=1 compile=0 storage_internal=7 shared_eval=0
+cell build=3 compile=0 storage_internal=12 shared_eval=12
+read build=27 compile=1 storage_internal=9 shared_eval=67
+cell_get_name build=18 compile=15 storage_internal=53 shared_eval=0
+cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
+published_bindings build=1 compile=2 storage_internal=0 shared_eval=0
+physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
+failed_recoveries build=0 compile=0 storage_internal=0 shared_eval=0
+cell_dimension_domain build=11 compile=2 storage_internal=3 shared_eval=0
+cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
+store_cell_accessors 5
+reader_cell_accessors 2
+graph_accessor_names 6
+graph_accessor_declarations 7
+cell_disk_read_paths build=0 compile=0
+cell_accessor_disk_decode_sites 0
+cell_load_disk_decode_sites 2
+fetch_closures 0
+view_memo 0
+compiler_memo 0
+renderer_memo 0
+physical_type_sites 0
+names_with_type 0
+raw_casts 0
+cast_spellings_sql_modules 4
+raw_casts_legacy 0
+raw_try_casts 2
+cast_policy_variants 0
+cast_policy_bypass 2
+cast_modes_outside_owner 0
+value_kind 0
+data_tags 2
+type_checks_legacy_spellings 0
+type_checks_typed_constructors 0
+type_checks 0
+disjoint_functions 2
+field_projections 1
+semantic_plan/inference.rs 0
+semantic_plan/evaluation/inference.rs 0
+relation_validators 1
+sql_error_sites 92
+display_type_errors 1
+generation_code_lines 14618
+binding_layer_lines 614
+equality_builders 17
+equality_builder_owners 15
+type_checks_text 9
+casts_outside_table 15
+cast_mode_choices 21
+unsupported_sql_classes 4
+legacy_year_modes 0
+returned_view_preparation_owners 1
+displayability_preflights 0
+json_scalar_encoders 1
+model_only_query_refusals 0
+request_only_query_refusals 6
+phase_boundary_models 1617
+
+
+Step 8, round 3 (2026-12-01; SEMANTICS_VERSION 45)
+Full typeql-dev check passed. Returned-view preparation uses the engine worker,
+shared cancellation and one SQL-work counter; emitted bytes are not charged.
+Historical baselines above are retained. The final corpus has 1880 models.
+The positional 3+ tuple representation redesign remains explicitly deferred.
+
+sql.rs 224
+sql/branches.rs 0
+sql/facts.rs 0
+sql/flat.rs 2183
+sql/relation.rs 2167
+sql/scalar.rs 866
+sql_text 67
+sql_text_legacy 7
+sql_macro_outside_printer 0
+sql_writers_outside_printer 0
+scalar_raw_fragments 0
+literal_syntax 0
+legacy_branch_paths 0
+disjoint_union 0
+disjoint_filters 0
+literal_disjunction 0
+branch_literals 0
+unique_facts 0
+physical_population 0
+compile_plan 0
+nominal_plans 0
+filter_time_read 0
+filter_table_read 0
+self.required( 0
+cell_formula build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result build=0 compile=0 storage_internal=0 shared_eval=0
+cell_result_required build=0 compile=0 storage_internal=0 shared_eval=0
+formula build=19 compile=4 storage_internal=36 shared_eval=0
+result build=0 compile=0 storage_internal=6 shared_eval=0
+require_result build=33 compile=16 storage_internal=28 shared_eval=0
+require_cell build=1 compile=0 storage_internal=7 shared_eval=0
+cell build=3 compile=0 storage_internal=12 shared_eval=12
+read build=27 compile=1 storage_internal=9 shared_eval=67
+cell_get_name build=18 compile=15 storage_internal=53 shared_eval=0
+cell_selector_bindings build=10 compile=2 storage_internal=2 shared_eval=0
+published_bindings build=1 compile=2 storage_internal=0 shared_eval=0
+physical_binding build=1 compile=1 storage_internal=10 shared_eval=0
+failed_recoveries build=0 compile=0 storage_internal=0 shared_eval=0
+cell_dimension_domain build=11 compile=2 storage_internal=3 shared_eval=0
+cell_display_value build=1 compile=2 storage_internal=1 shared_eval=0
+store_cell_accessors 5
+reader_cell_accessors 2
+graph_accessor_names 6
+graph_accessor_declarations 7
+cell_disk_read_paths build=0 compile=0
+cell_accessor_disk_decode_sites 0
+cell_load_disk_decode_sites 2
+fetch_closures 0
+view_memo 0
+compiler_memo 0
+renderer_memo 0
+physical_type_sites 0
+names_with_type 0
+raw_casts 0
+cast_spellings_sql_modules 4
+raw_casts_legacy 0
+raw_try_casts 2
+cast_policy_variants 0
+cast_policy_bypass 2
+cast_modes_outside_owner 0
+value_kind 0
+data_tags 2
+type_checks_legacy_spellings 0
+type_checks_typed_constructors 0
+type_checks 0
+disjoint_functions 2
+field_projections 1
+semantic_plan/inference.rs 0
+semantic_plan/evaluation/inference.rs 0
+relation_validators 1
+sql_error_sites 115
+display_type_errors 1
+generation_code_lines 14801
+binding_layer_lines 623
+equality_builders 17
+equality_builder_owners 15
+type_checks_text 9
+casts_outside_table 15
+cast_mode_choices 22
+unsupported_sql_classes 4
+legacy_year_modes 0
+returned_view_preparation_owners 1
+displayability_preflights 0
+json_scalar_encoders 1
+model_only_query_refusals 0
+request_only_query_refusals 16
+phase_boundary_models 1880

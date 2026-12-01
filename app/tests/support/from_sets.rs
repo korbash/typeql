@@ -1688,7 +1688,8 @@ groups.label = groups.detail.label
     let shape = sql_execution::profile(&sql);
     // The text part has no key: only the numeric part reaches the grouping.
     assert!(
-        shape.occurrences("clause:group_by") > 0 && shape.occurrences("table:\"db\".\"STRINGS\"") == 0,
+        shape.occurrences("clause:group_by") > 0
+            && shape.occurrences("table:\"db\".\"STRINGS\"") == 0,
         "{sql}"
     );
     assert!(
@@ -1851,9 +1852,7 @@ return out
         .cte_tables;
     // The physical read decodes the mixed key once: its only cast reads the
     // key element under the check of that element's kind.
-    let is_get = |expression: &Expr| {
-        matches!(expression, Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"))
-    };
+    let is_get = |expression: &Expr| matches!(expression, Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"));
     let kind_check = |condition: &Expr| {
         matches!(condition, Expr::InList { expr, list, negated: false }
             if matches!(expr.as_ref(), Expr::Function(call)
@@ -1880,7 +1879,10 @@ return out
         let _: ControlFlow<()> = visit_expressions(&select.projection, |expression| {
             if let Expr::Case { conditions, .. } = expression {
                 for branch in conditions {
-                    if reads_entries && raw_integer_cast(&branch.result) && kind_check(&branch.condition) {
+                    if reads_entries
+                        && raw_integer_cast(&branch.result)
+                        && kind_check(&branch.condition)
+                    {
                         let mut gets = 0;
                         let _: ControlFlow<()> = visit_expressions(&branch.condition, |test| {
                             gets += usize::from(is_get(test));
@@ -2569,7 +2571,10 @@ return rows
     let sql = compile(&model);
     let shape = sql_execution::profile(&sql);
     assert_eq!(shape.occurrences("expression:case"), 0, "{sql}");
-    assert!(!sql.contains("'never'") && !sql.contains("'other'"), "{sql}");
+    assert!(
+        !sql.contains("'never'") && !sql.contains("'other'"),
+        "{sql}"
+    );
     assert_eq!(
         sql_execution::check(
             &json!({"tables": [{"database":"fixture","name":"ITEMS","fields":[
@@ -2728,7 +2733,10 @@ return out
 /// reference to `User 42 | Bot 42` keeps them apart.
 #[test]
 fn groups_by_a_reference_keep_facts_of_different_bases_with_one_key_apart() {
-    let model = Model::new(&[("demo/model.lua", &actor_groups("tq.Integer", "{ID=42}", "deal.buyer"))]);
+    let model = Model::new(&[(
+        "demo/model.lua",
+        &actor_groups("tq.Integer", "{ID=42}", "deal.buyer"),
+    )]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
     assert_eq!(
@@ -2747,7 +2755,10 @@ fn groups_by_a_reference_keep_facts_of_different_bases_with_one_key_apart() {
 /// identities are text (semantics §7.8).
 #[test]
 fn groups_by_a_reference_to_identities_of_different_kinds_are_not_merged() {
-    let model = Model::new(&[("demo/model.lua", &actor_groups("tq.String", "{ID='42'}", "deal.bot_key"))]);
+    let model = Model::new(&[(
+        "demo/model.lua",
+        &actor_groups("tq.String", "{ID='42'}", "deal.bot_key"),
+    )]);
     assert_errors(&model.rebuild(), &[]);
     let sql = compile(&model);
     assert_eq!(

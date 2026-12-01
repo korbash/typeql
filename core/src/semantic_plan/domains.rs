@@ -49,6 +49,20 @@ impl Domain {
         matches!(self.source, Source::Image { .. })
     }
 
+    pub(crate) fn image_input_type(&self) -> Option<&Type> {
+        let Source::Image { input, .. } = &self.source else {
+            return None;
+        };
+        let mut source = input.as_ref();
+        loop {
+            match source {
+                Source::Filter { input, .. } => source = input,
+                Source::Nominal { domain } => return Some(domain),
+                _ => return None,
+            }
+        }
+    }
+
     pub(crate) fn typed(upper: Type) -> Self {
         Self {
             source: Source::Nominal {
@@ -239,7 +253,13 @@ pub(super) fn source_covers(
             return Ok(true);
         }
     }
-    if domain.comparison_key()? == receiver.comparison_key()? {
+    // Different recipe operations cannot have equal serialized keys. In a
+    // filter chain, serializing the entire remaining receiver at every step
+    // makes this proof quadratic (and normalizing every prefix cubic).
+    // Reject unequal operations before comparing their complete recipes.
+    if std::mem::discriminant(domain) == std::mem::discriminant(receiver)
+        && domain.same_recipe(receiver)?
+    {
         return Ok(true);
     }
     if let Source::Nominal { domain } = receiver {
@@ -332,7 +352,7 @@ fn disjoint(a: &Source, b: &Source) -> Result<bool> {
                 proof: Some(right),
                 ..
             },
-        ) if left.disjoint(right, || Ok(a.comparison_key()? == b.comparison_key()?))? => Ok(true),
+        ) if left.disjoint(right, || a.same_recipe(b))? => Ok(true),
         (
             Source::Filter {
                 input,

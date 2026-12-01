@@ -19,7 +19,9 @@ Item.following=i.mirror\n\
 return true\n";
 const GOOD: &str = "local tq=require('typeql')\n\
 local ns=tq.namespace('good');tq.use(ns);tq.set_default_namespace(ns)\n\
-ns.Safe=tq.dimension();ns.Safe:declare('safe',tq.Number)\n\
+ns.Safe=tq.dimension();ns.Safe:declare('safe',tq.Number,{inverse=true})\n\
+local source=tq.catalog{schema=ns.Safe,rows={{SAFE=1}}};source.SAFE=ns.Safe.safe\n\
+tq.namespace('dwh').SAFE=source;ns.Safe:from{tq.namespace('dwh').SAFE}\n\
 local safe=ns.Safe.safe\nreturn ns.Safe\n";
 const ENTRY: &str = "require('demo.good')\nrequire('demo.bad')\nrequire('demo.reader')\nrequire('demo.dynamic')\nrequire('view')\nreturn require('demo.forward').Item\n";
 const VIEW: &str = "local tq=require('typeql')\ntq.use('bad');local ns=tq.namespace('bad')\nlocal field=ns.Item.field\n";

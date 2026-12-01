@@ -1,7 +1,6 @@
 //! Scalar carriers shared by column binding, projection and dialect lowering.
-use super::{
-    Binary, Call, Guard, NativeOp, Result, ScalarCall, Sql, SqlSyntax, StorageKind, Unary,
-};
+use super::relation::FormatMask;
+use super::{Call, Guard, NativeOp, Result, ScalarCall, Sql, SqlSyntax, StorageKind};
 use crate::formula::Operator;
 pub(crate) use crate::model::PhysicalType;
 use crate::semantic_plan::{dates::Unit, identity::BuiltinKind, Type};
@@ -142,7 +141,6 @@ pub(in crate::sql) enum CastMode {
     Checked,
     GuardedChecked,
     Try,
-    LegacyYearNumber,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -201,14 +199,16 @@ impl Cast {
 
     pub(in crate::sql) fn nullable(self, args: &[Sql]) -> bool {
         args.iter().any(Sql::nullable)
-            || matches!(
-                self.mode,
-                CastMode::GuardedChecked | CastMode::Try | CastMode::LegacyYearNumber
-            )
+            || matches!(self.mode, CastMode::GuardedChecked | CastMode::Try)
+    }
+
+    pub(in crate::sql) fn formatted_may_raise(self, argument_count: usize) -> bool {
+        self.may_raise()
+            || (argument_count > 1 && self.flavor == CastFlavor::Text && self.mode != CastMode::Try)
     }
 
     pub(in crate::sql) fn may_raise(self) -> bool {
-        !matches!(self.mode, CastMode::Try | CastMode::LegacyYearNumber)
+        !matches!(self.mode, CastMode::Try)
             && (may_reject(self.source, self.target)
                 || self.flavor == CastFlavor::Timestamp && self.source != PhysicalType::Timestamp)
     }
@@ -298,9 +298,7 @@ pub(crate) fn validate_public_cast(
         return Ok(());
     }
     let source = PhysicalType::logical(&nonnull)?;
-    let supported = source.conversion(target) != Conversion::Unsupported
-        || (matches!(function, ScalarCall::CastNumber)
-            && nonnull.subtype(types.require("Year")?)?);
+    let supported = source.conversion(target) != Conversion::Unsupported;
     require_conversion(source, target, supported.then_some(()))
 }
 
@@ -379,15 +377,11 @@ pub(super) fn recover(value: &Sql, source: PhysicalType, target: PhysicalType) -
 }
 
 pub(super) fn model_cast(
-    operation: &str,
     value: &Sql,
     source: PhysicalType,
     target: PhysicalType,
     guard: Option<&Guard>,
 ) -> Result<Sql> {
-    if operation == "cast_number" && source == PhysicalType::Date {
-        return Ok(deferred_year_number(value));
-    }
     let target = if source == PhysicalType::Bool && target == PhysicalType::Decimal {
         PhysicalType::Int
     } else {
@@ -425,22 +419,9 @@ pub(super) fn selected_payload(value: &Sql, target: PhysicalType, condition: Sql
     })
 }
 
-/// Retain the existing Year result until calendar-year conversion is defined
-/// in Step 8. Other unsupported temporal-to-number conversions are rejected.
-fn deferred_year_number(value: &Sql) -> Sql {
-    Sql::value(
-        super::ValueOp::Cast(Cast::new(
-            PhysicalType::Date,
-            PhysicalType::Decimal,
-            CastMode::LegacyYearNumber,
-        )),
-        [value.clone()],
-    )
-}
-
 pub(super) fn apply_cast(value: &Sql, source: PhysicalType, mut op: Cast) -> Result<Sql> {
     let supported = match source.conversion(op.target) {
-        Conversion::Unsupported => op.mode == CastMode::LegacyYearNumber && source == op.source,
+        Conversion::Unsupported => false,
         Conversion::Lossy => {
             (op.permits_loss && source == op.source)
                 || (op.refine_integer
@@ -546,7 +527,7 @@ pub(super) fn in_utc(value: &Sql) -> Sql {
 }
 
 pub(super) fn utc_date(value: &Sql) -> Sql {
-    let date = Sql::call(Call::ToChar, [value.clone(), Sql::text("YYYY-MM-DD")]);
+    let date = Sql::call(Call::ToCharFixed(FormatMask::Date), [value.clone()]);
     datetime_function([binary(
         Operator::Concat,
         date,
@@ -593,193 +574,28 @@ pub(super) fn add_seconds(value: &Sql, seconds: &Sql, date: bool) -> Result<Sql>
 }
 
 fn binary(operator: Operator, left: impl Into<Sql>, right: impl Into<Sql>) -> Sql {
-    Sql::binary(operator, left, right, false)
+    Sql::bounded_binary(operator, left, right)
+}
+
+/// JSON encoding belongs to scalar lowering, after the typed carrier is known.
+/// Use ordinary scalar operations so both dialects share escaping and formatting.
+pub(super) fn json_scalar(text: &Sql, physical: PhysicalType) -> Sql {
+    match physical {
+        PhysicalType::Int | PhysicalType::Decimal | PhysicalType::Double | PhysicalType::Bool => {
+            text.clone()
+        }
+        _ => Sql::call(Call::ToJson, [render_variant(text)]),
+    }
 }
 
 fn length(value: &Sql) -> Sql {
     Sql::call(Call::Length, [value.clone()])
 }
-
-fn like(value: &Sql, pattern: &str) -> Sql {
-    Sql::compare(Binary::Like, value, Sql::text(pattern), false)
-}
-
-fn call_with_text(call: Call, value: &Sql, text: &str) -> Sql {
-    Sql::call(call, [value.clone(), Sql::text(text)])
-}
-
-fn split_part(value: &Sql, separator: &str, index: i32) -> Sql {
-    Sql::call(
-        Call::SplitPart,
-        [value.clone(), Sql::text(separator), Sql::int(index)],
-    )
-}
-
-fn parenthesized(value: Sql) -> Sql {
-    Sql::native(NativeOp::Parenthesized, [value])
-}
-
-fn decimal_double(value: &Sql) -> Sql {
-    // Snowflake's positional format can round small DOUBLEs to zero and can
-    // switch to scientific notation for large ones. TME is its text-minimal
-    // scientific format. Move the decimal point without rounding its digits.
-    use Operator::*;
-    let scientific = call_with_text(Call::ToChar, value, "TME");
-    let mantissa = split_part(&scientific, "E", 1);
-    let digits = Sql::call(
-        Call::Replace,
-        [
-            call_with_text(Call::Ltrim, &mantissa, "-"),
-            Sql::text("."),
-            Sql::text(""),
-        ],
-    );
-    let point = parenthesized(binary(Add, Sql::int(1), scientific_exponent(&scientific)));
-    let sign = Sql::native_case(
-        None,
-        [(binary(Less, value, Sql::int(0)), Sql::text("-"))],
-        Some(Sql::text("")),
-    );
-    let specials = ["NaN", "inf", "-inf"].map(|text| {
-        (
-            checked_function(CastFlavor::Double, PhysicalType::Double, [Sql::text(text)]),
-            Sql::text(text),
-        )
-    });
-    Sql::native_case(
-        Some(value.clone()),
-        specials,
-        Some(parenthesized(binary(
-            Concat,
-            sign,
-            place_decimal_point(&digits, &point),
-        ))),
-    )
-}
-
-fn decimal_fixed(value: &Sql) -> Sql {
-    // Snowflake keeps the scale of NUMBER when converting to VARCHAR, e.g.
-    // 42.00::NUMBER(10,2) displays as 42.00 and AVG may display 1.500000.
-    // Strip the fractional padding while preserving integers such as 420.
-    let text = render_text(value);
-    let trimmed = call_with_text(Call::Rtrim, &call_with_text(Call::Rtrim, &text, "0"), ".");
-    Sql::native_case(None, [(like(&text, "%.%"), trimmed)], Some(text))
-}
-
-fn decimal_variant(value: &Sql) -> Sql {
-    // VARIANT can serialize a fixed-point value with an exponent. Casting the
-    // whole value to NUMBER would apply one fixed scale and could round it.
-    // Normalize the coefficient as digits, keeping the original scale in
-    // the decimal-point position.
-    use Operator::*;
-    let scientific = Sql::call(Call::Upper, [render_text(value)]);
-    let mantissa = split_part(&scientific, "E", 1);
-    let unsigned = call_with_text(Call::Ltrim, &mantissa, "-");
-    let original = Sql::call(
-        Call::Replace,
-        [unsigned.clone(), Sql::text("."), Sql::text("")],
-    );
-    let coefficient = Sql::native(
-        NativeOp::Coalesce,
-        [
-            Sql::call(
-                Call::NullIf,
-                [call_with_text(Call::Ltrim, &original, "0"), Sql::text("")],
-            ),
-            Sql::text("0"),
-        ],
-    );
-    let digits = call_with_text(Call::Rtrim, &coefficient, "0");
-    let point = parenthesized(binary(
-        Add,
-        binary(
-            Subtract,
-            binary(
-                Add,
-                length(&split_part(&unsigned, ".", 1)),
-                scientific_exponent(&scientific),
-            ),
-            length(&original),
-        ),
-        length(&coefficient),
-    ));
-    let sign = Sql::native_case(
-        None,
-        [(like(&mantissa, "-%"), Sql::text("-"))],
-        Some(Sql::text("")),
-    );
-    let formatted = Sql::native_case(
-        None,
-        [(binary(Equal, &digits, Sql::text("")), Sql::text("0"))],
-        Some(parenthesized(binary(
-            Concat,
-            sign,
-            place_decimal_point(&digits, &point),
-        ))),
-    );
-    Sql::native_case(
-        None,
-        [(like(&scientific, "%E%"), formatted)],
-        Some(decimal_fixed(value)),
-    )
-}
-
-fn scientific_exponent(scientific: &Sql) -> Sql {
-    let text = split_part(scientific, "E", 2);
-    cast_scalar(
-        &text,
-        PhysicalType::Text,
-        PhysicalType::Int,
-        CastMode::Checked,
-    )
-}
-
-fn place_decimal_point(digits: &Sql, point: &Sql) -> Sql {
-    use Operator::*;
-    let repeat = |count| Sql::call(Call::Repeat, [Sql::text("0"), count]);
-    let lower = binary(
-        Concat,
-        binary(
-            Concat,
-            Sql::text("0."),
-            repeat(Sql::unary(Unary::Negative, point, false)),
-        ),
-        digits,
-    );
-    let upper = binary(
-        Concat,
-        digits,
-        repeat(binary(Subtract, point, length(digits))),
-    );
-    let inside = binary(
-        Concat,
-        binary(
-            Concat,
-            Sql::call(Call::Substr, [digits.clone(), Sql::int(1), point.clone()]),
-            Sql::text("."),
-        ),
-        Sql::call(
-            Call::Substr,
-            [digits.clone(), binary(Add, point, Sql::int(1))],
-        ),
-    );
-    Sql::native_case(
-        None,
-        [
-            (binary(LessEqual, point, Sql::int(0)), lower),
-            (binary(GreaterEqual, point, length(digits)), upper),
-        ],
-        Some(inside),
-    )
-}
-
-/// Canonical display for a payload whose physical type is already known.
+/// Database-native display for a payload whose physical type is already known.
 pub(super) fn display(value: &Sql, physical: PhysicalType, mask: u8) -> Sql {
     use PhysicalType::*;
     match physical {
-        Int => render_text(value),
-        Decimal => decimal_variant(value),
-        Double => decimal_double(value),
+        Int | Decimal | Double => render_text(value),
         Text => value.clone(),
         Bool => Sql::native_case(
             None,
@@ -798,18 +614,16 @@ pub(super) fn display(value: &Sql, physical: PhysicalType, mask: u8) -> Sql {
             ],
             Some(Sql::text("false")),
         ),
-        Date => call_with_text(Call::ToChar, value, "YYYY-MM-DD"),
-        Timestamp if mask & 2 != 0 => call_with_text(
-            Call::ToChar,
-            &in_utc(value),
-            r#"YYYY-MM-DD"T"HH24:MI:SS.FF9TZH:TZM"#,
-        ),
+        Date => Sql::call(Call::ToCharFixed(FormatMask::Date), [value.clone()]),
+        Timestamp if mask & 2 != 0 => {
+            Sql::call(Call::ToCharFixed(FormatMask::Timestamp), [in_utc(value)])
+        }
         Timestamp => display(
             &cast_scalar(value, Timestamp, Date, CastMode::Checked),
             Date,
             mask,
         ),
-        Time => call_with_text(Call::ToChar, value, "HH24:MI:SS.FF9"),
+        Time => Sql::call(Call::ToCharFixed(FormatMask::Time), [value.clone()]),
         Variant => render_text(value),
     }
 }

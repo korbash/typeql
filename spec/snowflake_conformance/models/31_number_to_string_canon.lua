@@ -9,7 +9,8 @@ local A, a = base("A", tq.Integer, {x = tq.Number}, {
 local out = A:with_namespace(O)
 out.id = a.id
 out.txt = a.x:to_string()
-out.is01 = a.x:to_string():eq("0.1")
+-- Non-integral native text is checked by numeric round-trip, not spelling.
+out.is01 = a.x:to_string():to_number():eq(0.1)
 out.is2 = a.x:to_string():eq("2")
 out.half = (a.x / 2):to_string()
 local k = a.x:to_string()

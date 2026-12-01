@@ -191,6 +191,17 @@ impl Evaluator {
         }
         let mut receiver = self.basic_input(first, fetch)?;
         let kind = receiver.value.dtype.storage_kind()?;
+        if method == Some(Method::ToNumber)
+            && matches!(kind, Kind::Date | Kind::DateTime | Kind::Time)
+            && !receiver
+                .value
+                .dtype
+                .subtype(self.builtins.require("Year")?)?
+        {
+            return Err(
+                format!("{} has no to_number", receiver.value.dtype.subject_name()?).into(),
+            );
+        }
         let mut arguments = arguments.to_vec();
         if method == Some(Method::Contains)
             && matches!(kind, Kind::Date | Kind::DateTime | Kind::Time)
@@ -204,13 +215,23 @@ impl Evaluator {
             if let Some(temporal) = super::super::dates::decode(method, kind, &mut arguments)? {
                 kernel::Operation::Date(temporal)
             } else {
-                let descriptor =
-                    kernel::method(method, kind, arguments.len()).ok_or_else(|| {
-                        crate::CoreError::Internal(format!(
-                            "saved call method {} has no evaluator",
-                            method.name()
-                        ))
-                    })?;
+                let descriptor = kernel::method(
+                    method,
+                    kind,
+                    arguments.len(),
+                    method == Method::ToNumber
+                        && matches!(kind, Kind::Date | Kind::DateTime)
+                        && receiver
+                            .value
+                            .dtype
+                            .subtype(self.builtins.require("Year")?)?,
+                )
+                .ok_or_else(|| {
+                    crate::CoreError::Internal(format!(
+                        "saved call method {} has no evaluator",
+                        method.name()
+                    ))
+                })?;
                 if descriptor.default_zero && arguments.is_empty() {
                     arguments.push(Syntax::Scalar(Datum::Integer(0)));
                 }
@@ -432,4 +453,3 @@ impl Evaluator {
         )
     }
 }
-

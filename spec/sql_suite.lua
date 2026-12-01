@@ -244,7 +244,13 @@ local function robux()
       }),
     },
     queries={
-      {selector='sql.robux.queries.recent', view='sql.robux.output', expected=recent, shape=shape(6000, 3)},
+      {selector='sql.robux.queries.recent', view='sql.robux.output', expected=recent, shape=(function()
+        local recent_shape=shape(6000, 3)
+        recent_shape.structure['read_predicate:"fixture"."back_withdrawals":W_CREATED:>=']=1
+        recent_shape.structure['read_predicate:"fixture"."gift_cards":GIFT_CREATED:>=']=1
+        recent_shape.structure['read_predicate:"fixture"."superpasses":PASS_CREATED:>=']=1
+        return recent_shape
+      end)()},
       -- Parts whose source literal contradicts the filter are not read; the
       -- two withdrawal parts share one read of their table.
       {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape={
@@ -264,7 +270,10 @@ local function robux()
       -- only moves into the branches of the displayed rows.
       {selector='sql.robux.queries.recent', view='sql.robux.ranked', expected=ranks, shape={
         metrics={variant_joins=0, windows=3, service_windows=0, unions=0},
-        structure={[filter]=3, ['ordering:asc_nulls_last']=4},
+        structure={[filter]=5, ['ordering:asc_nulls_last']=4,
+          ['table:"fixture"."back_withdrawals"']=1,
+          ['table:"fixture"."gift_cards"']=1,
+          ['table:"fixture"."superpasses"']=1},
         column_types={rank={nullable=false}, user_rank={nullable=true}},
       }},
       -- A filter on a window is not moved below it: per branch the window

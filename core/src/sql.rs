@@ -10,7 +10,7 @@ pub(crate) const SHAPE_MATCHES: &str = "matches_value_shape";
 pub(crate) mod scalar;
 #[cfg(test)]
 mod tests;
-use relation::{Binary, Call, Guard, GuardTest, NativeOp, Shape, Sql, Unary, ValueOp};
+use relation::{Call, Guard, GuardTest, NativeOp, Shape, Sql, ValueOp};
 use scalar::{recover, typed_null, widen, PhysicalType};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -39,7 +39,11 @@ fn literal(value: &crate::datum::Datum) -> Result<Sql> {
             }
         }
         Datum::String(v) => Sql::text(v.clone()),
-        _ => return Err("unsupported SQL literal type".into()),
+        _ => {
+            return Err(crate::CoreError::Internal(
+                "unsupported SQL literal type".into(),
+            ))
+        }
     };
     let physical = value.physical();
     Ok(value.typed_nullable(physical, false))
@@ -56,7 +60,7 @@ fn scalar_display_text(value: &Sql, kinds: &[StorageKind]) -> Result<Sql> {
             _ => 0,
         }
     });
-    Ok(Sql::value(ValueOp::Display(mask), [value.clone()]))
+    Ok(Sql::value(ValueOp::Display(mask), [value.clone()]).component(None))
 }
 
 fn decimal_operand(value: &Sql, source: Option<PhysicalType>) -> Result<Sql> {
@@ -95,11 +99,15 @@ fn decode_stored(
             let mask = kinds
                 .iter()
                 .fold(0u16, |mask, kind| mask | (1 << (*kind as u8)));
-            let tag = discriminator(path).ok_or("mixed physical reading has no discriminator")?;
+            let tag = discriminator(path).ok_or_else(|| {
+                crate::CoreError::Internal("mixed physical reading has no discriminator".into())
+            })?;
             Sql::value(ValueOp::Decode { mask, unit: *unit }, [value, tag])
         }
         StoredKey::ScalarOrProduct { scalar, product } => {
-            let tag = discriminator(path).ok_or("mixed physical reading has no discriminator")?;
+            let tag = discriminator(path).ok_or_else(|| {
+                crate::CoreError::Internal("mixed physical reading has no discriminator".into())
+            })?;
             let is_array = Sql::binary(
                 crate::formula::Operator::Equal,
                 tag,
@@ -152,7 +160,9 @@ fn catalog_value(column: &Column, value: &crate::datum::Datum) -> Result<Sql> {
         PhysicalType::Date | PhysicalType::Timestamp | PhysicalType::Time
     ) {
         if target == PhysicalType::Timestamp {
-            let text = value.as_str().ok_or("catalog timestamp must be text")?;
+            let text = value.as_str().ok_or_else(|| {
+                crate::CoreError::Internal("catalog timestamp must be text".into())
+            })?;
             if let Some(utc) = crate::temporal::normalize_timestamp(text) {
                 return Ok(scalar::timestamp_literal(&utc));
             }

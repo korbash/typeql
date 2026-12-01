@@ -623,6 +623,7 @@ builtins! {
         NumberText => "number_text", "String", 1, 1, SqlSyntax::NumberText;
         ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Text;
         ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Number;
+        YearNumber => "year_number", "Number", 1, 1, SqlSyntax::Function;
         CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Decimal);
         CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Bool);
         CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Date);

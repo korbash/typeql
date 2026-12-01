@@ -221,11 +221,7 @@ impl Expr {
 }
 impl Source {
     pub(crate) fn population_key(&self) -> Result<String> {
-        use sha2::{Digest, Sha256};
-        Ok(format!(
-            "owned:{:x}",
-            Sha256::digest(crate::storage::canonical_key(self)?)
-        ))
+        super::source::ResolvedSource::owned_address(self)
     }
 
     pub(super) fn declared_input(&self) -> Result<Option<&CellId>> {
@@ -353,7 +349,9 @@ pub(crate) fn population_key(
     formula: &CellFormula,
     fetch: impl crate::storage::ReadCells,
 ) -> Result<String> {
-    resolve_source(source, formula, fetch)?.population_key()
+    Ok(super::source::resolve(source, formula, fetch)?
+        .address()
+        .to_owned())
 }
 
 pub(crate) fn population_of(value: Value) -> Option<Source> {
@@ -373,98 +371,9 @@ pub(crate) fn population_of(value: Value) -> Option<Source> {
 pub(crate) fn resolve_source(
     source: &Source,
     formula: &CellFormula,
-    mut fetch: impl crate::storage::ReadCells,
+    fetch: impl crate::storage::ReadCells,
 ) -> Result<Source> {
-    fn walk(
-        source: &Source,
-        formula: &CellFormula,
-        fetch: &mut dyn crate::storage::ReadCells,
-        active: &mut BTreeSet<CellId>,
-    ) -> Result<Source> {
-        match source {
-            Source::Input(id) => {
-                if !formula
-                    .inputs
-                    .iter()
-                    .any(|input| matches!(input,CellInput::Cell(input) if input==id))
-                {
-                    return Err("source reference outside formula inputs".into());
-                }
-                let cell = fetch.cell(id)?;
-                if let Some(resolved) = cell.source.get() {
-                    return Ok(resolved.clone());
-                }
-                if !active.insert(id.clone()) {
-                    return Err("cycle in immutable source inputs".into());
-                }
-                cell.result.validate_inputs(&cell.formula)?;
-                let source = match &cell.result.value {
-                    Value::Metric(metric) => metric.source.clone(),
-                    Value::Set {
-                        source: Some(source),
-                        ..
-                    } => source.clone(),
-                    Value::Set {
-                        plan: SetPlan::Static(domain),
-                        source: None,
-                    } => Source::Nominal {
-                        domain: domain.clone(),
-                    },
-                    _ => return Err("input has no logical source".into()),
-                };
-                let resolved = walk(&source, &cell.formula, fetch, active)?;
-                active.remove(id);
-                let _ = cell.source.set(resolved.clone());
-                Ok(resolved)
-            }
-            Source::Unit | Source::Read { .. } | Source::Nominal { .. } => Ok(source.clone()),
-            Source::Union(parts) => {
-                let mut normalized = Vec::new();
-                for part in parts {
-                    match walk(part, formula, fetch, active)? {
-                        Source::Union(parts) => normalized.extend(parts),
-                        part => normalized.push(part),
-                    }
-                }
-                let mut keyed = normalized
-                    .into_iter()
-                    .map(|part| Ok((crate::storage::canonical_key(&part)?, part)))
-                    .collect::<Result<Vec<_>>>()?;
-                keyed.sort_by(|a, b| a.0.cmp(&b.0));
-                keyed.dedup_by(|a, b| a.0 == b.0);
-                if keyed.len() == 1 {
-                    Ok(keyed.pop().unwrap().1)
-                } else {
-                    Ok(Source::Union(
-                        keyed.into_iter().map(|(_, part)| part).collect(),
-                    ))
-                }
-            }
-            Source::Product { left, right, roles } => Ok(Source::Product {
-                left: Box::new(walk(left, formula, fetch, active)?),
-                right: Box::new(walk(right, formula, fetch, active)?),
-                roles: roles.clone(),
-            }),
-            Source::Filter {
-                input,
-                predicate,
-                proof,
-            } => Ok(Source::Filter {
-                input: Box::new(walk(input, formula, fetch, active)?),
-                predicate: predicate.clone(),
-                proof: proof.clone(),
-            }),
-            Source::Image { input, key } => Ok(Source::Image {
-                input: Box::new(walk(input, formula, fetch, active)?),
-                key: key.clone(),
-            }),
-            Source::Group { input, group_key } => Ok(Source::Group {
-                input: Box::new(walk(input, formula, fetch, active)?),
-                group_key: group_key.clone(),
-            }),
-        }
-    }
-    walk(source, formula, &mut fetch, &mut BTreeSet::new())
+    super::source::resolve(source, formula, fetch)?.expanded()
 }
 
 #[cfg(test)]
@@ -604,6 +513,43 @@ mod tests {
         assert!(bad.validate_inputs(&d_formula).is_err());
     }
     #[test]
+    fn source_comparison_checks_the_current_predicate_before_its_input() {
+        fn chain(count: usize) -> Source {
+            let mut source = Source::Unit;
+            for i in 0..count {
+                source = Source::Filter {
+                    input: Box::new(source),
+                    predicate: Expr::Input(CellId::fixture(&format!("p{i}"))),
+                    proof: None,
+                };
+            }
+            source
+        }
+        let left = chain(500);
+        let mut right = left.clone();
+        let Source::Filter { predicate, .. } = &mut right else {
+            unreachable!()
+        };
+        *predicate = Expr::Input(CellId::fixture("different"));
+        let (equal, work) = crate::interrupt::measured_work(|| left.same_recipe(&right).unwrap());
+        assert!(!equal);
+        assert_eq!(work, 0);
+        let (reflexive, work) =
+            crate::interrupt::measured_work(|| left.same_recipe(&left).unwrap());
+        assert!(reflexive);
+        assert_eq!(work, 0);
+        let copied = left.clone();
+        let (equal_copy, work) =
+            crate::interrupt::measured_work(|| left.same_recipe(&copied).unwrap());
+        assert!(equal_copy);
+        assert_eq!(work, 500);
+        assert_eq!(
+            left.comparison_key().unwrap() == right.comparison_key().unwrap(),
+            equal
+        );
+    }
+
+    #[test]
     fn a_saved_result_cannot_hide_a_cell_reference_in_an_expression_plan() {
         let formula = formula("binary", &["a", "b"]);
         let value = metric(Source::Unit, add("a", "hidden"));
@@ -644,6 +590,92 @@ impl ResolvedSourceKey {
     }
 }
 impl Source {
+    /// Compare operation arguments before descending into population inputs.
+    /// Serializing a filter's full input for each failed comparison revisits
+    /// every remaining prefix of a chain. Proof annotations are not recipe
+    /// identity (they are skipped by the serialized comparison key too).
+    pub(crate) fn same_recipe(&self, other: &Self) -> Result<bool> {
+        let mut pending = vec![(self, other)];
+        while let Some((a, b)) = pending.pop() {
+            // Header equality is part of the caller's proof step. Charge
+            // traversal of population inputs, not an extra step for every
+            // atomic comparison in the surrounding type proof. Cancellation
+            // still applies when a comparison needs no descent.
+            crate::interrupt::charge(0)?;
+            // Emptiness compares a population with itself. Its input grain
+            // is the same immutable object, not another recipe to traverse.
+            if std::ptr::eq(a, b) {
+                continue;
+            }
+            match (a, b) {
+                (Self::Unit, Self::Unit) => {}
+                (Self::Input(a), Self::Input(b)) if a == b => {}
+                (Self::Read { binding: a }, Self::Read { binding: b }) if a == b => {}
+                (Self::Nominal { domain: a }, Self::Nominal { domain: b }) => {
+                    if crate::storage::canonical_key(a)? != crate::storage::canonical_key(b)? {
+                        return Ok(false);
+                    }
+                }
+                (
+                    Self::Filter {
+                        input: a,
+                        predicate: x,
+                        ..
+                    },
+                    Self::Filter {
+                        input: b,
+                        predicate: y,
+                        ..
+                    },
+                )
+                | (Self::Image { input: a, key: x }, Self::Image { input: b, key: y }) => {
+                    if crate::storage::canonical_key(x)? != crate::storage::canonical_key(y)? {
+                        return Ok(false);
+                    }
+                    crate::interrupt::charge(1)?;
+                    pending.push((a, b));
+                }
+                (
+                    Self::Group {
+                        input: a,
+                        group_key: x,
+                    },
+                    Self::Group {
+                        input: b,
+                        group_key: y,
+                    },
+                ) => {
+                    if crate::storage::canonical_key(x)? != crate::storage::canonical_key(y)? {
+                        return Ok(false);
+                    }
+                    crate::interrupt::charge(1)?;
+                    pending.push((a, b));
+                }
+                (
+                    Self::Product {
+                        left: a,
+                        right: b,
+                        roles: x,
+                    },
+                    Self::Product {
+                        left: c,
+                        right: d,
+                        roles: y,
+                    },
+                ) if x == y => {
+                    crate::interrupt::charge(2)?;
+                    pending.extend([(a.as_ref(), c.as_ref()), (b.as_ref(), d.as_ref())]);
+                }
+                (Self::Union(a), Self::Union(b)) if a.len() == b.len() => {
+                    crate::interrupt::charge(a.len())?;
+                    pending.extend(a.iter().zip(b))
+                }
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn comparison_key(&self) -> Result<ResolvedSourceKey> {
         Ok(ResolvedSourceKey {
             bytes: crate::storage::canonical_key(self)?,

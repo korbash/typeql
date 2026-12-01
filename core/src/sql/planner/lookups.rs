@@ -5,7 +5,7 @@
 //! one join.
 use super::scope::{Binding, RowsId};
 use super::value::{always_null, Value};
-use super::{defect, unsupported, Planner, Result};
+use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
@@ -51,18 +51,16 @@ impl Planner<'_> {
             }
             Some(_) => vec![self.recovered_rows(&key)?],
             // An image is looked up in its own rows by the columns of its key.
-            None => {
-                let mut scopes = self.rows_of(&formula, &plan.source, &[])?;
-                let (Some(scope), true) = (scopes.pop(), scopes.is_empty()) else {
-                    return unsupported("a lookup into a population of several selects");
-                };
-                vec![self.lookup_target(scope)?]
-            }
+            None => self
+                .rows_of(&formula, &plan.source, &[])?
+                .into_iter()
+                .map(|scope| self.lookup_target(scope))
+                .collect::<Result<Vec<_>>>()?,
         };
         let mut found = Vec::new();
         for target in targets {
             let stored = self.cell(function, target)?;
-            let (target, stored) = self.keyed(target, &stored.sql);
+            let (target, stored) = self.keyed(target, &stored.sql)?;
             let probe = match probe.tagged() {
                 true => self.tag(&probe),
                 false => probe.sql.clone(),
@@ -81,7 +79,9 @@ impl Planner<'_> {
             let (relation, witness, carrier) = match witness {
                 Some((column, carrier)) => (current.relation.clone(), column, carrier),
                 None => {
-                    let alias = current.alias().ok_or("lookup target without an alias")?;
+                    let alias = current.alias().ok_or_else(|| {
+                        crate::CoreError::Internal("lookup target without an alias".into())
+                    })?;
                     let mut select = crate::sql::relation::Select::new(vec![
                         Sql::all_columns(alias),
                         Sql::bool(true).aliased("__typeql_present"),
@@ -91,7 +91,7 @@ impl Planner<'_> {
                         alias,
                     ));
                     (
-                        self.cte(&select.query(), "lookup_rows"),
+                        self.cte(&select.query(), "lookup_rows")?,
                         "__typeql_present".into(),
                         PhysicalType::Bool,
                     )
@@ -100,15 +100,17 @@ impl Planner<'_> {
             let lookup = Lookup::keys(relation, keys, "q");
             let rows_found = self.found(target, lookup.clone());
             let identity = self.fact_of(&key, rows_found)?;
-            let present = Sql::found(&lookup, &witness, carrier).is_null(true);
-            // The found fact counts only where the key's tests hold.
-            let (present, identity) = match tests.as_slice() {
-                [] => (present, identity),
-                _ => {
-                    let test = Sql::predicates(true, false, tests);
-                    let identity = self.choice(vec![(test.clone(), identity)], Value::null());
-                    (Sql::predicates(true, false, [test, present]), identity)
-                }
+            let witness = Sql::found(&lookup, &witness, carrier);
+            let strict = identity.sql.nulls_with(&witness);
+            let present = witness.is_null(true);
+            // Tuple reconstruction is not strict in its components. Guard
+            // the whole decoded fact by evidence that a row actually matched.
+            let needs_guard = !strict || !tests.is_empty();
+            let present = Sql::predicates(true, false, tests.into_iter().chain([present]));
+            let identity = if needs_guard {
+                self.choice(vec![(present.clone(), identity)], Value::null())
+            } else {
+                identity
             };
             found.push((present, identity));
         }
@@ -122,20 +124,23 @@ impl Planner<'_> {
     /// A filtered population is looked up in its filtered relation, while
     /// keeping the typed row bindings used to decode the found fact.
     fn lookup_target(&mut self, scope: super::scope::Scope) -> Result<RowsId> {
+        // Scope joins are products. Their projections/tuples have no checked
+        // injectivity proof (tuple injectivity requires one source image), so
+        // inverse() rejects them. Physical vertical joins live in Rows instead.
         if !scope.joins.is_empty() {
-            return unsupported("a lookup into joined rows");
+            return defect("a lookup into joined rows");
         }
         let rows = scope.rows;
-        if scope.conditions.is_empty() && scope.read_conditions.is_empty() {
+        if scope.conditions.is_empty() && !scope.has_read_conditions() {
             return Ok(rows);
         }
         let alias = self
             .rows(rows)
             .alias()
-            .ok_or("lookup population without an alias")?
+            .ok_or_else(|| crate::CoreError::Internal("lookup population without an alias".into()))?
             .to_owned();
         let query = self.select(vec![Sql::all_columns(&alias)], scope)?;
-        let relation = self.cte(&query, "lookup_population");
+        let relation = self.cte(&query, "lookup_population")?;
         Ok(self.derive(rows, format!("lookup:{relation:?}"), |rows| {
             rows.relation = relation
         }))
@@ -144,7 +149,7 @@ impl Planner<'_> {
     /// The rows of a lookup with each computed component of the key they
     /// are found by (a decoded property) projected as a column of theirs,
     /// so the lookup joins on columns.
-    fn keyed(&mut self, rows: RowsId, target: &Sql) -> (RowsId, Sql) {
+    fn keyed(&mut self, rows: RowsId, target: &Sql) -> Result<(RowsId, Sql)> {
         fn columns(
             value: &Sql,
             at: &dyn Fn(&str, &Sql) -> Sql,
@@ -167,7 +172,7 @@ impl Planner<'_> {
         }
         let current = self.rows(rows).clone();
         let Some(alias) = current.alias().map(str::to_owned) else {
-            return (rows, target.clone());
+            return Ok((rows, target.clone()));
         };
         let mut computed = Vec::new();
         let target = columns(
@@ -176,7 +181,7 @@ impl Planner<'_> {
             &mut computed,
         );
         if computed.is_empty() {
-            return (rows, target);
+            return Ok((rows, target));
         }
         let mut projection = vec![Sql::all_columns(&alias)];
         projection.extend(
@@ -189,11 +194,11 @@ impl Planner<'_> {
             current.relation.clone(),
             &alias,
         ));
-        let relation = self.cte(&select.query(), "keyed");
+        let relation = self.cte(&select.query(), "keyed")?;
         let keyed = self.derive(rows, format!("keyed:{relation:?}"), |rows| {
             rows.relation = relation
         });
-        (keyed, target)
+        Ok((keyed, target))
     }
 
     /// The key of a lookup into a union of kinds stored in one column: where
@@ -221,8 +226,10 @@ impl Planner<'_> {
         };
         let key = self.population_key(plan, &formula)?;
         let current = self.rows(rows).clone();
+        // DiscriminatedInverse is generated by rule 4 over this read's column;
+        // the public inverse API cannot construct its selected-column operand.
         let Some(Binding::Read { binding }) = current.binding(&key).cloned() else {
-            return unsupported("a discriminated key outside the read");
+            return defect("a discriminated key outside the read");
         };
         let guard = self.cell(selected, rows)?.sql;
         // A column of one kind is read as it is stored; a mixed column is
@@ -251,7 +258,7 @@ impl Planner<'_> {
         let stage = crate::sql::relation::RelationRef::Cte(self.stage_name(index));
         let group = self
             .stage_group_physical(index)
-            .ok_or("asof of an ungrouped metric")?;
+            .ok_or_else(|| crate::CoreError::Internal("asof of an ungrouped metric".into()))?;
         let alias = "s";
         let mut observations = crate::sql::relation::Select::new(vec![
             Sql::column(alias, "value", group, true).aliased("__key"),
@@ -259,7 +266,7 @@ impl Planner<'_> {
                 .aliased("__value"),
         ]);
         observations.from = Some(crate::sql::relation::From::aliased(stage, alias));
-        let target = self.cte(&observations.query(), "observed");
+        let target = self.cte(&observations.query(), "observed")?;
         let lookup = Arc::new(Lookup {
             relation: target,
             kind: LookupKind::Temporal { probe, next },
@@ -290,7 +297,7 @@ impl Planner<'_> {
         let target = meta
             .physical_type
             .or(node.meta.physical_type)
-            .ok_or("set parameter has no SQL carrier")?;
+            .ok_or_else(|| crate::CoreError::Internal("set parameter has no SQL carrier".into()))?;
         let member = scalar::recover(&Sql::flatten_value(), PhysicalType::Variant, target)?;
         let mut set = crate::sql::relation::Select::new(vec![member.aliased("__value")]);
         set.distinct = true;
@@ -303,7 +310,7 @@ impl Planner<'_> {
         set.from = Some(crate::sql::relation::From::plain(
             crate::sql::relation::RelationRef::Flatten(json),
         ));
-        let set = self.cte(&set.query(), "members");
+        let set = self.cte(&set.query(), "members")?;
         let probe = self.expr(formula, probe, rows)?.sql;
         let lookup = Lookup::equal(set, probe.clone(), "__value", false, "member_");
         let matched = Sql::found(&lookup, "__value", probe.physical());
@@ -399,7 +406,7 @@ impl Planner<'_> {
             let mut select = crate::sql::relation::Select::new(projection);
             select.distinct = true;
             let query = self.select_from(select, scope, Vec::new())?;
-            self.cte(&query, "members")
+            self.cte(&query, "members")?
         } else {
             let mut selects = Vec::new();
             for (projection, scope) in parts {
@@ -408,7 +415,7 @@ impl Planner<'_> {
             self.cte(
                 &crate::sql::relation::Query::union(selects, false),
                 "members",
-            )
+            )?
         };
         let lookup = Lookup::equal(relation, probe_sql.clone(), "__value_1", false, "member_");
         let matched = Sql::found(&lookup, "__value_1", probe_sql.physical());

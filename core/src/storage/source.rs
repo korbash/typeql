@@ -13,6 +13,17 @@ pub(super) struct PositionMap {
     edits: Vec<typeql_protocol::lua::TokenEdit>,
 }
 impl Store {
+    pub(crate) fn returned_view_location(&self, path: &str) -> Result<DeclarationLocation> {
+        let line = self
+            .source_record(path)?
+            .and_then(|file| typeql_protocol::lua::returned_view_line(file.source.as_deref()?))
+            .unwrap_or(1) as u64;
+        Ok(DeclarationLocation {
+            path: path.into(),
+            line,
+        })
+    }
+
     fn analyze_source(&self, path: &str) -> Result<Option<std::sync::Arc<Analysis>>> {
         if let Some(analysis) = self.source_analysis.borrow().get(path).cloned() {
             return Ok(Some(analysis));

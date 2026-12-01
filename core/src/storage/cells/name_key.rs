@@ -43,6 +43,20 @@ impl NameNamespace {
         }
     }
 
+    pub(crate) fn diagnostic(&self) -> String {
+        let Self::Public(name) = self;
+        if let Some(encoded) = name.strip_prefix("file-named:") {
+            if let Ok([_, suffix]) = serde_json::from_str::<[String; 2]>(encoded) {
+                return format!("file namespace {suffix:?}");
+            }
+        }
+        if name.starts_with("file:") {
+            "file namespace".into()
+        } else {
+            name.clone()
+        }
+    }
+
     fn storage_prefix(&self) -> Vec<u8> {
         let mut key = vec![1];
         match self {
@@ -148,6 +162,13 @@ impl NameKey {
             namespace: namespace.into(),
             name: name.into(),
             domain,
+        }
+    }
+
+    pub(crate) fn diagnostic(&self) -> String {
+        match self.member() {
+            Some((namespace, name)) => format!("{}.{name}", namespace.diagnostic()),
+            None => self.to_string(),
         }
     }
 

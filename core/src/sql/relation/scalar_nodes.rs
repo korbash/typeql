@@ -23,6 +23,22 @@ impl Literal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(in crate::sql) enum FormatMask {
+    Date,
+    Timestamp,
+    Time,
+}
+impl FormatMask {
+    pub(in crate::sql) fn text(self) -> &'static str {
+        match self {
+            Self::Date => "YYYY-MM-DD",
+            Self::Timestamp => "YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM",
+            Self::Time => "HH24:MI:SS.FF9",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::sql) enum Call {
     Abs,
     ArraySize,
@@ -39,24 +55,22 @@ pub(in crate::sql) enum Call {
     Get,
     Grouping,
     Hour,
+    Year,
     IsArray,
     Length,
     Lower,
-    Ltrim,
     Max,
     Mod,
     Min,
     NullIf,
     RegexpLike,
-    Repeat,
-    Replace,
     Round,
-    Rtrim,
     SplitPart,
     Substr,
     Substring,
     Sum,
-    ToChar,
+    ToCharFixed(FormatMask),
+    ToJson,
     Trim,
     Typeof,
     Upper,
@@ -71,20 +85,18 @@ impl Call {
             | Self::DayOfWeekIso
             | Self::Grouping
             | Self::Hour
+            | Self::Year
             | Self::Length => P::Int,
             Self::Avg | Self::Mod => P::Decimal,
             Self::Contains | Self::IsArray | Self::RegexpLike => P::Bool,
             Self::ConvertTimezone | Self::DateAdd | Self::DateTrunc => P::Timestamp,
             Self::Get => P::Variant,
             Self::Lower
-            | Self::Ltrim
-            | Self::Repeat
-            | Self::Replace
-            | Self::Rtrim
             | Self::SplitPart
             | Self::Substr
             | Self::Substring
-            | Self::ToChar
+            | Self::ToCharFixed(_)
+            | Self::ToJson
             | Self::Trim
             | Self::Typeof
             | Self::Upper => P::Text,
@@ -119,6 +131,7 @@ impl Call {
             "contains" => Self::Contains,
             "floor" => Self::Floor,
             "hour" => Self::Hour,
+            "year_number" => Self::Year,
             "lower" => Self::Lower,
             "mod" => Self::Mod,
             "regexp_like" => Self::RegexpLike,
@@ -152,7 +165,6 @@ pub(in crate::sql) enum Unary {
 pub(in crate::sql) enum Binary {
     Operator(Operator),
     NullSafe,
-    Like,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -167,6 +179,7 @@ pub(in crate::sql) enum NativeOp {
     Binary {
         op: Binary,
         wrapped: bool,
+        may_raise: bool,
     },
     // The conjunction/disjunction represents predicates with the same
     // operation, including lists produced by component-wise lowering.
@@ -203,7 +216,59 @@ impl NativeOp {
     pub(in crate::sql) fn may_raise(self) -> bool {
         match self {
             Self::Cast(cast) => cast.may_raise(),
-            _ => false,
+            Self::Binary { may_raise, .. } => may_raise,
+            Self::Call(call) => match call {
+                // Typed numeric ABS preserves the range of Snowflake NUMBER
+                // (symmetric +/- 10^p-1) and floating point values.
+                // These constant date/time masks are valid for their typed operands.
+                Call::ToCharFixed(_) => false,
+                Call::Abs
+                | Call::SplitPart
+                // Emitted with a supported constant part on DATE/TIMESTAMP;
+                // unsupported TIME/date-part combinations are never emitted.
+                | Call::DateTrunc
+                | Call::DateDiff
+                | Call::ArraySize
+                | Call::Contains
+                | Call::Count
+                | Call::DayOfWeekIso
+                | Call::Get
+                | Call::Grouping
+                | Call::Hour
+                | Call::Year
+                | Call::IsArray
+                | Call::Length
+                | Call::Lower
+                | Call::Max
+                | Call::Min
+                | Call::NullIf
+                | Call::Substr
+                | Call::Substring
+                | Call::ToJson
+                | Call::Trim
+                | Call::Typeof
+                | Call::Upper => false,
+                // Snowflake documents range errors for rounding, including
+                // FLOOR/CEIL; MOD can divide by zero. Keep their guards.
+                Call::Floor | Call::Ceil | Call::Round | Call::Mod => true,
+                // An unclassified operation is fallible; new calls cannot be
+                // moved across evaluation guards without an explicit decision.
+                _ => true,
+            },
+            Self::DistinctCount
+            | Self::Parenthesized
+            | Self::Predicates { .. }
+            | Self::In { .. }
+            | Self::IsNull { .. }
+            | Self::Case { .. }
+            | Self::Coalesce
+            | Self::Window { .. }
+            | Self::Order { .. } => false,
+            Self::Unary { op: Unary::Not, .. } => false,
+            Self::Unary {
+                op: Unary::Negative,
+                ..
+            } => true,
         }
     }
 

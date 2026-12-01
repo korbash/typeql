@@ -44,6 +44,16 @@ impl Planner<'_> {
         source: &Source,
         conditions: &[CellId],
     ) -> Result<Vec<Scope>> {
+        self.rows_with_conditions(formula, source, &mut conditions.to_vec())
+    }
+
+    fn rows_with_conditions(
+        &mut self,
+        formula: &CellFormula,
+        source: &Source,
+        conditions: &mut Vec<CellId>,
+    ) -> Result<Vec<Scope>> {
+        crate::interrupt::planning_charge(1)?;
         let key = self.population_key(source, formula)?;
         let mut scopes = self.selects_of(formula, source, &key, conditions)?;
         for scope in &mut scopes {
@@ -57,7 +67,7 @@ impl Planner<'_> {
         formula: &CellFormula,
         source: &Source,
         key: &str,
-        conditions: &[CellId],
+        conditions: &mut Vec<CellId>,
     ) -> Result<Vec<Scope>> {
         // A population with a selected implementation is read from it, even
         // when it could be computed (a stored image or filter).
@@ -66,11 +76,12 @@ impl Planner<'_> {
         }
         let (mut scopes, below) = match source {
             Source::Filter { input, predicate, .. } => {
-                let mut above = conditions.to_vec();
+                let above = conditions.len();
                 if let crate::semantic_plan::Expr::Input(cell) = predicate {
-                    above.push(*cell);
+                    conditions.push(*cell);
                 }
-                let scopes = self.rows_of(formula, input, &above)?;
+                let scopes = self.rows_with_conditions(formula, input, conditions)?;
+                conditions.truncate(above);
                 let mut kept = Vec::new();
                 let mut empty = None;
                 for scope in scopes {
@@ -124,7 +135,7 @@ impl Planner<'_> {
                     _ => return defect("population of a non-set input"),
                 };
                 let below = self.population_key(&source, &inner)?;
-                (self.rows_of(&inner, &source, conditions)?, below)
+                (self.rows_with_conditions(&inner, &source, conditions)?, below)
             }
             Source::Image { input, key: image } => return Ok(vec![self.image(formula, source, input, image)?]),
             // The groups of a population: the image of its key (one group
@@ -158,7 +169,9 @@ impl Planner<'_> {
                     .rows(scope.rows)
                     .binding(&below)
                     .cloned()
-                    .ok_or("rows without their population")?;
+                    .ok_or_else(|| {
+                        crate::CoreError::Internal("rows without their population".into())
+                    })?;
                 scope.rows = self.bind(scope.rows, key, binding);
             }
         }
@@ -197,7 +210,7 @@ impl Planner<'_> {
         let conjuncts = self.conjuncts(formula, predicate)?;
         // A condition is evaluated on candidate rows: a window in it is
         // computed over its population before the filter, never in `WHERE`.
-        let rows = self.filtered(scope.rows);
+        let rows = self.before_window(scope.rows);
         let mut parts = Vec::new();
         for (formula, predicate) in &conjuncts {
             let condition = self.expr(formula, predicate, rows)?.sql;
@@ -208,19 +221,55 @@ impl Planner<'_> {
         if parts.len() > 1
             && parts
                 .iter()
-                .any(|(condition, _)| super::value::row_may_raise(condition))
+                .any(|(condition, _)| condition.row_may_raise())
         {
             let condition = self.expr(formula, predicate, rows)?.sql;
             parts = vec![(condition, false)];
         }
-        for (condition, range) in parts {
+        for (mut condition, mut range) in parts {
+            // SQL AND does not guard evaluation. An inner fallible filter
+            // is evaluated only on facts surviving the outer population.
+            if condition.row_may_raise() {
+                if scope.conditions.is_empty() && !scope.has_read_conditions() {
+                    condition = condition.component(None);
+                    scope.first_fallible_filter = Some(condition.clone());
+                } else {
+                    condition = self
+                        .on_population(super::value::Value::plain(condition), &scope)
+                        .sql;
+                    // The latest guarded result subsumes earlier fallible tests.
+                    // Total conjuncts remain independent scan predicates.
+                    scope.conditions.retain(|test| {
+                        Some(test) == scope.first_fallible_filter.as_ref()
+                            || !test.row_may_raise()
+                    });
+                    scope.guarded_read_conditions = (
+                        scope.read_conditions.len(),
+                        scope.local_read_conditions.len(),
+                    );
+                    range = false;
+                }
+            }
+            let current = self.rows(rows);
+            let mut local = !condition.reads_lookup()
+                && !condition.contains_window()
+                && !condition.row_may_raise()
+                && current
+                    .bindings
+                    .iter()
+                    .any(|(_, binding)| matches!(binding, Binding::Read { .. }));
+            condition.visit_columns(&mut |column| {
+                local &= Some(column.relation.as_str()) == current.alias()
+            });
             if range {
                 scope.read_conditions.push(condition);
+            } else if local {
+                scope.local_read_conditions.push(condition);
             } else {
                 scope.conditions.push(condition);
             }
         }
-        scope.rows = rows;
+        scope.rows = self.filtered(scope.rows);
         Ok(scope)
     }
 
@@ -273,7 +322,9 @@ impl Planner<'_> {
                         }
                         let alias = theirs
                             .alias()
-                            .ok_or("product side without rows")?
+                            .ok_or_else(|| {
+                                crate::CoreError::Internal("product side without rows".into())
+                            })?
                             .to_owned();
                         combined.joins.push(crate::sql::relation::JoinClause::Cross(
                             From::aliased(theirs.relation.clone(), &alias),
@@ -281,6 +332,9 @@ impl Planner<'_> {
                         combined.joins.append(&mut other.joins);
                         combined.conditions.append(&mut other.conditions);
                         combined.conditions.append(&mut other.read_conditions);
+                        combined.conditions.append(&mut other.local_read_conditions);
+                        combined.guarded_read_conditions = (0, 0);
+                        combined.first_fallible_filter = None;
                         combined
                     }
                 };
@@ -315,7 +369,9 @@ impl Planner<'_> {
             })
         };
         scope.conditions.iter_mut().for_each(rename);
+        scope.first_fallible_filter.iter_mut().for_each(rename);
         scope.read_conditions.iter_mut().for_each(rename);
+        scope.local_read_conditions.iter_mut().for_each(rename);
         scope.rows = self.add_rows(rows);
         scope
     }
@@ -429,7 +485,9 @@ impl Planner<'_> {
                     .rows(scope.rows)
                     .binding(&keys[index])
                     .cloned()
-                    .ok_or("rows without their population")?;
+                    .ok_or_else(|| {
+                        crate::CoreError::Internal("rows without their population".into())
+                    })?;
                 scope.rows = self.bind(scope.rows, key, binding);
                 // A part of a member (a nested union) keeps its own part and
                 // is outside the other members too.
@@ -571,7 +629,9 @@ impl Planner<'_> {
                     .rows(scope.rows)
                     .binding(&below)
                     .cloned()
-                    .ok_or("rows without their population")?;
+                    .ok_or_else(|| {
+                        crate::CoreError::Internal("rows without their population".into())
+                    })?;
                 scope.rows = self.bind(scope.rows, key, binding);
             }
             return Ok(scopes);
@@ -629,7 +689,9 @@ impl Planner<'_> {
                     .rows(scope.rows)
                     .binding(&below)
                     .cloned()
-                    .ok_or("rows without their population")?;
+                    .ok_or_else(|| {
+                        crate::CoreError::Internal("rows without their population".into())
+                    })?;
                 scope.rows = self.bind(scope.rows, key, binding);
                 scopes.push(scope);
             }
@@ -678,7 +740,7 @@ impl Planner<'_> {
                 .iter()
                 .copied()
                 .reduce(PhysicalType::common)
-                .ok_or("union without values")?;
+                .ok_or_else(|| crate::CoreError::Internal("union without values".into()))?;
             laid = laid
                 .into_iter()
                 .map(|value| {
@@ -712,7 +774,7 @@ impl Planner<'_> {
         for ((scope, _), fact) in inputs.into_iter().zip(laid) {
             selects.push(self.select(vec![fact.aliased("value")], scope)?);
         }
-        let relation = self.cte(&Query::union(selects, false), "facts");
+        let relation = self.cte(&Query::union(selects, false), "facts")?;
         let alias = self.alias("q");
         let mut rows = Rows::new(
             relation,
@@ -814,11 +876,22 @@ impl Planner<'_> {
                 crate::semantic_plan::values::resolve_source(source, formula, self.fetch())?;
             // A declared dimension without a selected implementation has no
             // rows to read: the model does not say where its facts are.
-            if let Source::Nominal { .. } = resolved {
-                return Err(crate::CoreError::from(
-                    "logical dimension has no explicitly selected physical implementation",
-                )
-                .into());
+            if let Source::Nominal { domain } = resolved {
+                let shown = crate::read_model::TypePresentation::active(&self.diagnostic_path)?
+                    .with_definitions(self.store, &domain)?;
+                let definition = shown
+                    .definition
+                    .and_then(|place| self.store.diagnostic_place(&place));
+                let place = definition
+                    .as_ref()
+                    .map(|place| format!(" ({place})"))
+                    .unwrap_or_default();
+                let population = format!("{}{place}", shown.name);
+                return Err(super::Failure::NoStorage {
+                    message: format!("no storage is selected for set {population}"),
+                    population: shown.name,
+                    definition,
+                });
             }
             return defect("a non-nominal population sent to recovery without an implementation");
         };
@@ -831,7 +904,7 @@ impl Planner<'_> {
     /// The one row of the Unit population.
     fn unit(&mut self, key: String) -> Scope {
         let row = Select::new(vec![Sql::bool(true).aliased("value")]);
-        let relation = self.cte(&row.query(), "unit");
+        let relation = self.name_cte(&row.query(), "unit");
         let alias = self.alias("q");
         let rows = Rows::new(
             relation,
@@ -856,8 +929,10 @@ impl Planner<'_> {
         recovery: &crate::storage::bindings::Recovery,
         conditions: &[CellId],
     ) -> Result<Vec<Scope>> {
+        // The partition constructor in derivation returns joins=[], while
+        // the vertical-table constructor returns parts=[].
         if !recovery.joins.is_empty() {
-            return unsupported("a recovered union with joined tables");
+            return defect("a recovered union with joined tables");
         }
         let union = recovery.population.cell(self.store)?;
         let (union_formula, union_value) = self.fetch().read(&union)?;
@@ -905,10 +980,15 @@ impl Planner<'_> {
         let mut parts = Vec::new();
         for index in selected {
             let (formula, source, part_key, fact_type) = populations[index].clone();
+            // Every derived part is one table read plus row filters.
             let mut scopes = self.rows_of(&formula, &source, &[])?;
             let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
-                return unsupported("a part of a recovered union of several selects");
+                return defect("a part of a recovered union of several selects");
             };
+            // The inverse chooses this logical part of a shared carrier.
+            // Its membership test stays with the part; later population
+            // filters still enter the physical scan through their own channel.
+            scope.conditions.append(&mut scope.local_read_conditions);
             let recovered = Binding::Recovered {
                 fields: fields.clone(),
                 joins: Arc::new(Vec::new()),
@@ -970,22 +1050,29 @@ impl Planner<'_> {
         else {
             return defect("a recovered population without a source");
         };
+        // An unpartitioned recipe's own population is one table read with
+        // filters. Vertical tables live in recovery.joins, not Scope.joins.
         let mut scopes = self.rows_of(&formula, &source, &[])?;
-        let (Some(scope), true) = (scopes.pop(), scopes.is_empty()) else {
-            return unsupported("a recovered population of several selects");
+        let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
+            return defect("a recovered population of several selects");
         };
+        // A storage inverse defines the source's own facts, just as a part
+        // inverse does. It is not a later population filter on that source.
+        scope.conditions.append(&mut scope.local_read_conditions);
         if !scope.joins.is_empty() || self.rows(scope.rows).part.is_some() {
-            return unsupported("a recovered population whose rows are joined");
+            return defect("a recovered population whose rows are joined");
         }
         let mut rows = self.rows(scope.rows).clone();
-        if !scope.conditions.is_empty() || !scope.read_conditions.is_empty() {
+        if !scope.conditions.is_empty() || scope.has_read_conditions() {
             let alias = rows
                 .alias()
-                .ok_or("a recovered population of found rows")?
+                .ok_or_else(|| {
+                    crate::CoreError::Internal("a recovered population of found rows".into())
+                })?
                 .to_owned();
             let projection = Select::new(vec![Sql::all_columns(&alias)]);
             let query = self.select_from(projection, scope, Vec::new())?;
-            rows.relation = self.cte(&query, "population");
+            rows.relation = self.cte(&query, "population")?;
             rows.access = super::scope::Access::Alias(self.alias("q"));
         }
         let fields = Arc::new(self.store.recovery_fields(&recovery)?);
@@ -1028,9 +1115,9 @@ impl Planner<'_> {
             return Ok(RelationRef::Cte(read.name.clone()));
         }
         let store = self.store;
-        let checked = store
-            .checked_physical_binding(binding)?
-            .ok_or("selected physical source no longer exists")?;
+        let checked = store.checked_physical_binding(binding)?.ok_or_else(|| {
+            crate::CoreError::Internal("selected physical source no longer exists".into())
+        })?;
         let Contract::Representation(source) = checked.contract else {
             return defect("implementation read is not a representation");
         };
@@ -1067,7 +1154,11 @@ impl Planner<'_> {
             } => {
                 let key = store
                     .row_key(binding)?
-                    .ok_or("implementation read is not a representation")?
+                    .ok_or_else(|| {
+                        crate::CoreError::Internal(
+                            "implementation read is not a representation".into(),
+                        )
+                    })?
                     .parts
                     .into_iter()
                     .map(|part| part.name)
@@ -1097,23 +1188,27 @@ impl Planner<'_> {
     pub(super) fn filtered_read(
         &mut self,
         binding: &str,
+        source: &RelationRef,
         alias: &str,
         predicates: Vec<Sql>,
-    ) -> Result<Option<RelationRef>> {
-        let read = self
-            .reads
-            .reads
-            .get(binding)
-            .ok_or("filter of an unregistered read")?;
-        if !matches!(read.storage, ReadStorage::Table(_)) {
+        project_guard: bool,
+    ) -> Result<Option<(RelationRef, Option<String>)>> {
+        let read =
+            self.reads.reads.get(binding).ok_or_else(|| {
+                crate::CoreError::Internal("filter of an unregistered read".into())
+            })?;
+        if !matches!(read.storage, ReadStorage::Table(_))
+            || source != &RelationRef::Cte(read.name.clone())
+        {
+            // Do not replace an already filtered/materialized population or
+            // cross a window boundary by returning to its original carrier.
             return Ok(None);
         }
         let name = self.cte_name(&format!("read_{}", &binding[..12.min(binding.len())]));
-        let read = self
-            .reads
-            .reads
-            .get_mut(binding)
-            .ok_or("filter of an unregistered read")?;
+        let read =
+            self.reads.reads.get_mut(binding).ok_or_else(|| {
+                crate::CoreError::Internal("filter of an unregistered read".into())
+            })?;
         let ReadStorage::Table(table) = &read.storage else {
             unreachable!("checked above");
         };
@@ -1127,17 +1222,34 @@ impl Planner<'_> {
                 predicate
             })
             .collect();
-        read.variants.push((name.clone(), predicates));
-        Ok(Some(RelationRef::Cte(name)))
+        let guard = project_guard.then(|| {
+            let mut column = "__typeql_read_guard".to_owned();
+            while read.members.contains_key(&column) {
+                column.push('_');
+            }
+            column
+        });
+        if let Some((name, _, existing)) = read
+            .variants
+            .iter_mut()
+            .find(|(_, conditions, _)| conditions == &predicates)
+        {
+            if existing.is_none() {
+                *existing = guard.clone();
+            }
+            return Ok(Some((RelationRef::Cte(name.clone()), guard)));
+        }
+        read.variants
+            .push((name.clone(), predicates, guard.clone()));
+        Ok(Some((RelationRef::Cte(name), guard)))
     }
 
     /// The stored value of a column as it is, without reading its kinds.
     pub(super) fn raw_column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
-        let read = self
-            .reads
-            .reads
-            .get_mut(binding)
-            .ok_or("column of an unregistered read")?;
+        let read =
+            self.reads.reads.get_mut(binding).ok_or_else(|| {
+                crate::CoreError::Internal("column of an unregistered read".into())
+            })?;
         let Some(column) = read.members.get(name) else {
             return defect("column outside the representation");
         };
@@ -1152,11 +1264,10 @@ impl Planner<'_> {
 
     /// A stored column of a read, demanded from its CTE.
     pub(super) fn column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
-        let read = self
-            .reads
-            .reads
-            .get_mut(binding)
-            .ok_or("column of an unregistered read")?;
+        let read =
+            self.reads.reads.get_mut(binding).ok_or_else(|| {
+                crate::CoreError::Internal("column of an unregistered read".into())
+            })?;
         let Some(column) = read.members.get(name) else {
             return defect("column outside the representation");
         };
@@ -1193,7 +1304,7 @@ struct Read {
     raw: std::collections::BTreeSet<String>,
     /// Reads of the same table with predicates in the scan: name and
     /// predicates over the table's columns.
-    variants: Vec<(String, Vec<Sql>)>,
+    variants: Vec<(String, Vec<Sql>, Option<String>)>,
 }
 
 enum ReadStorage {
@@ -1203,17 +1314,111 @@ enum ReadStorage {
 
 impl Reads {
     /// The CTE of every registered read with its demanded columns.
-    pub(super) fn finish(self) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
+    pub(super) fn finish(
+        self,
+        used: &std::collections::HashSet<String>,
+        overflowable: &dyn Fn(usize) -> bool,
+    ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
         let mut reads = self.reads.into_values().collect::<Vec<_>>();
         reads.sort_by(|a, b| a.name.cmp(&b.name));
         reads
             .into_iter()
             .map(|read| {
-                let mut ctes = vec![(read.name.clone(), read.query(&[])?)];
-                for (name, predicates) in &read.variants {
-                    ctes.push((name.clone(), read.query(predicates)?));
+                let variants = read
+                    .variants
+                    .iter()
+                    .filter(|(name, _, _)| used.contains(name))
+                    .collect::<Vec<_>>();
+                let unfiltered = used.contains(&read.name);
+                let mut ctes = Vec::new();
+                let mut common = Vec::new();
+                let share = unfiltered || variants.len() > 1;
+                if share {
+                    if !unfiltered {
+                        common.extend(
+                            variants[0]
+                                .1
+                                .iter()
+                                .filter(|term| {
+                                    variants[1..].iter().all(|variant| variant.1.contains(term))
+                                })
+                                .cloned(),
+                        );
+                    }
+                    ctes.push((read.name.clone(), read.query(&common, None)?));
                 }
-                Ok(ctes)
+                for (name, predicates, guard) in variants {
+                    let input = if share {
+                        let alias = "scan";
+                        let raw = match &read.storage {
+                            ReadStorage::Table(table) => crate::sql::table_alias(table),
+                            ReadStorage::Rows(_) => {
+                                return Err(crate::CoreError::Internal(
+                                    "literal rows cannot have table read variants".into(),
+                                ));
+                            }
+                        };
+                        let mut residual = predicates
+                            .iter()
+                            .filter(|term| !common.contains(term))
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        for term in &mut residual {
+                            term.map_columns(&|column| {
+                                (column.relation == raw).then(|| column.at(alias, &column.name))
+                            });
+                        }
+                        let mut select = Select::new(vec![Sql::all_columns(alias)]);
+                        select.from =
+                            Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
+                        if let Some(guard) = guard {
+                            let predicate = if residual.is_empty() {
+                                Sql::bool(true)
+                            } else {
+                                Sql::predicates(true, false, residual)
+                            };
+                            select.projection.push(predicate.aliased(guard));
+                        } else if !residual.is_empty() {
+                            select.clauses.push(Clause::Where(residual));
+                        }
+                        select.query()
+                    } else {
+                        read.query(predicates, guard.as_deref())?
+                    };
+                    if let Some(guard) = guard {
+                        let input_name = format!("{name}_guard");
+                        ctes.push((input_name.clone(), input));
+                        let mut filtered = Select::new(vec![Sql::all_columns("scan")]);
+                        filtered.from = Some(From::aliased(RelationRef::Cte(input_name), "scan"));
+                        filtered.clauses.push(Clause::Where(vec![Sql::column(
+                            "scan",
+                            guard,
+                            PhysicalType::Bool,
+                            true,
+                        )]));
+                        ctes.push((name.clone(), filtered.query()));
+                    } else {
+                        ctes.push((name.clone(), input));
+                    }
+                }
+                let mut placed = Vec::new();
+                for (name, query) in ctes {
+                    let mut index = 0;
+                    let query = query.rewrite_selects(&mut |select| {
+                        super::super::relation::share_row_expressions(
+                            select,
+                            overflowable,
+                            &mut |query, _| {
+                                index += 1;
+                                let stage = format!("{name}_values_{index}");
+                                placed.push((stage.clone(), query.clone()));
+                                RelationRef::Cte(stage)
+                            },
+                        )
+                    });
+                    placed.push((name, query));
+                }
+                Ok(placed)
             })
             .collect::<std::result::Result<Vec<_>, crate::CoreError>>()
             .map(|ctes| ctes.into_iter().flatten().collect())
@@ -1250,7 +1455,11 @@ impl Read {
             .collect()
     }
 
-    fn query(&self, predicates: &[Sql]) -> std::result::Result<Query, crate::CoreError> {
+    fn query(
+        &self,
+        predicates: &[Sql],
+        guard: Option<&str>,
+    ) -> std::result::Result<Query, crate::CoreError> {
         let demanded = self
             .demanded
             .iter()
@@ -1273,6 +1482,10 @@ impl Read {
                 projection.extend(self.stored(&raw)?);
                 if projection.is_empty() {
                     projection.push(Sql::int(1).aliased("__row"));
+                }
+                if let Some(guard) = guard {
+                    projection
+                        .push(Sql::predicates(true, false, predicates.to_vec()).aliased(guard));
                 }
                 let mut select = Select::new(projection);
                 select.from = Some(From::aliased(RelationRef::Table(table.clone()), &alias));

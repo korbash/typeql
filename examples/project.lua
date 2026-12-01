@@ -12,4 +12,11 @@ Item.next_amount = Item.amount + 1
 local doubled = Item.amount * 2
 Item.adjusted = doubled + 1
 require('examples.metrics')
+local storage = tq.namespace('example_storage')
+local items = Item:materialized_as{database = 'example', table = 'ITEMS'}
+items.ID = Item.id
+items.AMOUNT = Item.amount
+items.LABEL = Item.label
+storage.ITEMS = items
+Item:from{storage.ITEMS}
 return Item

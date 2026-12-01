@@ -18,7 +18,7 @@ use crate::local_transport::{self, Listener, Stream};
 /// Time a stopping owner waits for its running work before it exits anyway.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Process variables a launching client passes to the owner it starts.
-const FORWARDED_ENVIRONMENT: [&str; 41] = [
+const FORWARDED_ENVIRONMENT: [&str; 42] = [
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -42,6 +42,7 @@ const FORWARDED_ENVIRONMENT: [&str; 41] = [
     "TYPEQL_LSP_MEMORY_LIMIT_BYTES",
     "TYPEQL_LUA_INSTRUCTION_BUDGET",
     "TYPEQL_ENGINE_WORK_BUDGET",
+    "TYPEQL_SQL_PLAN_WORK_BUDGET",
     "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
     "TYPEQL_STORAGE_TRACE",
     "TYPEQL_WORKER_TIMEOUT_SECONDS",
@@ -273,7 +274,7 @@ impl Client {
         local_transport::verify(&stream, self.pid)?;
         stream
             .set_read_timeout(match method {
-                "rebuild" | "rebuild_errors" | "wait" | "execute_saved" => None,
+                "check" | "rebuild" | "rebuild_errors" | "wait" | "execute_saved" => None,
                 _ => Some(Duration::from_secs(30)),
             })
             .map_err(|e| e.to_string())?;
@@ -643,6 +644,10 @@ fn handle(
                 "rebuild" => {
                     let peer = PeerWatch::start(&stream, &model)?;
                     model.rebuild(|| peer.gone())
+                }
+                "check" => {
+                    let peer = PeerWatch::start(&stream, &model)?;
+                    model.check(|| peer.gone())
                 }
                 "rebuild_errors" => {
                     let peer = PeerWatch::start(&stream, &model)?;

@@ -20,7 +20,7 @@ pub(super) struct Rows {
     pub relation: RelationRef,
     pub access: Access,
     /// Population keys whose facts are these rows.
-    pub bindings: Vec<(String, Binding)>,
+    pub bindings: Bindings,
     /// Found by a lookup: a fact may be missing, so every column is nullable.
     pub optional: bool,
     /// The property that identifies a fact of the rows.
@@ -33,6 +33,9 @@ pub(super) struct Rows {
     /// The population whose every fact is a row here (a window over it is
     /// computed on these rows).
     pub whole: Option<String>,
+    /// This expression is consumed before SQL's window phase (WHERE,
+    /// GROUP BY, aggregate operand, or a preceding window's operand).
+    pub before_window: bool,
     /// The part of a recovered union the facts belong to.
     pub part: Option<Part>,
     /// The groups whose aggregates are computed on these rows (a stage).
@@ -84,6 +87,10 @@ pub(super) struct Scope {
     pub conditions: Vec<Sql>,
     /// Conditions on stored columns of the read, evaluated in the table scan.
     pub read_conditions: Vec<Sql>,
+    /// Total local population filters, distinct from a recovered part selector.
+    pub local_read_conditions: Vec<Sql>,
+    pub guarded_read_conditions: (usize, usize),
+    pub first_fallible_filter: Option<Sql>,
 }
 
 /// The rows of a stage whose input has several parts: the union of a select
@@ -173,12 +180,13 @@ impl Rows {
         Self {
             relation,
             access: Access::Alias(alias.to_owned()),
-            bindings,
+            bindings: bindings.into_iter().collect(),
             optional: false,
             identity: None,
             domain: None,
             fact_value: Vec::new(),
             whole: None,
+            before_window: false,
             part: None,
             stage: None,
             symbolic_population: None,
@@ -186,10 +194,7 @@ impl Rows {
     }
 
     pub fn binding(&self, key: &str) -> Option<&Binding> {
-        self.bindings
-            .iter()
-            .find(|(bound, _)| bound == key)
-            .map(|(_, binding)| binding)
+        self.bindings.by_name.get(key)
     }
 
     /// The alias of rows of the select itself (not found by a lookup).
@@ -240,12 +245,95 @@ impl Rows {
 }
 
 impl Scope {
+    pub fn has_read_conditions(&self) -> bool {
+        !self.read_conditions.is_empty() || !self.local_read_conditions.is_empty()
+    }
+
     pub fn new(rows: RowsId) -> Self {
         Self {
             rows,
             joins: Vec::new(),
             conditions: Vec::new(),
             read_conditions: Vec::new(),
+            local_read_conditions: Vec::new(),
+            guarded_read_conditions: (0, 0),
+            first_fallible_filter: None,
         }
+    }
+}
+
+/// Ordered bindings of derived rows share their unchanged prefixes. A filter
+/// adds one population; cloning the whole Vec at every derived Rows made a
+/// chain quadratic even when no SQL expression was duplicated.
+#[derive(Clone, Default)]
+pub(super) struct Bindings {
+    by_name: im::OrdMap<String, Binding>,
+    order: im::Vector<String>,
+}
+impl Bindings {
+    pub fn push(&mut self, (key, value): (String, Binding)) {
+        if self.by_name.contains_key(&key) {
+            if let Some(position) = self.order.iter().position(|name| name == &key) {
+                self.order.remove(position);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.by_name.insert(key, value);
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Binding)> {
+        self.order
+            .iter()
+            .map(|key| (key, self.by_name.get(key).expect("ordered row binding")))
+    }
+}
+impl FromIterator<(String, Binding)> for Bindings {
+    fn from_iter<I: IntoIterator<Item = (String, Binding)>>(values: I) -> Self {
+        let mut result = Self::default();
+        for value in values {
+            result.push(value);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    #[test]
+    fn derived_bindings_share_values_and_preserve_order_and_replacement() {
+        let fields = Arc::new(BTreeMap::new());
+        let binding = Binding::Recovered {
+            fields: fields.clone(),
+            joins: Arc::new(Vec::new()),
+        };
+        let original: Bindings = (0..500)
+            .map(|i| (format!("p{i}"), binding.clone()))
+            .collect();
+        let count = Arc::strong_count(&fields);
+        let mut derived = original.clone();
+        assert_eq!(
+            Arc::strong_count(&fields),
+            count,
+            "cloning rows must not clone every binding"
+        );
+        assert!(original.order.ptr_eq(&derived.order));
+        derived.push((
+            "p0".into(),
+            Binding::Read {
+                binding: "replacement".into(),
+            },
+        ));
+        assert!(matches!(
+            original.by_name.get("p0"),
+            Some(Binding::Recovered { .. })
+        ));
+        assert!(matches!(
+            derived.by_name.get("p0"),
+            Some(Binding::Read { .. })
+        ));
+        assert_eq!(derived.iter().count(), 500);
+        assert_eq!(derived.iter().last().unwrap().0, "p0");
+        assert_eq!(original.iter().next().unwrap().0, "p0");
     }
 }

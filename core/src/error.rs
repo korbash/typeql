@@ -10,6 +10,7 @@ pub enum CoreError {
     Semantic(SemanticError),
     Internal(String),
     Limit(String),
+    LocatedLimit { message: String, location: String },
     Read(ReadFailure),
 }
 
@@ -18,6 +19,10 @@ pub enum CoreError {
 pub enum ReadFailure {
     SqlLowering {
         message: String,
+    },
+    CyclicLookupGuards {
+        searches: Vec<String>,
+        location: Option<String>,
     },
     AmbiguousMetric {
         name: String,
@@ -42,7 +47,7 @@ impl CoreError {
             | Self::Semantic(_)
             | Self::Read(_) => "invalid-request",
             Self::Internal(_) => "internal",
-            Self::Limit(_) => "resource-limit",
+            Self::Limit(_) | Self::LocatedLimit { .. } => "resource-limit",
         }
     }
     pub(crate) fn from_panic(failure: Box<dyn Any + Send>) -> Self {
@@ -82,6 +87,7 @@ impl fmt::Display for CoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Semantic(error) => f.write_str(&error.message),
+            Self::LocatedLimit { message, location } => write!(f, "{message} ({location})"),
             Self::Read(error) => error.fmt(f),
             Self::InputConflict(s)
             | Self::Storage(s)
@@ -98,6 +104,13 @@ impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SqlLowering { message } => f.write_str(message),
+            Self::CyclicLookupGuards { searches, location } => {
+                write!(f, "cyclic lookup guards cannot be scheduled: {}", searches.join(", "))?;
+                if let Some(location) = location {
+                    write!(f, " ({location})")?;
+                }
+                Ok(())
+            }
             Self::AmbiguousMetric {
                 name,
                 context,

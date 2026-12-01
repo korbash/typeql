@@ -13,6 +13,18 @@ pub const CANCELLED: &str = "TypeQL request cancelled";
 
 /// Maximum charged semantic operations in one engine request.
 const ENGINE_WORK_BUDGET: usize = 1 << 22;
+const SQL_PLAN_WORK_BUDGET: usize = 1 << 26;
+
+fn planning_work_budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        std::env::var("TYPEQL_SQL_PLAN_WORK_BUDGET")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(SQL_PLAN_WORK_BUDGET)
+            .min(SQL_PLAN_WORK_BUDGET)
+    })
+}
 
 /// The allowance of one request. `TYPEQL_ENGINE_WORK_BUDGET` can only lower
 /// it, so a test reaches the limit with a small model.
@@ -28,10 +40,15 @@ fn engine_work_budget() -> usize {
     })
 }
 
-fn budget_message() -> String {
+fn budget_message(planning: bool) -> String {
     format!(
-        "TypeQL engine work budget of {} operations exhausted",
-        engine_work_budget()
+        "TypeQL {} work budget of {} operations exhausted",
+        if planning { "SQL plan" } else { "engine" },
+        if planning {
+            planning_work_budget()
+        } else {
+            engine_work_budget()
+        }
     )
 }
 
@@ -40,11 +57,13 @@ fn budget_message() -> String {
 /// declaration the exhausted budget fails the module where it stopped
 /// (semantics §3.3), like the Lua budget.
 pub(crate) fn exhausted(error: &crate::CoreError) -> bool {
-    matches!(error, crate::CoreError::Limit(message) if *message == budget_message())
+    matches!(error, crate::CoreError::Limit(message) | crate::CoreError::LocatedLimit { message, .. }
+        if *message == budget_message(false) || *message == budget_message(true))
 }
 
 thread_local! {
     static REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
+    static PLAN_REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
     static FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
@@ -55,26 +74,50 @@ pub fn install(flag: Arc<AtomicBool>) {
 
 /// Apply a deterministic work allowance while handling one semantic request.
 pub fn with_work_budget<T>(request: impl FnOnce() -> T) -> T {
-    struct Restore(Option<usize>);
+    with_budget(&REMAINING, engine_work_budget(), || {
+        let result = request();
+        #[cfg(debug_assertions)]
+        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+            if let Some(work) = work_used().filter(|work| *work > 0) {
+                eprintln!("typeql-engine-work: {work}");
+            }
+        }
+        result
+    })
+}
+
+/// One translation allowance covers SQL visits and the proof steps requested
+/// by translation. The declaration allowance and emitted byte count are separate.
+pub(crate) fn with_planning_budget<T>(request: impl FnOnce() -> T) -> T {
+    with_budget(&PLAN_REMAINING, planning_work_budget(), request)
+}
+
+fn with_budget<T>(
+    remaining: &'static std::thread::LocalKey<Cell<Option<usize>>>,
+    budget: usize,
+    request: impl FnOnce() -> T,
+) -> T {
+    struct Restore(
+        &'static std::thread::LocalKey<Cell<Option<usize>>>,
+        Option<usize>,
+    );
     impl Drop for Restore {
         fn drop(&mut self) {
-            REMAINING.set(self.0);
+            self.0.set(self.1);
         }
     }
 
-    let _restore = Restore(REMAINING.replace(Some(engine_work_budget())));
-    let result = request();
-    #[cfg(debug_assertions)]
-    if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
-        if let Some(work) = work_used().filter(|work| *work > 0) {
-            eprintln!("typeql-engine-work: {work}");
-        }
-    }
-    result
+    let _restore = Restore(remaining, remaining.replace(Some(budget)));
+    request()
 }
 
 pub(crate) fn check() -> Result<(), crate::CoreError> {
     charge(1)
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_plan_budget<T>(budget: usize, request: impl FnOnce() -> T) -> T {
+    with_budget(&PLAN_REMAINING, budget, request)
 }
 
 #[cfg(test)]
@@ -93,6 +136,22 @@ fn work_used() -> Option<usize> {
 }
 
 pub(crate) fn charge(work: usize) -> Result<(), crate::CoreError> {
+    if PLAN_REMAINING.get().is_some() {
+        spend(&PLAN_REMAINING, work, true)
+    } else {
+        spend(&REMAINING, work, false)
+    }
+}
+
+pub(crate) fn planning_charge(work: usize) -> Result<(), crate::CoreError> {
+    spend(&PLAN_REMAINING, work, true)
+}
+
+fn spend(
+    remaining: &'static std::thread::LocalKey<Cell<Option<usize>>>,
+    work: usize,
+    planning: bool,
+) -> Result<(), crate::CoreError> {
     let cancelled = FLAG.with(|current| {
         current
             .borrow()
@@ -102,9 +161,11 @@ pub(crate) fn charge(work: usize) -> Result<(), crate::CoreError> {
     if cancelled {
         return Err(crate::CoreError::Limit(CANCELLED.into()));
     }
-    REMAINING.with(|remaining| match remaining.get() {
+    remaining.with(|remaining| match remaining.get() {
         None => Ok(()),
-        Some(available) if available < work => Err(crate::CoreError::Limit(budget_message())),
+        Some(available) if available < work => {
+            Err(crate::CoreError::Limit(budget_message(planning)))
+        }
         Some(available) => {
             remaining.set(Some(available - work));
             Ok(())
@@ -115,6 +176,25 @@ pub(crate) fn charge(work: usize) -> Result<(), crate::CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_owns_its_proof_work_and_preserves_the_declaration_allowance() {
+        with_work_budget(|| {
+            REMAINING.set(Some(0));
+            with_planning_budget(|| {
+                charge(1).unwrap();
+                planning_charge(1).unwrap();
+                PLAN_REMAINING.set(Some(0));
+                assert!(charge(1).is_err());
+                let error = planning_charge(1).unwrap_err();
+                assert!(exhausted(&error));
+                assert!(matches!(error, crate::CoreError::Limit(_)));
+            });
+            assert_eq!(REMAINING.get(), Some(0));
+            assert_eq!(PLAN_REMAINING.get(), None);
+        });
+        assert_eq!(REMAINING.get(), None);
+    }
 
     #[test]
     fn a_work_budget_is_local_to_one_request() {

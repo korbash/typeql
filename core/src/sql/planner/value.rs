@@ -241,7 +241,15 @@ impl Planner<'_> {
             Shape::Tuple(layout, parts) => {
                 let parts = parts.clone();
                 let tagged = parts.iter().map(|part| self.tag(part)).collect::<Vec<_>>();
-                Sql::value(ValueOp::Product(*layout), tagged)
+                let tagged = Sql::value(ValueOp::Product(*layout), tagged);
+                // A tuple read from a window/lookup may be absent as a whole.
+                // Its null components alone cannot encode that distinction:
+                // rebuilding the tagged product would turn absence into a fact.
+                if value.sql.nullable() {
+                    Sql::case([(value.sql.clone().is_null(true), tagged)], Sql::null())
+                } else {
+                    tagged
+                }
             }
             _ => value.sql.clone(),
         }
@@ -355,6 +363,7 @@ fn reshaped_layout(template: &Value, sql: Sql, tagged: bool) -> Value {
                 })
                 .collect(),
         ),
+        Shape::Choice(_) if tagged && !template.bases().is_empty() => Shape::Tagged,
         Shape::Choice(_) if !tagged && template.bases().len() == 1 => Shape::Fact {
             base: template.bases().pop(),
             rows: None,
@@ -505,44 +514,6 @@ pub(super) fn always_null(value: &Sql) -> bool {
     }
 }
 
-/// Whether a value may fail on some rows: it may raise and reads a column (a
-/// value of literals fails on every row or on none).
-pub(super) fn row_may_raise(value: &Sql) -> bool {
-    use crate::sql::relation::Expression;
-    if !value.may_raise() {
-        return false;
-    }
-    let children: Vec<&Sql> = match value.0.as_ref() {
-        // A conversion under its own guard fails only where its operand does.
-        Expression::Value(ValueOp::Cast(_), children) if children.len() == 2 => {
-            return row_may_raise(&children[0]);
-        }
-        Expression::Native(_, children) | Expression::Value(_, children) => {
-            children.iter().collect()
-        }
-        Expression::Alias { value, .. }
-        | Expression::Shared(_, value)
-        | Expression::GroupAggregate(value) => {
-            vec![value]
-        }
-        // A found column fails only where the key of its lookup does.
-        Expression::Found(lookup, _) => {
-            let mut fails = false;
-            lookup.visit_probes(&mut |probe| fails |= row_may_raise(probe));
-            return fails;
-        }
-        _ => Vec::new(),
-    };
-    if children.iter().any(|child| child.may_raise()) {
-        return children.into_iter().any(row_may_raise);
-    }
-    // The failing operation is this node: it fails per row only when it reads
-    // a column.
-    let mut columns = 0;
-    value.visit_columns(&mut |_| columns += 1);
-    columns > 0
-}
-
 /// Whether a value is a flat total test (architecture §3.10, «Охрана»): a
 /// comparison of one column with literals, possibly with a null default,
 /// which is cheaper to repeat than to compute once in a stage.
@@ -583,4 +554,27 @@ pub(super) fn constant(value: &Sql) -> bool {
     let mut columns = 0;
     value.visit_columns(&mut |_| columns += 1);
     columns == 0 && !value.reads_lookup()
+}
+
+#[cfg(test)]
+mod row_failure_tests {
+    use super::*;
+    #[test]
+    fn constant_only_failures_stay_constant_in_a_shared_dag() {
+        let mut value = Sql::binary(
+            crate::formula::Operator::Divide,
+            Sql::int(1),
+            Sql::int(0),
+            false,
+        );
+        let condition = Sql::column("r", "k", PhysicalType::Bool, false);
+        assert!(value.may_raise());
+        for _ in 0..32 {
+            value = Sql::case(
+                [(condition.clone(), value.clone())],
+                Sql::case([(condition.clone(), Sql::int(0))], value),
+            );
+        }
+        assert!(!value.row_may_raise());
+    }
 }

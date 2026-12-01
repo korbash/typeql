@@ -421,17 +421,25 @@ return People
 
 #[test]
 fn chained_filter_image_hover_selects_the_final_saved_cell() {
-    let source = format!("{SETUP}{}", r#"
+    let source = format!(
+        "{SETUP}{}",
+        r#"
 local I = Order:filter(Order.purchase_day:is_not()).customer:image()
 I.orders = 2
 local used = I.orders
 return I
-"#);
+"#
+    );
     let file = "demo/model.lua";
     let model = Model::new(&[(file, &source)]);
     assert_errors(&model.rebuild(), &[]);
     let hover = image_editor_request(&model, file, &source, "textDocument/hover", "I.orders", 4);
-    assert!(hover["contents"]["value"].as_str().is_some_and(|s| s.contains("Number")), "{hover}");
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .is_some_and(|s| s.contains("Number")),
+        "{hover}"
+    );
 }
 
 #[test]
@@ -819,7 +827,7 @@ return true
 }
 
 #[test]
-fn display_of_a_tuple_requires_an_explicit_scalar_formula() {
+fn display_of_a_tuple_defaults_to_json_and_allows_an_explicit_scalar_formula() {
     let source = r#"
 local tq = require('typeql')
 local Deal = require('demo.deals')
@@ -831,13 +839,22 @@ return out
     let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let raw = model.command(&["sql"]);
-    assert!(!raw.status.success());
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    let query = aggregate_sql(&model, "demo/model.lua");
     assert_eq!(
-        String::from_utf8(raw.stderr).unwrap().trim(),
-        format!(
-            "typeql-lsp: display column pair requires a common SQL scalar type ({}:6)",
-            model.0.join("demo/model.lua").display()
-        )
+        sql_execution::check(
+            &json!({
+                "tables":[deal_table(json!([{"id":1,"buyer":"A","country":"FR"},{"id":2,"buyer":"B"}]))],
+                "queries":[{"name":"JSON tuple display","sql":query["sql"],"parameters":query["parameters"],
+                    "expected":[{"pair":"{\"buyer\":\"A\",\"country\":\"FR\"}"},{"pair":"{\"buyer\":\"B\",\"country\":null}"}]}]
+            }),
+            false
+        ),
+        1
     );
     let configured = source.replace(
         "return out",

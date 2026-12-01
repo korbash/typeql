@@ -117,7 +117,7 @@ pub(crate) type CellGraph = im::HashMap<CellId, Arc<Cell>>;
 pub(crate) struct Cell {
     pub formula: Formula,
     pub result: CellResult,
-    pub source: OnceLock<crate::semantic_plan::values::Source>,
+    pub source: OnceLock<crate::semantic_plan::source::ResolvedSource>,
     pub dimension: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
     pub declaration_domain: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
     pub recovery_term: OnceLock<Arc<crate::recoverability::Term>>,

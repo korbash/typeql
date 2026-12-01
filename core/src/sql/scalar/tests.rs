@@ -24,7 +24,7 @@ fn implicit_conversion_rejects_loss_even_inside_a_guard() {
 fn conversion_modes_match_the_result_contract() {
     use PhysicalType::*;
     let text = Sql::column("row", "input", Text, false);
-    let checked = model_cast("cast_boolean", &text, Text, Bool, None).unwrap();
+    let checked = model_cast(&text, Text, Bool, None).unwrap();
     assert_eq!(checked.physical(), Bool);
     assert!(!checked.nullable());
     assert!(checked.may_raise());
@@ -40,7 +40,7 @@ fn conversion_modes_match_the_result_contract() {
     assert!(!parsed.may_raise());
 
     let date = Sql::column("row", "date", Date, false);
-    let error = model_cast("cast_time", &date, Date, Time, None).unwrap_err();
+    let error = model_cast(&date, Date, Time, None).unwrap_err();
     assert_eq!(
         error.to_string(),
         "no checked SQL conversion from DATE to TIME"
@@ -71,4 +71,16 @@ fn lowered_inputs_cannot_make_an_implicit_conversion_lossy() {
     assert_eq!(widened.physical(), Decimal);
     assert!(!widened.nullable());
     assert_eq!(widened.to_string(), r#"CAST("row"."boolean" AS DECFLOAT)"#);
+}
+
+#[test]
+fn a_calendar_carrier_cannot_bypass_the_conversion_table() {
+    use PhysicalType::*;
+    let date = Sql::column("row", "year", Date, true);
+    assert_eq!(
+        model_cast(&date, Date, Decimal, None)
+            .unwrap_err()
+            .to_string(),
+        "no checked SQL conversion from DATE to DECFLOAT"
+    );
 }

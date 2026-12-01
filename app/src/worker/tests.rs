@@ -549,7 +549,7 @@ fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
         crate::requests::evaluate_explorer(&mut worker, &fixture.root, &compile)
             .unwrap_err()
             .message,
-        "SQL: dimension display requires the request file scope"
+        "dimension display requires the request file scope"
     );
     fs::write(fixture.root.join("consumer.lua"), source).unwrap();
     assert!(fixture

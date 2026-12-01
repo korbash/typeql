@@ -17,7 +17,7 @@ na.ID = na.id.native_id
 na.W = Entry.w
 dwh.NUMBERS = na
 local nb = tq.catalog{schema = s.Entry:filter(Entry.id.source:eq("text")), rows = {
-  {ID = "7", W = 10}, {ID = "abc", W = 20}, {ID = "", W = 30}}}
+  {ID = "007", W = 10}, {ID = "abc", W = 20}, {ID = "", W = 30}}}
 nb.ID = nb.id.native_id
 nb.W = Entry.w
 dwh.STRINGS = nb

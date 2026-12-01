@@ -465,6 +465,35 @@ pub struct Statement {
     pub first_line: usize,
     pub last_line: usize,
 }
+
+/// A saved file's top-level return, excluding returns inside functions and
+/// text in strings/comments. This is diagnostic position data only.
+pub fn returned_view_line(source: &str) -> Option<usize> {
+    ParseWork::record();
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_lua::LANGUAGE.into())
+        .ok()?;
+    let tree = parser.parse(source, None)?;
+    if tree.root_node().has_error() {
+        return None;
+    }
+    let mut cursor = tree.root_node().walk();
+    let line = tree
+        .root_node()
+        .named_children(&mut cursor)
+        .find(|node| node.kind() == "return_statement")
+        .map(|node| node.start_position().row + 1);
+    line
+}
+
+#[test]
+fn returned_view_positions_ignore_nested_returns_and_saved_trivia() {
+    let source = "-- return wrong\nlocal f=function() return 'return wrong' end\n\nreturn\n f()\n";
+    assert_eq!(returned_view_line(source), Some(4));
+    assert_eq!(returned_view_line("local f=function() return 1 end"), None);
+    assert_eq!(returned_view_line("local x ="), None);
+}
 /// Candidate declaration boundaries. The runtime associates the statement
 /// which actually produced a model with its stable model ID in redb.
 pub fn statements(source: &str) -> Option<Vec<Statement>> {

@@ -113,8 +113,8 @@ return shop.Item:filter(shop.Item:with_namespace(shop).score:defined())
         for path in ["demo/shop.lua", "demo/imported.lua", "demo/viewed.lua"] {
             assert_eq!(
                 compile(&model, path)["error"]["message"],
-                // The display read stage prefixes its failures with "SQL: ".
-                "SQL: no metric missing",
+                // The original declaration cause is preserved by display reads.
+                "no metric missing",
                 "{round} {path}"
             );
         }
@@ -212,10 +212,7 @@ return v
     );
     assert_eq!(
         compile(&failing)["error"]["message"],
-        format!(
-            "unknown materialized_as option tabel in displayed dimension ({}:11)",
-            failing.0.join("demo/items.lua").display()
-        )
+        "unknown materialized_as option tabel for displayed set Order (demo/model.lua:6)"
     );
 }
 

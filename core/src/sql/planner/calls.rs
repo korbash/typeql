@@ -63,10 +63,17 @@ impl Planner<'_> {
                     }
                 }
                 let source = arg(0)?.physical();
-                scalar::model_cast(name, arg(0)?, source, target, None)?
+                if target == PhysicalType::Text && source == PhysicalType::Date {
+                    super::display::text_of(arg(0)?.clone())?
+                } else {
+                    scalar::model_cast(arg(0)?, source, target, None)?
+                }
             }
-            SqlSyntax::Conversion => scalar::named_physical_conversion(name, &args)
-                .ok_or("conversion outside the conversion table")?,
+            SqlSyntax::Conversion => {
+                scalar::named_physical_conversion(name, &args).ok_or_else(|| {
+                    crate::CoreError::Internal("conversion outside the conversion table".into())
+                })?
+            }
             SqlSyntax::NumberText => {
                 crate::sql::scalar_display_text(arg(0)?, &[crate::model::StorageKind::Number])?
             }

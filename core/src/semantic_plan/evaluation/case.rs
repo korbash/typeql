@@ -110,6 +110,9 @@ impl FilterBound {
             return Ok(true);
         }
         match (&self.value, &other.value) {
+            // Range intersection can require DNF of accumulated exclusions.
+            // Reject different population recipes before doing that work;
+            // the grain comparison rejects unequal operation arguments first.
             (Some((a, left)), Some((b, right))) if a == b && same_grain()? => left.disjoint(right),
             _ => Ok(false),
         }
@@ -2233,6 +2236,34 @@ impl Evaluator {
 mod tests {
     use super::*;
     use crate::{datum::Datum, semantic_plan::identity::BuiltinKind};
+
+    #[test]
+    fn filter_ranges_require_the_same_population_grain() -> Result<()> {
+        let subject = Term::Leaf(CellId::digest(b"filter range"));
+        let proof = |n| -> Result<FilterBound> {
+            Ok(FilterBound {
+                value: Some((
+                    subject.clone(),
+                    Type::builtin(BuiltinKind::Number).literal(&Datum::Integer(n))?,
+                )),
+                proposition: (
+                    Proposition::Predicate(subject.clone()),
+                    Type::builtin(BuiltinKind::Bool).literal(&Datum::Boolean(true))?,
+                ),
+            })
+        };
+        let one = proof(1)?;
+        let mut grain_checks = 0;
+        assert!(!one.disjoint(&one, || {
+            grain_checks += 1;
+            Ok(true)
+        })?);
+        assert_eq!(grain_checks, 1);
+        let two = proof(2)?;
+        assert!(!one.disjoint(&two, || Ok(false))?);
+        assert!(one.disjoint(&two, || Ok(true))?);
+        Ok(())
+    }
 
     #[test]
     fn ordered_fallback_keeps_false_zero_empty_string_and_only_reachable_types() -> Result<()> {

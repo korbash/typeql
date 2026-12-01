@@ -58,7 +58,7 @@ impl Planner<'_> {
         rows: RowsId,
     ) -> Result<Value> {
         let source = crate::semantic_plan::values::population_of(value.value.clone())
-            .ok_or("set without a population")?;
+            .ok_or_else(|| crate::CoreError::Internal("set without a population".into()))?;
         let key = self.population_key(&source, formula)?;
         let current = self.rows(rows).clone();
         if let Some(Binding::Product { fact }) = current.binding(&key) {
@@ -181,7 +181,7 @@ impl Planner<'_> {
             if self.is_group_key(function, rows)? {
                 return self.fact_of_groups(rows);
             }
-            return unsupported("a metric of a population the rows do not hold");
+            return unsupported("a metric whose input set is unavailable in this view");
         }
         // A metric of groups stored with the recovered facts (a stored image)
         // is read, not computed again.
@@ -298,7 +298,7 @@ impl Planner<'_> {
         }
         let population = self
             .cell_population(function)?
-            .ok_or("application of a non-metric")?;
+            .ok_or_else(|| crate::CoreError::Internal("application of a non-metric".into()))?;
         // The rows where the fact was read or found hold the function's
         // population.
         if let Shape::Fact {
@@ -420,7 +420,7 @@ impl Planner<'_> {
                 }
                 let definition = MetricRelation {
                     relation: self
-                        .cte(&crate::sql::relation::Query::union(selects, true), "metric"),
+                        .cte(&crate::sql::relation::Query::union(selects, true), "metric")?,
                     value: prototype,
                     key: canonical_key,
                 };
@@ -508,7 +508,7 @@ impl Planner<'_> {
             // The type of a declared set is its population.
             Source::Nominal { domain } => {
                 // Rows recovered for a part of the set hold its facts.
-                for (bound, binding) in &current.bindings {
+                for (bound, binding) in current.bindings.iter() {
                     if let Some(inner) = self.recovered_type(bound)? {
                         if inner.subtype(domain)? {
                             return Ok(Some(binding.clone()));
@@ -721,8 +721,10 @@ impl Planner<'_> {
             return defect("identity without a recovered field");
         };
         let probe = self.cell(own, rows)?.sql;
+        // derive_recovery builds each join population from one published
+        // table read and its row filters, never a product or union.
         let Some(binding) = self.read_of(joined)? else {
-            return unsupported("a joined table that is not a single read");
+            return defect("a joined table that is not a single read");
         };
         let read_key = Source::Read {
             binding: binding.clone(),
@@ -758,7 +760,7 @@ impl Planner<'_> {
             ],
             super::scope::Scope::new(prototype),
         )?;
-        let relation = self.cte(&query, "joined");
+        let relation = self.cte(&query, "joined")?;
         let prototype = self.derive(prototype, format!("joined:{relation:?}"), |rows| {
             rows.relation = relation.clone()
         });
@@ -820,10 +822,10 @@ impl Planner<'_> {
                         return self.cell(&decoded, joined);
                     }
                 }
-                Err(crate::CoreError::from(format!(
-                    "metric {name} has no explicitly selected physical binding"
-                ))
-                .into())
+                Err(
+                    crate::CoreError::from(format!("no storage is selected for metric {name}"))
+                        .into(),
+                )
             }
             Some(Binding::Value { .. }) => defect("a field of a fact that is a value"),
             Some(Binding::Product { .. }) => defect("a field of a product other than its roles"),
@@ -831,7 +833,11 @@ impl Planner<'_> {
                 // A field declared on a wider population, read on rows whose
                 // recovery decodes this very field (a stored subset).
                 let field = formula.id()?;
-                for (bound, binding) in current.bindings.clone() {
+                for (bound, binding) in current
+                    .bindings
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                {
                     let Binding::Recovered { fields, .. } = binding else {
                         continue;
                     };
@@ -852,9 +858,7 @@ impl Planner<'_> {
                         return self.within_promised(formula, value);
                     }
                 }
-                unsupported(format!(
-                    "the property {name} of a population the rows do not hold"
-                ))
+                unsupported(format!("property {name}, which is not stored for this set"))
             }
         }
     }
@@ -870,6 +874,16 @@ impl Planner<'_> {
         else {
             return Ok(value);
         };
+        // A lookup's row-presence guard is a choice even for one base.
+        // Validate the promised subset on each found fact before restoring
+        // that guard; the choice must not bypass rule 4's membership check.
+        if let Shape::Choice(arms) = &value.shape {
+            let mut checked = Vec::new();
+            for (when, arm) in arms.clone() {
+                checked.push((when, self.within_promised(formula, arm)?));
+            }
+            return Ok(self.choice(checked, Value::null()));
+        }
         let Shape::Fact {
             rows: Some(found), ..
         } = value.shape

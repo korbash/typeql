@@ -110,6 +110,7 @@ fn a_panicking_saved_request_returns_an_internal_failure() {
 pub(crate) enum SavedRequest {
     Editor(EditorRead),
     Diagnostic { path: String },
+    Check,
     Inspect(InspectTarget),
     InspectModel(InspectSelector),
     Schema,
@@ -128,6 +129,7 @@ pub(crate) enum SavedReply {
     // Presentation replies are encoded before crossing the workspace-owner channel.
     Editor(Value),
     Diagnostic(DiagnosticReport),
+    Checked(Value),
     Inspection(Value),
     ModelInspection(Value),
     Schema(Vec<SchemaTable>),
@@ -142,7 +144,8 @@ impl SavedReply {
             | Self::Lua(reply)
             | Self::Inspection(reply)
             | Self::ModelInspection(reply)
-            | Self::Explorer(reply) => Ok(reply),
+            | Self::Explorer(reply)
+            | Self::Checked(reply) => Ok(reply),
             Self::Diagnostic(reply) => wire(reply),
             Self::Schema(reply) => wire(reply),
         }

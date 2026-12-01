@@ -5,7 +5,7 @@
 //! identity).
 use super::scope::{Binding, Rows, RowsId, Scope, Union};
 use super::value::{always_null, Shape, Value};
-use super::{defect, unsupported, Planner, Result};
+use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
@@ -39,6 +39,109 @@ pub(super) struct Stage {
 }
 
 impl Planner<'_> {
+    /// A group/top operand is read on the candidate population, before
+    /// SQL's window phase. WHERE is not an evaluation guard for a fallible
+    /// scalar used by GROUP BY or by the non-null key test.
+    fn candidate_operand(
+        &mut self,
+        formula: &CellFormula,
+        expr: &Expr,
+        scope: &Scope,
+    ) -> Result<Value> {
+        let rows = self.before_window(scope.rows);
+        let value = self.expr(formula, expr, rows)?;
+        Ok(self.on_population(value, scope))
+    }
+
+    /// A fallible operand reads the surviving population. Name its guard
+    /// before embedding it, so a later filter reads the previous result.
+    pub(super) fn on_population(&mut self, value: Value, scope: &Scope) -> Value {
+        if value.sql.row_may_raise()
+            && (!scope.conditions.is_empty() || scope.has_read_conditions())
+        {
+            let guard = Self::population_condition(scope).expect("population guard");
+            let value = super::guard::guarded(value, &guard);
+            return self.choice(vec![(guard, value)], Value::null());
+        }
+        value
+    }
+
+    fn population_condition(scope: &Scope) -> Option<Sql> {
+        if scope.conditions.is_empty() && !scope.has_read_conditions() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if !scope.conditions.is_empty() {
+            let first = scope.first_fallible_filter.as_ref().filter(|first| {
+                scope
+                    .conditions
+                    .iter()
+                    .any(|condition| condition != *first && condition.row_may_raise())
+            });
+            parts.extend(
+                scope
+                    .conditions
+                    .iter()
+                    .filter(|condition| Some(*condition) != first)
+                    .cloned(),
+            );
+        }
+        let (read, local) = scope.guarded_read_conditions;
+        if let Some(read) = scope.read_conditions.get(read..) {
+            parts.extend(read.iter().cloned());
+        }
+        if let Some(local) = scope.local_read_conditions.get(local..) {
+            parts.extend(local.iter().cloned());
+        }
+        let guard = Sql::predicates(true, false, parts);
+        Some(guard.component(None))
+    }
+
+    pub(super) fn read_condition(scope: &Scope) -> Option<Sql> {
+        (scope.has_read_conditions()).then(|| {
+            Sql::predicates(
+                true,
+                false,
+                scope
+                    .read_conditions
+                    .iter()
+                    .chain(&scope.local_read_conditions)
+                    .cloned(),
+            )
+            .component(None)
+        })
+    }
+
+    pub(super) fn share_population_guard(projection: &[Sql], scope: &mut Scope) {
+        if scope.conditions.is_empty() {
+            return;
+        }
+        let Some(guard) = Self::population_condition(scope) else {
+            return;
+        };
+        let crate::sql::relation::Expression::Shared(key, _) = guard.0.as_ref() else {
+            return;
+        };
+        let mut used = false;
+        for value in projection {
+            value.visit_shared(
+                &mut std::collections::HashSet::new(),
+                &mut |candidate, _| {
+                    used |= candidate == *key;
+                },
+            );
+        }
+        if used {
+            scope.conditions.retain(|condition| {
+                Some(condition) == scope.first_fallible_filter.as_ref()
+                    || !condition.row_may_raise()
+            });
+            if !scope.conditions.contains(&guard) {
+                scope.conditions.push(guard);
+            }
+        }
+    }
+
     /// An aggregate `function` on the current fact of `rows` (or on the key
     /// value of `receiver`, `total:at(key)`): a column of the stage that
     /// groups the function's input by its key.
@@ -98,10 +201,9 @@ impl Planner<'_> {
         let relation = RelationRef::Cte(self.stages[index].name.clone());
         let lookup = match fact {
             Some(fact) => {
-                let group = self.stages[index]
-                    .group
-                    .clone()
-                    .ok_or("a key of groups without a key")?;
+                let group = self.stages[index].group.clone().ok_or_else(|| {
+                    crate::CoreError::Internal("a key of groups without a key".into())
+                })?;
                 let (probe, _) = self.meet(&fact, &group);
                 Lookup::equal(relation, probe, "value", false, "metric_")
             }
@@ -246,6 +348,8 @@ impl Planner<'_> {
 
     /// The fact of rows whose facts are values (groups, an image).
     pub(super) fn fact_of_groups(&mut self, rows: RowsId) -> Result<Value> {
+        // image() installs a Value binding; aggregate() handles recovered
+        // facts separately. is_group_key() also requires that image's alias.
         let current = self.rows(rows).clone();
         let Some(key) = current
             .bindings
@@ -253,7 +357,7 @@ impl Planner<'_> {
             .find(|(_, binding)| matches!(binding, Binding::Value { .. }))
             .map(|(key, _)| key.clone())
         else {
-            return unsupported("the group of a fact of recovered rows");
+            return defect("the group of a fact of recovered rows");
         };
         self.fact_of(&key, rows)
     }
@@ -275,7 +379,7 @@ impl Planner<'_> {
         for mut scope in self.rows_of(formula, input, &[])? {
             let group = match key {
                 Some(key) => {
-                    let group = self.expr(formula, key, scope.rows)?;
+                    let group = self.candidate_operand(formula, key, &scope)?;
                     if always_null(&group.sql) {
                         scope.conditions.push(Sql::bool(false));
                         if empty.is_none() {
@@ -384,20 +488,34 @@ impl Planner<'_> {
                 let parts = self.stages[index]
                     .union
                     .as_ref()
-                    .map(|union| union.parts.iter().map(|part| part.rows).collect::<Vec<_>>());
+                    .map(|union| union.parts.clone());
                 let mut values = Vec::new();
                 for part in parts.unwrap_or_default() {
-                    values.push(self.expr(formula, metric, part)?);
+                    values.push(self.candidate_operand(formula, metric, &part)?);
                 }
-                let mut union = self.stages[index]
-                    .union
-                    .take()
-                    .ok_or("union of a stage without parts")?;
+                let mut union = self.stages[index].union.take().ok_or_else(|| {
+                    crate::CoreError::Internal("union of a stage without parts".into())
+                })?;
                 let value = self.union_value(&mut union, &values);
                 self.stages[index].union = Some(union);
                 value?
             }
-            None => self.expr(formula, metric, rows)?,
+            None => {
+                // Aggregates evaluate operands on the input population too.
+                // WHERE and a CTE boundary cannot guard a checked conversion
+                // or arithmetic in their argument.
+                let key = self.rows(rows).stage.as_deref();
+                let Some(mut scope) = self
+                    .stages
+                    .iter()
+                    .find(|stage| Some(stage.key.as_str()) == key)
+                    .map(|stage| stage.scope.clone())
+                else {
+                    return defect("aggregate without its input stage");
+                };
+                scope.rows = rows;
+                self.candidate_operand(formula, metric, &scope)?
+            }
         };
         let value = match value.tagged() {
             true => self.tag(&value),
@@ -454,7 +572,8 @@ impl Planner<'_> {
             formula,
         )?;
         let (scope, group, union) = self.stage_input(formula, input, Some(key), true)?;
-        let group = group.ok_or("image without a key")?;
+        let group =
+            group.ok_or_else(|| crate::CoreError::Internal("image without a key".into()))?;
         let name = self.cte_name("image");
         let alias = self.alias("q");
         let mut rows = Rows::new(
@@ -499,7 +618,7 @@ impl Planner<'_> {
         formula: &CellFormula,
         node: &super::values::Node,
         rows: RowsId,
-    ) -> Result<Sql> {
+    ) -> Result<Value> {
         let Some(population) = &node.meta.source_type else {
             return defect("window without a population");
         };
@@ -516,10 +635,13 @@ impl Planner<'_> {
             );
             Ok(())
         })?;
-        if depth == 0 && current.whole.as_deref() == Some(key.as_str()) && current.part.is_none() {
-            return self.window(node, &mut |planner, expr| {
-                planner.expr(formula, expr, rows).map(|value| value.sql)
-            });
+        if depth == 0
+            && !current.before_window
+            && current.stage.is_none()
+            && current.whole.as_deref() == Some(key.as_str())
+            && current.part.is_none()
+        {
+            return self.window(node, &mut |planner, expr| planner.expr(formula, expr, rows));
         }
         self.window_stage(formula, node, population, &key, rows)
     }
@@ -528,8 +650,8 @@ impl Planner<'_> {
     fn window(
         &mut self,
         node: &super::values::Node,
-        operand: &mut dyn FnMut(&mut Self, &Expr) -> Result<Sql>,
-    ) -> Result<Sql> {
+        operand: &mut dyn FnMut(&mut Self, &Expr) -> Result<Value>,
+    ) -> Result<Value> {
         let ExpressionKind::Window {
             name,
             metric,
@@ -541,18 +663,34 @@ impl Planner<'_> {
             return defect("window of another expression");
         };
         let mut args = Vec::new();
-        if *name != crate::formula::Window::RowNumber {
-            args.push(operand(self, metric)?);
-        }
+        let template = if *name != crate::formula::Window::RowNumber {
+            let value = operand(self, metric)?;
+            args.push(if value.tagged() {
+                self.tag(&value)
+            } else {
+                value.sql.clone()
+            });
+            Some(value)
+        } else {
+            None
+        };
         for argument in arguments {
-            args.push(operand(self, argument)?);
+            args.push(operand(self, argument)?.sql);
         }
         // A fact whose partition key is null belongs to no partition and
         // gets null, like a dropped grouping key.
         let mut partition = Vec::new();
         let mut missing = Vec::new();
         for key in partition_by {
-            let key = operand(self, key)?;
+            let value = operand(self, key)?;
+            // A tagged identity is read as both its base and payload. Declare
+            // that common input before either projection is constructed.
+            // Scalar keys already carry the ordinary cell sharing marker.
+            let key = if value.tagged() {
+                value.sql.component(None)
+            } else {
+                value.sql
+            };
             if key.nullable() {
                 missing.push(key.clone().is_null(false));
             }
@@ -562,20 +700,24 @@ impl Planner<'_> {
         for key in order_by {
             order.push(Sql::value(
                 ValueOp::Order { nulls_last: true },
-                [operand(self, key)?],
+                [operand(self, key)?.sql],
             ));
         }
         let window = Sql::value(
             ValueOp::WindowResult,
             [Sql::window(Some(*name), args, partition, order, false)],
         );
-        Ok(if missing.is_empty() {
+        let sql = if missing.is_empty() {
             window
         } else {
             Sql::case(
                 [(Sql::predicates(false, false, missing), Sql::null())],
                 window,
             )
+        };
+        Ok(match template {
+            Some(value) => super::value::reshaped(&value, sql),
+            None => Value::plain(sql),
         })
     }
 
@@ -589,9 +731,11 @@ impl Planner<'_> {
         population: &Source,
         key: &str,
         rows: RowsId,
-    ) -> Result<Sql> {
+    ) -> Result<Value> {
+        // A window node is read in its checked source's application context.
+        // Losing that binding is a placement defect, not an unsupported window.
         if self.rows(rows).binding(key).is_none() {
-            return unsupported("a window over a population the rows do not hold");
+            return defect("a window over a population the rows do not hold");
         }
         let mut depth = 0;
         Expr::Node(Box::new(node.clone())).visit_inputs(&mut |input| {
@@ -635,7 +779,7 @@ impl Planner<'_> {
             }
         };
         // The window on the stage rows: each operand computed in every part.
-        let stage_rows = self.filtered(self.stages[index].scope.rows);
+        let stage_rows = self.before_window(self.stages[index].scope.rows);
         let window = self.window(node, &mut |planner, expr| {
             let parts = planner.stages[index]
                 .union
@@ -645,30 +789,30 @@ impl Planner<'_> {
                 Some(parts) => {
                     let values = parts
                         .into_iter()
-                        .map(|part| planner.expr(formula, expr, part))
+                        .map(|part| {
+                            let part = planner.before_window(part);
+                            planner.expr(formula, expr, part)
+                        })
                         .collect::<Result<Vec<_>>>()?;
-                    let mut union = planner.stages[index]
-                        .union
-                        .take()
-                        .ok_or("window without its parts")?;
+                    let mut union = planner.stages[index].union.take().ok_or_else(|| {
+                        crate::CoreError::Internal("window without its parts".into())
+                    })?;
                     let value = planner.union_value(&mut union, &values);
                     planner.stages[index].union = Some(union);
-                    value.map(|value| value.sql)
+                    value
                 }
-                None => planner
-                    .expr(formula, expr, stage_rows)
-                    .map(|value| value.sql),
+                None => planner.expr(formula, expr, stage_rows),
             }
         });
         let window = window?;
-        let physical = window.physical();
-        let position = self.stage_add(index, window);
+        let physical = window.sql.physical();
+        let position = self.stage_add(index, window.sql.clone());
         // The fact of the current rows, found on its identity.
         let fact = self.fact_of(key, rows)?;
         let identity = self.stages[index]
             .identity
             .clone()
-            .ok_or("window stage without identities")?;
+            .ok_or_else(|| crate::CoreError::Internal("window stage without identities".into()))?;
         let (probe, _) = self.meet(&fact, &identity);
         let lookup = Lookup::equal(
             RelationRef::Cte(self.stages[index].name.clone()),
@@ -677,10 +821,11 @@ impl Planner<'_> {
             false,
             "window_",
         );
-        Ok(
+        Ok(super::value::reshaped(
+            &window,
             Sql::found(&lookup, &format!("__value_{}", position + 1), physical)
                 .typed_nullable(physical, true),
-        )
+        ))
     }
 
     /// `top`: the `limit` values of the input with the largest totals of
@@ -711,11 +856,16 @@ impl Planner<'_> {
         let mut values = Vec::new();
         let mut weights = Vec::new();
         for scope in &inputs {
-            values.push(self.expr(formula, ranked, scope.rows)?);
-            weights.push(self.expr(formula, by, scope.rows)?.sql);
+            values.push(self.candidate_operand(formula, ranked, scope)?);
+            weights.push(self.candidate_operand(formula, by, scope)?.sql);
         }
         values.push(probe.clone());
-        let mut laid = self.alike(&values);
+        let tagged = values.iter().any(Value::tagged);
+        let mut laid = self
+            .alike(&values)
+            .into_iter()
+            .map(|value| if tagged { value.component(None) } else { value })
+            .collect::<Vec<_>>();
         let probe_sql = laid.pop().expect("probe");
         let weighed = weights
             .first()
@@ -741,7 +891,7 @@ impl Planner<'_> {
                 let relation = self.cte(
                     &crate::sql::relation::Query::union(selects, true),
                     "top_input",
-                );
+                )?;
                 let alias = self.alias("q");
                 let rows = self.add_rows(Rows::new(relation, &alias, Vec::new()));
                 let candidate = match physical {
@@ -769,7 +919,7 @@ impl Planner<'_> {
             crate::sql::relation::Clause::Limit(*limit),
         ];
         let query = self.select_from(select, scope, clauses)?;
-        let candidates = self.cte(&query, "top");
+        let candidates = self.cte(&query, "top")?;
         let lookup = Lookup::equal(candidates, probe_sql.clone(), "__value_1", false, "top_");
         let matched = Sql::found(&lookup, "__value_1", probe_sql.physical());
         let other = self.expr(formula, other, rows)?;
@@ -814,6 +964,7 @@ impl Planner<'_> {
                     .conditions
                     .iter()
                     .chain(&scope.read_conditions)
+                    .chain(&scope.local_read_conditions)
                     .cloned()
                     .collect(),
             ));
@@ -949,5 +1100,5 @@ fn stored_key(group: Value, scope: &mut Scope) -> Value {
     for condition in &mut scope.conditions {
         *condition = condition.rewrite(&mut |node| (*node == replaced).then(|| probe.clone()));
     }
-    group.map(|_| probe)
+    super::value::reshaped(&group, probe)
 }

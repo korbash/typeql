@@ -185,6 +185,9 @@ impl ModelBuilder {
         Ok(model)
     }
     pub(crate) fn owned(workspace: Workspace) -> Result<Arc<Self>, String> {
+        Self::owned_with_watcher(workspace, true)
+    }
+    fn owned_with_watcher(workspace: Workspace, watch: bool) -> Result<Arc<Self>, String> {
         use notify::Watcher;
         workspace.verify()?;
         let host = Host::start_owned(workspace.clone())?;
@@ -217,27 +220,32 @@ impl ModelBuilder {
         let watch_shared = shared.clone();
         let watch_files = files.clone();
         let root = workspace.root.clone();
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let Ok(event) = event else { return };
-                if matches!(event.kind, notify::EventKind::Access(_)) {
-                    return;
-                }
-                for path in event.paths {
-                    if path.strip_prefix(&root).map_or(true, ignored) {
-                        continue;
+        let watcher = if watch {
+            let mut watcher =
+                notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    let Ok(event) = event else { return };
+                    if matches!(event.kind, notify::EventKind::Access(_)) {
+                        return;
                     }
-                    if model_file(&path) || watch_files.is_tracked(&path).unwrap_or(false) {
-                        if let Err(error) = watch_shared.record_saved(&watch_files, &[path]) {
-                            eprintln!("typeql: cannot record saved file: {error}");
+                    for path in event.paths {
+                        if path.strip_prefix(&root).map_or(true, ignored) {
+                            continue;
+                        }
+                        if model_file(&path) || watch_files.is_tracked(&path).unwrap_or(false) {
+                            if let Err(error) = watch_shared.record_saved(&watch_files, &[path]) {
+                                eprintln!("typeql: cannot record saved file: {error}");
+                            }
                         }
                     }
-                }
-            })
-            .map_err(|e| e.to_string())?;
-        watcher
-            .watch(&workspace.root, notify::RecursiveMode::Recursive)
-            .map_err(|e| e.to_string())?;
+                })
+                .map_err(|e| e.to_string())?;
+            watcher
+                .watch(&workspace.root, notify::RecursiveMode::Recursive)
+                .map_err(|e| e.to_string())?;
+            Some(watcher)
+        } else {
+            None
+        };
         let project = workspace.clone();
         let worker_host = host.clone();
         let run = shared.clone();
@@ -251,7 +259,7 @@ impl ModelBuilder {
             workspace,
             shared,
             thread: Mutex::new(Some(thread)),
-            watcher: Mutex::new(Some(watcher)),
+            watcher: Mutex::new(watcher),
             remote: None,
         }))
     }
@@ -363,6 +371,19 @@ impl ModelBuilder {
         let _parse_work = self.shared.parse_work.enter();
         let mut report = self.report()?;
         report["errors"] = self.diagnostics()?;
+        Ok(report)
+    }
+    pub(crate) fn check(&self, cancel: impl Fn() -> bool) -> Result<Value, RequestFailure> {
+        if let Some(remote) = &self.remote {
+            return remote.call_until("check", Value::Null, cancel);
+        }
+        self.wait(&cancel)?;
+        let _parse_work = self.shared.parse_work.enter();
+        let mut report = self.report()?;
+        let SavedReply::Checked(errors) = self.execute_saved(SavedRequest::Check, cancel)? else {
+            return Err("Invalid checked diagnostics reply".into());
+        };
+        report["errors"] = errors;
         Ok(report)
     }
     pub(crate) fn rebuild_errors(
@@ -671,6 +692,9 @@ pub(crate) mod tests {
     }
     impl Fixture {
         pub(crate) fn new() -> Self {
+            Self::with_watcher(true)
+        }
+        fn with_watcher(watch: bool) -> Self {
             let root =
                 std::env::temp_dir().join(format!("typeql-saved-builder-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&root).unwrap();
@@ -685,7 +709,8 @@ pub(crate) mod tests {
                 "local tq=require('typeql');tq.namespace('fixture');return true",
             )
             .unwrap();
-            let model = ModelBuilder::owned(Workspace::load(&root).unwrap()).unwrap();
+            let model =
+                ModelBuilder::owned_with_watcher(Workspace::load(&root).unwrap(), watch).unwrap();
             Self { root, model }
         }
     }
@@ -730,8 +755,7 @@ pub(crate) mod tests {
 
     #[test]
     fn untracked_entrypoint_waits_for_a_saved_notification() {
-        let fixture = Fixture::new();
-        fixture.model.watcher.lock().unwrap().take();
+        let fixture = Fixture::with_watcher(false);
         let path = fixture.root.join("project.lua");
         let files = fixture.model.host.saved_files().unwrap();
         std::fs::remove_file(&path).unwrap();

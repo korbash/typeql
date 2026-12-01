@@ -45,6 +45,56 @@ fn cube_tables() -> Value {
 }
 
 #[test]
+fn computed_cube_axis_reads_and_groups_its_input_once() {
+    let query = r#"
+local tq=require('typeql')
+tq.set_default_namespace(tq.file_namespace('group_keys'))
+local schema=require('demo.trading')
+tq.use(schema)
+local Deal=schema.Deal:with_namespace(schema)
+local report=require('spec.grouped_report')
+local function axes(input) return {half=input.amount/2} end
+return report(Deal:filter(Deal.id:lt(14)),schema,axes,{'half'},{{},{'half'}},{
+  n=function(input,key) return input:count{by=key} end,
+})
+"#;
+    let model = Model::new(&[("demo/trading.lua", CUBE_SOURCE), ("demo/model.lua", query)]);
+    for (empty, expected) in [
+        (
+            false,
+            json!([
+                {"half":"all","level":"","n":4},{"half":"5","level":"half","n":2},
+                {"half":"15","level":"half","n":1},{"half":"25","level":"half","n":1}
+            ]),
+        ),
+        (true, json!([{"half":"all","level":"","n":null}])),
+    ] {
+        if empty {
+            assert_eq!(
+                model.save("demo/model.lua", &query.replace("lt(14)", "lt(0)"))["errors"],
+                json!([])
+            );
+        } else {
+            assert_eq!(model.rebuild()["errors"], json!([]));
+        }
+        let compiled = aggregate_sql(&model, "demo/model.lua");
+        let sql = compiled["sql"].as_str().unwrap();
+        assert_eq!(sql.matches("GROUP BY GROUPING SETS").count(), 1, "{sql}");
+        assert_eq!(sql.matches("FROM \"main\".\"deals\"").count(), 1, "{sql}");
+        assert_eq!(sql.matches("COUNT(").count(), 1, "{sql}");
+        assert_eq!(
+            sql_execution::check(
+                &json!({"tables":cube_tables(),"queries":[{
+                    "name":"computed cube","sql":sql,"parameters":compiled["parameters"], "expected":expected
+                }]}),
+                false
+            ),
+            1
+        );
+    }
+}
+
+#[test]
 fn saved_cube_sql_counts_original_rows_and_keeps_equal_user_keys_in_distinct_roles() {
     let query = r#"
 local tq=require('typeql')

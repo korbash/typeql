@@ -238,7 +238,7 @@ impl Store {
         }
         Err(crate::error::SemanticError::new(
             crate::error::SemanticErrorKind::DuplicateDeclaration,
-            format!("duplicate export {key}"),
+            format!("duplicate export {}", key.diagnostic()),
         )
         .into())
     }
@@ -1048,7 +1048,7 @@ impl Store {
         let (Some(holder), Some(location)) = (holder, value.metadata.definition().cloned()) else {
             return Ok(());
         };
-        let message = format!("duplicate export {key}");
+        let message = format!("duplicate export {}", key.diagnostic());
         let cell = self.save_cell(
             Formula {
                 operation: operation::Operation::Error(message.clone()),
@@ -1582,12 +1582,17 @@ impl Store {
                 conflicts: groups,
             } = condition
             {
-                for group in groups {
-                    for key in &group.bindings {
-                        if let Some(binding) = self.cell_get_name(&key)? {
-                            conflicts.extend(binding.metadata.related(Some(key.to_string())));
-                        }
+                let mut bindings = Vec::new();
+                for key in groups.iter().flat_map(|group| &group.bindings) {
+                    if let Some(binding) = self.cell_get_name(key)? {
+                        bindings.push((key, binding));
                     }
+                }
+                let labels = self.metric_diagnostic_labels(
+                    bindings.iter().map(|(key, binding)| (*key, &binding.cell)),
+                )?;
+                for ((_, binding), label) in bindings.into_iter().zip(labels) {
+                    conflicts.extend(binding.metadata.related(Some(label)));
                 }
             }
         }
@@ -1691,6 +1696,44 @@ impl Store {
 
     pub(crate) fn cell_call_outputs(&self, call: &str) -> Result<Vec<(NameKey, Name)>> {
         self.cell_name_prefix(&NameKey::call_output_prefix(call))
+    }
+
+    pub(crate) fn metric_diagnostic_labels<'a>(
+        &self,
+        bindings: impl IntoIterator<Item = (&'a NameKey, &'a CellId)>,
+    ) -> Result<Vec<String>> {
+        let bindings = bindings.into_iter().collect::<Vec<_>>();
+        let mut counts = std::collections::BTreeMap::new();
+        for (key, _) in &bindings {
+            *counts.entry(key.member()).or_insert(0usize) += 1;
+        }
+        bindings
+            .iter()
+            .map(|(key, cell)| self.metric_diagnostic_label(key, cell, counts[&key.member()] > 1))
+            .collect()
+    }
+
+    fn metric_diagnostic_label(
+        &self,
+        key: &NameKey,
+        cell: &CellId,
+        needs_domain: bool,
+    ) -> Result<String> {
+        if !needs_domain {
+            return Ok(key.to_string());
+        }
+        if let (Some((namespace, name)), StaticType::Metric(metric)) =
+            (key.member(), self.require_result(cell)?.r#type)
+        {
+            // This also runs while the module graph is executing a declaration.
+            // Diagnostic labels use the declared domain's spelling; reading
+            // the active file scope here would reenter the mutable builder.
+            let domain = crate::type_presentation::qualified(&metric.domain)?;
+            let prefix = format!("{namespace}.");
+            let domain = domain.strip_prefix(&prefix).unwrap_or(&domain);
+            return Ok(format!("{namespace}.{domain}.{name}"));
+        }
+        Ok(key.to_string())
     }
 
     pub(crate) fn cell_error_message(&self, binding: &Name) -> Result<String> {
@@ -1830,7 +1873,7 @@ impl Store {
     /// Whether the Error of `cell` reaches another reported cell through
     /// inputs with the same cause. A collected input without a formula ends
     /// that path; it cannot fail the whole report.
-    fn cell_inherits_reported_error(
+    pub(crate) fn cell_inherits_reported_error(
         &self,
         cell: &CellId,
         reported: &BTreeSet<CellId>,

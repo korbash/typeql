@@ -22,7 +22,12 @@ pub(crate) struct Method {
     pub default_zero: bool,
 }
 
-pub(crate) fn method(method: Verb, kind: Kind, argument_count: usize) -> Option<Method> {
+pub(crate) fn method(
+    method: Verb,
+    kind: Kind,
+    argument_count: usize,
+    year: bool,
+) -> Option<Method> {
     let Evaluation::Basic(method) = method.evaluator() else {
         return None;
     };
@@ -37,6 +42,9 @@ pub(crate) fn method(method: Verb, kind: Kind, argument_count: usize) -> Option<
         BasicMethod::ToString => Operation::Call(ScalarCall::ToVarchar),
         BasicMethod::ToNumber => Operation::Call(match kind {
             Kind::String => ScalarCall::ToNumber,
+            // Only a semantic Year uses calendar extraction. Other temporal
+            // types go through the checked conversion table and are rejected.
+            _ if year => ScalarCall::YearNumber,
             _ => ScalarCall::CastNumber,
         }),
         BasicMethod::Contains | BasicMethod::Special => return None,

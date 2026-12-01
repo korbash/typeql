@@ -42,6 +42,9 @@ pub(in crate::sql) fn indent(sql: &str) -> String {
 
 impl fmt::Display for Sql {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Charge node visits, including repeated expansion of a DAG during
+        // printing. Byte count is deliberately not a unit of plan work.
+        crate::interrupt::planning_charge(1).map_err(|_| fmt::Error)?;
         match self.0.as_ref() {
             Expression::FlattenValue => out.write_str("value"),
             Expression::Literal(value) => value.fmt(out),
@@ -200,11 +203,36 @@ impl fmt::Display for Query {
 
 fn render_query(query: &Query) -> Result<String> {
     use std::fmt::Write;
-    let mut output = String::new();
+    // fmt cannot return CoreError. Keep cancellation in the local sink;
+    // output byte count does not consume translation work.
+    #[derive(Default)]
+    struct Output {
+        text: String,
+        failure: Option<crate::CoreError>,
+    }
+    impl Write for Output {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            if let Err(error) = crate::interrupt::planning_charge(0) {
+                self.failure = Some(error);
+                return Err(fmt::Error);
+            }
+            self.text.push_str(text);
+            Ok(())
+        }
+    }
+    let mut output = Output::default();
     write!(&mut output, "{query}").map_err(|_| {
-        crate::CoreError::Internal("a non-scalar operation reached the Snowflake printer".into())
+        output
+            .failure
+            .take()
+            .or_else(|| crate::interrupt::planning_charge(1).err())
+            .unwrap_or_else(|| {
+                crate::CoreError::Internal(
+                    "a non-scalar operation reached the Snowflake printer".into(),
+                )
+            })
     })?;
-    Ok(output)
+    Ok(output.text)
 }
 
 impl fmt::Display for Literal {
@@ -221,7 +249,18 @@ impl fmt::Display for Literal {
                 }
             }
             Self::Text(value) => {
-                write!(out, "'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+                if value.contains('\0') {
+                    out.write_str("(")?;
+                    for (i, part) in value.split('\0').enumerate() {
+                        if i > 0 {
+                            out.write_str(" || CHAR(0) || ")?;
+                        }
+                        write!(out, "'{}'", part.replace('\\', "\\\\").replace('\'', "''"))?;
+                    }
+                    out.write_str(")")
+                } else {
+                    write!(out, "'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+                }
             }
         }
     }
@@ -234,6 +273,9 @@ impl NativeOp {
             Self::Call(function) => {
                 write!(out, "{}(", function_name(function))?;
                 print_list(out, args, ", ")?;
+                if let Call::ToCharFixed(mask) = function {
+                    write!(out, ", '{}'", mask.text())?;
+                }
                 out.write_str(")")
             }
             Self::Parenthesized => write!(out, "({})", first()),
@@ -249,11 +291,10 @@ impl NativeOp {
                 };
                 write!(out, "{token} {}", first())
             }),
-            Self::Binary { op, wrapped } => wrap(out, wrapped, |out| {
+            Self::Binary { op, wrapped, .. } => wrap(out, wrapped, |out| {
                 let token = match op {
                     Binary::Operator(op) => op.as_str(),
                     Binary::NullSafe => "IS NOT DISTINCT FROM",
-                    Binary::Like => "LIKE",
                 };
                 write!(out, "{} {token} {}", first(), args[1])
             }),
@@ -408,7 +449,7 @@ fn print_cast(
         }
         (P::Date, P::Text, _) => write!(out, "TO_CHAR({value}, 'YYYY-MM-DD')"),
         (P::Text, P::Decimal, CastMode::Try) => write!(out, "TRY_TO_DECFLOAT({value})"),
-        (_, P::Decimal, CastMode::Try | CastMode::LegacyYearNumber) => {
+        (_, P::Decimal, CastMode::Try) => {
             write!(out, "TRY_TO_DECFLOAT(TO_VARCHAR({value}))")
         }
         (_, P::Variant, _) => write!(out, "TO_VARIANT({value})"),
@@ -454,24 +495,22 @@ fn function_name(function: Call) -> &'static str {
         Call::Get => "GET",
         Call::Grouping => "GROUPING",
         Call::Hour => "HOUR",
+        Call::Year => "YEAR",
         Call::IsArray => "IS_ARRAY",
         Call::Length => "LENGTH",
         Call::Lower => "LOWER",
-        Call::Ltrim => "LTRIM",
         Call::Max => "MAX",
         Call::Mod => "MOD",
         Call::Min => "MIN",
         Call::NullIf => "NULLIF",
         Call::RegexpLike => "REGEXP_LIKE",
-        Call::Repeat => "REPEAT",
-        Call::Replace => "REPLACE",
+        Call::ToJson => "TO_JSON",
         Call::Round => "ROUND",
-        Call::Rtrim => "RTRIM",
         Call::SplitPart => "SPLIT_PART",
         Call::Substr => "SUBSTR",
         Call::Substring => "SUBSTRING",
         Call::Sum => "SUM",
-        Call::ToChar => "TO_CHAR",
+        Call::ToCharFixed(_) => "TO_CHAR",
         Call::Trim => "TRIM",
         Call::Typeof => "TYPEOF",
         Call::Upper => "UPPER",

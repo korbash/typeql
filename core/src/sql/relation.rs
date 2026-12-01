@@ -3,7 +3,7 @@ use super::{numbered_name, PhysicalType, Result};
 use crate::formula::{Operator, Window};
 #[path = "relation/scalar_nodes.rs"]
 mod scalar_nodes;
-pub(super) use scalar_nodes::{Binary, Call, Literal, NativeOp, Unary};
+pub(super) use scalar_nodes::{Binary, Call, FormatMask, Literal, NativeOp, Unary};
 #[path = "relation/lookup.rs"]
 mod lookup;
 #[path = "relation/printer.rs"]
@@ -13,11 +13,11 @@ mod share;
 pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
 #[cfg(test)]
 pub(super) use printer::indent;
-pub(in crate::sql) use share::{finish_select, temporal_lookup};
+pub(in crate::sql) use share::{finish_select, share_row_expressions, temporal_lookup};
 
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
@@ -33,11 +33,14 @@ struct Properties {
     physical: PhysicalType,
     nullable: bool,
     may_raise: bool,
+    row_dependent: bool,
+    local_failure: bool,
+    fallible_lookup: bool,
 }
 
 impl PartialEq for Sql {
     fn eq(&self, other: &Self) -> bool {
-        self.1 == other.1 && (Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0)
+        self.dag_equal(other).0
     }
 }
 
@@ -52,7 +55,7 @@ impl Hash for Sql {
 impl Ord for Sql {
     fn cmp(&self, other: &Self) -> Ordering {
         self.1.cmp(&other.1).then_with(|| {
-            if Arc::ptr_eq(&self.0, &other.0) {
+            if self == other {
                 Ordering::Equal
             } else {
                 self.0.cmp(&other.0)
@@ -84,7 +87,7 @@ pub(super) enum Expression {
     },
     AllColumns(String),
     GroupAggregate(Sql),
-    Shared(usize, Sql),
+    Shared(SharedKey, Sql),
     Value(ValueOp, Vec<Sql>),
     /// A column of the row a lookup finds (`relation/lookup.rs`); hoisted
     /// into a join before the select is finished.
@@ -115,9 +118,14 @@ pub(super) enum ValueOp {
         position: usize,
         carrier: PhysicalType,
     },
+    /// Display reads the identity payload whether its base tag is explicit or implicit.
+    IdentityPayload(PhysicalType),
     Variant,
     Case,
     Coalesce,
+    /// The first operand is read only when the second holds. Removed when
+    /// lookup demand has been collected, before scalar lowering.
+    LookupDemand,
     IsNull(bool),
     Equal(bool),
     Boolean {
@@ -129,6 +137,9 @@ pub(super) enum ValueOp {
     IsProduct,
     TypeName,
     Display(u8),
+    /// Encode the typed carrier (operand 0) using its shared text (operand 1).
+    /// Preserve SQL null as JSON null, and numeric/Boolean JSON kinds.
+    JsonScalar,
     Decode {
         mask: u16,
         unit: bool,
@@ -188,11 +199,35 @@ impl ColumnRef {
 }
 
 impl Expression {
+    fn row_dependent(&self) -> bool {
+        match self {
+            Self::Column(_)
+            | Self::Found(..)
+            | Self::AllColumns(_)
+            | Self::FlattenValue
+            | Self::GroupAggregate(_)
+            | Self::Native(NativeOp::Window { .. }, _)
+            | Self::Value(ValueOp::Window { .. }, _) => true,
+            Self::Alias { value, .. } | Self::Shared(_, value) => value.2.row_dependent,
+            Self::Native(_, values) | Self::Value(_, values) => {
+                values.iter().any(Sql::row_dependent)
+            }
+            Self::Literal(_) | Self::Parameter { .. } => false,
+        }
+    }
+
     fn may_raise(&self) -> bool {
         match self {
-            Self::Native(op, children) => op.may_raise() || children.iter().any(Sql::may_raise),
+            Self::Native(op, children) => {
+                let own = match op {
+                    NativeOp::Cast(cast) => cast.formatted_may_raise(children.len()),
+                    _ => op.may_raise(),
+                };
+                own || children.iter().any(Sql::may_raise)
+            }
             Self::Value(op, children) => {
-                matches!(op, ValueOp::Cast(cast) if cast.may_raise())
+                matches!(op, ValueOp::Arithmetic(_))
+                    || matches!(op, ValueOp::Cast(cast) if cast.may_raise())
                     || children.iter().any(Sql::may_raise)
             }
             Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
@@ -204,6 +239,42 @@ impl Expression {
             | Self::Parameter { .. }
             | Self::AllColumns(_)
             | Self::FlattenValue => false,
+        }
+    }
+
+    fn local_failure(&self, row_dependent: bool) -> bool {
+        let (own, children) = match self {
+            Self::Native(NativeOp::Cast(cast), parts) => {
+                (cast.formatted_may_raise(parts.len()), parts)
+            }
+            Self::Native(op, parts) => (op.may_raise(), parts),
+            Self::Value(ValueOp::Cast(_), parts) if parts.len() == 2 => {
+                return parts[0].local_failure();
+            }
+            Self::Value(ValueOp::Cast(cast), parts) => (cast.may_raise(), parts),
+            Self::Value(ValueOp::Arithmetic(_), parts) => (true, parts),
+            Self::Value(ValueOp::LookupDemand, parts) => return parts[0].local_failure(),
+            Self::Value(_, parts) => (false, parts),
+            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+                return value.local_failure();
+            }
+            // Reading a joined column cannot fail. Evaluate its key at the
+            // lookup's own site, even when this column is used by another key.
+            _ => return false,
+        };
+        (own && row_dependent) || children.iter().any(Sql::local_failure)
+    }
+
+    fn fallible_lookup(&self) -> bool {
+        match self {
+            Self::Found(lookup, _) => lookup.has_fallible_probe(),
+            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+                value.has_fallible_lookup()
+            }
+            Self::Native(_, parts) | Self::Value(_, parts) => {
+                parts.iter().any(Sql::has_fallible_lookup)
+            }
+            _ => false,
         }
     }
 
@@ -238,7 +309,7 @@ impl ValueOp {
             Self::Product(_) => (P::Variant, false),
             Self::Identity(_) => (P::Variant, any_null()),
             Self::ShapeMatches(_) => (P::Bool, false),
-            Self::Field { carrier, .. } => (carrier, true),
+            Self::Field { carrier, .. } | Self::IdentityPayload(carrier) => (carrier, true),
             Self::Variant | Self::Decode { .. } => (P::Variant, any_null()),
             Self::Case => {
                 let (fallback, arms) = args.split_last().unwrap();
@@ -267,12 +338,16 @@ impl ValueOp {
                 let binary = NativeOp::Binary {
                     op: Binary::Operator(op),
                     wrapped: true,
+                    may_raise: true,
                 };
                 (binary.physical(args), binary.nullable(args))
             }
             Self::TypeName | Self::Display(_) => (P::Text, any_null()),
+            Self::JsonScalar => (P::Text, false),
             Self::Count | Self::DistinctCount => (P::Int, true),
-            Self::Order { .. } | Self::WindowResult => (args[0].physical(), args[0].nullable()),
+            Self::Order { .. } | Self::WindowResult | Self::LookupDemand => {
+                (args[0].physical(), args[0].nullable())
+            }
             Self::Window {
                 name,
                 arguments,
@@ -292,15 +367,93 @@ impl ValueOp {
     }
 }
 
+/// A shared value is declared by its builder. Constructed values carry their
+/// definition as a key; no pass searches arbitrary SQL for common subtrees.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum SharedKey {
+    Planned(usize),
+    GuardedPlanned(usize, Sql),
+    VersionedPlanned(usize, Sql),
+    Component(Sql),
+}
+
 impl Sql {
+    /// Equality walks pairs of DAG nodes, not their expanded trees. The
+    /// traversal set is local; hashes reject differences but never prove equality.
+    fn dag_equal(&self, other: &Self) -> (bool, usize) {
+        if self.1 != other.1 {
+            return (false, 0);
+        }
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return (true, 0);
+        }
+        let mut pending = vec![(self, other)];
+        let mut seen = HashSet::new();
+        while let Some((left, right)) = pending.pop() {
+            if left.1 != right.1 {
+                return (false, seen.len());
+            }
+            if Arc::ptr_eq(&left.0, &right.0)
+                || !seen.insert((Arc::as_ptr(&left.0), Arc::as_ptr(&right.0)))
+            {
+                continue;
+            }
+            let equal = match (left.0.as_ref(), right.0.as_ref()) {
+                (Expression::Native(a, xs), Expression::Native(b, ys)) => {
+                    pending.extend(xs.iter().zip(ys));
+                    a == b && xs.len() == ys.len()
+                }
+                (Expression::Value(a, xs), Expression::Value(b, ys)) => {
+                    pending.extend(xs.iter().zip(ys));
+                    a == b && xs.len() == ys.len()
+                }
+                (
+                    Expression::Alias { name: a, value: x },
+                    Expression::Alias { name: b, value: y },
+                ) => {
+                    pending.push((x, y));
+                    a == b
+                }
+                (Expression::Shared(a, x), Expression::Shared(b, y)) => {
+                    pending.push((x, y));
+                    // Constructed keys contain this very definition. Compare
+                    // its body once through the DAG worklist, rather than
+                    // recursively comparing it again as part of the key.
+                    match (a, b) {
+                        (SharedKey::Planned(a), SharedKey::Planned(b)) => a == b,
+                        (SharedKey::GuardedPlanned(a, x), SharedKey::GuardedPlanned(b, y))
+                        | (SharedKey::VersionedPlanned(a, x), SharedKey::VersionedPlanned(b, y)) => {
+                            a == b && x == y
+                        }
+                        (SharedKey::Component(_), SharedKey::Component(_)) => true,
+                        _ => false,
+                    }
+                }
+                (Expression::GroupAggregate(x), Expression::GroupAggregate(y)) => {
+                    pending.push((x, y));
+                    true
+                }
+                _ => left.0 == right.0,
+            };
+            if !equal {
+                return (false, seen.len());
+            }
+        }
+        (true, seen.len())
+    }
+
     fn new(expression: Expression) -> Self {
         let mut hash = DefaultHasher::new();
         expression.hash(&mut hash);
         let (physical, nullable) = expression.properties();
+        let row_dependent = expression.row_dependent();
         let properties = Properties {
             physical,
             nullable,
             may_raise: expression.may_raise(),
+            row_dependent,
+            local_failure: expression.local_failure(row_dependent),
+            fallible_lookup: expression.fallible_lookup(),
         };
         Self(Arc::new(expression), hash.finish(), properties)
     }
@@ -311,6 +464,24 @@ impl Sql {
 
     pub(super) fn may_raise(&self) -> bool {
         self.2.may_raise
+    }
+
+    pub(super) fn row_dependent(&self) -> bool {
+        self.2.row_dependent
+    }
+
+    pub(super) fn local_failure(&self) -> bool {
+        self.2.local_failure
+    }
+
+    pub(super) fn has_fallible_lookup(&self) -> bool {
+        self.2.fallible_lookup
+    }
+
+    /// Failures of operations on this row or of probes that this value reads.
+    /// A failing expression made only of literals is independent of the row.
+    pub(super) fn row_may_raise(&self) -> bool {
+        self.local_failure() || self.has_fallible_lookup()
     }
 
     pub(super) fn nullable(&self) -> bool {
@@ -381,6 +552,31 @@ impl Sql {
             NativeOp::Binary {
                 op: Binary::Operator(op),
                 wrapped,
+                may_raise: matches!(
+                    op,
+                    Operator::Add
+                        | Operator::Subtract
+                        | Operator::Multiply
+                        | Operator::Divide
+                        | Operator::Modulo
+                ),
+            },
+            [left.into(), right.into()],
+        )
+    }
+
+    /// Internal formatting arithmetic is bounded by the coefficient length
+    /// and exponent range of the SQL numeric carrier, so it cannot overflow.
+    pub(super) fn bounded_binary(
+        op: Operator,
+        left: impl Into<Self>,
+        right: impl Into<Self>,
+    ) -> Self {
+        Self::native(
+            NativeOp::Binary {
+                op: Binary::Operator(op),
+                wrapped: false,
+                may_raise: false,
             },
             [left.into(), right.into()],
         )
@@ -393,7 +589,11 @@ impl Sql {
         wrapped: bool,
     ) -> Self {
         Self::native(
-            NativeOp::Binary { op, wrapped },
+            NativeOp::Binary {
+                op,
+                wrapped,
+                may_raise: false,
+            },
             [left.into(), right.into()],
         )
     }
@@ -407,6 +607,12 @@ impl Sql {
         wrapped: bool,
         operands: impl IntoIterator<Item = Self>,
     ) -> Self {
+        let operands = operands.into_iter().collect::<Vec<_>>();
+        if !wrapped {
+            if let [operand] = operands.as_slice() {
+                return operand.clone();
+            }
+        }
         Self::native(NativeOp::Predicates { and, wrapped }, operands)
     }
 
@@ -424,15 +630,33 @@ impl Sql {
     pub(super) fn native_case(
         base: Option<Self>,
         arms: impl IntoIterator<Item = (Self, Self)>,
-        fallback: Option<Self>,
+        mut fallback: Option<Self>,
     ) -> Self {
+        let mut kept = Vec::new();
+        for (when, then) in arms {
+            if base.is_none() {
+                match when.constant_bool() {
+                    Some(false) => continue,
+                    Some(true) => {
+                        fallback = Some(then);
+                        break;
+                    }
+                    None if when.is_literal_null() => continue,
+                    None => {}
+                }
+            }
+            kept.push((when, then));
+        }
+        if kept.is_empty() {
+            return fallback.unwrap_or_else(Self::null);
+        }
         Self::native(
             NativeOp::Case {
                 simple: base.is_some(),
                 fallback: fallback.is_some(),
             },
             base.into_iter()
-                .chain(arms.into_iter().flat_map(|(when, then)| [when, then]))
+                .chain(kept.into_iter().flat_map(|(when, then)| [when, then]))
                 .chain(fallback),
         )
     }
@@ -456,7 +680,19 @@ impl Sql {
     }
 
     pub(super) fn value(operation: ValueOp, operands: impl IntoIterator<Item = Self>) -> Self {
-        Self::new(Expression::Value(operation, operands.into_iter().collect()))
+        let mut operands = operands.into_iter().collect::<Vec<_>>();
+        if matches!(operation, ValueOp::JsonScalar | ValueOp::Display(_))
+            && matches!(
+                operands[0].physical(),
+                PhysicalType::Decimal
+                    | PhysicalType::Double
+                    | PhysicalType::Bool
+                    | PhysicalType::Variant
+            )
+        {
+            operands[0] = operands[0].clone().component(None);
+        }
+        Self::new(Expression::Value(operation, operands))
     }
 
     pub(super) fn null() -> Self {
@@ -474,7 +710,45 @@ impl Sql {
         )
     }
 
+    /// A missing input makes this scalar absent too. Tuple constructors
+    /// deliberately do not satisfy this property: null components form a fact.
+    pub(super) fn nulls_with(&self, input: &Self) -> bool {
+        if self == input {
+            return true;
+        }
+        match self.0.as_ref() {
+            Expression::Shared(_, value) | Expression::Alias { value, .. } => {
+                value.nulls_with(input)
+            }
+            Expression::Value(ValueOp::Scalar { .. } | ValueOp::Cast(_), parts)
+            | Expression::Native(NativeOp::Cast(_), parts) => parts[0].nulls_with(input),
+            _ => false,
+        }
+    }
+
     pub(super) fn case(branches: impl IntoIterator<Item = (Self, Self)>, fallback: Self) -> Self {
+        fn carrier(value: &Sql) -> &Sql {
+            match value.0.as_ref() {
+                Expression::Shared(_, value) => carrier(value),
+                Expression::Value(ValueOp::Scalar { .. }, parts) => carrier(&parts[0]),
+                _ => value,
+            }
+        }
+        let branches = branches.into_iter().collect::<Vec<_>>();
+        if branches.iter().all(|(_, value)| value == &fallback) {
+            return fallback;
+        }
+        // Restricting a scalar by its own presence leaves that scalar.
+        // Composite identities still need their separate row witness.
+        if fallback.is_literal_null() {
+            if let [(when, then)] = branches.as_slice() {
+                if let Expression::Value(ValueOp::IsNull(true), parts) = carrier(when).0.as_ref() {
+                    if carrier(&parts[0]) == carrier(then) {
+                        return then.clone();
+                    }
+                }
+            }
+        }
         Self::value(
             ValueOp::Case,
             branches
@@ -532,26 +806,65 @@ impl Sql {
     }
 
     pub(super) fn shared(self, key: usize) -> Self {
+        self.marked(SharedKey::Planned(key))
+    }
+
+    pub(super) fn marked(self, key: SharedKey) -> Self {
+        let key = match key {
+            SharedKey::Component(_) => SharedKey::Component(self.clone()),
+            key => key,
+        };
         Self::new(Expression::Shared(key, self))
+    }
+
+    pub(super) fn component(self, guard: Option<&Sql>) -> Self {
+        if guard.is_none()
+            && matches!(
+                self.0.as_ref(),
+                Expression::Shared(SharedKey::Component(_), _)
+            )
+        {
+            return self;
+        }
+        if self.as_column().is_some() || self.constant().is_some() || self.is_literal_null() {
+            return self;
+        }
+        if !self.row_dependent() {
+            return self;
+        }
+        let value = match guard {
+            Some(guard) => Self::case([(guard.clone(), self)], Self::null()),
+            None => self,
+        };
+        value.clone().marked(SharedKey::Component(value))
     }
 
     /// Repeated computations that are needed for every result of this
     /// expression. A guarded arm alone does not establish that property.
     pub(super) fn required_shared(
         &self,
-        memo: &mut HashMap<Sql, HashSet<usize>>,
-    ) -> HashSet<usize> {
+        memo: &mut HashMap<Sql, HashSet<SharedKey>>,
+    ) -> HashSet<SharedKey> {
         if let Some(required) = memo.get(self) {
             return required.clone();
         }
         let required = match self.0.as_ref() {
             Expression::Shared(key, value) => {
                 let mut required = value.required_shared(memo);
-                required.insert(*key);
+                required.insert(key.clone());
                 required
             }
-            Expression::Alias { value, .. } => value.required_shared(memo),
+            Expression::Alias { value, .. } | Expression::GroupAggregate(value) => {
+                value.required_shared(memo)
+            }
             Expression::Value(ValueOp::Scalar { .. }, parts) => parts[0].required_shared(memo),
+            // A scalar cast reads its scalar input. Composite casts may select
+            // only a shape, so they do not establish payload demand here.
+            Expression::Value(ValueOp::Cast(_), parts)
+                if parts[0].physical() != PhysicalType::Variant =>
+            {
+                parts[0].required_shared(memo)
+            }
             Expression::Value(ValueOp::Case, parts) => {
                 let mut common = parts.last().unwrap().required_shared(memo);
                 for arm in parts.chunks_exact(2) {
@@ -579,6 +892,28 @@ impl Sql {
                 }
                 left
             }
+            Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
+                let offset = usize::from(*simple);
+                let mut common = if *fallback {
+                    parts.last().unwrap().required_shared(memo)
+                } else {
+                    HashSet::new()
+                };
+                for arm in parts[offset..].chunks_exact(2) {
+                    let keys = arm[1].required_shared(memo);
+                    common.retain(|key| keys.contains(key));
+                }
+                common.extend(parts[0].required_shared(memo));
+                common
+            }
+            // The first operand is always evaluated; later operands are guarded
+            // by preceding nulls and do not establish unconditional demand.
+            Expression::Native(NativeOp::Coalesce, parts)
+            | Expression::Value(ValueOp::Coalesce, parts) => parts[0].required_shared(memo),
+            Expression::Native(_, parts) => parts
+                .iter()
+                .flat_map(|part| part.required_shared(memo))
+                .collect(),
             _ => HashSet::new(),
         };
         memo.insert(self.clone(), required.clone());
@@ -588,11 +923,11 @@ impl Sql {
     pub(super) fn visit_shared(
         &self,
         seen: &mut HashSet<*const Expression>,
-        visit: &mut impl FnMut(usize, &Sql),
+        visit: &mut impl FnMut(SharedKey, &Sql),
     ) {
         if !seen.insert(Arc::as_ptr(&self.0)) {
             if let Expression::Shared(key, value) = self.0.as_ref() {
-                visit(*key, value);
+                visit(key.clone(), value);
             }
             return;
         }
@@ -602,7 +937,7 @@ impl Sql {
             }
             Expression::Shared(key, value) => {
                 value.visit_shared(seen, visit);
-                visit(*key, value);
+                visit(key.clone(), value);
             }
             Expression::Value(_, values) | Expression::Native(_, values) => {
                 for value in values {
@@ -630,10 +965,10 @@ impl Sql {
         }
     }
 
-    pub(super) fn replace_shared(&self, replace: &impl Fn(usize) -> Option<Sql>) -> Self {
+    pub(super) fn replace_shared(&self, replace: &impl Fn(SharedKey) -> Option<Sql>) -> Self {
         fn visit(
             sql: &Sql,
-            replace: &impl Fn(usize) -> Option<Sql>,
+            replace: &impl Fn(SharedKey) -> Option<Sql>,
             memo: &mut HashMap<*const Expression, Sql>,
         ) -> Sql {
             let node = Arc::as_ptr(&sql.0);
@@ -641,9 +976,8 @@ impl Sql {
                 return known.clone();
             }
             let value = match sql.0.as_ref() {
-                Expression::Shared(key, value) => {
-                    replace(*key).unwrap_or_else(|| visit(value, replace, memo).shared(*key))
-                }
+                Expression::Shared(key, value) => replace(key.clone())
+                    .unwrap_or_else(|| visit(value, replace, memo).marked(key.clone())),
                 Expression::Alias { name, value } => visit(value, replace, memo).aliased(name),
                 Expression::GroupAggregate(value) => visit(value, replace, memo).group_aggregate(),
                 Expression::Native(op, values) => {
@@ -680,13 +1014,13 @@ impl Sql {
         self.contains(|expression| matches!(expression, Expression::GroupAggregate(_)))
     }
 
-    fn contains_window(&self) -> bool {
+    pub(super) fn contains_window(&self) -> bool {
         self.contains(|expression| {
             matches!(expression, Expression::Value(ValueOp::WindowResult, _))
         })
     }
 
-    fn contains(&self, predicate: impl Fn(&Expression) -> bool) -> bool {
+    pub(super) fn contains(&self, predicate: impl Fn(&Expression) -> bool) -> bool {
         let mut seen = HashSet::new();
         let mut pending = vec![self];
         while let Some(value) = pending.pop() {
@@ -791,7 +1125,7 @@ impl Sql {
                     rewrite(value, map, memo).map(|value| value.aliased(name))
                 }
                 Expression::Shared(key, value) => {
-                    rewrite(value, map, memo).map(|value| value.shared(*key))
+                    rewrite(value, map, memo).map(|value| value.marked(key.clone()))
                 }
                 Expression::GroupAggregate(value) => {
                     rewrite(value, map, memo).map(Sql::group_aggregate)
@@ -884,13 +1218,14 @@ impl Guard {
                 [(outer.condition(), test)],
                 Sql::bool(false).typed(PhysicalType::Bool),
             )
+            .component(None)
         } else {
             test
         }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialOrd, Ord)]
 pub(super) struct Query(Arc<Node>, u64);
 
 impl PartialEq for Query {
@@ -907,7 +1242,7 @@ impl Hash for Query {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Node {
     Select(Select),
     Union { inputs: Vec<Query>, all: bool },
@@ -920,7 +1255,7 @@ pub(super) enum RelationRef {
     Flatten(Sql),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct From {
     pub(super) relation: RelationRef,
     pub(super) alias: Option<String>,
@@ -949,7 +1284,7 @@ pub(super) struct JoinKey {
     pub(super) null_safe: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum JoinClause {
     Cross(From),
     Equal {
@@ -1041,7 +1376,7 @@ impl JoinClause {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Clause {
     Where(Vec<Sql>),
     Group(Vec<Sql>),
@@ -1062,7 +1397,7 @@ impl Clause {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Select {
     pub(super) projection: Vec<Sql>,
     pub(super) from: Option<From>,
@@ -1132,6 +1467,30 @@ impl Select {
         }
     }
 
+    /// Predicates of this input population that are available before the next
+    /// joins. Probe stages must observe the same population as their readers.
+    pub(super) fn take_input_conditions(
+        &mut self,
+        in_scope: &impl Fn(&ColumnRef) -> bool,
+    ) -> Vec<Sql> {
+        let mut moved = Vec::new();
+        for clause in &mut self.clauses {
+            if let Clause::Where(predicates) = clause {
+                predicates.retain(|predicate| {
+                    let mut available = !predicate.contains_window();
+                    predicate.visit_columns(&mut |column| available &= in_scope(column));
+                    if available {
+                        moved.push(predicate.clone());
+                    }
+                    !available
+                });
+            }
+        }
+        self.clauses
+            .retain(|clause| !matches!(clause, Clause::Where(terms) if terms.is_empty()));
+        moved
+    }
+
     fn require_inputs(&self, requirements: &mut HashMap<String, Columns>) {
         let mut used = HashMap::<String, HashSet<String>>::new();
         let mut whole = HashSet::new();
@@ -1194,6 +1553,29 @@ enum Columns {
 }
 
 impl Query {
+    pub(super) fn rewrite_selects(&self, rewrite: &mut impl FnMut(Select) -> Self) -> Self {
+        match self.try_rewrite_selects(&mut |select| Ok::<_, std::convert::Infallible>(rewrite(select))) {
+            Ok(query) => query,
+            Err(never) => match never {},
+        }
+    }
+
+    pub(super) fn try_rewrite_selects<E>(
+        &self,
+        rewrite: &mut impl FnMut(Select) -> std::result::Result<Self, E>,
+    ) -> std::result::Result<Self, E> {
+        match self.0.as_ref() {
+            Node::Select(select) => rewrite(select.clone()),
+            Node::Union { inputs, all } => Ok(Self::union(
+                inputs
+                    .iter()
+                    .map(|query| query.try_rewrite_selects(rewrite))
+                    .collect::<std::result::Result<_, E>>()?,
+                *all,
+            )),
+        }
+    }
+
     fn new(node: Node) -> Self {
         let mut hash = DefaultHasher::new();
         node.hash(&mut hash);
@@ -1202,13 +1584,7 @@ impl Query {
 
     /// The query with every select rewritten by `map`.
     pub(super) fn map_selects(&self, map: &mut dyn FnMut(Select) -> Select) -> Self {
-        match self.0.as_ref() {
-            Node::Select(select) => map(select.clone()).query(),
-            Node::Union { inputs, all } => Self::union(
-                inputs.iter().map(|input| input.map_selects(map)).collect(),
-                *all,
-            ),
-        }
+        self.rewrite_selects(&mut |select| map(select).query())
     }
 
     pub(super) fn map_ctes(&self, replace: &impl Fn(&str) -> Option<RelationRef>) -> Self {
@@ -1249,13 +1625,11 @@ impl Query {
                     .collect::<HashSet<_>>();
                 for join in &select.joins {
                     if let JoinClause::Equal { keys, .. } = join {
-                        let valid = !keys.is_empty()
-                            && keys.iter().all(|key| {
-                                key.probe
-                                    .as_column()
-                                    .is_some_and(|column| scope.contains(column.relation.as_str()))
-                            });
-                        if !valid {
+                        if keys.is_empty() || keys.iter().any(|key| {
+                            !key.probe.as_column().is_some_and(|column| {
+                                scope.contains(column.relation.as_str())
+                            })
+                        }) {
                             return Err(crate::CoreError::Internal(
                                 "lookup join key is not a column of its input relation".into(),
                             ));
@@ -1854,6 +2228,83 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
     (result, query.map_ctes(&|name| aliases.get(name).cloned()))
 }
 
+/// Equal physical columns of one relation have one name. Composite lowering
+/// can expose the same reference/window component through several logical
+/// tuple columns; consumers must see the same key before lookup sharing.
+fn share_projection_columns(
+    ctes: Vec<(String, Query)>,
+    output: Query,
+) -> (Vec<(String, Query)>, Query) {
+    fn rewrite(query: &Query, aliases: &HashMap<String, HashMap<String, String>>) -> Query {
+        query.map_selects(&mut |mut select| {
+            let inputs = select
+                .from
+                .iter()
+                .chain(select.joins.iter().map(JoinClause::target))
+                .filter_map(|from| {
+                    let RelationRef::Cte(name) = &from.relation else {
+                        return None;
+                    };
+                    Some((
+                        from.alias.as_deref().unwrap_or(name).to_owned(),
+                        aliases.get(name)?.clone(),
+                    ))
+                })
+                .collect::<HashMap<_, _>>();
+            select.expressions_mut(|value| {
+                value.map_columns(&|column| {
+                    inputs
+                        .get(&column.relation)?
+                        .get(&column.name)
+                        .map(|name| column.at(&column.relation, name))
+                })
+            });
+            for join in &mut select.joins {
+                let names = join.alias().and_then(|alias| inputs.get(alias)).cloned();
+                if let Some(names) = names {
+                    for key in join.equality_keys() {
+                        if let Some(name) = names.get(&key.column) {
+                            key.column = name.clone();
+                        }
+                    }
+                }
+            }
+            select
+        })
+    }
+    let mut aliases = HashMap::<String, HashMap<String, String>>::new();
+    let mut result = Vec::new();
+    for (name, query) in ctes {
+        let query = rewrite(&query, &aliases);
+        let query = match query.0.as_ref() {
+            Node::Select(select) if !select.distinct => {
+                let mut select = select.clone();
+                let mut seen = HashMap::<(Sql, PhysicalType), String>::new();
+                let mut renamed = HashMap::new();
+                select.projection.retain(|column| {
+                    let Expression::Alias { name, value } = column.0.as_ref() else {
+                        return true;
+                    };
+                    if let Some(previous) = seen.get(&(value.clone(), value.physical())) {
+                        renamed.insert(name.clone(), previous.clone());
+                        false
+                    } else {
+                        seen.insert((value.clone(), value.physical()), name.clone());
+                        true
+                    }
+                });
+                if !renamed.is_empty() {
+                    aliases.insert(name.clone(), renamed);
+                }
+                select.query()
+            }
+            _ => query,
+        };
+        result.push((name, query));
+    }
+    (result, rewrite(&output, &aliases))
+}
+
 /// `select` with the relations it reads renamed by position.
 fn canonical_aliases(select: &Select) -> Select {
     let mut select = select.clone();
@@ -1882,6 +2333,121 @@ fn canonical_aliases(select: &Select) -> Select {
     select
 }
 
+fn grouping_input(select: &Select, inputs: &HashMap<&str, &Select>) -> Select {
+    let mut select = select.clone();
+    while select.joins.is_empty() {
+        let Some(From {
+            relation: RelationRef::Cte(name),
+            alias: Some(alias),
+        }) = &select.from
+        else {
+            break;
+        };
+        let Some(input) = inputs.get(name.as_str()) else {
+            break;
+        };
+        let Some(From {
+            relation: RelationRef::Cte(_),
+            alias: Some(input_alias),
+        }) = &input.from
+        else {
+            break;
+        };
+        let mut columns = HashMap::new();
+        for field in &input.projection {
+            let Some(name) = field.output_name() else {
+                break;
+            };
+            let mut value = match field.0.as_ref() {
+                Expression::Alias { value, .. } => value.clone(),
+                _ => field.clone(),
+            };
+            value.map_columns(&|column| {
+                (column.relation == *input_alias).then(|| column.at(alias, &column.name))
+            });
+            columns.insert(name, value);
+        }
+        if columns.len() != input.projection.len() {
+            break;
+        }
+        let alias = alias.clone();
+        select.from.as_mut().unwrap().relation = input.from.as_ref().unwrap().relation.clone();
+        select.expressions_mut(|value| {
+            *value = value.rewrite(&mut |node| {
+                let column = node.as_column()?;
+                (column.relation == alias)
+                    .then(|| columns.get(column.name.as_str()).cloned())
+                    .flatten()
+            });
+        });
+    }
+    // A named projection can hide the value from scalar lowering when
+    // it lowers IS [NOT] NULL. After reopening the projection, use the
+    // same presence rule as on the level that uses the value directly.
+    for clause in &mut select.clauses {
+        if let Clause::Where(terms) = clause {
+            for term in terms {
+                *term = term.rewrite_local(&mut |_, value| match value.0.as_ref() {
+                    Expression::Native(NativeOp::IsNull { negated, .. }, parts) => {
+                        Some(flat::null_test(&parts[0], *negated))
+                    }
+                    _ => None,
+                });
+            }
+        }
+    }
+    canonical_aliases(&select)
+}
+
+/// Prepare values that must be shared between the population filter,
+/// the keys and the projections of a grouping.
+fn group_value_stage(
+    shared: &mut Select,
+    values: &[Sql],
+    input_name: &str,
+    input_alias: &str,
+    field_prefix: &str,
+    take_where: bool,
+) -> Query {
+    let mut columns = BTreeMap::<ColumnRef, String>::new();
+    let mut projection = Vec::new();
+    shared.expressions_mut(|value| {
+        value.visit_columns(&mut |column| {
+            let next = columns.len() + 1;
+            columns.entry(column.clone()).or_insert_with(|| {
+                let name = numbered_name("c", next);
+                projection.push(column.at(&column.relation, &column.name).aliased(&name));
+                name
+            });
+        })
+    });
+    let mut bindings = HashMap::new();
+    for (index, key) in values.iter().enumerate() {
+        let field = numbered_name(field_prefix, index + 1);
+        projection.push(key.clone().aliased(&field));
+        bindings.insert(key.clone(), Sql::column_like(input_alias, &field, key));
+    }
+    let mut input = Select::new(projection);
+    input.from = shared.from.take();
+    input.joins = std::mem::take(&mut shared.joins);
+    if take_where {
+        shared.clauses.retain(|clause| {
+            if matches!(clause, Clause::Where(_)) {
+                input.clauses.push(clause.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+    shared.expressions_mut(|value| {
+        *value = value.rewrite_original(&mut |original, _| bindings.get(original).cloned());
+        value.map_columns(&|column| columns.get(column).map(|name| column.at(input_alias, name)));
+    });
+    shared.from = Some(From::aliased(RelationRef::Cte(input_name.into()), input_alias));
+    input.query()
+}
+
 /// Group levels over equal inputs together. A level mask preserves the
 /// difference between NULL in the data and an omitted grouping expression.
 fn combine_grouping_sets(
@@ -1895,10 +2461,35 @@ fn combine_grouping_sets(
 
     // Levels compare with their relations named by position, so that equal
     // inputs read under different aliases are one input.
+    let inputs = ctes
+        .iter()
+        .filter_map(|(name, query)| {
+            let Node::Select(select) = query.0.as_ref() else {
+                return None;
+            };
+            (!select.distinct
+                && select.clauses.is_empty()
+                && select.joins.is_empty()
+                && select
+                    .projection
+                    .iter()
+                    .all(|field| !field.contains_window() && !field.contains_group_aggregate()))
+            .then_some((name.as_str(), select))
+        })
+        .collect::<HashMap<_, _>>();
     let canonical = ctes
         .iter()
         .map(|(_, query)| match query.0.as_ref() {
-            Node::Select(select) => Some(canonical_aliases(select)),
+            Node::Select(select)
+                if select
+                    .clauses
+                    .iter()
+                    .any(|clause| matches!(clause, Clause::Group(_)))
+                    || select.projection.iter().any(Sql::contains_group_aggregate) =>
+            {
+                Some(grouping_input(select, &inputs))
+            }
+            Node::Select(_) => None,
             Node::Union { .. } => None,
         })
         .collect::<Vec<_>>();
@@ -2052,12 +2643,71 @@ fn combine_grouping_sets(
                 .projection
                 .push(value.aliased(&numbered_name("value_", index + 1)));
         }
-        before.insert(start, (name, shared.query()));
+        let mut placed = Vec::new();
+        // An input defined by its key (or a field of the key) must test
+        // the same guarded value that is used for grouping. Its predicate
+        // belongs after that value has been projected.
+        let mut presence = Vec::new();
+        for clause in &shared.clauses {
+            let Clause::Where(terms) = clause else {
+                continue;
+            };
+            for term in terms {
+                let Expression::Native(NativeOp::IsNull { negated: true, .. }, parts) =
+                    term.0.as_ref()
+                else {
+                    continue;
+                };
+                let value = &parts[0];
+                if value.as_column().is_some() || presence.contains(value) {
+                    continue;
+                }
+                let mut used = false;
+                for key in &all {
+                    key.rewrite_local(&mut |node, _| {
+                        used |= node == value;
+                        None
+                    });
+                    if used {
+                        break;
+                    }
+                }
+                if used {
+                    presence.push(value.clone());
+                }
+            }
+        }
+        if !presence.is_empty() {
+            let input = numbered_name("__typeql_group_values_", start + 1);
+            let stage = group_value_stage(
+                &mut shared, &presence, &input, "group_values", "value", false,
+            );
+            placed.push((input, stage));
+        }
+        // GROUPING, GROUPING SETS and the level projection read the same
+        // key columns. Lower each computed key just once.
+        let computed = shared.clauses.iter().find_map(|clause| match clause {
+            Clause::GroupingSets { keys, .. } => Some(
+                keys.iter().filter(|key| key.as_column().is_none())
+                    .cloned().collect::<std::collections::BTreeSet<_>>()
+                    .into_iter().collect::<Vec<_>>(),
+            ),
+            _ => None,
+        }).unwrap_or_default();
+        if !computed.is_empty() {
+            let input = numbered_name("__typeql_group_keys_", start + 1);
+            let stage = group_value_stage(
+                &mut shared, &computed, &input, "group_input", "key", true,
+            );
+            placed.push((input, stage));
+        }
+        placed.push((name, shared.query()));
+        before.insert(start, placed);
     }
 
     let mut normalized = Vec::new();
     for (index, (name, query)) in ctes.into_iter().enumerate() {
-        normalized.extend(before.remove(&index));
+        normalized.extend(before.remove(&index).unwrap_or_default());
         normalized.push((name, replacements.remove(&index).unwrap_or(query)));
     }
     (normalized, output)
@@ -2065,23 +2715,12 @@ fn combine_grouping_sets(
 
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
     let (ctes, query) = flat::normalize(ctes, query)?;
+    let (ctes, query) = share_projection_columns(ctes, query);
     let (ctes, query) = merge_projections(ctes, query);
     let (ctes, query) = simplify_sources(ctes, query);
     let (ctes, query) = remove_constant_join_keys(ctes, query);
     let (ctes, query) = reuse_input_lookup(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
-    // Share only expressions observed by the output. Otherwise a dead
-    // alternative can become a shared projection kept by a carried wildcard.
-    let mut requirements = HashMap::new();
-    let query = query.retain_outputs(&Columns::All, &mut requirements);
-    let mut needed_ctes = Vec::new();
-    for (name, input) in ctes.into_iter().rev() {
-        if let Some(needed) = requirements.remove(&name) {
-            needed_ctes.push((name, input.retain_outputs(&needed, &mut requirements)));
-        }
-    }
-    needed_ctes.reverse();
-    let (ctes, query) = share::physical_expressions(needed_ctes, query);
     let mut requirements = HashMap::new();
     let query = query.retain_outputs(&Columns::All, &mut requirements);
     query.validate_joins()?;
@@ -2099,3 +2738,48 @@ pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
 #[cfg(test)]
 #[path = "relation/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod equality_tests {
+    use super::*;
+    #[test]
+    fn printing_expanded_nodes_spends_the_plan_budget() {
+        let query = Select::new(vec![dag(8).aliased("value")]).query();
+        let error =
+            crate::interrupt::with_test_plan_budget(16, || printer::print_query(&[], &query))
+                .unwrap_err();
+        assert!(crate::interrupt::exhausted(&error), "{error}");
+    }
+
+    fn dag(depth: usize) -> Sql {
+        let mut value = Sql::column("input", "value", PhysicalType::Int, false);
+        for _ in 0..depth {
+            value = Sql::binary(Operator::Add, value.clone(), value, false);
+        }
+        value
+    }
+    #[test]
+    fn declared_component_keys_compare_the_definition_once() {
+        let build = || {
+            let mut value = Sql::column("r", "v", PhysicalType::Text, false);
+            for _ in 0..20 {
+                value = Sql::binary(Operator::Concat, value.clone(), value, false).component(None);
+            }
+            value
+        };
+        let (equal, visited) = build().dag_equal(&build());
+        assert!(equal);
+        assert!(visited <= 61, "visited {visited} pairs");
+    }
+    #[test]
+    fn independently_built_equal_dags_visit_each_pair_once() {
+        let left = dag(40);
+        let right = dag(40);
+        let (equal, visited) = left.dag_equal(&right);
+        assert!(equal);
+        assert!(visited <= 41, "visited {visited} pairs");
+        assert!(left == right);
+        assert!(left.cmp(&right) == Ordering::Equal);
+        assert!(left != Sql::int(0));
+    }
+}

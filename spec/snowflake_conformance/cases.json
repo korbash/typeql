@@ -215,6 +215,9 @@
         "0.3333333333333333",
         "0.3333333333333333"
       ]
+    ],
+    "native_numeric_text_columns": [
+      "txt"
     ]
   },
   "05b_numeric_text": {
@@ -249,6 +252,9 @@
         "0.3333333333333333",
         "0.3333333333333333"
       ]
+    ],
+    "native_numeric_text_columns": [
+      "txt"
     ]
   },
   "06_strings": {
@@ -972,6 +978,9 @@
         0.3,
         "0.1"
       ]
+    ],
+    "native_numeric_text_columns": [
+      "ptxt"
     ]
   },
   "23_cube_all_vs_unit": {
@@ -1414,6 +1423,10 @@
         1,
         "0.125"
       ]
+    ],
+    "native_numeric_text_columns": [
+      "half",
+      "txt"
     ]
   },
   "32_mixed_display_decimal": {
@@ -1444,8 +1457,8 @@
         4
       ],
       [
-        "7",
-        "7",
+        "007",
+        "007",
         10
       ],
       [
@@ -1458,7 +1471,12 @@
         "",
         30
       ]
-    ]
+    ],
+    "native_numeric_text_columns": [
+      "f",
+      "v"
+    ],
+    "native_numeric_text_when": {"column": "w", "values": [1, 2, 3, 4]}
   },
   "33_lookup_double_key_dup": {
     "columns": [
@@ -1554,6 +1572,9 @@
         "2e-7",
         "0.0000001"
       ]
+    ],
+    "native_numeric_text_columns": [
+      "xs"
     ]
   },
   "35b_tuple_number_bigint": {
@@ -1607,6 +1628,9 @@
         "0.1",
         0.1
       ]
+    ],
+    "native_numeric_text_columns": [
+      "s"
     ]
   },
   "37_tagged_ref_chain": {
@@ -4627,6 +4651,47 @@
       [
         "c",
         null
+      ]
+    ]
+  },
+  "51_year_to_number": {
+    "columns": ["id", "year_number"],
+    "rows": [[1, 2026], [2, 1999], [3, null]]
+  },
+  "52_tuple_json_display": {
+    "columns": [
+      "date",
+      "fact",
+      "id",
+      "mixed",
+      "named",
+      "nested",
+      "positional",
+      "references",
+      "role"
+    ],
+    "rows": [
+      [
+        "[\"2026-01-01\",true]",
+        "{\"k\":{\"a\":1,\"b\":\"x\"},\"z\":false}",
+        1,
+        "[1,false]",
+        "{\"amount\":1,\"buyer\":\"a\\\"\\\\b\"}",
+        "{\"key\":[1,false],\"unit\":\"all\"}",
+        "[1,\"a\\\"\\\\b\"]",
+        "[1,null]",
+        "{\"actor\":1,\"flag\":true}"
+      ],
+      [
+        "[\"2026-01-01\",true]",
+        "{\"k\":{\"a\":2,\"b\":\"x\"},\"z\":false}",
+        2,
+        "2",
+        "{\"amount\":2,\"buyer\":null}",
+        "{\"key\":[2,false],\"unit\":\"all\"}",
+        "[2,null]",
+        "[2,\"r\"]",
+        "{\"actor\":\"r\",\"flag\":true}"
       ]
     ]
   }

@@ -13,8 +13,22 @@ use std::{
     ops::ControlFlow,
 };
 
+#[path = "../../../spec/snowflake_conformance/numeric_text.rs"]
+mod numeric_text;
+use numeric_text::decimal_parts;
+
+// Every recursive syntactic descent consumes input. The already budgeted
+// SQL byte length is an upper bound; the parser's stack growth protection
+// remains enabled. Its default depth 50 rejects valid depth-20 arithmetic.
+fn parse_sql(sql: &str) -> Result<Vec<Statement>, sqlparser::parser::ParserError> {
+    Parser::new(&SnowflakeDialect {})
+        .with_recursion_limit(sql.len().saturating_add(1))
+        .try_with_sql(sql)?
+        .parse_statements()
+}
 fn expr(sql: &str) -> Expr {
     Parser::new(&SnowflakeDialect {})
+        .with_recursion_limit(sql.len().saturating_add(1))
         .try_with_sql(sql)
         .unwrap()
         .parse_expr()
@@ -46,6 +60,7 @@ fn placeholders<T: Visit>(tree: &T) -> BTreeSet<String> {
 }
 struct Validate {
     withs: usize,
+    expression_depth: usize,
 }
 
 /// SQLite accepts a column from an arbitrary row of a group. Snowflake
@@ -126,13 +141,19 @@ pub fn validate_grouped_projections(sql: &str) {
             ControlFlow::Continue(())
         }
     }
-    let statements =
-        Parser::parse_sql(&SnowflakeDialect {}, sql).expect("grouping validation parse");
+    let statements = parse_sql(sql).expect("grouping validation parse");
     let _ = statements.visit(&mut Queries);
 }
 impl Visitor for Validate {
     type Break = ();
     fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<()> {
+        assert!(
+            !matches!(
+                expression,
+                Expr::Subquery(_) | Expr::Exists { .. } | Expr::InSubquery { .. }
+            ),
+            "unverified Snowflake expression subquery: {expression}"
+        );
         assert!(
             !matches!(
                 expression,
@@ -145,10 +166,28 @@ impl Visitor for Validate {
             ),
             "unsupported Snowflake truth predicate: {expression}"
         );
+        self.expression_depth += 1;
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_expr(&mut self, _: &Expr) -> ControlFlow<()> {
+        self.expression_depth -= 1;
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, table: &TableFactor) -> ControlFlow<()> {
+        assert!(
+            !matches!(table, TableFactor::Derived { .. }),
+            "derived table is outside the verified Snowflake subset"
+        );
         ControlFlow::Continue(())
     }
 
     fn pre_visit_query(&mut self, q: &Query) -> ControlFlow<()> {
+        assert_eq!(
+            self.expression_depth, 0,
+            "unverified Snowflake expression subquery"
+        );
         if let Some(with) = &q.with {
             self.withs += 1;
             assert!(self.withs <= 1, "nested WITH");
@@ -171,10 +210,6 @@ impl Visitor for Validate {
                 seen.insert(c.alias.name.to_string());
             }
         }
-        ControlFlow::Continue(())
-    }
-    fn pre_visit_table_factor(&mut self, t: &TableFactor) -> ControlFlow<()> {
-        assert!(!matches!(t, TableFactor::Derived { .. }), "derived table");
         ControlFlow::Continue(())
     }
 }
@@ -239,6 +274,16 @@ fn sqlite_grouping_sets(body: &mut SetExpr) {
 impl VisitorMut for Translate {
     type Break = ();
     fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        // SQLite substitutes single-use CTE projections and can expand a
+        // shared scalar DAG into an exponential tree during compilation.
+        // Keep explicit evaluation sites in this test backend, including
+        // ordinary arithmetic DAGs. This is not an expression guard and is
+        // never printed into production Snowflake SQL.
+        if let Some(with) = &mut query.with {
+            for cte in &mut with.cte_tables {
+                cte.materialized = Some(CteAsMaterialized::Materialized);
+            }
+        }
         sqlite_grouping_sets(&mut query.body);
         ControlFlow::Continue(())
     }
@@ -267,11 +312,8 @@ impl VisitorMut for Translate {
                 assert!(parse.name.to_string().eq_ignore_ascii_case("PARSE_JSON"));
                 let inputs = args(parse);
                 assert_eq!(inputs.len(), 1);
-                let mut parsed = Parser::parse_sql(
-                    &SnowflakeDialect {},
-                    &format!("SELECT value FROM json_each({})", inputs[0]),
-                )
-                .unwrap();
+                let mut parsed =
+                    parse_sql(&format!("SELECT value FROM json_each({})", inputs[0])).unwrap();
                 let Statement::Query(query) = parsed.remove(0) else {
                     unreachable!()
                 };
@@ -305,6 +347,7 @@ impl VisitorMut for Translate {
                 kind,
                 ..
             } => {
+                let trying = *kind == CastKind::TryCast;
                 *kind = CastKind::Cast;
                 if data_type.to_string().starts_with("TIMESTAMP") {
                     *e = expr(&format!("TO_TIMESTAMP_TZ({inner})"));
@@ -313,7 +356,23 @@ impl VisitorMut for Translate {
                 } else if data_type.to_string() == "DECFLOAT" {
                     *e = expr(&format!("TO_DECFLOAT({inner})"));
                 } else if data_type.to_string().replace(' ', "") == "NUMBER(38,0)" {
-                    *e = expr(&format!("TYPEQL_VARIANT_INTEGER({inner})"));
+                    let function = if trying {
+                        "TYPEQL_TRY_INTEGER"
+                    } else {
+                        "TYPEQL_VARIANT_INTEGER"
+                    };
+                    *e = expr(&format!("{function}({inner})"));
+                } else if let Some((precision, scale)) = data_type
+                    .to_string()
+                    .replace(' ', "")
+                    .strip_prefix("NUMBER(")
+                    .and_then(|v| v.strip_suffix(')'))
+                    .and_then(|v| v.split_once(','))
+                    .map(|(p, s)| (p.to_owned(), s.to_owned()))
+                {
+                    *e = expr(&format!(
+                        "TYPEQL_FIXED_NUMBER({inner}, {precision}, {scale})"
+                    ));
                 } else if matches!(data_type.to_string().as_str(), "DOUBLE" | "FLOAT") {
                     *e = expr(&format!("TO_DOUBLE({inner})"));
                 } else if matches!(inner.as_ref(), Expr::Function(call) if call.name.to_string().eq_ignore_ascii_case("GET"))
@@ -339,7 +398,31 @@ impl VisitorMut for Translate {
                 } else {
                     "TYPEQL_STRICT_OR"
                 };
-                *e = expr(&format!("{name}({left}, {right})"));
+                // Build the strict conjunction/disjunction as an AST. Reparse
+                // of a growing nested call both repeats the prefix and hits
+                // the parser's nesting limit on a valid flat WHERE list.
+                let mut operands = Vec::new();
+                for operand in [left.as_ref(), right.as_ref()] {
+                    if let Expr::Function(call) = operand {
+                        if call.name.to_string() == name {
+                            operands.extend(args(call));
+                            continue;
+                        }
+                    }
+                    operands.push(operand.clone());
+                }
+                let Expr::Function(mut call) = expr(&format!("{name}()")) else {
+                    unreachable!()
+                };
+                call.args = FunctionArguments::List(FunctionArgumentList {
+                    duplicate_treatment: None,
+                    args: operands
+                        .into_iter()
+                        .map(|operand| FunctionArg::Unnamed(FunctionArgExpr::Expr(operand)))
+                        .collect(),
+                    clauses: Vec::new(),
+                });
+                *e = Expr::Function(call);
             }
             Expr::BinaryOp {
                 left,
@@ -402,12 +485,20 @@ impl VisitorMut for Translate {
     }
 }
 fn validated_query(sql: &str) -> Vec<Statement> {
-    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql)
-        .unwrap_or_else(|e| panic!("Snowflake parse: {e}"));
+    let statements = parse_sql(sql).unwrap_or_else(|e| panic!("Snowflake parse: {e}"));
     assert_eq!(statements.len(), 1);
     assert!(matches!(statements[0], Statement::Query(_)));
-    let _ = statements.visit(&mut Validate { withs: 0 });
+    let _ = statements.visit(&mut Validate {
+        withs: 0,
+        expression_depth: 0,
+    });
     statements
+}
+
+/// Enforce the SQL forms verified against the live target before SQLite
+/// translation or execution can accidentally accept a wider language.
+pub fn validate_verified_query(sql: &str) {
+    validated_query(sql);
 }
 
 pub fn translate(sql: &str, parameters: &Json, bindings: &Json) -> String {
@@ -421,7 +512,7 @@ pub fn translate(sql: &str, parameters: &Json, bindings: &Json) -> String {
     assert_eq!(placeholders(&statements), declared, "parameter contract");
     let bound = typeql_lsp::web::bind_sql(&json!({"sql":sql,"parameters":parameters}), bindings)
         .unwrap_or_else(|e| panic!("fixture bindings: {e}"));
-    let mut statements = Parser::parse_sql(&SnowflakeDialect {}, &bound).unwrap();
+    let mut statements = parse_sql(&bound).unwrap();
     let _ = VisitMut::visit(&mut statements, &mut Translate);
     statements[0].to_string()
 }
@@ -465,31 +556,6 @@ fn stamp(d: DateTime<FixedOffset>) -> Json {
         "text": d.to_rfc3339_opts(SecondsFormat::Nanos, true),
     })
 }
-fn decimal_parts(text: &str) -> Option<(bool, String, i32)> {
-    let (coefficient, exponent) = match text.split_once(['e', 'E']) {
-        Some((coefficient, exponent)) => (coefficient, exponent.parse::<i32>().ok()?),
-        None => (text, 0),
-    };
-    let negative = coefficient.starts_with('-');
-    let coefficient = coefficient.trim_start_matches(['+', '-']);
-    let fractional = coefficient
-        .split_once('.')
-        .map_or(0, |(_, tail)| tail.len());
-    let digits = coefficient.replace('.', "");
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let significant = digits.trim_matches('0');
-    if significant.is_empty() {
-        return Some((false, "0".into(), 0));
-    }
-    let zeros = digits.len() - digits.trim_end_matches('0').len();
-    let exponent = exponent
-        .checked_sub(i32::try_from(fractional).ok()?)?
-        .checked_add(i32::try_from(zeros).ok()?)?;
-    Some((negative, significant.into(), exponent))
-}
-
 fn sqlite_decimal(text: &str) -> Option<Json> {
     let text = text.trim();
     if let Ok(value) = text.parse::<i64>() {
@@ -508,6 +574,47 @@ fn sqlite_decimal(text: &str) -> Option<Json> {
     }
 }
 
+/// Native numeric text, not TypeQL canonical formatting. Snowflake documents
+/// omission of FLOAT trailing zeros and preservation of fixed-point scale:
+/// https://docs.snowflake.com/en/sql-reference/data-type-conversion
+/// https://docs.snowflake.com/en/sql-reference/sql-format-models
+/// Its unformatted FLOAT exponent thresholds are unspecified. SQLite's shortest
+/// round-trip spelling stands in for those thresholds; tests must compare the
+/// parsed numeric value there, not assert a particular decimal/exponent spelling.
+fn native_text(value: &Json) -> String {
+    if let Some(text) = value.as_str().or_else(|| {
+        value.get("__snowflake_scalar")?;
+        value.get("text")?.as_str()
+    }) {
+        return text.to_owned();
+    }
+    if let Some(number) = value.as_number().filter(|n| n.is_f64()) {
+        let text = number.to_string();
+        return text.strip_suffix(".0").unwrap_or(&text).to_owned();
+    }
+    value.to_string()
+}
+
+// Numeric JSON text is compared only on explicitly selected test outputs.
+// Keep JSON kinds and exact normalized digits outside the ordinary SQLite
+// numeric tolerance (which would round a tiny nonzero number to zero).
+fn numeric_json_value(value: Json) -> Json {
+    match value {
+        Json::Number(number) => {
+            json!({"number":decimal_parts(&number.to_string()).expect("JSON number")})
+        }
+        Json::Bool(value) => json!({"boolean":value.to_string()}),
+        Json::String(value) => json!({"string":value}),
+        Json::Array(values) => {
+            json!({"array":values.into_iter().map(numeric_json_value).collect::<Vec<_>>()})
+        }
+        Json::Object(values) => {
+            json!({"object":values.into_iter().map(|(key,value)|(key,numeric_json_value(value))).collect::<serde_json::Map<_,_>>()})
+        }
+        Json::Null => json!({"null":true}),
+    }
+}
+
 fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
     if matches!(name, "TYPEQL_STRICT_AND" | "TYPEQL_STRICT_OR") {
         let truth = |value: &Json| {
@@ -522,11 +629,13 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             }
         };
         let and = name == "TYPEQL_STRICT_AND";
-        let law = match (truth(&a[0])?, truth(&a[1])?) {
-            (Some(value), _) | (_, Some(value)) if value != and => Some(value),
-            (Some(_), Some(_)) => Some(and),
-            _ => None,
-        };
+        let law = a.iter().try_fold(Some(and), |known, operand| {
+            Ok::<_, &str>(match (known, truth(operand)?) {
+                (Some(value), _) | (_, Some(value)) if value != and => Some(value),
+                (Some(_), Some(_)) => Some(and),
+                _ => None,
+            })
+        })?;
         return Ok(json!(law));
     }
     if name != "ARRAY_CONSTRUCT" && a.iter().any(Json::is_null) {
@@ -572,9 +681,6 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
                 .nth(index.saturating_sub(1) as usize)
                 .unwrap_or(""))
         }
-        "REPEAT" => {
-            json!(text(0)?.repeat(a[1].as_i64().ok_or("REPEAT expects a count")?.max(0) as usize))
-        }
         "TO_JSON" => Json::String(a[0].to_string()),
         "PARSE_JSON" => serde_json::from_str(text(0)?).map_err(|e| e.to_string())?,
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
@@ -594,6 +700,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
                 }
             }
         }
+        "TYPEQL_TRY_INTEGER" => scalar("TYPEQL_VARIANT_INTEGER", a).unwrap_or(Json::Null),
         "TYPEQL_VARIANT_INTEGER" if a[0].is_null() => Json::Null,
         "TYPEQL_VARIANT_INTEGER" => {
             let value = a[0]
@@ -619,6 +726,31 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
                     .or_else(|| a[0].as_str()?.parse().ok())
                     .ok_or_else(|| format!("TO_DOUBLE cannot convert {}", a[0]))?)
             }
+        }
+        "TYPEQL_FIXED_NUMBER" => {
+            let input = native_text(&a[0]);
+            let (negative, digits, exponent) =
+                decimal_parts(&input).ok_or("NUMBER expects numeric input")?;
+            let precision = a[1].as_u64().ok_or("NUMBER precision")? as usize;
+            let scale = a[2].as_u64().ok_or("NUMBER scale")? as usize;
+            let padding = exponent + scale as i32;
+            if padding < 0 {
+                return Err("fixture NUMBER conversion would require rounding".into());
+            }
+            let mut coefficient = digits + &"0".repeat(padding as usize);
+            if coefficient.len() > precision {
+                return Err("fixture NUMBER precision overflow".into());
+            }
+            if coefficient.len() <= scale {
+                coefficient = "0".repeat(scale + 1 - coefficient.len()) + &coefficient;
+            }
+            if scale > 0 {
+                coefficient.insert(coefficient.len() - scale, '.');
+            }
+            if negative {
+                coefficient.insert(0, '-');
+            }
+            json!({"__snowflake_scalar":"NUMBER", "text":coefficient})
         }
         "TO_NUMBER" if a[1] == 38 && a[2] == 0 => {
             let digits = text(0)?;
@@ -667,16 +799,10 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
                     r#"YYYY-MM-DD"T"HH24:MI:SS.FF9"Z""# => json!(date(0)?
                         .with_timezone(&Utc)
                         .to_rfc3339_opts(SecondsFormat::Nanos, true)),
-                    "TME" => json!(format!(
-                        "{:E}",
-                        a[0].as_f64().ok_or("TME expects a number")?
-                    )),
                     f => return Err(format!("unsupported format {f}")),
                 }
             } else {
-                json!(text(0)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|_| a[0].to_string()))
+                json!(native_text(&a[0]))
             }
         }
         "CONVERT_TIMEZONE" => {
@@ -688,6 +814,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             };
             stamp(d.with_timezone(&FixedOffset::east_opt(offset).unwrap()))
         }
+        "YEAR" => json!(date(0)?.year()),
         "DAYOFWEEKISO" => json!(date(0)?.weekday().number_from_monday()),
         "DATE_TRUNC" => {
             let unit = text(0)?;
@@ -765,27 +892,29 @@ fn register(db: &Connection) {
         ("GET", 2),
         ("FLOOR", 1),
         ("TYPEQL_DIVISOR", 1),
-        ("TYPEQL_STRICT_AND", 2),
-        ("TYPEQL_STRICT_OR", 2),
+        ("TYPEQL_STRICT_AND", -1),
+        ("TYPEQL_STRICT_OR", -1),
         ("TO_VARIANT", 1),
         ("IS_ARRAY", 1),
         ("ARRAY_SIZE", 1),
         ("TYPEOF", 1),
         ("SPLIT_PART", 3),
-        ("REPEAT", 2),
         ("TO_JSON", 1),
         ("PARSE_JSON", 1),
         ("TO_DOUBLE", 1),
         ("TO_DECFLOAT", 1),
         ("TRY_TO_DECFLOAT", -1),
         ("TYPEQL_VARIANT_INTEGER", 1),
+        ("TYPEQL_TRY_INTEGER", 1),
         ("TO_NUMBER", 3),
+        ("TYPEQL_FIXED_NUMBER", 3),
         ("TO_TIMESTAMP_TZ", -1),
         ("DATE_PART", 2),
         ("TO_DATE", 1),
         ("TO_VARCHAR", -1),
         ("TO_CHAR", 2),
         ("CONVERT_TIMEZONE", 2),
+        ("YEAR", 1),
         ("DAYOFWEEKISO", 1),
         ("DATE_TRUNC", 2),
         ("DATEADD", 3),
@@ -1302,9 +1431,19 @@ impl Visitor for Profile {
     }
 }
 
+pub fn expression_nodes(sql: &str) -> usize {
+    let statements = parse_sql(sql).expect("SQL expression count parse");
+    let mut count = 0;
+    let _ = visit_expressions(&statements, |_| {
+        count += 1;
+        ControlFlow::<()>::Continue(())
+    });
+    count
+}
+
 pub fn profile(sql: &str) -> Profile {
     let mut profile = Profile::default();
-    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).expect("SQL profile parse");
+    let statements = parse_sql(sql).expect("SQL profile parse");
     let _ = statements.visit(&mut profile);
     profile
 }
@@ -1497,7 +1636,7 @@ fn array_key_count(statements: &[Statement]) -> usize {
 /// Shape measurements for migrations, with separately reported physical reads.
 #[allow(dead_code)]
 pub fn query_profile(sql: &str) -> Json {
-    let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).expect("SQL profile parse");
+    let statements = parse_sql(sql).expect("SQL profile parse");
     let mut profile = Profile::default();
     let _ = statements.visit(&mut profile);
     json!({
@@ -1789,6 +1928,7 @@ pub fn check(group: &Json, dates: bool) -> usize {
             continue;
         }
         let compiled = q["sql"].as_str().expect("missing fixture SQL");
+        validate_verified_query(compiled);
         let parsed = profile(compiled);
         if q.get("selector").is_some() {
             assert_eq!(
@@ -1867,9 +2007,38 @@ pub fn check(group: &Json, dates: bool) -> usize {
             });
         }
         if let Some(expected) = q.get("expected") {
+            // Numeric text has a database-owned spelling. Only explicitly named
+            // columns use value comparison; every other text cell stays exact.
+            let normalize = |rows: &[Json]| {
+                rows.iter()
+                    .map(|row| {
+                        let mut row = row.clone();
+                        numeric_text::normalize_row(&mut row, &columns, q);
+                        if let Some(numeric_json) = q["native_numeric_json_columns"].as_array() {
+                            for (i, name) in columns.iter().enumerate() {
+                                if !numeric_json.iter().any(|column| column.as_str() == Some(name)) {
+                                    continue;
+                                }
+                                let cell = if named {
+                                    row.get_mut(name)
+                                } else {
+                                    row.get_mut(i)
+                                };
+                                if let Some(cell) = cell.filter(|cell| !cell.is_null()) {
+                                    let parsed =
+                                        serde_json::from_str(cell.as_str().expect("JSON text"))
+                                            .expect("valid JSON numeric display");
+                                    *cell = numeric_json_value(parsed);
+                                }
+                            }
+                        }
+                        row
+                    })
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(
-                bag(&rows, dates),
-                bag(list(expected), dates),
+                bag(&normalize(&rows), dates),
+                bag(&normalize(list(expected)), dates),
                 "{}",
                 q["name"]
             );
@@ -1892,6 +2061,47 @@ fn list(value: &Json) -> &[Json] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_numeric_text_preserves_documented_rules_and_round_trips() {
+        for (number, expected) in [(0.5, "0.5"), (1.5, "1.5"), (42.25, "42.25"), (42.0, "42")] {
+            assert_eq!(native_text(&json!(number)), expected);
+        }
+        assert_eq!(
+            native_text(&json!({"__snowflake_scalar":"NUMBER(10,2)","text":"42.00"})),
+            "42.00"
+        );
+        assert_eq!(run("SELECT TO_VARCHAR(42::NUMBER(10,2)), TO_VARCHAR(42.25::NUMBER(10,2)), TO_VARCHAR(1.5::FLOAT)").unwrap(), vec![json!(["42.00","42.25","1.5"])]);
+        for number in [1e-20, 1e30, 1.0 / 3.0, -0.0, 0.1 + 0.2] {
+            assert_eq!(native_text(&json!(number)).parse::<f64>().unwrap(), number);
+        }
+    }
+
+    #[test]
+    fn numeric_json_expectations_keep_small_values_and_json_kinds() {
+        let parsed = |text| numeric_json_value(serde_json::from_str(text).unwrap());
+        assert_eq!(parsed("[0.0000000001,2]"), parsed("[1e-10,2]"));
+        assert_ne!(parsed("[1e-10,2]"), parsed("[0,2]"));
+        assert_ne!(parsed("[false,2]"), parsed("[0,2]"));
+        assert_ne!(parsed("[1,2]"), parsed("[\"1\",2]"));
+    }
+
+    #[test]
+    fn numeric_text_expectations_do_not_relax_other_cells_or_numeric_values() {
+        let fixture = |columns: Json, expected: &str| json!({"tables":[],"queries":[{"name":"native text contract", "parameters":[], "sql":"SELECT '1e-20' AS value", "native_numeric_text_columns":columns, "expected":[[expected]]}]});
+        assert_eq!(
+            check(&fixture(json!(["value"]), "0.00000000000000000001"), false),
+            1
+        );
+        assert!(std::panic::catch_unwind(|| check(
+            &fixture(json!([]), "0.00000000000000000001"),
+            false
+        ))
+        .is_err());
+        assert!(
+            std::panic::catch_unwind(|| check(&fixture(json!(["value"]), "2e-20"), false)).is_err()
+        );
+    }
 
     #[test]
     fn parameter_values_keep_sql_null_and_quote_semantics() {
@@ -2020,6 +2230,87 @@ mod tests {
     }
 
     #[test]
+    fn try_integer_cast_preserves_null_on_failure_without_weakening_checked_casts() {
+        assert_eq!(
+            run("SELECT TRY_CAST('' AS NUMBER(38,0)), TRY_CAST('bad' AS NUMBER(38,0)), TRY_CAST('-3' AS NUMBER(38,0))").unwrap(),
+            vec![json!([null, null, -3])]
+        );
+        assert!(run("SELECT CAST('' AS NUMBER(38,0))").is_err());
+    }
+
+    #[test]
+    fn materialization_bounds_plain_arithmetic_dags_without_a_formatter() {
+        struct Inline;
+        impl VisitorMut for Inline {
+            type Break = ();
+            fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+                if let Some(with) = &mut query.with {
+                    for cte in &mut with.cte_tables {
+                        cte.materialized = None;
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        let db = Connection::open_in_memory().unwrap();
+        let mut materialized = Vec::new();
+        let mut inlined = Vec::new();
+        for depth in [4, 8, 12] {
+            let mut sql = String::from("WITH v0(v) AS (VALUES (1),(2))");
+            for level in 1..=depth {
+                sql.push_str(&format!(
+                    ",v{level} AS (SELECT v+v AS v FROM v{} )",
+                    level - 1
+                ));
+            }
+            sql.push_str(&format!(" SELECT v FROM v{depth}"));
+            let translated = translate(&sql, &json!([]), &json!({}));
+            let opcodes = |sql: &str| {
+                db.prepare(&format!("EXPLAIN {sql}"))
+                    .unwrap()
+                    .query_map([], |_| Ok(()))
+                    .unwrap()
+                    .count()
+            };
+            materialized.push(opcodes(&translated));
+            let mut ast =
+                Parser::parse_sql(&sqlparser::dialect::PostgreSqlDialect {}, &translated).unwrap();
+            let _ = VisitMut::visit(&mut ast, &mut Inline);
+            inlined.push(opcodes(&ast[0].to_string()));
+            assert_eq!(
+                run(&sql).unwrap(),
+                vec![json!([1 << depth]), json!([2 << depth])]
+            );
+        }
+        eprintln!(
+            "plain arithmetic DAG opcodes: materialized={materialized:?}, inline={inlined:?}"
+        );
+        assert_eq!(
+            materialized[2] - materialized[1],
+            materialized[1] - materialized[0]
+        );
+        assert!(inlined[2] - inlined[1] > materialized[2] - materialized[1]);
+    }
+
+    #[test]
+    fn expression_subqueries_and_derived_tables_are_rejected() {
+        for sql in [
+            "SELECT (SELECT 1)",
+            "SELECT 1 WHERE EXISTS (SELECT 1)",
+            "SELECT 1 WHERE 1 IN (SELECT 1)",
+            "SELECT CASE WHEN TRUE THEN (SELECT 1) END",
+            "SELECT ARRAY(SELECT 1)",
+            "SELECT d.n FROM (SELECT 1 AS n) AS d",
+            "WITH source AS (SELECT 1 AS n) SELECT (SELECT MAX(number.s) AS value FROM (SELECT UPPER(TO_VARCHAR(argument.value)) AS s FROM (SELECT source.n AS value) AS argument) AS number) AS result FROM source",
+        ] {
+            assert!(std::panic::catch_unwind(|| validate_verified_query(sql)).is_err(), "{sql}");
+        }
+        validate_verified_query(
+            "WITH source AS (SELECT 1 AS n) SELECT CASE WHEN n = 1 THEN n END FROM source",
+        );
+    }
+
+    #[test]
     fn conjunction_does_not_guard_a_fallible_predicate() {
         for sql in [
             "SELECT 1 WHERE FALSE AND TO_DOUBLE('bad') > 0",
@@ -2070,5 +2361,32 @@ mod tests {
             .unwrap_err(),
             "unsupported fixture timezone Unknown/Zone"
         );
+    }
+    #[test]
+    fn read_predicates_require_a_predicate_at_the_physical_scan() {
+        let check = |body: &str| {
+            profile(&format!(
+                "WITH input AS ({body}) SELECT p.id FROM input p WHERE p.passed"
+            ))
+            .occurrences("read_predicate:fixture.events:AT:>=")
+        };
+        let fields = "e.id AS id, e.AT >= TO_TIMESTAMP_TZ('2026-01-01T00:00:00Z') AS passed";
+        assert_eq!(check(&format!("SELECT {fields} FROM fixture.events e")), 0);
+        assert_eq!(check(&format!("SELECT {fields} FROM fixture.events e WHERE e.AT >= TO_TIMESTAMP_TZ('2026-01-01T00:00:00Z')")), 1);
+        assert_eq!(
+            check(&format!(
+                "SELECT {fields} FROM fixture.events e LEFT JOIN fixture.other o ON e.id=o.id"
+            )),
+            0
+        );
+        assert_eq!(
+            check(&format!("SELECT DISTINCT {fields} FROM fixture.events e")),
+            0
+        );
+        assert_eq!(
+            check(&format!("SELECT {fields} FROM fixture.events e LIMIT 1")),
+            0
+        );
+        assert_eq!(check("SELECT e.id AS id, ROW_NUMBER() OVER (ORDER BY e.at) >= 1 AS passed FROM fixture.events e"), 0);
     }
 }

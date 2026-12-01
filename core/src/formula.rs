@@ -116,7 +116,7 @@ impl std::fmt::Display for Operator {
         f.write_str(self.as_str())
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AsofFallback {
     None,

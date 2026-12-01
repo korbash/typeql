@@ -18,9 +18,18 @@ pub(crate) fn assert_errors(report: &Value, expected: &[&str]) {
 }
 
 pub(crate) fn assert_cli_model_error(check: Output, sql: Output, expected: &[&str]) {
+    assert_cli_model_error_with_check(check, sql, expected, expected);
+}
+
+pub(crate) fn assert_cli_model_error_with_check(
+    check: Output,
+    sql: Output,
+    expected_check: &[&str],
+    expected: &[&str],
+) {
     assert!(!check.status.success(), "{check:?}");
     let report = serde_json::from_slice(&check.stdout).unwrap();
-    assert_errors(&report, expected);
+    assert_errors(&report, expected_check);
 
     assert!(!sql.status.success(), "{sql:?}");
     let stderr = String::from_utf8_lossy(&sql.stderr);
