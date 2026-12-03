@@ -195,7 +195,6 @@ mod tests {
             path: format!("/{name}.lua"),
             code: "test".into(),
             exports,
-            requires: vec![],
             conservative: vec![],
             ..Default::default()
         })

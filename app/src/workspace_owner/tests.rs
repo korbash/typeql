@@ -15,6 +15,28 @@ fn saved_reply_preserves_deep_tuple_inspection() {
 }
 
 #[test]
+fn oversized_saved_reply_reports_the_view_and_keeps_the_connection() {
+    let (reader, writer) = Stream::pair().unwrap();
+    let oversized = json!({"result":{"kind":"explorer","value":{
+        "inspection":{"scope":{"path":"report.lua"}},
+        "sql":"x".repeat(protocol::MAX_MESSAGE_BYTES)
+    }}});
+    let (next, acknowledge) = std::sync::mpsc::channel();
+    let sent = std::thread::spawn(move || {
+        write_reply(&writer, "execute_saved", &oversized)?;
+        acknowledge.recv().map_err(|error| error.to_string())?;
+        write_reply(&writer, "execute_saved", &json!({"result":"another view"}))
+    });
+    let failure = operation_result(read_reply(&reader, "execute_saved").unwrap()).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::ResourceLimit);
+    assert!(failure.message.contains("saved view report.lua"));
+    next.send(()).unwrap();
+    let next = operation_result(read_reply(&reader, "execute_saved").unwrap()).unwrap();
+    assert_eq!(next, "another view");
+    sent.join().unwrap().unwrap();
+}
+
+#[test]
 fn client_sends_no_environment_after_peer_verification() {
     let root = std::env::temp_dir().join(format!("typeql-owner-wire-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();

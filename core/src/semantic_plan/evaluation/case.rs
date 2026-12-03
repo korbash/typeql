@@ -1147,8 +1147,12 @@ impl Evaluator {
                         None => {
                             // Its dependencies may be overridden. Evidence
                             // under those assumptions belongs to this view.
+                            // Every edge in the view still reaches the same
+                            // cell, including edges to unmodified results.
                             let (formula, value) = self.base.read(id)?;
-                            Ok(GraphCell::new(formula, value))
+                            let cell = GraphCell::new(formula, value);
+                            self.local.insert(*id, cell.clone());
+                            Ok(cell)
                         }
                     }
                 }
@@ -1402,6 +1406,28 @@ impl Evaluator {
         expand_ancestors: bool,
         fetch: &mut Fetch<'_>,
     ) -> Result<Vec<Membership>> {
+        let mut tests = Vec::new();
+        self.collect_matching_tests(
+            condition, matched, expand_ancestors, fetch,
+            &mut std::collections::HashSet::new(), &mut tests,
+        )?;
+        Ok(tests)
+    }
+
+    fn collect_matching_tests(
+        &mut self,
+        condition: &Input,
+        matched: bool,
+        expand_ancestors: bool,
+        fetch: &mut Fetch<'_>,
+        seen: &mut std::collections::HashSet<CellId>,
+        tests: &mut Vec<Membership>,
+    ) -> Result<()> {
+        crate::interrupt::check()?;
+        crate::interrupt::count_work(crate::interrupt::WorkKind::MatchingTests);
+        if !seen.insert(condition.cell) {
+            return Ok(());
+        }
         if matched
             && matches!(
                 &condition.formula.operation,
@@ -1411,16 +1437,13 @@ impl Evaluator {
                 }
             )
         {
-            let mut tests = Vec::new();
             for input in self.check_inputs(&condition.formula, &mut &mut *fetch)? {
-                tests.extend(self.matching_tests(&input, true, expand_ancestors, fetch)?);
+                self.collect_matching_tests(&input, true, expand_ancestors, fetch, seen, tests)?;
             }
-            return Ok(tests);
+        } else {
+            tests.extend(self.case_membership(condition, expand_ancestors, fetch)?);
         }
-        Ok(self
-            .case_membership(condition, expand_ancestors, fetch)?
-            .into_iter()
-            .collect())
+        Ok(())
     }
 
     /// A saved value with the assumptions at one use site. The runtime

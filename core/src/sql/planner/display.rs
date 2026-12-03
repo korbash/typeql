@@ -3,16 +3,17 @@
 //! union by the alternative each value takes. Display is applied only in the
 //! output projection.
 use super::scope::RowsId;
-use super::value::Value;
+use super::value::{Shape, Value};
 use super::{Failure, Planner, Result};
 use crate::model::{FactDomain, StorageKind};
 use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind};
 use crate::semantic_plan::values::StaticType;
 use crate::semantic_plan::Type;
-use crate::sql::relation::ValueOp;
+use crate::sets::Node;
+use crate::sql::relation::{Expression, ValueOp};
 use crate::sql::{scalar, scalar::PhysicalType, Sql};
 use crate::storage::CellId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub(super) const DISPLAY_TYPE_ERROR: &str = "display column requires a common SQL scalar type";
 
@@ -126,6 +127,7 @@ impl Planner<'_> {
 
     /// `value` of type `dtype` as it is shown.
     pub(super) fn displayed(&mut self, value: Value, dtype: &Type, rows: RowsId) -> Result<Sql> {
+
         let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
         // A value of type Null is shown as null.
         if dtype.is_empty()? {
@@ -147,13 +149,13 @@ impl Planner<'_> {
                 self.displayed_union(value, parts, &unit, rows)
             }
             _ if dtype.display_scalar_kind(day.as_ref())?.is_some() => Ok(value.sql),
-            _ if dtype.has_product_type() => self.displayed_tuple(value, &dtype, rows),
+            _ if dtype.has_product_type() => {
+                self.displayed_tuple(value, &dtype, rows)
+            }
             _ if super::stored::nominal_domain(&dtype)?.is_some() => {
-                if let Some((cell, identity)) = self.reference_identity(&dtype)? {
+                if let Some(identity) = self.reference_identity(&dtype)? {
                     if identity.display_scalar_kind(day.as_ref())?.is_none() {
-                        let identity_value = self.apply_on_fact(&cell, &value, rows)?;
-                        let shown = self.displayed(identity_value, &identity, rows)?;
-                        return Ok(Sql::case([(value.sql.is_null(false), Sql::null())], shown));
+                        return self.displayed_identity(value, &identity, rows, false);
                     }
                 }
                 let (Some(_), Some(physical)) = self.reference_kind(&dtype)? else {
@@ -179,8 +181,14 @@ impl Planner<'_> {
             return self.choice(arms, Value::null());
         }
         let position = usize::from(side == "right");
-        let part = match value.components().and_then(|parts| parts.get(position)) {
-            Some(part) => part.clone(),
+        let built = match super::values::unshared(&value.sql).0.as_ref() {
+            Expression::Value(ValueOp::Product(_), parts) => {
+                parts.get(position).cloned().map(Value::plain)
+            }
+            _ => None,
+        };
+        let part = match value.components().and_then(|parts| parts.get(position)).cloned().or(built) {
+            Some(part) => part,
             None if value.sql.physical() != PhysicalType::Variant => return Value::null(),
             None => Value {
                 sql: Sql::value(
@@ -202,7 +210,12 @@ impl Planner<'_> {
 
     /// Products are encoded only at the output boundary; their typed layout
     /// remains the input to every relational operation.
-    fn displayed_tuple(&mut self, value: Value, dtype: &Type, rows: RowsId) -> Result<Sql> {
+    fn displayed_tuple(
+        &mut self,
+        value: Value,
+        dtype: &Type,
+        rows: RowsId,
+    ) -> Result<Sql> {
         let Some(crate::sets::Node::Product {
             left,
             right,
@@ -244,7 +257,12 @@ impl Planner<'_> {
         Ok(Sql::case([(value.sql.is_null(false), Sql::null())], shown))
     }
 
-    fn json_value(&mut self, value: Value, dtype: &Type, rows: RowsId) -> Result<Sql> {
+    fn json_value(
+        &mut self,
+        value: Value,
+        dtype: &Type,
+        rows: RowsId,
+    ) -> Result<Sql> {
         let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
         if let Some(setting) = self.store.cell_display_value_for_type(&dtype)? {
             let shown = self.label(&value, &setting, rows)?.0;
@@ -262,35 +280,10 @@ impl Planner<'_> {
             if scalar {
                 return json_text_value(value.sql);
             }
-            // Scalar alternatives inspect the kind and payload of one input.
-            // Declare it before constructing those reads; keep reference/tuple
-            // metadata on the existing path rather than rebuilding its rows.
-            let value = if matches!(value.shape, super::value::Shape::Plain) {
-                value.map(|sql| sql.component(None))
-            } else {
-                value
-            };
-            // Each alternative is encoded before choosing it, so a tuple's
-            // JSON remains structural while a scalar string is quoted.
-            let mut arms = Vec::new();
-            for part in parts {
-                let when = self.type_matches(&value, part)?;
-                let encoded = self.json_value(value.clone(), part, rows)?;
-                arms.push((when.clone(), super::guard::guard_sql(&encoded, &when)));
-            }
-            return Ok(Sql::case(arms, Sql::text("null")));
+            return self.displayed_alternatives(value, parts, rows, true);
         }
-        if let Some((cell, identity)) = self.reference_identity(&dtype)? {
-            // The chosen recovery key is the payload of the fact's typed
-            // identity. Reading that same key does not require finding the
-            // fact again, including after a window or a union boundary.
-            let identity_value = Value::plain(self.identity_of(
-                &value,
-                Some(PhysicalType::logical(&identity)?),
-                false,
-            ));
-            let _ = cell;
-            return self.json_value(identity_value, &identity, rows);
+        if let Some(identity) = self.reference_identity(&dtype)? {
+            return self.displayed_identity(value, &identity, rows, true);
         }
         let product = dtype.has_product_type();
         let shown = self.displayed(value, &dtype, rows)?;
@@ -301,12 +294,156 @@ impl Planner<'_> {
         })
     }
 
+    fn displayed_identity(
+        &mut self,
+        value: Value,
+        identity: &Type,
+        rows: RowsId,
+        json: bool,
+    ) -> Result<Sql> {
+        if let Shape::Choice(arms) = value.shape {
+            let mut shown = Vec::new();
+            for (when, arm) in arms {
+                if !arm.always_null() {
+                    shown.push((when, self.displayed_identity(arm, identity, rows, json)?));
+                }
+            }
+            return Ok(Self::combine_display(shown, Self::missing_display(json)));
+        }
+        let key = self.identity_of(&value, Some(PhysicalType::logical(identity)?), false);
+        if json {
+            return self.json_value(Value::plain(key), identity, rows);
+        }
+        self.displayed(Value::plain(key), identity, rows)
+    }
+
+    fn missing_display(json: bool) -> Sql {
+        if json { Sql::text("null") } else { Sql::null() }
+    }
+
+    fn combine_display(arms: Vec<(Sql, Sql)>, fallback: Sql) -> Sql {
+        let mut distinct: Vec<(Sql, Sql)> = Vec::new();
+        for (when, shown) in arms {
+            if when.constant_bool() == Some(false) {
+                continue;
+            }
+            if let Some((previous, _)) = distinct.last_mut().filter(|(_, other)| *other == shown) {
+                *previous = Sql::predicates(false, true, [previous.clone(), when]);
+            } else {
+                distinct.push((when, shown));
+            }
+        }
+        Sql::case(distinct, fallback)
+    }
+
+    fn displayed_alternatives(
+        &mut self,
+        value: Value,
+        parts: &[Type],
+        rows: RowsId,
+        json: bool,
+    ) -> Result<Sql> {
+        let products = parts
+            .iter()
+            .filter(|part| part.has_product_type())
+            .collect::<Vec<_>>();
+        let tag_path = Self::discriminator(&products);
+        let tag = tag_path
+            .as_ref()
+            .map(|path| self.component(&value, path).sql.component(None));
+        let known_tag = tag
+            .as_ref()
+            .and_then(|tag| super::values::unshared(tag).constant());
+        let product = (products.len() < parts.len() && tag_path.is_some()).then(|| {
+            Sql::value(ValueOp::IsProduct, [value.sql.clone()]).component(None)
+        });
+        let mut arms = Vec::new();
+        for part in parts {
+            let literal = tag_path.as_ref().and_then(|path| Self::literal_at(part, path));
+            let when = match (literal, &tag) {
+                (Some(literal), Some(tag)) => {
+                    if let Some(known) = known_tag {
+                        if Some(known) != crate::sql::literal(literal)?.constant() {
+                            continue;
+                        }
+                        Sql::bool(true)
+                    } else {
+                        let matches = Sql::value(
+                            ValueOp::Equal(false),
+                            [tag.clone(), crate::sql::literal(literal)?],
+                        );
+                        Sql::predicates(true, true, product.iter().cloned().chain([matches]))
+                    }
+                }
+                _ => self.type_matches(&value, part)?,
+            };
+            if when.constant_bool() == Some(false) {
+                continue;
+            }
+            let shown = if json {
+                self.json_value(value.clone(), part, rows)?
+            } else {
+                let shown = self.displayed(value.clone(), part, rows)?;
+                text_of(shown)?
+            };
+            if when.constant_bool() == Some(true) && arms.is_empty() {
+                return Ok(shown);
+            }
+            let last = when.constant_bool() == Some(true);
+            arms.push((when.clone(), super::guard::guard_sql(&shown, &when)));
+            if last {
+                break;
+            }
+        }
+        Ok(Self::combine_display(arms, Self::missing_display(json)))
+    }
+
+    fn literal_at<'a>(part: &'a Type, path: &[String]) -> Option<&'a crate::datum::Datum> {
+        let mut dtype = part;
+        for side in path {
+            let Some(Node::Product { left, right, .. }) = dtype.set_node() else {
+                return None;
+            };
+            dtype = if side == "left" { left } else { right };
+        }
+        match dtype.set_node() {
+            Some(Node::Literal { value, .. }) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn discriminator(parts: &[&Type]) -> Option<Vec<String>> {
+        if parts.len() < 2 {
+            return None;
+        }
+        let Some(Node::Product { fields, .. }) = parts.first()?.set_node() else {
+            return None;
+        };
+        fields.iter().find_map(|field| {
+            let literals = parts
+                .iter()
+                .map(|part| Self::literal_at(part, &field.path))
+                .collect::<Option<HashSet<_>>>()?;
+            (literals.len() == parts.len()).then(|| field.path.clone())
+        })
+    }
+
     fn type_matches(&mut self, value: &Value, dtype: &Type) -> Result<Sql> {
+        if dtype == &Type::builtin(BuiltinKind::Null) {
+            return Ok(value.sql.clone().is_null(false));
+        }
+        if let Some(Node::Union { parts }) = dtype.set_node() {
+            let tests = parts
+                .iter()
+                .map(|part| self.type_matches(value, part))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(Sql::predicates(false, true, tests));
+        }
         if let Some(base) = super::stored::nominal_domain(dtype)? {
             return Ok(self.of_base(value, &base));
         }
-        let shape = if let Some(crate::sets::Node::Product { fields, .. }) = dtype.set_node() {
-            if fields.is_empty() {
+        if let Some(Node::Product { left, right, fields }) = dtype.set_node() {
+            let shape = if fields.is_empty() {
                 crate::sql::relation::Shape::Product {
                     roles: None,
                     arity: 2,
@@ -315,21 +452,43 @@ impl Planner<'_> {
                 self.shape(crate::formula::ValueShape::Roles(
                     fields.iter().map(|field| field.name.clone()).collect(),
                 ))
+            };
+            let shape = Sql::value(ValueOp::ShapeMatches(shape), [value.sql.clone()]);
+            // With no literal discriminator, the product's typed layout
+            // distinguishes alternatives that share the same role names.
+            let mut tests = vec![shape];
+            if fields.is_empty() {
+                for (side, dtype) in [("left", left), ("right", right)] {
+                    let part = self.component(value, &[side.to_owned()]);
+                    tests.push(self.type_matches(&part, dtype)?);
+                }
+            } else {
+                for field in fields {
+                    let part = self.component(value, &field.path);
+                    tests.push(self.type_matches(&part, &field.dtype)?);
+                }
             }
-        } else if dtype.subtype(&Type::builtin(BuiltinKind::Unit))? {
+            return Ok(Sql::predicates(true, true, tests));
+        }
+        if dtype.subtype(&Type::builtin(BuiltinKind::Unit))? {
             return Ok(Sql::value(ValueOp::IsUnit, [value.sql.clone()]));
-        } else {
-            let physical = PhysicalType::logical(dtype)?;
-            let refined = scalar::refine(&value.sql, value.sql.physical(), physical, None)?;
-            return Ok(refined.is_null(true));
-        };
-        Ok(Sql::value(
-            ValueOp::ShapeMatches(shape),
-            [value.sql.clone()],
-        ))
+        }
+        let physical = PhysicalType::logical(dtype)?;
+        let source = value.sql.physical();
+        if source != PhysicalType::Variant
+            && source.common(physical) == PhysicalType::Variant
+            && physical != PhysicalType::Variant
+        {
+            return Ok(Sql::bool(false));
+        }
+        let refined = scalar::refine(&value.sql, source, physical, None)?;
+        if let Some(Node::Literal { value, .. }) = dtype.set_node() {
+            return Ok(Sql::value(ValueOp::Equal(false), [refined, crate::sql::literal(value)?]));
+        }
+        Ok(refined.is_null(true))
     }
 
-    fn reference_identity(&self, dtype: &Type) -> Result<Option<(CellId, Type)>> {
+    fn reference_identity(&self, dtype: &Type) -> Result<Option<Type>> {
         if super::stored::nominal_domain(dtype)?.is_none() {
             return Ok(None);
         }
@@ -350,7 +509,7 @@ impl Planner<'_> {
                         if let StaticType::Metric(metric) =
                             self.store.require_result(&identity)?.r#type
                         {
-                            return Ok(Some((identity, metric.result)));
+                            return Ok(Some(metric.result));
                         }
                     }
                 }
@@ -388,13 +547,7 @@ impl Planner<'_> {
     ) -> Result<Sql> {
         let day = self.day();
         if parts.iter().any(|part| part.has_product_type()) {
-            let mut arms = Vec::new();
-            for part in parts {
-                let when = self.type_matches(&value, part)?;
-                let shown = self.displayed(value.clone(), part, rows)?;
-                arms.push((when, text_of(shown)?));
-            }
-            return Ok(Sql::case(arms, Sql::null()));
+            return self.displayed_alternatives(value, parts, rows, false);
         }
         // Alternatives with the same nominal root use the display of their
         // common ancestor.
@@ -463,7 +616,7 @@ impl Planner<'_> {
                 }
             };
             let complex_identity = match self.reference_identity(common)? {
-                Some((_, identity)) => identity.display_scalar_kind(day.as_ref())?.is_none(),
+                Some(identity) => identity.display_scalar_kind(day.as_ref())?.is_none(),
                 None => false,
             };
             let (shown, kind) = match self.store.cell_display_value_for_type(common)? {
@@ -547,7 +700,7 @@ impl Planner<'_> {
         &mut self,
         dtype: &Type,
     ) -> Result<(Option<StorageKind>, Option<PhysicalType>)> {
-        let Some((_, identity)) = self.reference_identity(dtype)? else {
+        let Some(identity) = self.reference_identity(dtype)? else {
             return Ok((None, None));
         };
         let Some(kind) = identity.display_scalar_kind(self.day().as_ref())? else {

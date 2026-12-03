@@ -19,11 +19,16 @@ function M.new(read_only,trusted)
     end
     return where.path..':'..where.line..': '..message
   end
+  local function check_cycle(info)
+    if info.cycle then
+      error(located('cyclic module dependency: '..table.concat(info.cycle,' -> ')),0)
+    end
+  end
   local function execute_module(name,reload)
     local native=require('typeql.native')
     if reload then self.modules[name]=nil end
     if self.modules[name]~=nil then
-      if self.builder then native.request{operation='storage',method='module_require',name=name} end
+      if self.builder then check_cycle(native.request{operation='storage',method='module_require',name=name}) end
       return self.modules[name]
     end
     local path=package.searchpath(name,package.path)
@@ -49,6 +54,7 @@ function M.new(read_only,trusted)
     self.dependencies[path]=true
     native.observe(path)
     local info=native.request{operation='storage',method='module_get',name=name,path=path}
+    check_cycle(info)
     -- The recorded failure of a module that did not execute again is that
     -- module's own cause; the requiring module fails with it unchanged.
     if info.error then self.recorded_failure=info.error;error(info.error,0) end
@@ -81,7 +87,7 @@ function M.new(read_only,trusted)
       declarations.flush()
       if output then
         local saved=native.request{operation='storage',method='module_save',name=name,path=path,output=output,callables=callables,
-          conservative=info.policy.conservative,requires=info.policy.imports}
+          conservative=info.policy.conservative}
         value=bind(saved);recorded=true
       end
       return value
@@ -101,7 +107,8 @@ function M.new(read_only,trusted)
         local code=native.error_code(failure_value)
         if not code or code=='invalid-request' then failure={path=path,message=native.diagnostic_text(native.error_cause(failure_value))} end
       end
-      native.emit{operation='transport',method='module_finished',name=name,success=ok,failure=failure}
+      native.emit{operation='transport',method='module_finished',name=name,path=path,success=ok,failure=failure,
+        conservative=recorded and info.policy.conservative or (ok and {'unsupported module result'} or nil)}
     end
     self.loading[name]=nil
     if not ok then

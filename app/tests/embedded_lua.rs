@@ -58,7 +58,7 @@ assert(not nested and not ran and N.error_code(nested_error)=='invalid-request')
 local path=debug.getinfo(1,'S').source:sub(2)
 local output={kind='Container',value={path=J.array(),entries=J.array{{{String='flag'},{kind='Literal',value=false}}}}}
 local saved=N.request{operation='storage',method='module_save',name='transport_fixture',path=path,
-  output=output,callables=J.object(),requires=J.array(),conservative=J.array()}
+  output=output,callables=J.object(),conservative=J.array()}
 assert(saved.value.entries[1][2].value==false)
 N.request{operation='storage',method='stats'}
 local caught=pcall(N.request,{operation='invalid-fixture-operation'})

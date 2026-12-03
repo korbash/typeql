@@ -93,7 +93,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
     let reversed = model.save("demo/provider.lua", &provider(true, "buyer"));
     assert_eq!(
         reversed["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"]),
+        json!(["demo.model", "demo.provider"]),
         "{reversed}"
     );
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);

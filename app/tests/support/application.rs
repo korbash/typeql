@@ -13,7 +13,7 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn saved(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"]),
+        json!(["demo.model", "demo.provider"]),
         "{report}"
     );
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);

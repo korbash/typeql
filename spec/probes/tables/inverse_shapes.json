@@ -1,0 +1,172 @@
+[
+  {
+    "database": "fixture",
+    "name": "SCALAR",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "VALUE",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "VALUE": 10
+      },
+      {
+        "ID": 2,
+        "VALUE": 20
+      },
+      {
+        "ID": 4,
+        "VALUE": 40
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "NESTED",
+    "fields": [
+      {
+        "name": "BATCH",
+        "kind": "string"
+      },
+      {
+        "name": "LINE",
+        "kind": "string"
+      },
+      {
+        "name": "CODE",
+        "kind": "integer"
+      },
+      {
+        "name": "VALUE",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "BATCH": "A",
+        "LINE": "L",
+        "CODE": 1,
+        "VALUE": 110
+      },
+      {
+        "BATCH": "B",
+        "LINE": "L",
+        "CODE": 1,
+        "VALUE": 220
+      },
+      {
+        "BATCH": "A",
+        "LINE": "R",
+        "CODE": 7,
+        "VALUE": 117
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "OTHER",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "VALUE",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 4,
+        "VALUE": 440
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "PROBE",
+    "fields": [
+      {
+        "name": "SEQ",
+        "kind": "integer"
+      },
+      {
+        "name": "NATIVE",
+        "kind": "integer"
+      },
+      {
+        "name": "TAG",
+        "kind": "string"
+      },
+      {
+        "name": "BATCH",
+        "kind": "string"
+      },
+      {
+        "name": "LINE",
+        "kind": "string"
+      },
+      {
+        "name": "CODE",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "SEQ": 1,
+        "NATIVE": 1,
+        "TAG": "scalar",
+        "BATCH": "A",
+        "LINE": "L",
+        "CODE": 1
+      },
+      {
+        "SEQ": 2,
+        "NATIVE": 2,
+        "TAG": "nested",
+        "BATCH": "B",
+        "LINE": "L",
+        "CODE": 1
+      },
+      {
+        "SEQ": 3,
+        "NATIVE": 3,
+        "TAG": "scalar",
+        "BATCH": "C",
+        "LINE": "M",
+        "CODE": 1
+      },
+      {
+        "SEQ": 4,
+        "NATIVE": 4,
+        "TAG": "other",
+        "BATCH": "X",
+        "LINE": "L",
+        "CODE": 1
+      },
+      {
+        "SEQ": 5,
+        "NATIVE": 2,
+        "TAG": "scalar",
+        "BATCH": "A",
+        "LINE": "R",
+        "CODE": 7
+      },
+      {
+        "SEQ": 6,
+        "NATIVE": 2,
+        "TAG": "scalar",
+        "BATCH": "A",
+        "LINE": "L",
+        "CODE": 9
+      }
+    ]
+  }
+]

@@ -3,7 +3,7 @@
 //! installs its flag on its own thread and long evaluations check it.
 use std::cell::{Cell, RefCell};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 
@@ -65,6 +65,57 @@ thread_local! {
     static REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
     static PLAN_REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
     static FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static WORK_COUNTERS: RefCell<Option<WorkCounters>> = const { RefCell::new(None) };
+}
+
+/// Work that a structural regression probe can attribute to one saved model.
+#[derive(Clone, Copy)]
+pub enum WorkKind {
+    SqlPairs,
+    RecoveryPairs,
+    PopulationKeys,
+    Conjuncts,
+    MatchingTests,
+    EngineSteps,
+    ModuleVersions,
+    ModuleVisits,
+}
+
+#[derive(Clone, Default)]
+pub struct WorkCounters(Arc<[AtomicU64; WorkKind::ModuleVisits as usize + 1]>);
+
+impl WorkCounters {
+    pub fn current() -> Option<Self> {
+        WORK_COUNTERS.with(|current| current.borrow().clone())
+    }
+
+    pub fn count(&self, kind: WorkKind) -> u64 {
+        self.0[kind as usize].load(Ordering::Relaxed)
+    }
+
+    pub fn enter(&self) -> impl Drop {
+        struct Restore {
+            previous: Option<WorkCounters>,
+            _thread: std::marker::PhantomData<*const ()>,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                WORK_COUNTERS.with(|current| *current.borrow_mut() = self.previous.take());
+            }
+        }
+        Restore {
+            previous: WORK_COUNTERS.with(|current| current.replace(Some(self.clone()))),
+            _thread: std::marker::PhantomData,
+        }
+    }
+}
+
+pub(crate) fn count_work(kind: WorkKind) {
+    WORK_COUNTERS.with(|current| {
+        if let Some(counters) = current.borrow().as_ref() {
+            counters.0[kind as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    });
 }
 
 /// Semantic work on the calling thread stops once `flag` is set.
@@ -76,6 +127,11 @@ pub fn install(flag: Arc<AtomicBool>) {
 pub fn with_work_budget<T>(request: impl FnOnce() -> T) -> T {
     with_budget(&REMAINING, engine_work_budget(), || {
         let result = request();
+        if let Some(counters) = WorkCounters::current() {
+            if let Some(work) = work_used() {
+                counters.0[WorkKind::EngineSteps as usize].fetch_add(work as u64, Ordering::Relaxed);
+            }
+        }
         #[cfg(debug_assertions)]
         if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
             if let Some(work) = work_used().filter(|work| *work > 0) {
@@ -128,7 +184,6 @@ pub(crate) fn measured_work<T>(request: impl FnOnce() -> T) -> (T, usize) {
     })
 }
 
-#[cfg(any(test, debug_assertions))]
 fn work_used() -> Option<usize> {
     REMAINING
         .get()

@@ -807,6 +807,53 @@ return true
     );
 }
 
+#[test]
+fn retiring_an_old_factory_caller_precedes_rebuilding_the_new_caller() {
+    let factory = "local tq = require('typeql')
+local ns = tq.namespace('switched')
+return function()
+    ns.Item = tq.dimension()
+    return true
+end
+";
+    let updated = format!("local updated = {{}}\n{factory}");
+    let caller = "local make = require('factory')\nreturn make()\n";
+    for (before, after) in [
+        ("return require('old_view')", "return require('new_view')"),
+        (
+            "local old = true\nif old then return require('old_view') end\nreturn require('new_view')",
+            "local old = false\nif old then return require('old_view') end\nreturn require('new_view')",
+        ),
+        ("return require('old_' .. 'view')", "return require('new_' .. 'view')"),
+        (
+            "local function dead() require('old_view') end\nreturn require('old_view')",
+            "local function dead() require('old_view') end\nreturn require('new_view')",
+        ),
+    ] {
+        assert_steps(
+            "main",
+            &[
+                (
+                    &[
+                        ("main.lua", Some(before)),
+                        ("old_view.lua", Some(caller)),
+                        ("new_view.lua", Some(caller)),
+                        ("factory.lua", Some(factory)),
+                    ],
+                    &[],
+                ),
+                (
+                    &[
+                        ("main.lua", Some(after)),
+                        ("factory.lua", Some(&updated)),
+                    ],
+                    &[],
+                ),
+            ],
+        );
+    }
+}
+
 /// A module that fails after its declarations were flushed (by a
 /// `require`): a publication of an earlier module on its dimension, read
 /// without `tq.use`, inherits the module's cause and reports nothing of its

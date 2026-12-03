@@ -150,7 +150,7 @@ impl Store {
             }
             if self.cell_retarget_candidate(key, module, old, new)? {
                 let target = self.cell_current_domain_key(key, new)?;
-                let target = if self.cell_get_name(&target)?.is_some_and(|candidate| {
+                let target = if self.cell_stored_name(&target)?.is_some_and(|candidate| {
                     candidate.cell == *new && candidate.metadata.owner() == module
                 }) {
                     target
@@ -160,7 +160,7 @@ impl Store {
                 changed.insert(target.clone());
                 if !matches!(key, NameKey::Diagnostic { .. }) {
                     for candidate in self
-                        .cell_get_name(&target)?
+                        .cell_stored_name(&target)?
                         .into_iter()
                         .filter(|candidate| {
                             candidate.cell == *new && candidate.metadata.owner() == module

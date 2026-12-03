@@ -109,10 +109,12 @@ pub(crate) fn returned_dimension(
     }
     Ok(match value {
         CellInput::Name(key) => {
-            store
-                .cell_get_name(&key)?
-                .ok_or("returned dimension name no longer exists")?
-                .cell
+            let Some(name) = store.cell_get_name(&key)? else {
+                return Err(CoreError::Read(crate::ReadFailure::MissingReturnedName {
+                    location: store.returned_view_location(path)?,
+                }));
+            };
+            name.cell
         }
         CellInput::Cell(cell) => cell,
     })
@@ -123,24 +125,33 @@ pub(crate) fn compile(
     engine: &Engine,
     request: DisplayRequest,
 ) -> Result<CompiledProjection> {
-    let location = match &request.selector {
-        DisplayTarget::File { path } => {
-            store.diagnostic_place(&store.returned_view_location(path)?)
-        }
+    let returned_place = match &request.selector {
+        DisplayTarget::File { path } => Some(store.returned_view_location(path)?),
         _ => None,
     };
+    let location = returned_place.as_ref().and_then(|place| store.diagnostic_place(place));
     crate::interrupt::with_planning_budget(|| {
         let display = read(store, engine, request)?;
         compile_projection(store, display, location.clone())
     })
-    .map_err(|error| {
+    .map_err(|mut error| {
         if crate::interrupt::exhausted(&error) {
-            if let (CoreError::Limit(message), Some(location)) = (&error, location) {
+            if let (CoreError::Limit(message), Some(location)) = (&error, &location) {
                 return CoreError::LocatedLimit {
                     message: message.clone(),
-                    location,
+                    location: location.clone(),
                 };
             }
+        }
+        if let CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
+            message,
+            location: place @ None,
+        }) = &mut error
+        {
+            if let Some(location) = &location {
+                message.push_str(&format!(" ({location})"));
+            }
+            *place = returned_place;
         }
         error
     })
@@ -167,7 +178,16 @@ pub(crate) fn check_returned(
         return Ok(None);
     }
     let mut scope = DisplayScope::default();
-    let root = returned_dimension(store, path, &mut scope)?;
+    let root = match returned_dimension(store, path, &mut scope) {
+        Ok(root) => root,
+        Err(CoreError::Read(crate::ReadFailure::MissingReturnedName { location })) => {
+            return Ok(Some(crate::CellDiagnostic {
+                site: crate::storage::DiagnosticSite::from(location),
+                message: crate::ReadFailure::MISSING_RETURNED_NAME.into(),
+            }));
+        }
+        Err(error) => return Err(error),
+    };
     let has_origin = |cell: &CellId| -> Result<bool> {
         Ok(diagnosed.contains(cell) || store.cell_inherits_reported_error(cell, diagnosed)?)
     };
@@ -244,13 +264,23 @@ pub(crate) fn check_returned(
             Err(error)
         }
         Err(error) => {
-            let location = store.returned_view_location(path)?;
+            let location = match &error {
+                CoreError::Read(
+                    crate::ReadFailure::SqlLowering { location: Some(place), .. }
+                    | crate::ReadFailure::SqlPlannerDefect { location: Some(place), .. },
+                ) => place.clone(),
+                _ => store.returned_view_location(path)?,
+            };
+            let mut site = crate::storage::DiagnosticSite::from(location);
+            if matches!(error, CoreError::Read(crate::ReadFailure::SqlPlannerDefect { .. })) {
+                site.code = Some(crate::storage::DiagnosticCode::SqlPlannerDefect);
+            }
             let message = match error {
                 CoreError::LocatedLimit { message, .. } => message,
                 error => error.to_string(),
             };
             Ok(Some(crate::CellDiagnostic {
-                site: crate::storage::DiagnosticSite::from(location),
+                site,
                 message,
             }))
         }
@@ -291,7 +321,7 @@ fn compile_projection(
                     None => None,
                 },
             };
-            Ok(definition.and_then(|place| store.diagnostic_place(&place)))
+            Ok(definition.filter(|place| store.diagnostic_place(place).is_some()))
         })
         .collect::<Result<Vec<_>>>()?;
     let definition = match display.scope.path.as_deref() {

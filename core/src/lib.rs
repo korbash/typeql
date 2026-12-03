@@ -167,6 +167,16 @@ impl Engine {
         self.0.store.namespace_callables()
     }
 
+    pub fn read_namespace_callable(
+        &self,
+        namespace: String,
+        name: String,
+    ) -> Result<Option<lua_boundary::NamespaceCallable>, CoreError> {
+        self.attempt("storage:read_namespace_callable", || {
+            self.0.store.read_namespace_callable(namespace, name)
+        })
+    }
+
     pub fn observe_namespace_callable(
         &self,
         key: &lua_boundary::CallableKey,
@@ -182,8 +192,9 @@ impl Engine {
         project_completed: bool,
     ) -> Result<ModuleStep, CoreError> {
         self.with(|| {
+            let step = plan.next(&self.0.store)?;
             module_graph::advance_saved_wave(project_completed)?;
-            plan.next(&self.0.store)
+            Ok(step)
         })
     }
     pub fn record_module_failure(
@@ -358,6 +369,9 @@ impl Engine {
         self.0.module_finished();
         self.0.store.module_executing(module, path)
     }
+    pub fn module_execution_finished(&self, module: &str) {
+        self.0.store.module_execution_finished(module);
+    }
     pub fn saved_name_scope(
         &self,
         module: &str,
@@ -375,9 +389,8 @@ impl Engine {
     }
     pub fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<(), CoreError> {
         self.with(|| {
-            let mut graph = self.0.module_graph.borrow_mut();
             self.0.store.saved_name_scope_finish(module, factory)?;
-            graph.saved_cell_wave().map(|_| ())
+            module_graph::advance_saved_wave(false)
         })
     }
     pub fn saved_name_failure(&self, module: &str, factory: bool) -> Result<(), CoreError> {
@@ -437,9 +450,13 @@ impl Engine {
         }
     }
 
-    pub fn observe_require(&self, name: &str) -> Result<(), CoreError> {
+    pub fn observe_require(&self, name: &str) -> Result<lua_boundary::ModuleInfo, CoreError> {
         self.attempt("storage:module_require", || {
-            self.0.store.observe_required_module(name, false)
+            let cycle = self.0.store.required_cycle(name, false)?;
+            if cycle.is_none() {
+                self.0.store.observe_required_module(name, false)?;
+            }
+            Ok(lua_boundary::ModuleInfo { cycle, ..Default::default() })
         })
     }
 

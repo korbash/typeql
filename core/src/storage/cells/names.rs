@@ -43,6 +43,8 @@ pub(in crate::storage) struct Draft {
     bindings: BTreeMap<String, PhysicalBinding>,
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
+    selection_changes: BTreeSet<NameKey>,
+    suspended: BTreeMap<String, BTreeSet<NameKey>>,
 }
 
 impl Store {
@@ -195,6 +197,18 @@ impl Store {
     }
 
     pub(crate) fn cell_declaration_retiring(&self, module: &str, key: &NameKey) -> bool {
+        self.module_hides_name(module, key) || self.cell_name_in_replacement(module, key)
+    }
+
+    fn module_hides_name(&self, module: &str, key: &NameKey) -> bool {
+        // While publications wait, the graph can maintain this file's
+        // consumers using its lexical scope and current diagnostic roots.
+        // Both retire with the module before the revision is published.
+        !matches!(key, NameKey::Diagnostic { .. } | NameKey::FileScope(_))
+            && self.module_names_unconfirmed(module)
+    }
+
+    fn cell_name_in_replacement(&self, module: &str, key: &NameKey) -> bool {
         self.name_draft.borrow().as_ref().is_some_and(|draft| {
             draft
                 .retiring
@@ -467,14 +481,19 @@ impl Store {
             if matches!(key, NameKey::Diagnostic { .. }) {
                 continue;
             }
-            let Some(mut candidate) = self.cell_get_name(&key)? else {
+            // A syntax error skips Lua and its replacement scope. Retire
+            // the stored publications even while the module is unconfirmed.
+            let Some(mut candidate) = self.cell_stored_name(&key)? else {
                 continue;
             };
             let owned = owner(&candidate) == module;
+            if !owned && self.cell_declaration_retiring(owner(&candidate), &key) {
+                continue;
+            }
             // Readers of a publication of an executed module inherit its
             // failure; other names of the module retire with it.
             if owned && !(executed && key.public_export()) {
-                self.remove_owned_name(&key, module, None)?;
+                self.cell_delete_name(&key)?;
             } else if key.call_output()
                 || matches!(
                     key,
@@ -524,13 +543,16 @@ impl Store {
 
     /// Publish staged rows into the same outer writer transaction.
     pub(crate) fn cell_sync_draft_roots(&self) -> Result<()> {
-        let current = self.name_draft.borrow();
-        let Some(draft) = current.as_ref() else {
+        let mut current = self.name_draft.borrow_mut();
+        let Some(draft) = current.as_mut() else {
             return Ok(());
         };
         for key in &draft.changes {
             self.store_draft_name(draft, key)?;
         }
+        // A module may expose its new bindings before the saved cell wave
+        // runs. Retain the subscriptions without writing these rows again.
+        draft.selection_changes.extend(std::mem::take(&mut draft.changes));
         Ok(())
     }
 
@@ -555,6 +577,7 @@ impl Store {
         // An intermediate binding may already have users even if it was
         // changed back within this wave.
         let mut changed = std::mem::take(&mut draft.changes);
+        changed.append(&mut draft.selection_changes);
         let subscriptions = changed
             .iter()
             .flat_map(NameKey::subscriptions)
@@ -899,7 +922,18 @@ impl Store {
         if replace {
             self.remove_owned_name(key, owner(&value), Some(factory))?;
         }
-        if let Some(previous) = self.cell_get_name(key)? {
+        let previous = self.cell_stored_name(key)?;
+        if self.module_hides_name(owner(&value), key)
+            && previous.as_ref().is_some_and(|previous| owner(previous) != owner(&value))
+        {
+            return self.cell_suspend_candidate(key, &value);
+        }
+        if let Some(previous) = previous.as_ref().filter(|previous| {
+            owner(previous) != owner(&value) && self.module_hides_name(owner(previous), key)
+        }) {
+            self.cell_hold_dormant_name(key, previous)?;
+        }
+        if let Some(previous) = previous.filter(|previous| !self.cell_declaration_retiring(owner(previous), key)) {
             if key.public_export() {
                 if owner(&previous) != owner(&value)
                     && !self.cell_declaration_retiring(owner(&previous), key)
@@ -963,6 +997,72 @@ impl Store {
             module: module.into(),
             key: Box::new(key.clone()),
         })
+    }
+
+    /// Keep a dormant holder's existing candidate alive if another module
+    /// uses its slot before the wave knows whether the holder is still reached.
+    fn cell_hold_dormant_name(&self, key: &NameKey, previous: &Name) -> Result<()> {
+        let module = owner(previous);
+        let parked = Self::parked_key(key, module);
+        let contract = match key {
+            NameKey::Project(ProjectName::Binding(binding)) => self.physical_binding(binding)?,
+            _ => None,
+        };
+        self.cell_suspend_candidate(key, previous)?;
+        if let Some(contract) = contract {
+            let address = parked_contract(&parked).expect("a parked binding");
+            self.stage_contract(&parked, &address, contract)?;
+        }
+        Ok(())
+    }
+
+    fn cell_suspend_candidate(&self, key: &NameKey, value: &Name) -> Result<()> {
+        self.cell_park(key, value, None, false)?;
+        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            let module = owner(value);
+            draft.suspended.entry(module.into()).or_default().insert(Self::parked_key(key, module));
+        }
+        Ok(())
+    }
+
+    /// A memo reached by an executed require has its publications again.
+    /// Restore candidates that had to yield a slot while it was dormant.
+    pub(in crate::storage) fn cell_activate_module(&self, module: &str) -> Result<()> {
+        let keys = self.cell_module_export_keys(module)?;
+        let suspended = {
+            let mut draft = self.name_draft.borrow_mut();
+            let Some(draft) = draft.as_mut() else { return Ok(()) };
+            draft.selection_changes.extend(keys.iter().cloned());
+            draft.suspended.remove(module).unwrap_or_default()
+        };
+        for parked in keys {
+            let NameKey::Project(ProjectName::Parked { key, .. }) = &parked else {
+                continue;
+            };
+            let Some(mut value) = self.cell_get_name(&parked)? else { continue };
+            if !suspended.contains(&parked) {
+                self.cell_promote_parked(&parked, &value)?;
+                continue;
+            }
+            let contract = self.parked_binding(&parked)?;
+            value.metadata.blocked_metric_key = None;
+            self.cell_remove_parked_diagnostics(&parked)?;
+            self.cell_delete_name(&parked)?;
+            if key.public_export() || binding_member(key) {
+                self.cell_put_name(key, &value)?;
+            } else {
+                self.cell_put_shared_name(key, &value)?;
+            }
+            if let (Some(contract), NameKey::Project(ProjectName::Binding(binding))) = (contract, key.as_ref()) {
+                if self.cell_get_name(key)?.is_some_and(|name| owner(&name) == module) {
+                    self.stage_contract(key, binding, contract)?;
+                } else {
+                    let address = parked_contract(&parked).expect("a parked binding");
+                    self.stage_contract(&parked, &address, contract)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A Name that several modules declare, such as a namespace: the first
@@ -1226,8 +1326,9 @@ impl Store {
         new: &CellId,
     ) -> Result<bool> {
         let Some(mut candidate) = self
-            .cell_get_name(key)?
+            .cell_stored_name(key)?
             .filter(|value| &value.cell == old && owner(value) == module)
+            .filter(|_| !self.cell_name_in_replacement(module, key))
         else {
             return Ok(false);
         };
@@ -2137,6 +2238,16 @@ impl Store {
         root: Option<&[NominalDeclKey]>,
         namespace: Option<&NameNamespace>,
     ) -> Vec<(NameKey, Name)> {
+        self.raw_names_with_pending(prefix, root, namespace, false)
+    }
+
+    fn raw_names_with_pending(
+        &self,
+        prefix: &[u8],
+        root: Option<&[NominalDeclKey]>,
+        namespace: Option<&NameNamespace>,
+        include_unconfirmed: bool,
+    ) -> Vec<(NameKey, Name)> {
         fn gather<'a>(
             rows: &'a NameIndex,
             prefix: &'a [u8],
@@ -2161,7 +2272,7 @@ impl Store {
             )
             .filter_map(|(key, name)| {
                 let name = name.as_ref()?;
-                let retiring = draft.is_some_and(|draft| {
+                let retiring = (!include_unconfirmed && self.module_hides_name(owner(name), key)) || draft.is_some_and(|draft| {
                     draft
                         .retiring
                         .iter()
@@ -2186,7 +2297,7 @@ impl Store {
 
     pub(in crate::storage) fn cell_namespace_functions(&self) -> Result<Vec<(NameKey, Name)>> {
         Ok(self
-            .raw_names(&[1, 0], None, None)
+            .raw_names_with_pending(&[1, 0], None, None, true)
             .into_iter()
             .filter(|(key, value)| {
                 matches!(key, NameKey::Object { .. }) && value.metadata.is_function()
@@ -2358,7 +2469,6 @@ mod saved_wave_tests {
                 path: format!("/{name}.lua"),
                 code: "test".into(),
                 exports: vec![],
-                requires: vec![],
                 conservative: vec![],
                 ..Default::default()
             })
@@ -2539,7 +2649,6 @@ mod side_effect_exports_tests {
             path: "/consumer.lua".into(),
             code: "test".into(),
             exports: vec![],
-            requires: vec![],
             output: Some(crate::lua_boundary::ModuleOutput::Literal(
                 crate::datum::Datum::Boolean(true),
             )),

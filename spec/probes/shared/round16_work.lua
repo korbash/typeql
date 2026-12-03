@@ -1,0 +1,20 @@
+local tq = require("typeql")
+local support = require("support")
+local M = {}
+
+function M.terms(n, fields, storage)
+    local base = support(fields, storage)
+    local rows, row = base("rows", tq.Integer, {live = tq.Bool}, {
+        {ID = 1, LIVE = true}, {ID = 2, LIVE = false},
+    })
+    local value = row.id
+    for _ = 1, n do
+        value = rows:case{{row.live, value + 1}, default = value}
+    end
+    local output = rows:filter(value:eq(n + 1))
+    output.id = row.id
+    output.value = value
+    return output
+end
+
+return M

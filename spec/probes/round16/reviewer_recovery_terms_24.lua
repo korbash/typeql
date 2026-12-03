@@ -1,0 +1,6 @@
+local tq = require("typeql")
+local fields = tq.namespace("dag_fields")
+local storage = tq.file_namespace("physical")
+tq.use(fields)
+tq.set_default_namespace(fields)
+return require("planner_dag").recovery_terms(24, storage, fields)

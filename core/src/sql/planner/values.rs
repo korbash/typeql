@@ -708,6 +708,25 @@ impl Planner<'_> {
             let guard = otherwise.sql.local_failure().then_some(&condition);
             otherwise.sql = otherwise.sql.clone().component(guard);
         }
+        // A nullable Boolean selects neither arm on NULL. Keep that test
+        // around the whole choice, so a value used by both arms has a
+        // single evaluation site under their common non-null guard.
+        if let [(missing, absent), (when, yes)] = arms.as_slice() {
+            if absent.always_null()
+                && matches!(yes.shape, Shape::Plain)
+                && matches!(otherwise.shape, Shape::Plain)
+                && matches!(
+                    missing.0.as_ref(),
+                    Expression::Value(ValueOp::IsNull(false), parts) if parts[0] == *when
+                )
+            {
+                let choice = Sql::case([(when.clone(), yes.sql.clone())], otherwise.sql);
+                return Ok(Value::plain(Sql::case(
+                    [(when.clone().is_null(true), choice)],
+                    Sql::null(),
+                )));
+            }
+        }
         Ok(self.choice(arms, otherwise))
     }
 

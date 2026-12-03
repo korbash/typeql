@@ -146,9 +146,13 @@ fn inverse_recovery_reports_removed_provider_during_rebuild() {
     assert!(published_lookup(&initial));
     query(&model);
     let removed = model.save("demo/c.lua", NO_RECOVERY);
-    // The entry point executes again and requires the storage module from the
-    // lookup module, which now loads it first (§4.3).
-    assert_eq!(removed["attempt"]["modules_executed"], 4, "{removed}");
+    // The changed module and its entry point execute. The lookup and
+    // storage modules keep their saved execution records (§4.3).
+    assert_eq!(
+        removed["attempt"]["modules"],
+        json!(["demo.model", "demo.c"]),
+        "{removed}"
+    );
     assert_eq!(errors(&removed), ["Order.buyer: у User нет from"]);
     assert!(!published_lookup(&removed));
 }

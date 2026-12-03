@@ -62,7 +62,6 @@ mod tests {
                 name: "storage".into(),
                 path: "/storage.lua".into(),
                 code: "test".into(),
-                requires: vec![],
                 conservative: vec![],
                 exports: vec![],
                 ..Default::default()

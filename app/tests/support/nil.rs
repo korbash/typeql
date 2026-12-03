@@ -10,7 +10,7 @@ fn inspect(model: &Model, report: &Value, ns: &str, name: &str) -> Value {
 fn unchanged_consumer(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"]),
+        json!(["demo.model", "demo.provider"]),
         "{report}"
     );
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);

@@ -15,7 +15,7 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn saved(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"]),
+        json!(["demo.model", "demo.provider"]),
         "{report}"
     );
     assert_eq!(report["attempt"]["modules_executed"], 2);
@@ -144,7 +144,7 @@ fn shared_static_set_aliases_keep_separate_name_reads_and_retarget_declared_retu
     assert_eq!(changed["errors"], json!([]));
     assert_eq!(
         changed["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"])
+        json!(["demo.model", "demo.provider"])
     );
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
     assert_ne!(named(&first, "out", "a"), named(&changed, "out", "a"));

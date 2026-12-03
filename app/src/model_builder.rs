@@ -249,10 +249,14 @@ impl ModelBuilder {
         let project = workspace.clone();
         let worker_host = host.clone();
         let run = shared.clone();
+        let probe_work = typeql_core::interrupt::WorkCounters::current();
         let thread = std::thread::Builder::new()
             .name("typeql-model-builder".into())
             .stack_size(typeql_core::ENGINE_STACK_BYTES)
-            .spawn(move || manage(project, worker_host, run))
+            .spawn(move || {
+                let _probe_work = probe_work.as_ref().map(|work| work.enter());
+                manage(project, worker_host, run)
+            })
             .map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             host,
@@ -682,6 +686,9 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
         shared.wake.notify_all();
     }
 }
+
+#[cfg(test)]
+mod require_rebuild_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

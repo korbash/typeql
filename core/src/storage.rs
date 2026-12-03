@@ -107,7 +107,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 67; // Recovery population selectors live only in the revision index.
+const SCHEMA_VERSION: u32 = 68; // Module execution versions and observed requires.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 46; // Numeric text is the selected database native conversion.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -210,10 +210,10 @@ pub(crate) struct Store {
     cell_deletions: std::cell::Cell<u64>,
     row_write_bytes: std::cell::Cell<u64>,
     command_inputs: RefCell<HashSet<String>>,
-    module_changes: RefCell<std::collections::BTreeSet<String>>,
     module_inputs: RefCell<std::collections::BTreeMap<String, modules::CodeInputs>>,
     /// Modules each executing module required, in order of the first call.
-    module_required: RefCell<std::collections::BTreeMap<String, Vec<String>>>,
+    module_required: RefCell<std::collections::BTreeMap<String, modules::ExecutedRequires>>,
+    module_wave: RefCell<Option<modules::Wave>>,
     command_bytes: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
     file_cache: RefCell<HashSet<String>>,
@@ -236,7 +236,8 @@ impl Store {
         self.call_frames.borrow_mut().clear();
         self.command_inputs.borrow_mut().clear();
         self.module_inputs.borrow_mut().clear();
-        self.module_changes.borrow_mut().clear();
+        self.module_required.borrow_mut().clear();
+        self.module_wave.borrow_mut().take();
         self.command_bytes.borrow_mut().clear();
         self.loaded_sources.borrow_mut().clear();
         self.file_cache.borrow_mut().clear();
@@ -389,7 +390,7 @@ impl Store {
             command_inputs: Default::default(),
             module_inputs: Default::default(),
             module_required: Default::default(),
-            module_changes: Default::default(),
+            module_wave: Default::default(),
             command_bytes: Default::default(),
             loaded_sources: Default::default(),
             file_cache: Default::default(),

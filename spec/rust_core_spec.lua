@@ -20,7 +20,7 @@ describe('Rust core boundary',function()
   local function snapshot(name,value)
     local output,callables=definitions.module_output(value,name)
     native.request{operation='storage',method='module_save',name=name,path=path,output=output,
-      callables=callables,requires=json.array(),conservative=json.array()}
+      callables=callables,conservative=json.array()}
   end
   local function restored(name)
     local output=native.request{operation='storage',method='module_get',name=name,path=path}.output
@@ -29,7 +29,7 @@ describe('Rust core boundary',function()
   it('keeps false, Null, empty arrays and transport errors distinct',function()
     local body={kind='Container',value={path=json.array(),entries=json.array{{{String='flag'},{kind='Literal',value=false}}}}}
     local result=native.request{operation='storage',method='module_save',name='spec_transport_markers',path=path,
-      output=body,callables=json.object(),requires=json.array(),conservative=json.array()}
+      output=body,callables=json.object(),conservative=json.array()}
     expect.equal(result.value.entries[1][2].value,false)
     expect.equal(json.encode(json.array()),'[]');expect.equal(json.encode(json.object()),'{}')
     expect.equal(native.request{operation='storage',method='module_callable',key={module='spec_transport_markers',selector='absent'}},json.null)

@@ -87,7 +87,7 @@ fn schema_reports_a_table_that_became_invalid_and_keeps_the_others() {
     let edit = model.save("demo/schema.lua", &broken);
     assert_eq!(
         edit["attempt"]["modules"],
-        json!(["demo.schema", "demo.model"])
+        json!(["demo.model", "demo.schema"])
     );
     assert_eq!(
         sites(&model, &edit),
@@ -198,7 +198,7 @@ fn broken_source_reports(archive: bool, sources: &str) -> (Vec<String>, Vec<Stri
     // Only the schema and the entry point that requires it execute (§4.3).
     assert_eq!(
         edit["attempt"]["modules"],
-        json!(["demo.schema", "demo.model"])
+        json!(["demo.model", "demo.schema"])
     );
     let cold = files(&broken);
     let cold_report = cold.rebuild();

@@ -413,15 +413,7 @@ fn install_json_values(lua: &Lua, module: &Table) -> mlua::Result<()> {
 }
 
 fn module_paths(library: &str, root: &str) -> [String; 7] {
-    [
-        format!("{library}/lua/?.lua"),
-        format!("{library}/lua/?/init.lua"),
-        format!("{root}/lua/?.lua"),
-        format!("{root}/lua/?/init.lua"),
-        format!("{root}/?.lua"),
-        format!("{root}/?/init.lua"),
-        format!("{library}/?.lua"),
-    ]
+    typeql_protocol::lua::module_paths(library, root, "?")
 }
 
 /// Fixture manifests are input data. Read them in a fresh Lua invocation

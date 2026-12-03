@@ -1,4 +1,55 @@
 {
+  "guarded lookup chain with shared probes": {
+    "metric": "joins",
+    "models": [
+      [
+        2,
+        "planner_dag/guarded_lookups_2"
+      ],
+      [
+        4,
+        "planner_dag/guarded_lookups_4"
+      ],
+      [
+        6,
+        "planner_dag/guarded_lookups_6"
+      ]
+    ]
+  },
+  "recovery of shared case terms": {
+    "metric": "nodes",
+    "models": [
+      [
+        4,
+        "planner_dag/recovery_terms_4"
+      ],
+      [
+        8,
+        "planner_dag/recovery_terms_8"
+      ],
+      [
+        12,
+        "planner_dag/recovery_terms_12"
+      ]
+    ]
+  },
+  "branch population with shared inputs": {
+    "metric": "nodes",
+    "models": [
+      [
+        4,
+        "planner_dag/branch_populations_4"
+      ],
+      [
+        8,
+        "planner_dag/branch_populations_8"
+      ],
+      [
+        12,
+        "planner_dag/branch_populations_12"
+      ]
+    ]
+  },
   "nested fallible filters": {
     "metric": "nodes",
     "models": [
@@ -301,5 +352,111 @@
         "review11/probe_f_ucase6"
       ]
     ]
+  },
+  "guarded SQL equality": {
+    "metric": "sql_pairs",
+    "models": [
+      [
+        8,
+        "round16/g_nest_8"
+      ],
+      [
+        16,
+        "round16/g_nest_16"
+      ]
+    ],
+    "limit": {
+      "fixed": 48,
+      "per_step": 32
+    }
+  },
+  "branch population identity": {
+    "metric": "engine_steps",
+    "models": [
+      [
+        8,
+        "round16/g_sharedcase_8"
+      ],
+      [
+        16,
+        "round16/g_sharedcase_16"
+      ]
+    ],
+    "limit": {
+      "fixed": 1000,
+      "per_step": 2600
+    }
+  },
+  "shared conjunction membership": {
+    "metric": "matching_tests",
+    "models": [
+      [
+        16,
+        "round16/g_andfilter_16"
+      ],
+      [
+        32,
+        "round16/g_andfilter_32"
+      ]
+    ],
+    "limit": {
+      "fixed": 15,
+      "per_step": 7
+    }
+  },
+  "shared conjunction filter": {
+    "metric": "conjuncts",
+    "models": [
+      [
+        16,
+        "round16/g_andis_16"
+      ],
+      [
+        32,
+        "round16/g_andis_32"
+      ]
+    ],
+    "limit": {
+      "fixed": 5,
+      "per_step": 2
+    }
+  },
+  "term proof work": {
+    "metric": "recovery_pairs",
+    "models": [
+      [
+        4,
+        "round16/work_terms_4"
+      ],
+      [
+        8,
+        "round16/work_terms_8"
+      ]
+    ],
+    "limit": {
+      "fixed": 14,
+      "per_step": 0
+    }
+  },
+  "reference display parts": {
+    "metric": "nodes",
+    "models": [
+      [
+        2,
+        "round17/refshow_2"
+      ],
+      [
+        4,
+        "round17/refshow_4"
+      ],
+      [
+        8,
+        "round17/refshow_8"
+      ]
+    ],
+    "limit": {
+      "fixed": 35,
+      "per_step": 65
+    }
   }
 }

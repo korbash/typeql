@@ -501,7 +501,6 @@ mod tests {
             name: "model".into(),
             path: "/model.lua".into(),
             code: "test".into(),
-            requires: vec![],
             conservative: vec![],
             exports: vec![
                 NameKey::object("model", "removed"),

@@ -363,7 +363,7 @@ fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
     // The entry point requires every module, so it executes again (§4.3).
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.m0", "demo.model"]),
+        json!(["demo.model", "demo.m0"]),
         "{report}"
     );
     assert_eq!(report["attempt"]["modules_executed"], 2);

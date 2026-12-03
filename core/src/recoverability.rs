@@ -43,7 +43,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 /// A normalized view of a stored or requested logical expression. Aliases,
 /// published formula wrappers and members read on a dimension collapse to
 /// the metric they select, so equal formulas compare equal.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum Term {
     /// A declared property or an opaque metric.
     Leaf(CellId),
@@ -82,6 +82,137 @@ pub(crate) enum Term {
         kind: OtherKind,
         parts: Vec<Arc<Term>>,
     },
+}
+
+impl PartialEq for Term {
+    fn eq(&self, other: &Self) -> bool {
+        let mut pending = vec![(self, other)];
+        let mut seen = HashSet::new();
+        while let Some((left, right)) = pending.pop() {
+            if std::ptr::eq(left, right)
+                || !seen.insert((left as *const Term, right as *const Term))
+            {
+                continue;
+            }
+            crate::interrupt::count_work(crate::interrupt::WorkKind::RecoveryPairs);
+            // Terms share immutable subexpressions. Compare an edge under
+            // the same worklist even when it occurs in several case arms.
+            let matches = match (left, right) {
+                (Self::Leaf(left), Self::Leaf(right)) => left == right,
+                (Self::Literal(left), Self::Literal(right)) => left == right,
+                (
+                    Self::Apply {
+                        function,
+                        selected,
+                        receiver,
+                    },
+                    Self::Apply {
+                        function: other,
+                        selected: key,
+                        receiver: argument,
+                    },
+                ) => {
+                    pending.extend([
+                        (function.as_ref(), other.as_ref()),
+                        (receiver.as_ref(), argument.as_ref()),
+                    ]);
+                    selected == key
+                }
+                (
+                    Self::Project { parent, role },
+                    Self::Project {
+                        parent: other,
+                        role: name,
+                    },
+                ) => {
+                    pending.push((parent, other));
+                    role == name
+                }
+                (Self::Tuple(left), Self::Tuple(right)) => {
+                    left.len() == right.len()
+                        && left.iter().zip(right).all(|((role, part), (name, other))| {
+                            pending.push((part, other));
+                            role == name
+                        })
+                }
+                (
+                    Self::Presence { value, absent },
+                    Self::Presence {
+                        value: other,
+                        absent: flag,
+                    },
+                ) => {
+                    pending.push((value, other));
+                    absent == flag
+                }
+                (
+                    Self::Member { value, set },
+                    Self::Member {
+                        value: other,
+                        set: target,
+                    },
+                ) => {
+                    pending.push((value, other));
+                    set == target
+                }
+                (
+                    Self::Inverted {
+                        cell,
+                        input,
+                        inverse,
+                    },
+                    Self::Inverted {
+                        cell: key,
+                        input: other,
+                        inverse: rule,
+                    },
+                ) => {
+                    pending.push((input, other));
+                    cell == key && inverse == rule
+                }
+                (
+                    Self::Case {
+                        cell,
+                        branches,
+                        default,
+                    },
+                    Self::Case {
+                        cell: key,
+                        branches: other,
+                        default: fallback,
+                    },
+                ) => {
+                    pending.push((default, fallback));
+                    for ((condition, value), (test, result)) in branches.iter().zip(other) {
+                        pending.push((condition, test));
+                        pending.push((value, result));
+                    }
+                    cell == key && branches.len() == other.len()
+                }
+                (
+                    Self::Other { cell, kind, parts },
+                    Self::Other {
+                        cell: key,
+                        kind: operation,
+                        parts: other,
+                    },
+                ) => {
+                    pending.extend(
+                        parts
+                            .iter()
+                            .zip(other)
+                            .map(|(part, other)| (part.as_ref(), other.as_ref())),
+                    );
+                    cell == key && kind == operation && parts.len() == other.len()
+                }
+                _ => false,
+            };
+            if !matches {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +259,23 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Arc<Term>> 
         let _ = entry.recovery_term.set(Arc::clone(&term));
     }
     Ok(term)
+}
+
+#[test]
+fn recovery_terms_compare_shared_case_edges_once() {
+    let build = |leaf| {
+        let mut term = Arc::new(Term::Literal(leaf));
+        for i in 0..40u8 {
+            term = Arc::new(Term::Case {
+                cell: CellId::digest(&[i]),
+                branches: vec![(term.clone(), term.clone())],
+                default: term,
+            });
+        }
+        term
+    };
+    assert_eq!(build(1.into()), build(1.into()));
+    assert_ne!(build(1.into()), build(2.into()));
 }
 
 #[test]

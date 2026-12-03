@@ -16,6 +16,16 @@ use std::{
     time::{Duration, Instant},
 };
 use typeql_lsp::{cli::probe_project, workspace::Workspace};
+use typeql_core::interrupt::{WorkCounters, WorkKind};
+
+const WORK_METRICS: [(&str, WorkKind); 6] = [
+    ("sql_pairs", WorkKind::SqlPairs),
+    ("recovery_pairs", WorkKind::RecoveryPairs),
+    ("population_keys", WorkKind::PopulationKeys),
+    ("conjuncts", WorkKind::Conjuncts),
+    ("matching_tests", WorkKind::MatchingTests),
+    ("engine_steps", WorkKind::EngineSteps),
+];
 
 struct Scratch(PathBuf);
 
@@ -175,6 +185,7 @@ fn observe(
     shared: &[(OsString, Vec<u8>)],
     timing: &mut Timing,
     count_growth_nodes: bool,
+    count_growth_work: bool,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let setup = Instant::now();
     let project = scratch.join(case.id().replace('/', "-"));
@@ -218,8 +229,15 @@ fn observe(
     )?;
     let workspace = Workspace::load(&project)?;
     timing.setup = setup.elapsed();
+    let work = count_growth_work.then(WorkCounters::default);
+    let _scope = work.as_ref().map(WorkCounters::enter);
     let (diagnostics, compiled) =
         probe_project(workspace, modules.is_dir(), &mut timing.rebuild, &mut timing.plan)?;
+    let measured = work.as_ref().map(|work| {
+        WORK_METRICS.into_iter()
+            .map(|(name, kind)| (name.to_owned(), json!(work.count(kind))))
+            .collect::<serde_json::Map<String, Value>>()
+    });
     let Some(compiled) = compiled else {
         let mut diagnostics = diagnostics
             .as_array()
@@ -237,11 +255,16 @@ fn observe(
                 diagnostic
             })
             .collect::<Vec<_>>();
-        if diagnostics.is_empty() {
-            return Ok(json!({"status":"ok", "no_result":true}));
+        let mut observed = if diagnostics.is_empty() {
+            json!({"status":"ok", "no_result":true})
+        } else {
+            diagnostics.sort_by_key(Value::to_string);
+            json!({"status":"diagnostic", "diagnostics":diagnostics})
+        };
+        if let Some(measured) = measured {
+            observed["metrics"] = Value::Object(measured);
         }
-        diagnostics.sort_by_key(Value::to_string);
-        return Ok(json!({"status":"diagnostic", "diagnostics":diagnostics}));
+        return Ok(observed);
     };
     let inspect_sql = Instant::now();
     let query = sql::ProbeQuery::parse(&compiled.sql);
@@ -249,6 +272,9 @@ fn observe(
         "columns": compiled.result_columns,
         "metrics": query.metrics(count_growth_nodes),
     });
+    if let Some(measured) = measured {
+        observed["metrics"].as_object_mut().unwrap().extend(measured);
+    }
     timing.inspect_sql = inspect_sql.elapsed();
     if case.expected["status"] == "plan_only" {
         observed["status"] = json!("plan_only");
@@ -502,6 +528,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let growth = read(&corpus.join("rules/growth.json"))?;
     let mut family_cases = BTreeSet::new();
     let mut node_cases = BTreeSet::new();
+    let mut work_cases = BTreeSet::new();
     for rule in growth.as_object().ok_or("expected growth rules object")?.values() {
         let members = rule["models"].as_array().ok_or("missing growth samples")?;
         for pair in members {
@@ -509,6 +536,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             family_cases.insert(id);
             if rule["metric"] == "nodes" {
                 node_cases.insert(id);
+            }
+            if WORK_METRICS.iter().any(|(name, _)| rule["metric"] == *name) {
+                work_cases.insert(id);
             }
         }
     }
@@ -566,6 +596,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         observe(
                             case, &corpus, &sdk, &scratch, &shared, &mut timing,
                             node_cases.contains(case.id().as_str()),
+                            work_cases.contains(case.id().as_str()),
                         )
                     })) {
                         Ok(Ok(actual)) => actual,
@@ -622,8 +653,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         measurements.insert(id, &actual["metrics"]);
     }
-    if !observe_only && filter.is_empty() {
-        failures += check_growth(&growth, &measurements)?;
+    if !observe_only {
+        failures += check_growth(&growth, &measurements, &filter)?;
     }
     eprintln!("checked {debts} result debts and {structure_debts} structure debts, {failures} failures");
     eprintln!(
@@ -992,24 +1023,48 @@ mod tests {
 fn check_growth(
     rules: &Value,
     observations: &std::collections::BTreeMap<String, &Value>,
+    filter: &str,
 ) -> Result<usize, String> {
     let mut failures = 0;
     for (name, rule) in rules.as_object().ok_or("expected growth rules object")? {
         let metric = rule["metric"].as_str().ok_or("missing growth metric")?;
-        let samples = rule["models"]
-            .as_array()
-            .ok_or("missing growth samples")?
+        let models = rule["models"].as_array().ok_or("missing growth samples")?;
+        if !filter.is_empty() && !models.iter().all(|model| {
+            model[1].as_str().is_some_and(|id| id.contains(filter))
+        }) {
+            continue;
+        }
+        let samples = models
             .iter()
             .map(|sample| {
                 let n = sample[0].as_i64().ok_or("expected family size")?;
                 let id = sample[1].as_str().ok_or("expected family case ID")?;
-                let size = observations
-                    .get(id)
-                    .and_then(|metrics| metrics[metric].as_i64())
-                    .ok_or_else(|| format!("{name}: missing {metric} for {id}"))?;
-                Ok((n, size))
+                let size = observations.get(id).and_then(|metrics| metrics[metric].as_i64());
+                Ok((n, id, size))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        if let Some(limit) = rule.get("limit") {
+            let fixed = limit["fixed"].as_i64().ok_or("missing fixed work limit")?;
+            let per_step = limit["per_step"].as_i64().ok_or("missing work limit per step")?;
+            if samples.is_empty() || fixed < 0 || per_step < 0 {
+                return Err(format!("{name}: invalid work limit"));
+            }
+            for (n, id, work) in samples {
+                let maximum = fixed.checked_add(per_step.checked_mul(n).ok_or("work limit overflow")?)
+                    .ok_or("work limit overflow")?;
+                match work {
+                    Some(work) if work <= maximum => {}
+                    _ => {
+                        failures += 1;
+                        eprintln!("{name}: {id}: {metric} {work:?}, limit {maximum}");
+                    }
+                }
+            }
+            continue;
+        }
+        let samples = samples.into_iter().map(|(n, id, size)| {
+            size.map(|size| (n, size)).ok_or_else(|| format!("{name}: missing {metric} for {id}"))
+        }).collect::<Result<Vec<_>, _>>()?;
         if samples.len() < 3 || samples.windows(2).any(|w| w[0].0 >= w[1].0) {
             return Err(format!(
                 "{name}: need at least three increasing family sizes"

@@ -2284,7 +2284,7 @@ return out
         errors[0]["line"],
         source
             .lines()
-            .position(|line| line == "return out")
+            .position(|line| line == "out.name=R.name")
             .unwrap()
             + 1
     );
@@ -2433,7 +2433,14 @@ fn a_fact_of_an_unheld_population_is_diagnosed_on_return() {
             errors[0]["path"].as_str().unwrap().ends_with("model.lua"),
             "{report}"
         );
-        assert_eq!(errors[0]["line"], source.lines().count());
+        assert_eq!(
+            errors[0]["line"],
+            source
+                .lines()
+                .position(|line| line.starts_with("out.fact="))
+                .unwrap()
+                + 1
+        );
     }
 }
 
@@ -2487,7 +2494,14 @@ return out
         errors[0]["path"].as_str().unwrap().ends_with("model.lua"),
         "{report}"
     );
-    assert_eq!(errors[0]["line"], source.lines().count());
+    assert_eq!(
+        errors[0]["line"],
+        source
+            .lines()
+            .position(|line| line == "out.result=N.double")
+            .unwrap()
+            + 1
+    );
 }
 
 #[test]

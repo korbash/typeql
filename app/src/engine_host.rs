@@ -157,6 +157,7 @@ impl Host {
         let (initialized, ready) = mpsc::channel();
         let parse_work = typeql_protocol::lua::ParseWork::default();
         let engine_parse_work = parse_work.clone();
+        let probe_work = typeql_core::interrupt::WorkCounters::current();
         let interrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let engine_interrupt = interrupt.clone();
         let thread = std::thread::Builder::new()
@@ -164,6 +165,7 @@ impl Host {
             .stack_size(typeql_core::ENGINE_STACK_BYTES)
             .spawn(move || {
                 let _parse_work = engine_parse_work.enter();
+                let _probe_work = probe_work.as_ref().map(|work| work.enter());
                 typeql_core::interrupt::install(engine_interrupt);
                 let result = crate::saved::catch_request_panic("Semantic engine", || {
                     run_actor(

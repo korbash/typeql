@@ -19,8 +19,16 @@ pub enum CoreError {
 pub enum ReadFailure {
     SqlLowering {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<crate::lua_boundary::DeclarationLocation>,
+    },
+    SqlPlannerDefect {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<crate::lua_boundary::DeclarationLocation>,
     },
     NoReturnedDimension,
+    MissingReturnedName { location: crate::lua_boundary::DeclarationLocation },
     AmbiguousMetric {
         name: String,
         context: AmbiguityContext,
@@ -34,9 +42,14 @@ pub enum AmbiguityContext {
     DimensionDisplay,
 }
 
+impl ReadFailure {
+    pub(crate) const MISSING_RETURNED_NAME: &str = "returned dimension name no longer exists";
+}
+
 impl CoreError {
     pub fn code(&self) -> &'static str {
         match self {
+            Self::Read(ReadFailure::SqlPlannerDefect { .. }) => "internal",
             Self::InputConflict(_) => "input-conflict",
             Self::Storage(_) => "storage",
             Self::Invalid(_)
@@ -100,8 +113,17 @@ impl std::error::Error for CoreError {}
 impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SqlLowering { message } => f.write_str(message),
+            Self::SqlLowering { message, .. } | Self::SqlPlannerDefect { message, .. } => {
+                f.write_str(message)
+            }
             Self::NoReturnedDimension => f.write_str("saved file has no returned dimension"),
+            Self::MissingReturnedName { location } => write!(
+                f,
+                "{}:{}: {}",
+                location.path,
+                location.line,
+                Self::MISSING_RETURNED_NAME
+            ),
             Self::AmbiguousMetric {
                 name,
                 context,

@@ -387,7 +387,10 @@ impl Sql {
         if Arc::ptr_eq(&self.0, &other.0) {
             return (true, 0);
         }
-        let mut pending = vec![(self, other)];
+        Self::equal_pairs(vec![(self, other)])
+    }
+
+    fn equal_pairs<'a>(mut pending: Vec<(&'a Self, &'a Self)>) -> (bool, usize) {
         let mut seen = HashSet::new();
         while let Some((left, right)) = pending.pop() {
             if left.1 != right.1 {
@@ -398,6 +401,7 @@ impl Sql {
             {
                 continue;
             }
+            crate::interrupt::count_work(crate::interrupt::WorkKind::SqlPairs);
             let equal = match (left.0.as_ref(), right.0.as_ref()) {
                 (Expression::Native(a, xs), Expression::Native(b, ys)) => {
                     pending.extend(xs.iter().zip(ys));
@@ -423,7 +427,8 @@ impl Sql {
                         (SharedKey::Planned(a), SharedKey::Planned(b)) => a == b,
                         (SharedKey::GuardedPlanned(a, x), SharedKey::GuardedPlanned(b, y))
                         | (SharedKey::VersionedPlanned(a, x), SharedKey::VersionedPlanned(b, y)) => {
-                            a == b && x == y
+                            pending.push((x, y));
+                            a == b
                         }
                         (SharedKey::Component(_), SharedKey::Component(_)) => true,
                         _ => false,
@@ -432,6 +437,9 @@ impl Sql {
                 (Expression::GroupAggregate(x), Expression::GroupAggregate(y)) => {
                     pending.push((x, y));
                     true
+                }
+                (Expression::Found(a, x), Expression::Found(b, y)) => {
+                    x == y && a.compare_probes(b, &mut pending)
                 }
                 _ => left.0 == right.0,
             };
@@ -869,35 +877,44 @@ impl Sql {
     pub(super) fn required_shared(
         &self,
         memo: &mut HashMap<Sql, HashSet<SharedKey>>,
+        assumed: Option<&Sql>,
     ) -> HashSet<SharedKey> {
         if let Some(required) = memo.get(self) {
             return required.clone();
         }
         let required = match self.0.as_ref() {
             Expression::Shared(key, value) => {
-                let mut required = value.required_shared(memo);
+                let mut required = value.required_shared(memo, assumed);
                 required.insert(key.clone());
                 required
             }
             Expression::Alias { value, .. } | Expression::GroupAggregate(value) => {
-                value.required_shared(memo)
+                value.required_shared(memo, assumed)
             }
-            Expression::Value(ValueOp::Scalar { .. }, parts) => parts[0].required_shared(memo),
+            Expression::Value(ValueOp::Scalar { .. }, parts) => parts[0].required_shared(memo, assumed),
             // A scalar cast reads its scalar input. Composite casts may select
             // only a shape, so they do not establish payload demand here.
             Expression::Value(ValueOp::Cast(_), parts)
                 if parts[0].physical() != PhysicalType::Variant =>
             {
-                parts[0].required_shared(memo)
+                parts[0].required_shared(memo, assumed)
+            }
+            // The caller already proved this selecting condition on the
+            // rows of this evaluation site. A nested choice with the same
+            // guard also needs its selected value there.
+            Expression::Value(ValueOp::Case, parts)
+                if parts.len() == 3 && Some(&parts[0]) == assumed && parts[2].is_literal_null() =>
+            {
+                parts[1].required_shared(memo, assumed)
             }
             Expression::Value(ValueOp::Case, parts) => {
-                let mut common = parts.last().unwrap().required_shared(memo);
+                let mut common = parts.last().unwrap().required_shared(memo, assumed);
                 for arm in parts.chunks_exact(2) {
-                    let in_arm = arm[1].required_shared(memo);
+                    let in_arm = arm[1].required_shared(memo, assumed);
                     common.retain(|key| in_arm.contains(key));
                 }
                 if parts.len() > 1 {
-                    common.extend(parts[0].required_shared(memo));
+                    common.extend(parts[0].required_shared(memo, assumed));
                 }
                 common
             }
@@ -908,8 +925,8 @@ impl Sql {
                         Some(Literal::Integer(_) | Literal::Decimal(_))
                     )
                 };
-                let mut left = parts[0].required_shared(memo);
-                let right = parts[1].required_shared(memo);
+                let mut left = parts[0].required_shared(memo, assumed);
+                let right = parts[1].required_shared(memo, assumed);
                 if fixed(&parts[0]) || fixed(&parts[1]) {
                     left.extend(right);
                 } else {
@@ -920,24 +937,24 @@ impl Sql {
             Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
                 let offset = usize::from(*simple);
                 let mut common = if *fallback {
-                    parts.last().unwrap().required_shared(memo)
+                    parts.last().unwrap().required_shared(memo, assumed)
                 } else {
                     HashSet::new()
                 };
                 for arm in parts[offset..].chunks_exact(2) {
-                    let keys = arm[1].required_shared(memo);
+                    let keys = arm[1].required_shared(memo, assumed);
                     common.retain(|key| keys.contains(key));
                 }
-                common.extend(parts[0].required_shared(memo));
+                common.extend(parts[0].required_shared(memo, assumed));
                 common
             }
             // The first operand is always evaluated; later operands are guarded
             // by preceding nulls and do not establish unconditional demand.
             Expression::Native(NativeOp::Coalesce, parts)
-            | Expression::Value(ValueOp::Coalesce, parts) => parts[0].required_shared(memo),
+            | Expression::Value(ValueOp::Coalesce, parts) => parts[0].required_shared(memo, assumed),
             Expression::Native(_, parts) => parts
                 .iter()
-                .flat_map(|part| part.required_shared(memo))
+                .flat_map(|part| part.required_shared(memo, assumed))
                 .collect(),
             _ => HashSet::new(),
         };
@@ -1578,6 +1595,26 @@ enum Columns {
 }
 
 impl Query {
+    /// Forward a named scan projection through a different alias. Later
+    /// stages can change the input alias and carry these columns by name.
+    pub(super) fn forward_projection(&self, alias: &str) -> Result<Vec<Sql>> {
+        let Node::Select(select) = self.0.as_ref() else {
+            return Err(crate::CoreError::Internal(
+                "expected a single scan projection".into(),
+            ));
+        };
+        select
+            .projection
+            .iter()
+            .map(|value| {
+                let name = value.output_name().ok_or_else(|| {
+                    crate::CoreError::Internal("scan projection has an unnamed column".into())
+                })?;
+                Ok(Sql::column_like(alias, name, value))
+            })
+            .collect()
+    }
+
     pub(super) fn rewrite_selects(&self, rewrite: &mut impl FnMut(Select) -> Self) -> Self {
         match self.try_rewrite_selects(&mut |select| Ok::<_, std::convert::Infallible>(rewrite(select))) {
             Ok(query) => query,
@@ -2858,6 +2895,40 @@ mod equality_tests {
         let (equal, visited) = build().dag_equal(&build());
         assert!(equal);
         assert!(visited <= 61, "visited {visited} pairs");
+    }
+    #[test]
+    fn shared_guards_and_lookup_probes_use_one_comparison() {
+        use crate::interrupt::{WorkCounters, WorkKind};
+
+        let build = |depth| {
+            let mut value = Sql::column("r", "v", PhysicalType::Int, false);
+            for key in 0..depth {
+                let lookup = Lookup::keys(
+                    RelationRef::Cte("items".into()),
+                    ["id", "other"]
+                        .map(|column| JoinKey {
+                            probe: value.clone(),
+                            column: column.into(),
+                            null_safe: false,
+                        })
+                        .into(),
+                    "item",
+                );
+                let guard = value.is_null(true);
+                let found = Sql::found(&lookup, "value", PhysicalType::Int);
+                value = found.marked(SharedKey::GuardedPlanned(key, guard));
+            }
+            value
+        };
+        for depth in [4, 8] {
+            let (left, right) = (build(depth), build(depth));
+            let counts = WorkCounters::default();
+            let _scope = counts.enter();
+            assert!(left == right);
+            let visited = counts.count(WorkKind::SqlPairs);
+            let maximum = 4 * depth as u64 + 1;
+            assert!(visited <= maximum, "depth {depth}: {visited} SQL pairs, limit {maximum}");
+        }
     }
     #[test]
     fn independently_built_equal_dags_visit_each_pair_once() {

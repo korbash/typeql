@@ -372,7 +372,7 @@ pub(in crate::sql) fn share_row_expressions(
             matches!(key, SharedKey::Component(_)).then(|| value.clone())
         }));
         for value in &sites {
-            required.extend(value.replace_shared(&mask).required_shared(&mut memo));
+            required.extend(value.replace_shared(&mask).required_shared(&mut memo, None));
             let mut arms = Vec::new();
             let mut at = value;
             let mut selected = None;
@@ -381,7 +381,7 @@ pub(in crate::sql) fn share_row_expressions(
                     Some(outer) => Sql::case([(outer, guard.clone())], Sql::bool(false)),
                     None => guard.clone(),
                 };
-                let mut keys = arm.required_shared(&mut memo);
+                let mut keys = arm.required_shared(&mut HashMap::new(), Some(&guard));
                 guard.visit_shared(&mut HashSet::new(), &mut |key, _| {
                     keys.remove(&key);
                 });

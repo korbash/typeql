@@ -123,7 +123,6 @@ mod tests {
             path: format!("/{name}.lua"),
             code: "fixture".into(),
             exports: vec![],
-            requires: vec![],
             conservative: vec![],
             ..Default::default()
         })

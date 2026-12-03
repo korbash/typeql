@@ -629,6 +629,8 @@ pub(crate) struct CallableDeclaration {
 #[derive(Debug, Default, Serialize)]
 pub struct ModuleInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cycle: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<ModuleOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
@@ -643,7 +645,6 @@ pub struct ModuleSave {
     pub(crate) path: String,
     pub(crate) output: ModuleInput,
     pub(crate) callables: std::collections::BTreeMap<String, CallableCode>,
-    pub(crate) requires: Vec<String>,
     pub(crate) conservative: Vec<String>,
 }
 
@@ -1051,6 +1052,10 @@ pub enum StorageRequest {
     NamespaceCallableUsed {
         key: CallableKey,
     },
+    ReadNamespaceCallable {
+        namespace: String,
+        name: String,
+    },
     ExportedCallStart(CallStart),
     ExportedCallCancel {
         key: String,
@@ -1072,6 +1077,7 @@ pub enum LuaResponse {
     ModuleInfo(ModuleInfo),
     ModuleOutput(ModuleOutput),
     Callable(Option<CallableCode>),
+    NamespaceCallable(Option<NamespaceCallable>),
     CallMemo(CallMemo),
     Stats(crate::StorageStats),
 }
@@ -1103,7 +1109,7 @@ impl crate::Engine {
                     self.input_versions().map(LuaResponse::InputVersions)
                 }
                 StorageRequest::ModuleRequire { name } => {
-                    self.observe_require(&name).map(acknowledge)
+                    self.observe_require(&name).map(LuaResponse::ModuleInfo)
                 }
                 StorageRequest::ModuleGet { name, path } => {
                     self.module_get(&name, &path).map(LuaResponse::ModuleInfo)
@@ -1117,6 +1123,9 @@ impl crate::Engine {
                 StorageRequest::NamespaceCallableUsed { key } => {
                     self.observe_namespace_callable(&key).map(acknowledge)
                 }
+                StorageRequest::ReadNamespaceCallable { namespace, name } => self
+                    .read_namespace_callable(namespace, name)
+                    .map(LuaResponse::NamespaceCallable),
                 StorageRequest::ExportedCallCancel { key } => {
                     self.cancel_exported_call(&key).map(acknowledge)
                 }

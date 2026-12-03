@@ -773,7 +773,7 @@ fn module_replacement_keeps_outputs_redeclared_after_a_foreign_reference() {
     assert_eq!(second["errors"], json!([]), "{}", second["errors"]);
     assert_eq!(
         second["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"])
+        json!(["demo.model", "demo.provider"])
     );
     assert_eq!(named(&second, "out", "total"), total);
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
@@ -2189,7 +2189,7 @@ fn namespace_include_refreshes_saved_reads_after_exports_and_dependencies_change
             "{}",
             report["attempt"]
         );
-        assert_eq!(report["attempt"]["modules"], json!([module, "demo.model"]));
+        assert_eq!(report["attempt"]["modules"], json!(["demo.model", module]));
         assert_eq!(named(report, "core", "Row"), named(&first, "core", "Row"));
     }
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);

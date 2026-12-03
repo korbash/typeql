@@ -1,0 +1,6 @@
+local tq = require("typeql")
+local fields = tq.namespace("dag_fields")
+local storage = tq.file_namespace("physical")
+tq.use(fields)
+tq.set_default_namespace(fields)
+return require("planner_dag").guarded_lookups(6, storage, fields)

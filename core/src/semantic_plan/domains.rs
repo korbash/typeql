@@ -477,6 +477,7 @@ impl PopulationKeys<'_> {
     }
 
     fn canonical_cell(&mut self, formula: &CellFormula, value: &Completed) -> Result<CellId> {
+        crate::interrupt::count_work(crate::interrupt::WorkKind::PopulationKeys);
         // A declared property is identified by its precise declaration key.
         // Its result type supplies inference premises, not a second identity
         // for the predicate that reads that property.

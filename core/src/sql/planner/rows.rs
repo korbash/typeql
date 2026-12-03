@@ -6,11 +6,12 @@ use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
 use crate::model::{Column, StorageKind};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
+use crate::semantic_plan::Expr;
 use crate::sql::relation::{Clause, From, NativeOp, Query, RelationRef, Select};
 use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::bindings::{columns, Contract, Storage};
 use crate::storage::{CellFormula, CellId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 impl Planner<'_> {
@@ -815,22 +816,44 @@ impl Planner<'_> {
     fn conjuncts(
         &mut self,
         formula: &CellFormula,
-        predicate: &crate::semantic_plan::Expr,
-    ) -> Result<Vec<(CellFormula, crate::semantic_plan::Expr)>> {
+        predicate: &Expr,
+    ) -> Result<Vec<(CellFormula, Expr)>> {
+        let mut parts = Vec::new();
+        self.collect_conjuncts(formula, predicate, &mut HashSet::new(), &mut parts)?;
+        Ok(parts)
+    }
+
+    fn collect_conjuncts(
+        &mut self,
+        formula: &CellFormula,
+        predicate: &Expr,
+        seen: &mut HashSet<(CellId, Option<CellId>)>,
+        parts: &mut Vec<(CellFormula, Expr)>,
+    ) -> Result<()> {
+        crate::interrupt::planning_charge(1)?;
+        crate::interrupt::count_work(crate::interrupt::WorkKind::Conjuncts);
+        let identity = match predicate {
+            Expr::Input(id) => Some((*id, None)),
+            Expr::Apply { function, receiver } => Some((*function, Some(*receiver))),
+            _ => None,
+        };
+        if identity.is_some_and(|identity| !seen.insert(identity)) {
+            return Ok(());
+        }
         let (resolved_formula, resolved) = self.resolved(formula, predicate)?;
-        if let crate::semantic_plan::Expr::Node(node) = &resolved {
+        if let Expr::Node(node) = &resolved {
             if let crate::formula::ExpressionKind::Boolean {
                 operator: crate::formula::Operator::And,
                 left,
                 right,
             } = &node.kind
             {
-                let mut parts = self.conjuncts(&resolved_formula, left)?;
-                parts.extend(self.conjuncts(&resolved_formula, right)?);
-                return Ok(parts);
+                self.collect_conjuncts(&resolved_formula, left, seen, parts)?;
+                return self.collect_conjuncts(&resolved_formula, right, seen, parts);
             }
         }
-        Ok(vec![(formula.clone(), predicate.clone())])
+        parts.push((formula.clone(), predicate.clone()));
+        Ok(())
     }
 
     /// Whether a filter condition compares a stored instant column of the
@@ -914,7 +937,13 @@ impl Planner<'_> {
         if recovery.parts.is_empty() {
             return Ok(vec![Scope::new(self.recovered_rows(key)?)]);
         }
-        self.parts(key, &recovery, conditions)
+        let parts = super::reads::selected_parts(
+            &recovery,
+            conditions,
+            &mut self.evaluator,
+            &mut self.fetch,
+        )?;
+        self.part_rows(key, &recovery, parts)
     }
 
     /// The one row of the Unit population.
@@ -939,11 +968,11 @@ impl Planner<'_> {
     /// The rows of each part of a recovered union that filters with
     /// `conditions` can keep (`reads::selected_parts`), with the assumption
     /// about the part their facts belong to.
-    pub(super) fn parts(
+    pub(super) fn part_rows(
         &mut self,
         key: &str,
         recovery: &crate::storage::bindings::Recovery,
-        conditions: &[CellId],
+        super::reads::Parts { selection, facts }: super::reads::Parts,
     ) -> Result<Vec<Scope>> {
         // The partition constructor in derivation returns joins=[], while
         // the vertical-table constructor returns parts=[].
@@ -981,16 +1010,8 @@ impl Planner<'_> {
             };
             populations.push((formula, source, key, domain));
         }
-        let selected = super::reads::selected_parts(
-            recovery,
-            conditions,
-            &mut self.evaluator,
-            &mut self.fetch,
-        )?
-        .unwrap_or_else(|| (0..recovery.parts.len()).collect());
-        let empty = selected.is_empty();
-        let selected = if empty { vec![0] } else { selected };
-        let facts = super::reads::facts_of_parts(recovery, &mut self.fetch)?;
+        let empty = selection.is_empty();
+        let selected = if empty { vec![0] } else { selection };
         let fields = Arc::new(self.store.recovery_fields(recovery)?);
         let domain = self.recovered_domain(recovery)?;
         let mut parts = Vec::new();
@@ -1348,6 +1369,8 @@ impl Reads {
                 let unfiltered = used.contains(&read.name);
                 let mut ctes = Vec::new();
                 let mut common = Vec::new();
+                let alias = "scan";
+                let mut forwarded = Vec::new();
                 let share = unfiltered || variants.len() > 1;
                 if share {
                     if !unfiltered {
@@ -1361,11 +1384,14 @@ impl Reads {
                                 .cloned(),
                         );
                     }
-                    ctes.push((read.name.clone(), read.query(&common, None)?));
+                    let base = read.query(&common, None)?;
+                    if !variants.is_empty() {
+                        forwarded = base.forward_projection(alias)?;
+                    }
+                    ctes.push((read.name.clone(), base));
                 }
                 for (name, predicates, guard) in variants {
                     let input = if share {
-                        let alias = "scan";
                         let raw = match &read.storage {
                             ReadStorage::Table(table) => crate::sql::table_alias(table),
                             ReadStorage::Rows(_) => {
@@ -1384,7 +1410,7 @@ impl Reads {
                                 (column.relation == raw).then(|| column.at(alias, &column.name))
                             });
                         }
-                        let mut select = Select::new(vec![Sql::all_columns(alias)]);
+                        let mut select = Select::new(forwarded.clone());
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
                         if let Some(guard) = guard {
@@ -1439,6 +1465,54 @@ impl Reads {
             .collect::<std::result::Result<Vec<_>, crate::CoreError>>()
             .map(|ctes| ctes.into_iter().flatten().collect())
     }
+}
+
+#[test]
+fn shared_scan_guard_forwards_columns_through_its_value_stage() {
+    use crate::formula::Operator;
+
+    let members = ["id", "amount"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.into(),
+                Column {
+                    name: name.into(),
+                    physical_type: Some(PhysicalType::Int),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let table = "fixture.ITEM";
+    let alias = crate::sql::table_alias(table);
+    let amount = Sql::column(&alias, "amount", PhysicalType::Int, false);
+    let value = Sql::binary(Operator::Add, amount, Sql::int(1), false).shared(1);
+    let positive = Sql::binary(Operator::Greater, value.clone(), Sql::int(0), false);
+    let small = Sql::binary(Operator::Less, value, Sql::int(5), false);
+    let reads = Reads {
+        reads: BTreeMap::from([(
+            "item".into(),
+            Read {
+                name: "items".into(),
+                storage: ReadStorage::Table(table.into()),
+                key: vec!["id".into()],
+                members,
+                demanded: ["id".into(), "amount".into()].into(),
+                raw: Default::default(),
+                variants: vec![(
+                    "filtered".into(),
+                    vec![positive, small],
+                    Some("guard".into()),
+                )],
+            },
+        )]),
+    };
+    let used = ["items".into(), "filtered".into()].into();
+    let ctes = reads.finish(&used, &|_| false).unwrap();
+    let mut select = Select::new(vec![Sql::column("s", "id", PhysicalType::Int, false)]);
+    select.from = Some(From::aliased(RelationRef::Cte("filtered".into()), "s"));
+    super::super::relation::print(&ctes, &select.query()).unwrap();
 }
 
 impl Read {

@@ -1,0 +1,1648 @@
+{
+  "sources": {
+    "s1_remove_readd/1/a.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"na\")\n",
+      "tq.use(n)\n",
+      "n.A = tq.dimension()\n",
+      "local d = n.A:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.A, rows = {{ID = 1, W = 1}, {ID = 2, W = 2}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_A = t\n",
+      "d:from{n.T_A}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.A:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s1_remove_readd/1/b.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s1_remove_readd/1/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "require(\"b\")\n",
+      "return require(\"a\")\n"
+    ],
+    "s1_remove_readd/2/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return require(\"a\")\n"
+    ],
+    "s2_chain_drop_middle/1/a.lua": [
+      "require(\"b\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"na\")\n",
+      "tq.use(n)\n",
+      "n.A = tq.dimension()\n",
+      "local d = n.A:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.A, rows = {{ID = 1, W = 1}, {ID = 2, W = 2}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_A = t\n",
+      "d:from{n.T_A}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local nc = tq.namespace(\"nc\")\n",
+      "local cview = tq.namespace(\"nc\").C\n",
+      "local out = n.A:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "out.cmax = nc.C:with_namespace(nc).w:max():at(tq.unit)\n",
+      "return out\n"
+    ],
+    "s2_chain_drop_middle/1/b.lua": [
+      "require(\"c\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s2_chain_drop_middle/1/c.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nc\")\n",
+      "tq.use(n)\n",
+      "n.C = tq.dimension()\n",
+      "local d = n.C:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.C, rows = {{ID = 7, W = 7}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_C = t\n",
+      "d:from{n.T_C}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.C:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s2_chain_drop_middle/2/a.lua": [
+      "require(\"c\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"na\")\n",
+      "tq.use(n)\n",
+      "n.A = tq.dimension()\n",
+      "local d = n.A:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.A, rows = {{ID = 1, W = 1}, {ID = 2, W = 2}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_A = t\n",
+      "d:from{n.T_A}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local nc = tq.namespace(\"nc\")\n",
+      "local cview = tq.namespace(\"nc\").C\n",
+      "local out = n.A:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "out.cmax = nc.C:with_namespace(nc).w:max():at(tq.unit)\n",
+      "return out\n"
+    ],
+    "s3_two_requirers_drop_one/1/x.lua": [
+      "require(\"m\")\n",
+      "return 1\n"
+    ],
+    "s3_two_requirers_drop_one/1/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "require(\"m\")\n",
+      "require(\"x\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "s3_two_requirers_drop_one/2/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "require(\"x\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "s3_two_requirers_drop_one/3/m.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 6}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4_dynamic_requires/1/m_fun.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nf\")\n",
+      "tq.use(n)\n",
+      "n.F = tq.dimension()\n",
+      "local d = n.F:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.F, rows = {{ID = 1, W = 1}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_F = t\n",
+      "d:from{n.T_F}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.F:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4_dynamic_requires/1/m_cond.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"ncd\")\n",
+      "tq.use(n)\n",
+      "n.G = tq.dimension()\n",
+      "local d = n.G:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.G, rows = {{ID = 1, W = 2}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_G = t\n",
+      "d:from{n.T_G}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.G:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4_dynamic_requires/1/m_var.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nv\")\n",
+      "tq.use(n)\n",
+      "n.H = tq.dimension()\n",
+      "local d = n.H:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.H, rows = {{ID = 1, W = 3}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_H = t\n",
+      "d:from{n.T_H}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.H:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4_dynamic_requires/1/m_pc.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"np\")\n",
+      "tq.use(n)\n",
+      "n.K = tq.dimension()\n",
+      "local d = n.K:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.K, rows = {{ID = 1, W = 4}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_K = t\n",
+      "d:from{n.T_K}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.K:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4_dynamic_requires/1/m_cat.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nk\")\n",
+      "tq.use(n)\n",
+      "n.L = tq.dimension()\n",
+      "local d = n.L:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.L, rows = {{ID = 1, W = 5}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_L = t\n",
+      "d:from{n.T_L}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.L:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4_dynamic_requires/1/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "require(\"m_fun\")\n",
+      "require(\"m_cond\")\n",
+      "require(\"m_var\")\n",
+      "require(\"m_pc\")\n",
+      "require(\"m_cat\")\n",
+      "local nf = tq.namespace(\"nf\")\n",
+      "local f = nf.F:with_namespace(nf)\n",
+      "local o = nf.F:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.a = f.score\n",
+      "for ns, dim in pairs{ncd = \"G\", nv = \"H\", np = \"K\", nk = \"L\"} do\n",
+      "  local n = tq.namespace(ns)\n",
+      "  o[ns] = n[dim]:with_namespace(n).id:inverse(f.id):with_namespace(n).score\n",
+      "end\n",
+      "return o\n"
+    ],
+    "s4_dynamic_requires/2/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local function load(n) return require(n) end\n",
+      "load(\"m_fun\")\n",
+      "if #\"x\" == 1 then require(\"m_cond\") end\n",
+      "local v = \"m_var\"\n",
+      "require(v)\n",
+      "pcall(require, \"m_pc\")\n",
+      "require(\"m_\" .. \"cat\")\n",
+      "local nf = tq.namespace(\"nf\")\n",
+      "local f = nf.F:with_namespace(nf)\n",
+      "local o = nf.F:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.a = f.score\n",
+      "for ns, dim in pairs{ncd = \"G\", nv = \"H\", np = \"K\", nk = \"L\"} do\n",
+      "  local n = tq.namespace(ns)\n",
+      "  o[ns] = n[dim]:with_namespace(n).id:inverse(f.id):with_namespace(n).score\n",
+      "end\n",
+      "return o\n"
+    ],
+    "s4_dynamic_requires/3/m_fun.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nf\")\n",
+      "tq.use(n)\n",
+      "n.F = tq.dimension()\n",
+      "local d = n.F:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.F, rows = {{ID = 1, W = 11}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_F = t\n",
+      "d:from{n.T_F}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.F:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4_dynamic_requires/4/m_cat.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nk\")\n",
+      "tq.use(n)\n",
+      "n.L = tq.dimension()\n",
+      "local d = n.L:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.L, rows = {{ID = 1, W = 55}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_L = t\n",
+      "d:from{n.T_L}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.L:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4b_dynamic_from_start/2/m_var.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nv\")\n",
+      "tq.use(n)\n",
+      "n.H = tq.dimension()\n",
+      "local d = n.H:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.H, rows = {{ID = 1, W = 33}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_H = t\n",
+      "d:from{n.T_H}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.H:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s4b_dynamic_from_start/3/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local function load(n) return require(n) end\n",
+      "load(\"m_fun\")\n",
+      "if #\"x\" == 1 then require(\"m_cond\") end\n",
+      "local v = \"m_var\"\n",
+      "require(v)\n",
+      "pcall(require, \"m_pc\")\n",
+      "require(\"m_\" .. \"cat\")\n",
+      "local nf = tq.namespace(\"nf\")\n",
+      "local f = nf.F:with_namespace(nf)\n",
+      "local o = nf.F:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.a = f.score\n",
+      "for ns, dim in pairs{ncd = \"G\", nv = \"H\", np = \"K\", nk = \"L\"} do\n",
+      "  local n = tq.namespace(ns)\n",
+      "  o[ns] = n[dim]:with_namespace(n).id:inverse(f.id):with_namespace(n).score\n",
+      "end\n",
+      "return o\n",
+      "\n"
+    ],
+    "s5_mutual_use/1/p.lua": [
+      "require(\"q\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"np2\")\n",
+      "tq.use(n)\n",
+      "n.P = tq.dimension()\n",
+      "local d = n.P:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.P, rows = {{ID = 1, W = 1}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_P = t\n",
+      "d:from{n.T_P}\n",
+      "d.score = d.w * 10\n",
+      "local q = tq.namespace(\"nq\")\n",
+      "tq.use(q)\n",
+      "local out = n.P:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s5_mutual_use/1/q.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nq\")\n",
+      "tq.use(n)\n",
+      "n.Q = tq.dimension()\n",
+      "local d = n.Q:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.Q, rows = {{ID = 1, W = 2}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_Q = t\n",
+      "d:from{n.T_Q}\n",
+      "d.score = d.w * 10\n",
+      "local p2 = tq.namespace(\"np2\")\n",
+      "tq.use(p2)\n",
+      "local out = n.Q:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s5_mutual_use/1/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return require(\"p\")\n"
+    ],
+    "s5_mutual_use/2/p.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"np2\")\n",
+      "tq.use(n)\n",
+      "n.P = tq.dimension()\n",
+      "local d = n.P:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.P, rows = {{ID = 1, W = 1}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_P = t\n",
+      "d:from{n.T_P}\n",
+      "d.score = d.w * 10\n",
+      "local q = tq.namespace(\"nq\")\n",
+      "tq.use(q)\n",
+      "local out = n.P:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s6_rename/1/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return require(\"old\")\n"
+    ],
+    "s6_rename/2/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return require(\"new\")\n"
+    ],
+    "s6_rename/3/new.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"na\")\n",
+      "tq.use(n)\n",
+      "n.A = tq.dimension()\n",
+      "local d = n.A:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.A, rows = {{ID = 1, W = 1}, {ID = 2, W = 3}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_A = t\n",
+      "d:from{n.T_A}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.A:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s7_factory/1/fac.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return function(nsname, w)\n",
+      "  local n = tq.namespace(nsname)\n",
+      "  n.R = tq.dimension()\n",
+      "  local d = n.R:with_namespace(n)\n",
+      "  d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "  d:declare(\"w\", tq.Integer)\n",
+      "  local t = tq.catalog{schema = n.R, rows = {{ID = 1, W = w}}}\n",
+      "  t.ID = d.id\n",
+      "  t.W = d.w\n",
+      "  n.TR = t\n",
+      "  d:from{n.TR}\n",
+      "  d.score = d.w * 2\n",
+      "  return n\n",
+      "end\n"
+    ],
+    "s7_factory/1/m1.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = require(\"fac\")(\"f1\", 1)\n",
+      "local o = n.R:with_namespace(tq.file_namespace(\"o\"))\n",
+      "o.s = n.R:with_namespace(n).score\n",
+      "return o\n"
+    ],
+    "s7_factory/1/m2.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = require(\"fac\")(\"f2\", 2)\n",
+      "local o = n.R:with_namespace(tq.file_namespace(\"o\"))\n",
+      "o.s = n.R:with_namespace(n).score\n",
+      "return o\n"
+    ],
+    "s7_factory/1/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "require(\"m2\")\n",
+      "return require(\"m1\")\n"
+    ],
+    "s7_factory/2/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return require(\"m1\")\n"
+    ],
+    "s7_factory/4/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return require(\"m2\")\n"
+    ],
+    "s8_use_only/1/u.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nu\")\n",
+      "tq.use(n)\n",
+      "n.U = tq.dimension()\n",
+      "local d = n.U:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.U, rows = {{ID = 1, W = 1}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_U = t\n",
+      "d:from{n.T_U}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.U:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s8_use_only/1/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "require(\"u\")\n",
+      "return require(\"r\")\n"
+    ],
+    "s8_use_only/1/r.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nu\")\n",
+      "tq.use(n)\n",
+      "local o = n.U:with_namespace(tq.file_namespace(\"o\"))\n",
+      "o.s = n.U:with_namespace(n).score\n",
+      "return o\n"
+    ],
+    "s8_use_only/2/project.lua": [
+      "local tq = require(\"typeql\")\n",
+      "return require(\"r\")\n"
+    ],
+    "s9_dead_function_require/1/project.lua": [
+      "require(\"b\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "s9_dead_function_require/2/project.lua": [
+      "local function never() return require(\"b\") end\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "s10_if_false_require/2/project.lua": [
+      "if false then require(\"b\") end\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "s11_name_from_data_module/1/b2.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb2\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s11_name_from_data_module/1/names.lua": [
+      "return {which = \"b\"}\n"
+    ],
+    "s11_name_from_data_module/1/project.lua": [
+      "require(require(\"names\").which)\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "s11_name_from_data_module/2/names.lua": [
+      "return {which = \"b2\"}\n"
+    ],
+    "s12_pcall_missing_then_created/1/project.lua": [
+      "pcall(require, \"b\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "s13_dead_then_edit_module/3/b.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 9}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "s14_factory_switch_touch/2/fac.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local K = {}\n",
+      "K.zz = {}\n",
+      "return function(nsname, w)\n",
+      "  local n = tq.namespace(nsname)\n",
+      "  n.R = tq.dimension()\n",
+      "  local d = n.R:with_namespace(n)\n",
+      "  d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "  d:declare(\"w\", tq.Integer)\n",
+      "  local t = tq.catalog{schema = n.R, rows = {{ID = 1, W = w}}}\n",
+      "  t.ID = d.id\n",
+      "  t.W = d.w\n",
+      "  n.TR = t\n",
+      "  d:from{n.TR}\n",
+      "  d.score = d.w * 2\n",
+      "  return n\n",
+      "end\n"
+    ],
+    "s15_factory_same_key_moves/2/m1.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = require(\"fac\")(\"f2\", 1)\n",
+      "local o = n.R:with_namespace(tq.file_namespace(\"o\"))\n",
+      "o.s = n.R:with_namespace(n).score\n",
+      "return o\n"
+    ],
+    "s16_u16_switch_touch/1/u16.lua": [
+      "local tq = require(\"typeql\")\n",
+      "\n",
+      "-- Union-keyed Target stored in one table per tagged part.\n",
+      "-- parts: list of {tag, kind, table[, filter]}; kind in int,str,pair,pairi,deep,deep3,ij\n",
+      "local n = tq.namespace(\"u16\")\n",
+      "local physical = tq.file_namespace(\"physical\")\n",
+      "tq.use(n)\n",
+      "local K = {}\n",
+      "K.int = {ty = function() return tq.Integer end, cols = {\"ID\"}, store = function(t) t.ID = t.id.native end,\n",
+      "  key = function(p) return p.n end}\n",
+      "K.num = {ty = function() return tq.Number end, cols = {\"ID\"}, store = function(t) t.ID = t.id.native end,\n",
+      "  key = function(p) return p.n end}\n",
+      "K.str = {ty = function() return tq.String end, cols = {\"ID\"}, store = function(t) t.ID = t.id.native end,\n",
+      "  key = function(p) return p.s end}\n",
+      "K.pair = {ty = function() return tq.product{a = tq.String, b = tq.String} end, cols = {\"A\", \"B\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.b end,\n",
+      "  key = function(p) return tq.tuple{a = p.a, b = p.b} end}\n",
+      "K.pairi = {ty = function() return tq.product{a = tq.Integer, b = tq.Integer} end, cols = {\"A\", \"B\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.b end,\n",
+      "  key = function(p) return tq.tuple{a = p.ai, b = p.bi} end}\n",
+      "K.deep = {ty = function() return tq.product{a = tq.String, d = tq.product{b = tq.String, c = tq.Integer}} end,\n",
+      "  cols = {\"A\", \"B\", \"C\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.d.b; t.C = t.id.native.d.c end,\n",
+      "  key = function(p) return tq.tuple{a = p.a, d = tq.tuple{b = p.b, c = p.c}} end}\n",
+      "K.deep3 = {ty = function() return tq.product{a = tq.String, d = tq.product{b = tq.String, e = tq.product{c = tq.Integer, g = tq.String}}} end,\n",
+      "  cols = {\"A\", \"B\", \"C\", \"G\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.d.b; t.C = t.id.native.d.e.c; t.G = t.id.native.d.e.g end,\n",
+      "  key = function(p) return tq.tuple{a = p.a, d = tq.tuple{b = p.b, e = tq.tuple{c = p.c, g = p.s}}} end}\n",
+      "\n",
+      "return function(parts, opts)\n",
+      "  opts = opts or {}\n",
+      "  local keys\n",
+      "  for _, part in ipairs(parts) do\n",
+      "    local tags = part.tags or {part.tag}\n",
+      "    for _, tag in ipairs(tags) do\n",
+      "      local k = tq.product{source = tq.value(tq.String, tag), native = K[part.kind].ty()}\n",
+      "      if keys then keys = keys | k else keys = k end\n",
+      "    end\n",
+      "  end\n",
+      "  n.Target = tq.dimension()\n",
+      "  local target = n.Target:with_namespace(n)\n",
+      "  target:declare(\"id\", keys, {inverse = true})\n",
+      "  target:declare(\"value\", tq.Integer)\n",
+      "  local tables = {}\n",
+      "  for i, part in ipairs(parts) do\n",
+      "    local cond\n",
+      "    if part.filter then\n",
+      "      cond = part.filter(target)\n",
+      "    elseif part.tags then\n",
+      "      cond = target.id.source:eq(part.tags[1])\n",
+      "      for j = 2, #part.tags do cond = cond:or_(target.id.source:eq(part.tags[j])) end\n",
+      "    else\n",
+      "      cond = target.id.source:eq(part.tag)\n",
+      "    end\n",
+      "    local sub = n.Target:filter(cond)\n",
+      "    local kind = K[part.kind]\n",
+      "    local cols = {}\n",
+      "    if part.tags then cols[1] = \"TAG\" end\n",
+      "    for _, c in ipairs(kind.cols) do cols[#cols + 1] = c end\n",
+      "    local t = sub:materialized_as{database = \"fixture\", table = part.table, key = cols}\n",
+      "    if part.tags then t.TAG = t.id.source end\n",
+      "    kind.store(t)\n",
+      "    t.VALUE = target.value\n",
+      "    physical[part.table] = t\n",
+      "    tables[#tables + 1] = physical[part.table]\n",
+      "  end\n",
+      "  if not opts.no_from then target:from(tables) end\n",
+      "\n",
+      "  n.Probe = tq.dimension()\n",
+      "  local probe = n.Probe:with_namespace(n)\n",
+      "  probe:declare(\"seq\", tq.Integer, {inverse = true})\n",
+      "  local props = {tag = tq.String, n = tq.Integer, s = tq.String, a = tq.String, b = tq.String,\n",
+      "    ai = tq.Integer, bi = tq.Integer, c = tq.Integer}\n",
+      "  local names = {\"tag\", \"n\", \"s\", \"a\", \"b\", \"ai\", \"bi\", \"c\"}\n",
+      "  for _, name in ipairs(names) do probe:declare(name, props[name] | nil) end\n",
+      "  local input = n.Probe:materialized_as{database = \"fixture\", table = \"PROBE\", key = {\"SEQ\"}}\n",
+      "  input.SEQ = probe.seq\n",
+      "  for _, name in ipairs(names) do input[name:upper()] = probe[name] end\n",
+      "  physical.PROBE = input\n",
+      "  probe:from{physical.PROBE}\n",
+      "\n",
+      "  local f = {n = n, physical = physical, probe = probe, Probe = n.Probe, target = target, Target = n.Target, K = K}\n",
+      "  function f.key(kind) return K[kind].key(probe) end\n",
+      "  function f.fact(tag, native, population)\n",
+      "    population = population or target\n",
+      "    return population.id:inverse(tq.tuple{source = tag, native = native}):with_namespace(n)\n",
+      "  end\n",
+      "  function f.show(cols, rows)\n",
+      "    local out = rows or n.Probe:with_namespace(tq.file_namespace(\"out\"))\n",
+      "    out.seq = probe.seq\n",
+      "    local ks = {}\n",
+      "    for k in pairs(cols) do ks[#ks + 1] = k end\n",
+      "    table.sort(ks)\n",
+      "    for _, k in ipairs(ks) do out[k] = cols[k] end\n",
+      "    return out\n",
+      "  end\n",
+      "  return f\n",
+      "end\n"
+    ],
+    "s16_u16_switch_touch/1/good.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local f = require(\"u16\")({{tag = \"i\", kind = \"int\", table = \"T_INT\"}, {tag = \"j\", kind = \"int\", table = \"T_INT2\"}})\n",
+      "local p = f.probe\n",
+      "return f.show{v = f.fact(p.tag, p.n).value}\n"
+    ],
+    "s16_u16_switch_touch/1/other.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local f = require(\"u16\")({{tag = \"i\", kind = \"int\", table = \"T_INT\"}, {tag = \"j\", kind = \"int\", table = \"T_INT2\"}, {tag = \"s\", kind = \"str\", table = \"T_STR\"}})\n",
+      "local p = f.probe\n",
+      "return f.show{v = f.fact(p.tag, p.n).value}\n"
+    ],
+    "s16_u16_switch_touch/1/project.lua": [
+      "return require(\"good\")\n"
+    ],
+    "s16_u16_switch_touch/2/u16.lua": [
+      "local tq = require(\"typeql\")\n",
+      "\n",
+      "-- Union-keyed Target stored in one table per tagged part.\n",
+      "-- parts: list of {tag, kind, table[, filter]}; kind in int,str,pair,pairi,deep,deep3,ij\n",
+      "local n = tq.namespace(\"u16\")\n",
+      "local physical = tq.file_namespace(\"physical\")\n",
+      "tq.use(n)\n",
+      "local K = {}\n",
+      "K.zz = {}\n",
+      "K.int = {ty = function() return tq.Integer end, cols = {\"ID\"}, store = function(t) t.ID = t.id.native end,\n",
+      "  key = function(p) return p.n end}\n",
+      "K.num = {ty = function() return tq.Number end, cols = {\"ID\"}, store = function(t) t.ID = t.id.native end,\n",
+      "  key = function(p) return p.n end}\n",
+      "K.str = {ty = function() return tq.String end, cols = {\"ID\"}, store = function(t) t.ID = t.id.native end,\n",
+      "  key = function(p) return p.s end}\n",
+      "K.pair = {ty = function() return tq.product{a = tq.String, b = tq.String} end, cols = {\"A\", \"B\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.b end,\n",
+      "  key = function(p) return tq.tuple{a = p.a, b = p.b} end}\n",
+      "K.pairi = {ty = function() return tq.product{a = tq.Integer, b = tq.Integer} end, cols = {\"A\", \"B\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.b end,\n",
+      "  key = function(p) return tq.tuple{a = p.ai, b = p.bi} end}\n",
+      "K.deep = {ty = function() return tq.product{a = tq.String, d = tq.product{b = tq.String, c = tq.Integer}} end,\n",
+      "  cols = {\"A\", \"B\", \"C\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.d.b; t.C = t.id.native.d.c end,\n",
+      "  key = function(p) return tq.tuple{a = p.a, d = tq.tuple{b = p.b, c = p.c}} end}\n",
+      "K.deep3 = {ty = function() return tq.product{a = tq.String, d = tq.product{b = tq.String, e = tq.product{c = tq.Integer, g = tq.String}}} end,\n",
+      "  cols = {\"A\", \"B\", \"C\", \"G\"},\n",
+      "  store = function(t) t.A = t.id.native.a; t.B = t.id.native.d.b; t.C = t.id.native.d.e.c; t.G = t.id.native.d.e.g end,\n",
+      "  key = function(p) return tq.tuple{a = p.a, d = tq.tuple{b = p.b, e = tq.tuple{c = p.c, g = p.s}}} end}\n",
+      "\n",
+      "return function(parts, opts)\n",
+      "  opts = opts or {}\n",
+      "  local keys\n",
+      "  for _, part in ipairs(parts) do\n",
+      "    local tags = part.tags or {part.tag}\n",
+      "    for _, tag in ipairs(tags) do\n",
+      "      local k = tq.product{source = tq.value(tq.String, tag), native = K[part.kind].ty()}\n",
+      "      if keys then keys = keys | k else keys = k end\n",
+      "    end\n",
+      "  end\n",
+      "  n.Target = tq.dimension()\n",
+      "  local target = n.Target:with_namespace(n)\n",
+      "  target:declare(\"id\", keys, {inverse = true})\n",
+      "  target:declare(\"value\", tq.Integer)\n",
+      "  local tables = {}\n",
+      "  for i, part in ipairs(parts) do\n",
+      "    local cond\n",
+      "    if part.filter then\n",
+      "      cond = part.filter(target)\n",
+      "    elseif part.tags then\n",
+      "      cond = target.id.source:eq(part.tags[1])\n",
+      "      for j = 2, #part.tags do cond = cond:or_(target.id.source:eq(part.tags[j])) end\n",
+      "    else\n",
+      "      cond = target.id.source:eq(part.tag)\n",
+      "    end\n",
+      "    local sub = n.Target:filter(cond)\n",
+      "    local kind = K[part.kind]\n",
+      "    local cols = {}\n",
+      "    if part.tags then cols[1] = \"TAG\" end\n",
+      "    for _, c in ipairs(kind.cols) do cols[#cols + 1] = c end\n",
+      "    local t = sub:materialized_as{database = \"fixture\", table = part.table, key = cols}\n",
+      "    if part.tags then t.TAG = t.id.source end\n",
+      "    kind.store(t)\n",
+      "    t.VALUE = target.value\n",
+      "    physical[part.table] = t\n",
+      "    tables[#tables + 1] = physical[part.table]\n",
+      "  end\n",
+      "  if not opts.no_from then target:from(tables) end\n",
+      "\n",
+      "  n.Probe = tq.dimension()\n",
+      "  local probe = n.Probe:with_namespace(n)\n",
+      "  probe:declare(\"seq\", tq.Integer, {inverse = true})\n",
+      "  local props = {tag = tq.String, n = tq.Integer, s = tq.String, a = tq.String, b = tq.String,\n",
+      "    ai = tq.Integer, bi = tq.Integer, c = tq.Integer}\n",
+      "  local names = {\"tag\", \"n\", \"s\", \"a\", \"b\", \"ai\", \"bi\", \"c\"}\n",
+      "  for _, name in ipairs(names) do probe:declare(name, props[name] | nil) end\n",
+      "  local input = n.Probe:materialized_as{database = \"fixture\", table = \"PROBE\", key = {\"SEQ\"}}\n",
+      "  input.SEQ = probe.seq\n",
+      "  for _, name in ipairs(names) do input[name:upper()] = probe[name] end\n",
+      "  physical.PROBE = input\n",
+      "  probe:from{physical.PROBE}\n",
+      "\n",
+      "  local f = {n = n, physical = physical, probe = probe, Probe = n.Probe, target = target, Target = n.Target, K = K}\n",
+      "  function f.key(kind) return K[kind].key(probe) end\n",
+      "  function f.fact(tag, native, population)\n",
+      "    population = population or target\n",
+      "    return population.id:inverse(tq.tuple{source = tag, native = native}):with_namespace(n)\n",
+      "  end\n",
+      "  function f.show(cols, rows)\n",
+      "    local out = rows or n.Probe:with_namespace(tq.file_namespace(\"out\"))\n",
+      "    out.seq = probe.seq\n",
+      "    local ks = {}\n",
+      "    for k in pairs(cols) do ks[#ks + 1] = k end\n",
+      "    table.sort(ks)\n",
+      "    for _, k in ipairs(ks) do out[k] = cols[k] end\n",
+      "    return out\n",
+      "  end\n",
+      "  return f\n",
+      "end\n"
+    ],
+    "s16_u16_switch_touch/2/project.lua": [
+      "return require(\"other\")\n"
+    ],
+    "s16_u16_switch_touch/3/project.lua": [
+      "require(\"good\")\n",
+      "return require(\"other\")\n"
+    ],
+    "n1_grandchild_change/1/mid.lua": [
+      "require(\"b\")\n",
+      "return 1\n"
+    ],
+    "n1_grandchild_change/1/project.lua": [
+      "require(\"mid\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "n1_grandchild_change/2/b.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 8}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "n1_grandchild_change/3/b.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 8}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 100\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "n2_missing_then_created/3/mid.lua": [
+      "return 1\n"
+    ],
+    "n3_child_switch_by_data/1/cfg.lua": [
+      "return \"b\"\n"
+    ],
+    "n3_child_switch_by_data/1/sel.lua": [
+      "local which = require(\"cfg\")\n",
+      "return require(which)\n"
+    ],
+    "n3_child_switch_by_data/1/project.lua": [
+      "require(\"sel\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "n3_child_switch_by_data/2/cfg.lua": [
+      "return \"b2\"\n"
+    ],
+    "n4_duplicate_owner_after_touch/1/dup.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d.score = d.w * 3\n",
+      "return 1\n"
+    ],
+    "n4_duplicate_owner_after_touch/1/project.lua": [
+      "require(\"b\")\n",
+      "require(\"dup\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "n4_duplicate_owner_after_touch/2/b.lua": [
+      "-- touch\n",
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "n4_duplicate_owner_after_touch/3/project.lua": [
+      "require(\"dup\")\n",
+      "require(\"b\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "n5b_move_back_same_content/2/project.lua": [
+      "require(\"sub.b\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "n5c_rename_different_content/2/c2.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 4}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "n5c_rename_different_content/2/project.lua": [
+      "require(\"c2\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "n5f_rename_edit_back/3/c2.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 3}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "n5g_rename_noedit_extra_rebuild_back/3/project.lua": [
+      "require(\"c2\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n",
+      "\n"
+    ],
+    "n6_use_only_provider_dropped_by_child/1/r.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "tq.use(nb)\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B.score\n",
+      "return o\n"
+    ],
+    "n6_use_only_provider_dropped_by_child/1/project.lua": [
+      "require(\"mid\")\n",
+      "return require(\"r\")\n"
+    ],
+    "n6_use_only_provider_dropped_by_child/4/b.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 2}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ],
+    "n7_require_cycle/1/x.lua": [
+      "require(\"y\")\n",
+      "return 1\n"
+    ],
+    "n7_require_cycle/1/y.lua": [
+      "return 2\n"
+    ],
+    "n7_require_cycle/1/project.lua": [
+      "require(\"x\")\n",
+      "require(\"b\")\n",
+      "local tq = require(\"typeql\")\n",
+      "local nb = tq.namespace(\"nb\")\n",
+      "local o = nb.B:with_namespace(tq.file_namespace(\"e\"))\n",
+      "o.s = nb.B:with_namespace(nb).score\n",
+      "return o\n"
+    ],
+    "n7_require_cycle/2/y.lua": [
+      "require(\"x\")\n",
+      "return 2\n"
+    ],
+    "n8_branch_flip_via_grandchild/1/flag.lua": [
+      "return true\n"
+    ],
+    "n8_branch_flip_via_grandchild/1/mid.lua": [
+      "local f = require(\"flag\")\n",
+      "if f then require(\"b\") else require(\"b2\") end\n",
+      "return 1\n"
+    ],
+    "n8_branch_flip_via_grandchild/2/flag.lua": [
+      "return false\n"
+    ],
+    "n9_grandchild_syntax/2/b.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n",
+      "\n",
+      "local = \n"
+    ],
+    "n9_grandchild_syntax/3/b.lua": [
+      "local tq = require(\"typeql\")\n",
+      "local n = tq.namespace(\"nb\")\n",
+      "tq.use(n)\n",
+      "n.B = tq.dimension()\n",
+      "local d = n.B:with_namespace(n)\n",
+      "d:declare(\"id\", tq.Integer, {inverse = true})\n",
+      "d:declare(\"w\", tq.Integer)\n",
+      "local t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 7}}}\n",
+      "t.ID = d.id\n",
+      "t.W = d.w\n",
+      "n.T_B = t\n",
+      "d:from{n.T_B}\n",
+      "d.score = d.w * 10\n",
+      "\n",
+      "local out = n.B:with_namespace(tq.file_namespace(\"o\"))\n",
+      "out.id = d.id\n",
+      "out.score = d.score\n",
+      "return out\n"
+    ]
+  },
+  "sequences": {
+    "s1_remove_readd": [
+      {
+        "a.lua": "s1_remove_readd/1/a.lua",
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s1_remove_readd/1/project.lua"
+      },
+      {
+        "project.lua": "s1_remove_readd/2/project.lua"
+      },
+      {
+        "project.lua": "s1_remove_readd/1/project.lua"
+      }
+    ],
+    "s2_chain_drop_middle": [
+      {
+        "a.lua": "s2_chain_drop_middle/1/a.lua",
+        "b.lua": "s2_chain_drop_middle/1/b.lua",
+        "c.lua": "s2_chain_drop_middle/1/c.lua",
+        "project.lua": "s1_remove_readd/2/project.lua"
+      },
+      {
+        "a.lua": "s2_chain_drop_middle/2/a.lua"
+      },
+      {
+        "b.lua": "s1_remove_readd/1/b.lua"
+      }
+    ],
+    "s3_two_requirers_drop_one": [
+      {
+        "m.lua": "s1_remove_readd/1/b.lua",
+        "x.lua": "s3_two_requirers_drop_one/1/x.lua",
+        "project.lua": "s3_two_requirers_drop_one/1/project.lua"
+      },
+      {
+        "project.lua": "s3_two_requirers_drop_one/2/project.lua"
+      },
+      {
+        "m.lua": "s3_two_requirers_drop_one/3/m.lua"
+      }
+    ],
+    "s4_dynamic_requires": [
+      {
+        "m_fun.lua": "s4_dynamic_requires/1/m_fun.lua",
+        "m_cond.lua": "s4_dynamic_requires/1/m_cond.lua",
+        "m_var.lua": "s4_dynamic_requires/1/m_var.lua",
+        "m_pc.lua": "s4_dynamic_requires/1/m_pc.lua",
+        "m_cat.lua": "s4_dynamic_requires/1/m_cat.lua",
+        "project.lua": "s4_dynamic_requires/1/project.lua"
+      },
+      {
+        "project.lua": "s4_dynamic_requires/2/project.lua"
+      },
+      {
+        "m_fun.lua": "s4_dynamic_requires/3/m_fun.lua"
+      },
+      {
+        "m_cat.lua": "s4_dynamic_requires/4/m_cat.lua"
+      }
+    ],
+    "s4b_dynamic_from_start": [
+      {
+        "m_fun.lua": "s4_dynamic_requires/1/m_fun.lua",
+        "m_cond.lua": "s4_dynamic_requires/1/m_cond.lua",
+        "m_var.lua": "s4_dynamic_requires/1/m_var.lua",
+        "m_pc.lua": "s4_dynamic_requires/1/m_pc.lua",
+        "m_cat.lua": "s4_dynamic_requires/1/m_cat.lua",
+        "project.lua": "s4_dynamic_requires/2/project.lua"
+      },
+      {
+        "m_var.lua": "s4b_dynamic_from_start/2/m_var.lua"
+      },
+      {
+        "project.lua": "s4b_dynamic_from_start/3/project.lua"
+      }
+    ],
+    "s5_mutual_use": [
+      {
+        "p.lua": "s5_mutual_use/1/p.lua",
+        "q.lua": "s5_mutual_use/1/q.lua",
+        "project.lua": "s5_mutual_use/1/project.lua"
+      },
+      {
+        "p.lua": "s5_mutual_use/2/p.lua"
+      },
+      {
+        "p.lua": "s5_mutual_use/1/p.lua"
+      }
+    ],
+    "s6_rename": [
+      {
+        "old.lua": "s1_remove_readd/1/a.lua",
+        "project.lua": "s6_rename/1/project.lua"
+      },
+      {
+        "old.lua": null,
+        "new.lua": "s1_remove_readd/1/a.lua",
+        "project.lua": "s6_rename/2/project.lua"
+      },
+      {
+        "new.lua": "s6_rename/3/new.lua"
+      }
+    ],
+    "s6b_rename_keep_old_file": [
+      {
+        "old.lua": "s1_remove_readd/1/a.lua",
+        "project.lua": "s6_rename/1/project.lua"
+      },
+      {
+        "new.lua": "s1_remove_readd/1/a.lua",
+        "project.lua": "s6_rename/2/project.lua"
+      }
+    ],
+    "s7_factory": [
+      {
+        "fac.lua": "s7_factory/1/fac.lua",
+        "m1.lua": "s7_factory/1/m1.lua",
+        "m2.lua": "s7_factory/1/m2.lua",
+        "project.lua": "s7_factory/1/project.lua"
+      },
+      {
+        "project.lua": "s7_factory/2/project.lua"
+      },
+      {
+        "project.lua": "s7_factory/1/project.lua"
+      },
+      {
+        "project.lua": "s7_factory/4/project.lua"
+      }
+    ],
+    "s8_use_only": [
+      {
+        "u.lua": "s8_use_only/1/u.lua",
+        "project.lua": "s8_use_only/1/project.lua",
+        "r.lua": "s8_use_only/1/r.lua"
+      },
+      {
+        "project.lua": "s8_use_only/2/project.lua"
+      }
+    ],
+    "s9_dead_function_require": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "project.lua": "s9_dead_function_require/2/project.lua"
+      }
+    ],
+    "s10_if_false_require": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "project.lua": "s10_if_false_require/2/project.lua"
+      }
+    ],
+    "s11_name_from_data_module": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "b2.lua": "s11_name_from_data_module/1/b2.lua",
+        "names.lua": "s11_name_from_data_module/1/names.lua",
+        "project.lua": "s11_name_from_data_module/1/project.lua"
+      },
+      {
+        "names.lua": "s11_name_from_data_module/2/names.lua"
+      },
+      {
+        "names.lua": "s11_name_from_data_module/1/names.lua"
+      }
+    ],
+    "s12_pcall_missing_then_created": [
+      {
+        "project.lua": "s12_pcall_missing_then_created/1/project.lua"
+      },
+      {
+        "b.lua": "s1_remove_readd/1/b.lua"
+      }
+    ],
+    "s13_dead_then_edit_module": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "project.lua": "s9_dead_function_require/2/project.lua"
+      },
+      {
+        "b.lua": "s13_dead_then_edit_module/3/b.lua"
+      }
+    ],
+    "s14_factory_switch_touch": [
+      {
+        "fac.lua": "s7_factory/1/fac.lua",
+        "m1.lua": "s7_factory/1/m1.lua",
+        "m2.lua": "s7_factory/1/m2.lua",
+        "project.lua": "s7_factory/2/project.lua"
+      },
+      {
+        "fac.lua": "s14_factory_switch_touch/2/fac.lua",
+        "project.lua": "s7_factory/4/project.lua"
+      },
+      {
+        "fac.lua": "s7_factory/1/fac.lua",
+        "project.lua": "s7_factory/1/project.lua"
+      },
+      {
+        "project.lua": "s7_factory/4/project.lua"
+      }
+    ],
+    "s15_factory_same_key_moves": [
+      {
+        "fac.lua": "s7_factory/1/fac.lua",
+        "m1.lua": "s7_factory/1/m1.lua",
+        "m2.lua": "s7_factory/1/m2.lua",
+        "project.lua": "s7_factory/4/project.lua"
+      },
+      {
+        "m1.lua": "s15_factory_same_key_moves/2/m1.lua",
+        "fac.lua": "s14_factory_switch_touch/2/fac.lua",
+        "project.lua": "s7_factory/2/project.lua"
+      },
+      {
+        "project.lua": "s7_factory/1/project.lua"
+      }
+    ],
+    "s16_u16_switch_touch": [
+      {
+        "u16.lua": "s16_u16_switch_touch/1/u16.lua",
+        "good.lua": "s16_u16_switch_touch/1/good.lua",
+        "other.lua": "s16_u16_switch_touch/1/other.lua",
+        "project.lua": "s16_u16_switch_touch/1/project.lua"
+      },
+      {
+        "u16.lua": "s16_u16_switch_touch/2/u16.lua",
+        "project.lua": "s16_u16_switch_touch/2/project.lua"
+      },
+      {
+        "project.lua": "s16_u16_switch_touch/3/project.lua"
+      },
+      {
+        "project.lua": "s16_u16_switch_touch/1/project.lua"
+      }
+    ],
+    "n1_grandchild_change": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "mid.lua": "n1_grandchild_change/1/mid.lua",
+        "project.lua": "n1_grandchild_change/1/project.lua"
+      },
+      {
+        "b.lua": "n1_grandchild_change/2/b.lua"
+      },
+      {
+        "b.lua": "n1_grandchild_change/3/b.lua"
+      }
+    ],
+    "n2_missing_then_created": [
+      {
+        "mid.lua": "n1_grandchild_change/1/mid.lua",
+        "project.lua": "n1_grandchild_change/1/project.lua"
+      },
+      {
+        "b.lua": "s1_remove_readd/1/b.lua"
+      },
+      {
+        "mid.lua": "n2_missing_then_created/3/mid.lua"
+      },
+      {
+        "mid.lua": "n1_grandchild_change/1/mid.lua"
+      }
+    ],
+    "n3_child_switch_by_data": [
+      {
+        "cfg.lua": "n3_child_switch_by_data/1/cfg.lua",
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "b2.lua": "s3_two_requirers_drop_one/3/m.lua",
+        "sel.lua": "n3_child_switch_by_data/1/sel.lua",
+        "project.lua": "n3_child_switch_by_data/1/project.lua"
+      },
+      {
+        "cfg.lua": "n3_child_switch_by_data/2/cfg.lua"
+      },
+      {
+        "b.lua": "s13_dead_then_edit_module/3/b.lua"
+      },
+      {
+        "cfg.lua": "n3_child_switch_by_data/1/cfg.lua"
+      }
+    ],
+    "n4_duplicate_owner_after_touch": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "dup.lua": "n4_duplicate_owner_after_touch/1/dup.lua",
+        "project.lua": "n4_duplicate_owner_after_touch/1/project.lua"
+      },
+      {
+        "b.lua": "n4_duplicate_owner_after_touch/2/b.lua"
+      },
+      {
+        "project.lua": "n4_duplicate_owner_after_touch/3/project.lua"
+      }
+    ],
+    "n5b_move_back_same_content": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "sub/b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "n5b_move_back_same_content/2/project.lua"
+      },
+      {
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      }
+    ],
+    "n5c_rename_different_content": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "c2.lua": "n5c_rename_different_content/2/c2.lua",
+        "project.lua": "n5c_rename_different_content/2/project.lua"
+      }
+    ],
+    "n5e_rename_and_back": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "c2.lua": "n5c_rename_different_content/2/c2.lua",
+        "project.lua": "n5c_rename_different_content/2/project.lua"
+      },
+      {
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      }
+    ],
+    "n5f_rename_edit_back": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "c2.lua": "n5c_rename_different_content/2/c2.lua",
+        "project.lua": "n5c_rename_different_content/2/project.lua"
+      },
+      {
+        "c2.lua": "n5f_rename_edit_back/3/c2.lua"
+      },
+      {
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      }
+    ],
+    "n5g_rename_noedit_extra_rebuild_back": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "c2.lua": "n5c_rename_different_content/2/c2.lua",
+        "project.lua": "n5c_rename_different_content/2/project.lua"
+      },
+      {
+        "project.lua": "n5g_rename_noedit_extra_rebuild_back/3/project.lua"
+      },
+      {
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      }
+    ],
+    "n5_move_to_subdir_keep_old": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      },
+      {
+        "sub/b.lua": "s1_remove_readd/1/b.lua",
+        "project.lua": "n5b_move_back_same_content/2/project.lua"
+      },
+      {
+        "sub/b.lua": "n5c_rename_different_content/2/c2.lua"
+      },
+      {
+        "project.lua": "s9_dead_function_require/1/project.lua"
+      }
+    ],
+    "n6_use_only_provider_dropped_by_child": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "mid.lua": "n1_grandchild_change/1/mid.lua",
+        "r.lua": "n6_use_only_provider_dropped_by_child/1/r.lua",
+        "project.lua": "n6_use_only_provider_dropped_by_child/1/project.lua"
+      },
+      {
+        "mid.lua": "n2_missing_then_created/3/mid.lua"
+      },
+      {
+        "mid.lua": "n1_grandchild_change/1/mid.lua"
+      },
+      {
+        "b.lua": "n6_use_only_provider_dropped_by_child/4/b.lua"
+      }
+    ],
+    "n7_require_cycle": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "x.lua": "n7_require_cycle/1/x.lua",
+        "y.lua": "n7_require_cycle/1/y.lua",
+        "project.lua": "n7_require_cycle/1/project.lua"
+      },
+      {
+        "y.lua": "n7_require_cycle/2/y.lua"
+      },
+      {
+        "y.lua": "n7_require_cycle/1/y.lua"
+      }
+    ],
+    "n8_branch_flip_via_grandchild": [
+      {
+        "flag.lua": "n8_branch_flip_via_grandchild/1/flag.lua",
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "b2.lua": "s11_name_from_data_module/1/b2.lua",
+        "mid.lua": "n8_branch_flip_via_grandchild/1/mid.lua",
+        "project.lua": "n1_grandchild_change/1/project.lua"
+      },
+      {
+        "flag.lua": "n8_branch_flip_via_grandchild/2/flag.lua"
+      },
+      {
+        "flag.lua": "n8_branch_flip_via_grandchild/1/flag.lua"
+      }
+    ],
+    "n9_grandchild_syntax": [
+      {
+        "b.lua": "s1_remove_readd/1/b.lua",
+        "mid.lua": "n1_grandchild_change/1/mid.lua",
+        "project.lua": "n1_grandchild_change/1/project.lua"
+      },
+      {
+        "b.lua": "n9_grandchild_syntax/2/b.lua"
+      },
+      {
+        "b.lua": "n9_grandchild_syntax/3/b.lua"
+      }
+    ]
+  }
+}

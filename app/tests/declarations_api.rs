@@ -920,7 +920,7 @@ return true
     let edit = model.save("demo/schema.lua", &view);
     assert_eq!(
         edit["attempt"]["modules"],
-        json!(["demo.schema", "demo.model"])
+        json!(["demo.model", "demo.schema"])
     );
     let cold = Model::new(&[
         (
@@ -972,7 +972,7 @@ return true
     let repaired = model.save("demo/schema.lua", schema);
     assert_eq!(
         repaired["attempt"]["modules"],
-        json!(["demo.schema", "demo.model"])
+        json!(["demo.model", "demo.schema"])
     );
     assert_eq!(repaired["errors"], json!([]));
     assert_eq!(read_schema(&model), baseline);
@@ -1133,7 +1133,7 @@ return Item
     assert_eq!(extended["errors"], json!([]), "{}", extended["errors"]);
     assert_eq!(
         extended["attempt"]["modules"],
-        json!(["demo.extension", "demo.model"])
+        json!(["demo.model", "demo.extension"])
     );
     assert_eq!(metric(&extended, "shared", "alpha"), alpha);
     let beta = metric(&extended, "shared", "beta");
@@ -3198,14 +3198,14 @@ return true
     // The entry point requires the provider and executes again (§4.3).
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"])
+        json!(["demo.model", "demo.provider"])
     );
 
     let repaired = model.save("demo/provider.lua", provider);
     assert_eq!(repaired["errors"], json!([]), "{}", repaired["errors"]);
     assert_eq!(
         repaired["attempt"]["modules"],
-        json!(["demo.provider", "demo.model"])
+        json!(["demo.model", "demo.provider"])
     );
     metric(&repaired, "out", "label");
 }

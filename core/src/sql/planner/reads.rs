@@ -54,51 +54,29 @@ fn part_facts_of(recovery: &Recovery, fetch: &mut dyn ReadCells) -> Result<Optio
     }))
 }
 
-/// The types of `conditions` on the facts of each part, in part order;
-/// `None` for a condition that the narrowing leaves undecided or a part whose
-/// facts are unknown.
-/// The values of the discriminator term on the facts of each part, in part
-/// order (`None` for a part whose facts are unknown or without a
-/// discriminator).
-pub(super) fn facts_of_parts(
+pub(super) struct Parts {
+    pub(super) selection: Vec<usize>,
+    pub(super) facts: Vec<Option<(crate::recoverability::Term, Type)>>,
+}
+
+/// Select by the result types of the key on each part. A product whose
+/// discriminator or payload cannot match the probe has no inverse there.
+pub(super) fn inverse_parts(
     recovery: &Recovery,
+    key: &CellId,
+    probe: &Type,
+    evaluator: &mut Evaluator,
     fetch: &mut dyn ReadCells,
-) -> Result<Vec<Option<(crate::recoverability::Term, Type)>>> {
-    Ok(match part_facts_of(recovery, fetch)? {
-        Some(parts) => parts
-            .facts
-            .into_iter()
-            .map(|facts| facts.map(|facts| (parts.subject.clone(), facts)))
-            .collect(),
-        None => vec![None; recovery.parts.len()],
+) -> Result<Parts> {
+    let null = Type::builtin(BuiltinKind::Null);
+    let probe = probe.without_null(&null)?;
+    select_parts(recovery, &[*key], evaluator, fetch, |dtype| {
+        dtype.without_null(&null)?.disjoint(&probe)
     })
 }
 
-fn types_on_parts(
-    parts: &PartFacts,
-    conditions: &[CellId],
-    evaluator: &mut Evaluator,
-    fetch: &mut dyn ReadCells,
-) -> Result<Vec<Vec<Option<Type>>>> {
-    parts
-        .facts
-        .iter()
-        .map(|facts| match facts {
-            Some(facts) => evaluator.types_assuming(
-                conditions,
-                &crate::semantic_plan::evaluation::Assumption {
-                    facts: Some((parts.subject.clone(), facts.clone())),
-                    part: None,
-                },
-                fetch,
-            ),
-            None => Ok(vec![None; conditions.len()]),
-        })
-        .collect()
-}
-
 /// The parts of a recovered population that filters with `conditions` can
-/// keep, in part order, or `None` when they keep every part.
+/// keep, in part order.
 ///
 /// A part is not read when, on the facts of that part, the type of a filter
 /// predicate does not meet `true`. The type comes from the narrowing of the
@@ -109,28 +87,48 @@ pub(super) fn selected_parts(
     conditions: &[CellId],
     evaluator: &mut Evaluator,
     fetch: &mut dyn ReadCells,
-) -> Result<Option<Vec<usize>>> {
-    if conditions.is_empty() {
-        return Ok(None);
-    }
-    let Some(parts) = part_facts_of(recovery, fetch)? else {
-        return Ok(None);
-    };
+) -> Result<Parts> {
     let truth = Type::builtin(BuiltinKind::Bool).literal(&true.into())?;
-    let mut selected = Vec::new();
-    for (index, predicates) in types_on_parts(&parts, conditions, evaluator, fetch)?
-        .into_iter()
-        .enumerate()
-    {
-        let mut excluded = false;
-        for predicate in predicates.into_iter().flatten() {
-            excluded |= predicate.disjoint(&truth)?;
+    select_parts(recovery, conditions, evaluator, fetch, |dtype| {
+        dtype.disjoint(&truth)
+    })
+}
+
+fn select_parts(
+    recovery: &Recovery,
+    inputs: &[CellId],
+    evaluator: &mut Evaluator,
+    fetch: &mut dyn ReadCells,
+    excludes: impl Fn(Type) -> Result<bool>,
+) -> Result<Parts> {
+    let facts = match part_facts_of(recovery, fetch)? {
+        Some(parts) => parts
+            .facts
+            .into_iter()
+            .map(|facts| facts.map(|facts| (parts.subject.clone(), facts)))
+            .collect::<Vec<_>>(),
+        None => vec![None; recovery.parts.len()],
+    };
+    let mut selection = Vec::new();
+    'part: for (index, fact) in facts.iter().enumerate() {
+        if fact.is_some() && !inputs.is_empty() {
+            let assumption = crate::semantic_plan::evaluation::Assumption {
+                facts: fact.clone(),
+                part: None,
+            };
+            for dtype in evaluator
+                .types_assuming(inputs, &assumption, fetch)?
+                .into_iter()
+                .flatten()
+            {
+                if excludes(dtype)? {
+                    continue 'part;
+                }
+            }
         }
-        if !excluded {
-            selected.push(index);
-        }
+        selection.push(index);
     }
-    Ok((selected.len() < recovery.parts.len()).then_some(selected))
+    Ok(Parts { selection, facts })
 }
 
 /// The values of the discriminator metric on the facts of a part: the

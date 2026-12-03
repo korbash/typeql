@@ -16,8 +16,12 @@ pub fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> 
     }
 }
 
+pub fn encode(value: &impl Serialize) -> Result<Vec<u8>, String> {
+    rmp_serde::to_vec_named(value).map_err(|error| error.to_string())
+}
+
 pub fn write(output: &mut impl std::io::Write, value: &impl Serialize) -> Result<(), String> {
-    let body = rmp_serde::to_vec_named(value).map_err(|error| error.to_string())?;
+    let body = encode(value)?;
     crate::protocol::write_body(output, &body)
 }
 

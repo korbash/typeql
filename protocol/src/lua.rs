@@ -225,7 +225,7 @@ pub fn equivalent(before: &str, after: &str) -> bool {
 }
 #[path = "lua_module_policy.rs"]
 mod policy;
-pub use policy::{constructor_policy, module_policy, ModulePolicy};
+pub use policy::{constructor_policy, module_paths, module_policy, ModulePolicy};
 #[cfg(test)]
 mod tests {
     use super::*;

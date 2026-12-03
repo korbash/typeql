@@ -1,0 +1,156 @@
+[
+ {
+  "database": "fixture",
+  "name": "SCALAR",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "VALUE",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "VALUE": 10
+   },
+   {
+    "ID": 2,
+    "VALUE": 20
+   },
+   {
+    "ID": 9007199254740993,
+    "VALUE": 93
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "NESTED",
+  "fields": [
+   {
+    "name": "BATCH",
+    "kind": "string"
+   },
+   {
+    "name": "LINE",
+    "kind": "string"
+   },
+   {
+    "name": "CODE",
+    "kind": "integer"
+   },
+   {
+    "name": "VALUE",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "BATCH": "A",
+    "LINE": "L",
+    "CODE": 1,
+    "VALUE": 110
+   },
+   {
+    "BATCH": "B",
+    "LINE": "L",
+    "CODE": 1,
+    "VALUE": 220
+   },
+   {
+    "BATCH": "A",
+    "LINE": "R",
+    "CODE": 7,
+    "VALUE": 117
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "OTHER",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "VALUE",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 4,
+    "VALUE": 440
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "PROBE",
+  "fields": [
+   {
+    "name": "SEQ",
+    "kind": "integer"
+   },
+   {
+    "name": "NATIVE",
+    "kind": "integer"
+   },
+   {
+    "name": "TAG",
+    "kind": "string"
+   },
+   {
+    "name": "BATCH",
+    "kind": "string"
+   },
+   {
+    "name": "LINE",
+    "kind": "string"
+   },
+   {
+    "name": "CODE",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "SEQ": 1,
+    "NATIVE": 1,
+    "TAG": "scalar",
+    "BATCH": "1",
+    "LINE": "L",
+    "CODE": 1
+   },
+   {
+    "SEQ": 3,
+    "NATIVE": 4,
+    "TAG": "scalar",
+    "BATCH": "1",
+    "LINE": "L",
+    "CODE": 1
+   },
+   {
+    "SEQ": 4,
+    "NATIVE": 2,
+    "TAG": "nested",
+    "BATCH": "B",
+    "LINE": "L",
+    "CODE": 1
+   },
+   {
+    "SEQ": 5,
+    "NATIVE": 9007199254740992,
+    "TAG": "scalar",
+    "BATCH": "B",
+    "LINE": "L",
+    "CODE": 1
+   }
+  ]
+ }
+]

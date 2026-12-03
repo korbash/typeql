@@ -152,11 +152,11 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     let counts = fixture.counts();
     assert_eq!(counts["status"], "success", "{counts}");
     assert_eq!(counts["factory_calls"], 0, "{counts}");
-    // A failed required module executes its requirers again (§4.3); they
-    // stop at the require and inherit the original syntax error.
+    // The entrypoint reaches its dependency through require (§4.3). Both
+    // executions stop at the failing require and inherit its syntax error.
     assert_eq!(
         counts["modules"],
-        json!(["sample.alias", "sample.project"]),
+        json!(["sample.project", "sample.alias"]),
         "{counts}"
     );
 
@@ -195,11 +195,10 @@ fn an_unclosed_comment_replaces_the_previous_module_result_with_an_error() {
     fixture.save(&format!("{MODELS}--[[ unfinished"));
     assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
-    // A failed required module executes its requirers again (§4.3); they
-    // stop at the require and inherit the original syntax error.
+    // Execution starts at the entrypoint, then reaches the alias (§4.3).
     assert_eq!(
         counts["modules"],
-        json!(["sample.alias", "sample.project"]),
+        json!(["sample.project", "sample.alias"]),
         "{counts}"
     );
     let diagnostics = typeql_lsp::requests::diagnostic_report(

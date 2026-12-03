@@ -28,6 +28,7 @@ use super::relation::{From, Query, Select};
 use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
 use crate::semantic_plan::values::Completed;
 use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
+use crate::lua_boundary::DeclarationLocation;
 use scope::{Rows, RowsId, Scope};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use value::Value;
@@ -46,7 +47,8 @@ impl std::fmt::Display for DisplayedPopulation {
 /// Why the planner did not build a query: a form it does not translate (a
 /// query error, listed in the transitional debts) or an error.
 pub(super) enum Failure {
-    Unsupported(String),
+    Unsupported(String, Option<DeclarationLocation>),
+    Defect(String, Option<DeclarationLocation>),
     NoStorage {
         message: String,
         population: String,
@@ -60,7 +62,10 @@ pub(super) enum Failure {
 
 impl<E: Into<crate::CoreError>> std::convert::From<E> for Failure {
     fn from(error: E) -> Self {
-        Self::Error(error.into())
+        match error.into() {
+            crate::CoreError::Internal(message) => Self::Defect(message, None),
+            error => Self::Error(error),
+        }
     }
 }
 
@@ -69,12 +74,34 @@ pub(super) type Result<T> = std::result::Result<T, Failure>;
 /// A model form rejected by checked returned-view preparation, using this
 /// same compiler. An explicit request for another view gets the same error.
 pub(super) fn unsupported<T>(what: impl Into<String>) -> Result<T> {
-    Err(Failure::Unsupported(what.into()))
+    Err(Failure::Unsupported(what.into(), None))
 }
 
 /// A form a checked model never gives the planner: a defect of the compiler.
 pub(super) fn defect<T>(what: impl Into<String>) -> Result<T> {
-    Err(Failure::Error(crate::CoreError::Internal(what.into())))
+    Err(Failure::Defect(what.into(), None))
+}
+
+impl Failure {
+    fn into_error(self) -> crate::CoreError {
+        match self {
+            Self::Unsupported(form, location) => {
+                crate::CoreError::Read(crate::ReadFailure::SqlLowering {
+                    message: format!("SQL is not built for {form}"),
+                    location,
+                })
+            }
+            Self::Defect(form, location) => {
+                crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
+                    message: format!("SQL planner defect: {form}"),
+                    location,
+                })
+            }
+            Self::Undisplayable => crate::CoreError::from(display::DISPLAY_TYPE_ERROR),
+            Self::NoStorage { message, .. } => message.into(),
+            Self::Error(error) => error,
+        }
+    }
 }
 
 /// The SQL of a display request. A form the planner does not translate is
@@ -83,10 +110,22 @@ pub(crate) fn compile(
     store: &Store,
     root: &CellId,
     columns: &[(String, Option<(CellFormula, Completed)>)],
-    places: &[Option<String>],
+    places: &[Option<DeclarationLocation>],
     population_place: Option<&DisplayedPopulation>,
     diagnostic_path: Option<&str>,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
+    compile_view(store, root, columns, places, population_place, diagnostic_path)
+        .map_err(Failure::into_error)
+}
+
+fn compile_view(
+    store: &Store,
+    root: &CellId,
+    columns: &[(String, Option<(CellFormula, Completed)>)],
+    places: &[Option<DeclarationLocation>],
+    population_place: Option<&DisplayedPopulation>,
+    diagnostic_path: Option<&str>,
+) -> Result<CompiledQuery> {
     let mut temporary = BTreeMap::new();
     for (_, column) in columns {
         if let Some((formula, value)) = column {
@@ -120,25 +159,14 @@ pub(crate) fn compile(
         recovered: HashMap::new(),
         values: HashMap::new(),
     };
-    match planner.display(root, columns, places, population_place) {
-        Ok((query, result_columns)) => {
-            let ctes = planner.finish(&query)?;
-            Ok(CompiledQuery {
-                dialect: "snowflake".into(),
-                sql: super::relation::print(&ctes, &query)?,
-                parameters: std::mem::take(&mut planner.parameters),
-                result_columns,
-            })
-        }
-        Err(Failure::Unsupported(form)) => {
-            Err(crate::CoreError::Read(crate::ReadFailure::SqlLowering {
-                message: format!("SQL is not built for {form}"),
-            }))
-        }
-        Err(Failure::Undisplayable) => Err(crate::CoreError::from(display::DISPLAY_TYPE_ERROR)),
-        Err(Failure::NoStorage { message, .. }) => Err(message.into()),
-        Err(Failure::Error(error)) => Err(error),
-    }
+    let (query, result_columns) = planner.display(root, columns, places, population_place)?;
+    let ctes = planner.finish(&query)?;
+    Ok(CompiledQuery {
+        dialect: "snowflake".into(),
+        sql: super::relation::print(&ctes, &query)?,
+        parameters: std::mem::take(&mut planner.parameters),
+        result_columns,
+    })
 }
 
 /// The SQL of a dimension displayed with the given metrics applied to it.
@@ -423,7 +451,7 @@ impl Planner<'_> {
         &mut self,
         root: &CellId,
         columns: &[(String, Option<(CellFormula, Completed)>)],
-        places: &[Option<String>],
+        places: &[Option<DeclarationLocation>],
         population_place: Option<&DisplayedPopulation>,
     ) -> Result<(Query, Vec<ResultColumn>)> {
         // Population failures describe the displayed set before any column
@@ -449,8 +477,11 @@ impl Planner<'_> {
                         population,
                         definition,
                     },
-                    (Failure::Unsupported(form), Some(place)) => {
-                        Failure::Unsupported(format!("{form} for displayed set {place}"))
+                    (Failure::Unsupported(form, location), Some(place)) => {
+                        Failure::Unsupported(format!("{form} for displayed set {place}"), location)
+                    }
+                    (Failure::Defect(form, location), Some(place)) => {
+                        Failure::Defect(format!("{form} for displayed set {place}"), location)
                     }
                     (Failure::Error(crate::CoreError::Invalid(message)), Some(place)) => {
                         Failure::Error(format!("{message} for displayed set {place}").into())
@@ -467,16 +498,23 @@ impl Planner<'_> {
                 .iter()
                 .zip(places.iter().chain(std::iter::repeat(&None)))
             {
+                let context = place.as_ref().and_then(|place| self.store.diagnostic_place(place));
                 // A form the planner does not build names the column and
                 // where it is declared.
                 let shown = self
                     .shown(root, column, &scope)
                     .map_err(|failure| match failure {
-                        Failure::Unsupported(form) => Failure::Unsupported(match place {
-                            Some(place) => format!("{form} in display column {name} ({place})"),
-                            None => format!("{form} in display column {name}"),
-                        }),
-                        Failure::Undisplayable => Failure::Error(match place {
+                        Failure::Unsupported(ref form, _) | Failure::Defect(ref form, _) => {
+                            let form = match &context {
+                                Some(place) => format!("{form} in display column {name} ({place})"),
+                                None => format!("{form} in display column {name}"),
+                            };
+                            match failure {
+                                Failure::Unsupported(..) => Failure::Unsupported(form, place.clone()),
+                                _ => Failure::Defect(form, place.clone()),
+                            }
+                        }
+                        Failure::Undisplayable => Failure::Error(match &context {
                             Some(place) => crate::CoreError::from(format!(
                                 "display column {name} requires a common SQL scalar type ({place})"
                             )),
@@ -484,7 +522,7 @@ impl Planner<'_> {
                         }),
                         Failure::NoStorage { message, .. }
                         | Failure::Error(crate::CoreError::Invalid(message)) => {
-                            Failure::Error(crate::CoreError::Invalid(match place {
+                            Failure::Error(crate::CoreError::Invalid(match &context {
                                 Some(place) => {
                                     format!("{message} in display column {name} ({place})")
                                 }
@@ -798,19 +836,7 @@ impl Planner<'_> {
         &mut self,
         root: &Query,
     ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
-        let finished = self.finish_stages(root);
-        let finished = match finished {
-            Ok(()) => Ok(()),
-            Err(Failure::NoStorage { message, .. }) => Err(message.into()),
-            Err(Failure::Error(error)) => Err(error),
-            Err(Failure::Undisplayable) => Err(crate::CoreError::from(display::DISPLAY_TYPE_ERROR)),
-            Err(Failure::Unsupported(form)) => {
-                Err(crate::CoreError::Read(crate::ReadFailure::SqlLowering {
-                    message: format!("SQL is not built for {form}"),
-                }))
-            }
-        };
-        finished?;
+        self.finish_stages(root).map_err(Failure::into_error)?;
         let stages = dependency_order(std::mem::take(&mut self.ctes))?;
         let reads = std::cell::RefCell::new(HashSet::new());
         let record = |name: &str| {
@@ -889,6 +915,20 @@ fn dependency_order(
 #[cfg(test)]
 mod dependency_tests {
     use super::*;
+
+    #[test]
+    fn internal_relation_errors_are_view_diagnostics() {
+        let query = Select::new(vec![Sql::int(1)]).query();
+        let project = || -> Result<Vec<Sql>> { Ok(query.forward_projection("q")?) };
+        let Err(failure) = project() else {
+            panic!("a forwarded projection needs named columns");
+        };
+        assert!(matches!(
+            failure.into_error(),
+            crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect { .. })
+        ));
+    }
+
     #[test]
     fn nonrecursive_ctes_reject_transitive_and_self_cycles() {
         let reads = |name: &str| {

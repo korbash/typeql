@@ -32,6 +32,9 @@ pub(super) enum TransportRequest {
     },
     ModuleFinished {
         name: String,
+        path: Option<String>,
+        #[serde(default)]
+        conservative: Vec<String>,
         success: Option<bool>,
         failure: Option<ModuleExecutionFailure>,
     },

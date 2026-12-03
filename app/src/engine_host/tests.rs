@@ -88,7 +88,7 @@ fn save_probe(path: &std::path::Path, value: &str) -> Value {
     json!({
         "operation":"storage","method":"module_save","name":"probe","path":path,
         "output":{"kind":"Literal","value":value},
-        "callables":{},"requires":[],"conservative":[]
+        "callables":{},"conservative":[]
     })
 }
 
@@ -461,7 +461,7 @@ local ns=tq.namespace('fault_fixture');ns.Row=tq.dimension()
 require('typeql.runtime.declarations').flush()
 local invalid=SYNCHRONOUS and {operation='storage',method='module_save',name='fault_fixture',path=debug.getinfo(1,'S').source:sub(2),
   output={kind='Symbolic',value={shape='Dimension',input='@typeql:missing-fault-fixture'}},
-  callables=J.object(),requires=J.array(),conservative=J.array()} or {operation='module_graph',method='invalid-fault-fixture'}
+  callables=J.object(),conservative=J.array()} or {operation='module_graph',method='invalid-fault-fixture'}
 assert(pcall(SYNCHRONOUS and N.request or N.emit,invalid)==not SYNCHRONOUS,'only synchronous writes fail at the call')
 assert(pcall(N.request,{operation='storage',method='input_versions'})==not SYNCHRONOUS)
 local f=assert(io.open('callback-completed','w'));f:write('yes');f:close()
@@ -557,7 +557,7 @@ fn oversized_reply_returns_an_error_instead_of_holding_the_session() {
     );
     let output = "x".repeat(6 * 1024 * 1024);
     assert!(c.call(json!({"operation":"storage","method":"module_save","name":"large",
-            "path":path,"output":{"kind":"Literal","value":output},"callables":{},"requires":[],"conservative":[]})).ok);
+            "path":path,"output":{"kind":"Literal","value":output},"callables":{},"conservative":[]})).ok);
     let request = json!({"operation":"storage","method":"module_get","name":"large","path":path});
     assert!(c.call(request.clone()).ok);
     // A batch can exceed the frame bound even though each reply fits.
@@ -584,7 +584,7 @@ local N,J=require('typeql.native'),require('typeql.json')
 local read={operation='storage',method='module_get',name='probe',path=arg[1]}
 assert(N.request(read).output.value=='previous')
 N.request{operation='storage',method='module_save',name='probe',path=arg[1],
-  output={kind='Literal',value='uncommitted'},callables=J.object(),requires=J.array(),conservative=J.array()}
+  output={kind='Literal',value='uncommitted'},callables=J.object(),conservative=J.array()}
 assert(N.request(read).output.value=='uncommitted')
 local marker=assert(io.open('probe-written','w'));marker:close();while true do end
 "#).unwrap();

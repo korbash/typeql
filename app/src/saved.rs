@@ -15,6 +15,7 @@ pub(crate) enum FailureReason {
     Cancelled,
     InputsChanged,
     TimedOut,
+    ResourceLimit,
     Internal,
 }
 
@@ -66,6 +67,9 @@ impl From<typeql_core::CoreError> for RequestFailure {
         match error {
             typeql_core::CoreError::InputConflict(_) => {
                 Self::new(FailureReason::InputsChanged, message)
+            }
+            typeql_core::CoreError::Limit(_) | typeql_core::CoreError::LocatedLimit { .. } => {
+                Self::new(FailureReason::ResourceLimit, message)
             }
             typeql_core::CoreError::Read(data) => Self {
                 reason: FailureReason::Internal,

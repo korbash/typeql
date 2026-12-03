@@ -32,6 +32,7 @@ pub(crate) enum DiagnosticCode {
     LuaSyntax,
     LuaSyntaxDependency,
     ModuleFailure,
+    SqlPlannerDefect,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

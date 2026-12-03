@@ -5,6 +5,19 @@ use tree_sitter::{Node, Parser};
 mod bindings;
 use bindings::{fresh_export_table, lexical_identifier};
 
+/// Locations searched by the saved module loader, in precedence order.
+pub fn module_paths(library: &str, root: &str, name: &str) -> [String; 7] {
+    [
+        format!("{library}/lua/{name}.lua"),
+        format!("{library}/lua/{name}/init.lua"),
+        format!("{root}/lua/{name}.lua"),
+        format!("{root}/lua/{name}/init.lua"),
+        format!("{root}/{name}.lua"),
+        format!("{root}/{name}/init.lua"),
+        format!("{library}/{name}.lua"),
+    ]
+}
+
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModulePolicy {
     pub imports: Vec<String>,
@@ -236,7 +249,9 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
                 });
             match imported {
                 Some(name) => p.imports.push(name),
-                None => p.conservative.push("dynamic or aliased require".into()),
+                None => {
+                    p.conservative.push("dynamic or aliased require".into());
+                }
             }
         }
         if n.kind() == "function_call" {

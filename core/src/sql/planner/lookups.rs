@@ -7,7 +7,7 @@ use super::scope::{Binding, RowsId};
 use super::value::{always_null, Value};
 use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
-use crate::semantic_plan::values::{Source, Value as Plan};
+use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::Expr;
 use crate::sql::relation::{JoinKey, Lookup, LookupKind, ValueOp};
 use crate::sql::{scalar, scalar::PhysicalType, ParameterRole, Sql};
@@ -43,8 +43,37 @@ impl Planner<'_> {
         // a part found by the key is joined on the key's columns.
         let targets = match self.store.selected_recovery(&key)? {
             Some((_, recovery)) if !recovery.parts.is_empty() => {
+                let probe_type = match lookup {
+                    crate::semantic_plan::Lookup::DiscriminatedInverse { .. } => {
+                        self.fetch().read(function)?.1.r#type
+                    }
+                    _ => self.fetch().read(receiver)?.1.r#type,
+                };
+                let probe_type = match probe_type {
+                    StaticType::Metric(metric) => metric.result,
+                    StaticType::Literal(dtype) | StaticType::Set(dtype) => dtype,
+                    _ => return defect("an inverse probe without a value type"),
+                };
+                let probe_type = match self.rows(rows).part.clone() {
+                    Some(part) if matches!(lookup, crate::semantic_plan::Lookup::Inverse) => self
+                        .assuming(&[*receiver], &part)?
+                        .pop()
+                        .flatten()
+                        .unwrap_or(probe_type),
+                    _ => probe_type,
+                };
+                let parts = super::reads::inverse_parts(
+                    &recovery,
+                    function,
+                    &probe_type,
+                    &mut self.evaluator,
+                    &mut self.fetch,
+                )?;
                 let mut targets = Vec::new();
-                for part in self.parts(&key, &recovery, &[])? {
+                if parts.selection.is_empty() {
+                    return Ok(Value::null());
+                }
+                for part in self.part_rows(&key, &recovery, parts)? {
                     targets.push(self.lookup_target(part)?);
                 }
                 targets
@@ -65,17 +94,13 @@ impl Planner<'_> {
                 true => self.tag(&probe),
                 false => probe.sql.clone(),
             };
-            let Some((keys, tests)) = lookup_keys(&stored, &probe)? else {
+            let Some(LookupKeys { keys, tests, witness }) = lookup_keys(&stored, &probe)? else {
                 // The key never names a fact of these rows.
                 continue;
             };
             let current = self.rows(target).clone();
             // A non-null-safe equality cannot match a null key. For tuples
             // use a nonnullable component, or project an explicit row marker.
-            let witness = keys
-                .iter()
-                .find(|key| !key.null_safe || !key.probe.nullable())
-                .map(|key| (key.column.clone(), key.probe.physical()));
             let (relation, witness, carrier) = match witness {
                 Some((column, carrier)) => (current.relation.clone(), column, carrier),
                 None => {
@@ -105,8 +130,17 @@ impl Planner<'_> {
             let present = witness.is_null(true);
             // Tuple reconstruction is not strict in its components. Guard
             // the whole decoded fact by evidence that a row actually matched.
-            let needs_guard = !strict || !tests.is_empty();
+            let tested = !tests.is_empty();
+            let needs_guard = !strict || tested;
             let present = Sql::predicates(true, false, tests.into_iter().chain([present]));
+            // The same selection guards the fact, its properties, and the
+            // slots of its identity. Declare the test once before the key
+            // layout is lowered to its physical columns.
+            let present = if tested {
+                present.component(None)
+            } else {
+                present
+            };
             let identity = if needs_guard {
                 self.choice(vec![(present.clone(), identity)], Value::null())
             } else {
@@ -430,73 +464,90 @@ impl Planner<'_> {
 /// column, or a tuple matched component by component. A component the
 /// target holds as a literal is a condition on the probe; `None` when a
 /// literal component never matches.
-fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<(Vec<JoinKey>, Vec<Sql>)>> {
-    use crate::sql::relation::Expression;
-    // The components of a tuple; a tuple present only under a condition (a
-    // decoded stored tuple) has components present under it.
-    fn parts(value: &Sql) -> Option<Vec<Sql>> {
+struct LookupKeys {
+    keys: Vec<JoinKey>,
+    tests: Vec<Sql>,
+    witness: Option<(String, PhysicalType)>,
+}
+
+fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<LookupKeys>> {
+    use crate::sql::relation::{Expression, Shape};
+
+    fn parts(value: &Sql) -> Option<(Shape, Vec<Sql>)> {
         match super::values::unshared(value).0.as_ref() {
-            Expression::Value(ValueOp::Product(_), parts) => Some(parts.clone()),
+            Expression::Value(ValueOp::Product(shape), parts) => Some((*shape, parts.clone())),
             Expression::Value(ValueOp::Scalar { .. }, inner) => parts(&inner[0]),
             Expression::Value(ValueOp::Case, arms) if arms.len() == 3 && always_null(&arms[2]) => {
-                let condition = &arms[0];
-                Some(
-                    parts(&arms[1])?
+                let (shape, components) = parts(&arms[1])?;
+                Some((
+                    shape,
+                    components
                         .into_iter()
-                        .map(|part| Sql::case([(condition.clone(), part)], Sql::null()))
+                        .map(|part| Sql::case([(arms[0].clone(), part)], Sql::null()))
                         .collect(),
-                )
+                ))
             }
             _ => None,
         }
     }
-    // The leaves of a tuple (nested tuples flattened).
-    fn leaves(value: &Sql, into: &mut Vec<Sql>) {
-        match parts(value) {
-            Some(parts) => parts.iter().for_each(|part| leaves(part, into)),
-            None => into.push(value.clone()),
-        }
-    }
-    let pairs = match (
-        super::values::unshared(target).as_column(),
-        parts(target),
-        parts(probe),
-    ) {
-        (Some(_), _, _) => vec![(target.clone(), probe.clone())],
-        (None, Some(_), Some(_)) => {
-            let (mut columns, mut values) = (Vec::new(), Vec::new());
-            leaves(target, &mut columns);
-            leaves(probe, &mut values);
-            if columns.len() != values.len() {
-                return defect("an inverse of a key of another shape");
+
+    fn align(
+        target: &Sql,
+        probe: &Sql,
+        leaves: &mut Vec<(Sql, Sql)>,
+        conditions: &mut Vec<Sql>,
+    ) -> bool {
+        let Some((shape, components)) = parts(target) else {
+            leaves.push((target.clone(), probe.clone()));
+            return true;
+        };
+        let values = if let Some((_, values)) = parts(probe) {
+            if components.len() != values.len() {
+                return false;
             }
-            columns.into_iter().zip(values).collect()
-        }
-        // A tuple read from one stored column: its components are its
-        // fields, in the kinds of the stored key's components.
-        (None, Some(_), None) if probe.physical() == PhysicalType::Variant => {
-            fn fields(probe: &Sql, target: &Sql, into: &mut Vec<Sql>) {
-                for (position, component) in parts(target).unwrap_or_default().iter().enumerate() {
-                    let carrier = match parts(component) {
-                        Some(_) => PhysicalType::Variant,
-                        None => component.physical(),
-                    };
-                    let field = Sql::value(ValueOp::Field { position, carrier }, [probe.clone()]);
-                    match parts(component) {
-                        Some(_) => fields(&field, component, into),
-                        None => into.push(field),
-                    }
+            values
+        } else if probe.physical() == PhysicalType::Variant {
+            // A stored product column is decoded by position. Its
+            // logical roles were checked before the key reaches SQL.
+            let present = Sql::value(ValueOp::ShapeMatches(shape), [probe.clone()]);
+            let present = match shape {
+                Shape::Product { roles: Some(_), arity } => {
+                    let positional = Shape::Product { roles: None, arity };
+                    Sql::predicates(false, true, [
+                        present,
+                        Sql::value(ValueOp::ShapeMatches(positional), [probe.clone()]),
+                    ])
                 }
-            }
-            let (mut columns, mut values) = (Vec::new(), Vec::new());
-            leaves(target, &mut columns);
-            fields(probe, target, &mut values);
-            columns.into_iter().zip(values).collect()
-        }
-        _ => return defect("an inverse of a computed key"),
-    };
+                _ => present,
+            };
+            conditions.push(present);
+            (0..components.len())
+                .map(|position| {
+                    Sql::value(
+                        ValueOp::Field { position, carrier: PhysicalType::Variant },
+                        [probe.clone()],
+                    )
+                })
+                .collect()
+        } else {
+            return false;
+        };
+        components
+            .iter()
+            .zip(values)
+            .all(|(stored, value)| align(stored, &value, leaves, conditions))
+    }
+
+    let tuple = parts(target).is_some();
+    if !tuple && super::values::unshared(target).as_column().is_none() {
+        return super::unsupported("an inverse of a computed key");
+    }
+    let mut pairs = Vec::new();
     let mut keys = Vec::new();
     let mut conditions = Vec::new();
+    if !align(target, probe, &mut pairs, &mut conditions) {
+        return Ok(None);
+    }
     for (stored, value) in pairs {
         if let Some(literal) = stored.constant() {
             match value.constant() {
@@ -511,7 +562,30 @@ fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<(Vec<JoinKey>, Vec<Sq
         };
         // An exact conversion to the stored kind; otherwise SQL compares the
         // values as they are.
-        let value = if value.physical() == column.physical || value.is_literal_null() {
+        let value = if tuple
+            && value.physical() == PhysicalType::Variant
+            && column.physical != PhysicalType::Variant
+        {
+            // Comparing an Integer column with a Number payload widens
+            // the column. Converting the payload to Integer could round it.
+            let carrier = if column.physical == PhysicalType::Int {
+                PhysicalType::Decimal
+            } else {
+                column.physical
+            };
+            let selected = scalar::refine(&value, PhysicalType::Variant, carrier, None)?;
+            // The carrier projection is null on a different alternative
+            // as well as on null itself. Keep those cases distinct when
+            // a null component could match the stored key.
+            if column.nullable {
+                conditions.push(Sql::predicates(
+                    false,
+                    true,
+                    [value.is_null(false), selected.clone().is_null(true)],
+                ));
+            }
+            selected
+        } else if value.physical() == column.physical || value.is_literal_null() {
             value
         } else {
             match (
@@ -526,21 +600,30 @@ fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<(Vec<JoinKey>, Vec<Sq
                 _ => return Ok(None),
             }
         };
-        keys.push((value, column.name));
+        let null_safe = tuple && column.nullable && value.nullable();
+        keys.push((value, column.name, null_safe, column.physical));
     }
     if keys.is_empty() {
-        return defect("an inverse of a key without stored columns");
+        return super::unsupported("an inverse of a key without stored columns");
     }
     // Components of a tuple compare null-safely (a tuple with a null
     // component is still a fact).
-    let tuple = keys.len() > 1;
+    let multi_column = keys.len() > 1;
+    let witness = keys
+        .iter()
+        .find(|(probe, _, null_safe, _)| !(*null_safe || multi_column) || !probe.nullable())
+        .map(|(_, column, _, carrier)| (column.clone(), *carrier));
     let keys = keys
         .into_iter()
-        .map(|(value, column)| JoinKey {
+        .map(|(value, column, null_safe, _)| JoinKey {
             probe: value,
             column,
-            null_safe: tuple,
+            null_safe: null_safe || multi_column,
         })
         .collect();
-    Ok(Some((keys, conditions)))
+    Ok(Some(LookupKeys {
+        keys,
+        tests: conditions,
+        witness,
+    }))
 }

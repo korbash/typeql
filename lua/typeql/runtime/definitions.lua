@@ -120,7 +120,6 @@ local function observe_callable(key)
 end
 function M.namespace_function(target,saved)
   if not target then
-    observe_callable(saved.key)
     local wrappers=module_wrappers[saved.key.module]
     local bound=wrappers and wrappers[saved.key.selector]
     return bound or module_function(saved.key,saved.code)

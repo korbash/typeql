@@ -45,7 +45,7 @@ fn trivia_preserves_semantics_and_maps_saved_locations() {
         "name":"demo","path":path,
         "output":{"kind":"Callable","value":key},
         "callables":{"returned":{"path":path,"line":1,"last":3,"parameters":[],"vararg":false}},
-        "requires":[],"conservative":[]
+        "conservative":[]
     })).unwrap()).unwrap();
     assert_eq!(saved, ModuleOutput::Callable(key.clone()));
     let original = serde_json::to_value(engine.module_callable(&key).unwrap().unwrap()).unwrap();
@@ -127,7 +127,7 @@ fn byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint() {
             .save_module_return(
                 serde_json::from_value(json!({
                     "name":name,"path":reader,"output":{"kind":"Literal","value":true},
-                    "callables":{},"requires":[],"conservative":[]
+                    "callables":{},"conservative":[]
                 }))
                 .unwrap(),
             )
@@ -138,12 +138,17 @@ fn byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint() {
     fs::write(&input, "-- changed bytes, same code\nreturn 1\n").unwrap();
     engine.configure(inputs).unwrap();
     engine.command(typeql_core::Transaction::Begin).unwrap();
-    let mut plan = engine.plan_modules(None).unwrap();
+    let root = |name: &str| typeql_core::ModulePath {
+        name: name.into(),
+        path: reader.to_str().unwrap().into(),
+    };
+    let mut plan = engine.plan_modules(Some(root("data"))).unwrap();
     let typeql_core::ModuleStep::Execute(work) = engine.advance_modules(&mut plan, false).unwrap()
     else {
         panic!("byte reader must be scheduled");
     };
     assert_eq!(work.name, "data");
+    let mut plan = engine.plan_modules(Some(root("source"))).unwrap();
     assert!(matches!(
         engine.advance_modules(&mut plan, false).unwrap(),
         typeql_core::ModuleStep::Project
@@ -177,7 +182,7 @@ fn cached_module_returns_still_guard_their_original_file_inputs_at_commit() {
             serde_json::from_value(json!({
                 "name":"demo","path":module,
                 "output":{"kind":"Literal","value":fs::read_to_string(&input).unwrap()},
-                "callables":{},"requires":[],"conservative":[]
+                "callables":{},"conservative":[]
             }))
             .unwrap(),
         )

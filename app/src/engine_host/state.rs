@@ -1099,20 +1099,33 @@ impl State {
             }
             TransportRequest::ModuleFinished {
                 name,
+                path,
+                conservative,
                 success,
                 failure,
             } => {
                 self.leave_declaration_scope(Some(&name), success)?;
+                if let (Some(path), Some(success)) = (path, success) {
+                    crate::journal::event(
+                        &self.workspace.root,
+                        "module",
+                        json!({
+                            "name": name, "path": path, "executed": success,
+                            "failed": !success, "conservative": conservative
+                        }),
+                    );
+                }
                 if let Some(failure) = failure {
                     self.engines[&1].engine.record_module_failure(
                         ModulePath {
-                            name,
+                            name: name.clone(),
                             path: failure.path,
                         },
                         failure.message,
                         None,
                     )?;
                 }
+                self.engines[&1].engine.module_execution_finished(&name);
             }
             TransportRequest::Handshake { .. } => unreachable!("handshake handled before binding"),
         }

@@ -149,10 +149,9 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
                 .values()
                 .flat_map(|row| row.as_array().unwrap())
                 .collect::<Vec<_>>();
-            // The entry point requires the broken module, so it executes again
-            // and stops there (§4.3): like a cold build, it never reaches
-            // demo.reader, which therefore has no declarations of its own.
-            if module == "demo.reader" {
+            // The entry point stops at demo.bad. Only that module and the
+            // entry point retain this failure in the current revision.
+            if module != "demo.model" {
                 assert!(candidates.is_empty(), "{module}: {errors}");
                 continue;
             }
@@ -184,8 +183,7 @@ fn saved_syntax_reaches_graph_users_and_editor_queries_with_the_current_span() {
     crate::diagnostic_messages::assert_cli_model_error(
         lsp.cli("check"),
         lsp.cli("sql"),
-        // demo.reader is not reached (§4.3), so it adds no inherited error.
-        &[cause.as_str().unwrap(); 4],
+        &[cause.as_str().unwrap(); 2],
     );
 
     let workspace = typeql_lsp::workspace::Workspace::load(&lsp.root).unwrap();

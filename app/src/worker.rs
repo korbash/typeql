@@ -760,8 +760,10 @@ impl Worker {
             json!({"operation":operation,"elapsed_ms":unit_started.elapsed().as_millis(),"reason":match &result {Ok(v) if v["ok"]==true=>"completed",Ok(_)=>"calculation error",Err(e)=>e.message.as_str()},"storage":result.as_ref().ok().map(|v|&v["storage"])}),
         );
         if let Ok(value) = &result {
-            for module in value["module_events"].as_array().into_iter().flatten() {
-                crate::journal::event(&workspace.root, "module", module.clone());
+            if !builder {
+                for module in value["module_events"].as_array().into_iter().flatten() {
+                    crate::journal::event(&workspace.root, "module", module.clone());
+                }
             }
             if let Some(count) = value["constructors_executed"].as_u64().filter(|n| *n > 0) {
                 crate::journal::event(&workspace.root, "constructors", json!({"executed":count}));

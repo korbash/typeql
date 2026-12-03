@@ -3,6 +3,12 @@ use super::*;
 
 pub(crate) fn advance_saved_wave(finalize: bool) -> Result<()> {
     crate::context::with(|c| {
+        // Lua has emitted these Names. Bind them now so subsequent
+        // declarations can use them, and propagate to the saved graph when
+        // the remaining cached branches have been confirmed or retired.
+        if !finalize && c.store.awaiting_module_names() {
+            return c.store.cell_sync_draft_roots();
+        }
         let mut graph = c.module_graph.borrow_mut();
         if finalize {
             c.store.cell_names_prepare()?;

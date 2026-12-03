@@ -105,13 +105,32 @@ fn read_reply(stream: &Stream, method: &str) -> Result<Value, String> {
     read(stream)
 }
 fn write_reply(stream: &Stream, method: &str, value: &Value) -> Result<(), String> {
-    if method == "execute_saved" {
-        // Display types can contain deep products. Use the same binary framing
-        // as engine IPC so the local reply doesn't hit the JSON depth limit.
-        return typeql_protocol::engine::write(&mut &*stream, value);
+    let encode = |value: &Value| {
+        if method == "execute_saved" {
+            // Display types can contain deep products. Use the same binary framing
+            // as engine IPC so the local reply doesn't hit the JSON depth limit.
+            typeql_protocol::engine::encode(value)
+        } else {
+            serde_json::to_vec(value).map_err(|error| error.to_string())
+        }
+    };
+    let mut body = encode(value)?;
+    if body.len() > protocol::MAX_MESSAGE_BYTES {
+        // The size limit applies before any header is written. Closing the
+        // connection at this point would disguise a large response as EOF.
+        let view = value
+            .pointer("/result/value/inspection/scope/path")
+            .and_then(Value::as_str);
+        let limit = protocol::MAX_MESSAGE_BYTES;
+        let mut message = format!("TypeQL workspace reply exceeds {limit} bytes");
+        if let Some(path) = view {
+            message.push_str(&format!(" for saved view {path}"));
+        }
+        body = encode(&json!({"error":message,"reason":FailureReason::ResourceLimit}))?;
     }
-    write(stream, value)
+    protocol::write_body(&mut &*stream, &body)
 }
+
 fn result(value: Value) -> Result<Value, String> {
     operation_result(value).map_err(String::from)
 }

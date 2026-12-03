@@ -36,7 +36,8 @@ local function object_member(ns,key,on_call)
     local exports=callable_exports[ns.name]
     local saved=exports and exports[key]
     if saved and saved.owner~=definitions.executing_module() then
-      return definitions.namespace_function(nil,saved)
+      local current=native.request{operation='storage',method='read_namespace_callable',namespace=ns.name,name=key}
+      if current and not rawequal(current,J.null) then return definitions.namespace_function(nil,current) end
     end
   end
   return declarations.returned_dimension({Name={kind='object',value={namespace=ns.name,name=key}}},on_call)
