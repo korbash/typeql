@@ -1,0 +1,305 @@
+{
+  "nested fallible filters": {
+    "metric": "nodes",
+    "models": [
+      [
+        6,
+        "round5/p5_nfv_6"
+      ],
+      [
+        10,
+        "round5/p5_nfv_10"
+      ],
+      [
+        14,
+        "round5/p5_nfv_14"
+      ],
+      [
+        16,
+        "round5/p5_nfv_16"
+      ],
+      [
+        18,
+        "round5/p5_nfv_18"
+      ],
+      [
+        20,
+        "round5/p5_nfv_20"
+      ]
+    ]
+  },
+  "lookup chain": {
+    "metric": "nodes",
+    "models": [
+      [
+        6,
+        "review6/a6_lkchain_6"
+      ],
+      [
+        12,
+        "review6/a6_lkchain_12"
+      ],
+      [
+        24,
+        "review6/a6_lkchain_24"
+      ],
+      [
+        36,
+        "review6/a6_lkchain_36"
+      ],
+      [
+        48,
+        "review6/a6_lkchain_48"
+      ]
+    ]
+  },
+  "mixed CASE arms": {
+    "metric": "nodes",
+    "models": [
+      [
+        10,
+        "review6/e1_mkarms_10"
+      ],
+      [
+        20,
+        "review6/e1_mkarms_20"
+      ],
+      [
+        40,
+        "review6/e1_mkarms_40"
+      ],
+      [
+        80,
+        "review6/e1_mkarms_80"
+      ]
+    ]
+  },
+  "alternating filters": {
+    "metric": "nodes",
+    "models": [
+      [
+        10,
+        "round8/z_alt_10"
+      ],
+      [
+        20,
+        "round8/z_alt_20"
+      ],
+      [
+        40,
+        "round8/z_alt_40"
+      ]
+    ]
+  },
+  "alternating filters with shared lookup": {
+    "metric": "nodes",
+    "models": [
+      [
+        10,
+        "round9/z9_alt_10"
+      ],
+      [
+        20,
+        "round9/z9_alt_20"
+      ],
+      [
+        40,
+        "round9/z9_alt_40"
+      ]
+    ]
+  },
+  "homogeneous CASE arms": {
+    "metric": "nodes",
+    "models": [
+      [
+        10,
+        "review8/x5_homlk_10"
+      ],
+      [
+        20,
+        "review8/x5_homlk_20"
+      ],
+      [
+        40,
+        "review8/x5_homlk_40"
+      ],
+      [
+        60,
+        "review8/x5_homlk_60"
+      ]
+    ]
+  },
+  "union of filtered parts": {
+    "metric": "joins",
+    "models": [
+      [
+        2,
+        "review8/x4_union2"
+      ],
+      [
+        3,
+        "review8/x4_union3"
+      ],
+      [
+        4,
+        "review8/x4_union4"
+      ],
+      [
+        5,
+        "review8/x4_union5"
+      ]
+    ]
+  },
+  "lookup rings": {
+    "metric": "joins",
+    "models": [
+      [
+        2,
+        "round10/q_ring2_L2_case"
+      ],
+      [
+        3,
+        "round10/q_ring3_L2_case"
+      ],
+      [
+        4,
+        "round10/q_ring4_L2_case"
+      ]
+    ]
+  },
+  "lookup rings with presence test": {
+    "metric": "joins",
+    "models": [
+      [
+        2,
+        "round10/q_ring2_L2_found"
+      ],
+      [
+        3,
+        "round10/q_ring3_L2_found"
+      ],
+      [
+        4,
+        "round10/q_ring4_L2_found"
+      ]
+    ]
+  },
+  "hchain filters": {
+    "metric": "nodes",
+    "models": [
+      [
+        3,
+        "review10/hchain3"
+      ],
+      [
+        4,
+        "review10/hchain4"
+      ],
+      [
+        5,
+        "review10/hchain5"
+      ]
+    ]
+  },
+  "fchain filters": {
+    "metric": "joins",
+    "models": [
+      [
+        3,
+        "review10/fchain3"
+      ],
+      [
+        4,
+        "review10/fchain4"
+      ],
+      [
+        5,
+        "acceptance/fchain5"
+      ]
+    ]
+  },
+  "any guarded search": {
+    "metric": "joins",
+    "models": [
+      [
+        2,
+        "round10/q_filtany_2"
+      ],
+      [
+        3,
+        "round10/q_filtany_3"
+      ],
+      [
+        4,
+        "round10/q_filtany_4"
+      ],
+      [
+        5,
+        "round10/q_filtany_5"
+      ]
+    ]
+  },
+  "any guarded search with aggregation": {
+    "metric": "joins",
+    "models": [
+      [
+        2,
+        "round10/q_filtany_2_g"
+      ],
+      [
+        3,
+        "round10/q_filtany_3_g"
+      ],
+      [
+        4,
+        "round10/q_filtany_4_g"
+      ],
+      [
+        5,
+        "round10/q_filtany_5_g"
+      ]
+    ]
+  },
+  "mutually guarded searches": {
+    "metric": "nodes",
+    "models": [
+      [
+        3,
+        "review9/M2_mutual_nest3"
+      ],
+      [
+        6,
+        "review9/M2_mutual_nest6"
+      ],
+      [
+        8,
+        "review10/M2_mutual_nest8"
+      ]
+    ]
+  },
+  "nested cases on opposed nominal types": {
+    "metric": "nodes",
+    "models": [
+      [
+        2,
+        "conformance/probe_f_ucase2"
+      ],
+      [
+        3,
+        "conformance/probe_f_ucase3"
+      ],
+      [
+        4,
+        "conformance/probe_f_ucase4"
+      ],
+      [
+        5,
+        "conformance/probe_f_ucase5"
+      ],
+      [
+        6,
+        "review11/probe_f_ucase6"
+      ]
+    ]
+  }
+}

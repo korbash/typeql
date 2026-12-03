@@ -1,0 +1,5 @@
+local tq = require("typeql")
+local s = tq.namespace("s")
+local v = s.Deal:with_namespace(tq.file_namespace("oc"))
+v.x = s.Deal:with_namespace(s).amt:nope()
+return v

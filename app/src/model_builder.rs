@@ -187,7 +187,7 @@ impl ModelBuilder {
     pub(crate) fn owned(workspace: Workspace) -> Result<Arc<Self>, String> {
         Self::owned_with_watcher(workspace, true)
     }
-    fn owned_with_watcher(workspace: Workspace, watch: bool) -> Result<Arc<Self>, String> {
+    pub(crate) fn owned_with_watcher(workspace: Workspace, watch: bool) -> Result<Arc<Self>, String> {
         use notify::Watcher;
         workspace.verify()?;
         let host = Host::start_owned(workspace.clone())?;

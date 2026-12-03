@@ -2,7 +2,13 @@
 
 `make gate` prepares current Angular assets and matching release/debug binaries,
 then runs nextest for protocol, core and app (one retry), Lua syntax checks using
-one worker per CPU, the Lua/SQL suites and the Zed extension build. Ignored and
+one worker per CPU, the Lua/SQL suites, SQL regression probes and the Zed
+extension build. The probe step checks all fixture Lua syntax, then runs the
+gate cases listed by the [probe rules](../spec/probes/README.md). Its budget
+is 180 seconds on an otherwise idle machine. The runner reports elapsed time
+and accumulated setup, rebuild, Lua worker startup, planning, SQL inspection
+and SQLite durations. The 1,018-case selection measured 169 seconds with four
+available CPUs and 16 probe workers. Ignored and
 cold-start tests do not run. The final summary records step durations, failures
 and flaky tests. A per-workspace file lock excludes concurrent gate/check runs.
 Install cargo-nextest before using this command.
@@ -16,8 +22,8 @@ force_reason=instruction)`. The reason and caller are persisted with the ticket.
 FIFO order, fresh-main integration, conflict detection and lease protection still
 apply. A routine merge request or a failed test does not itself authorize force.
 
-`make check` adds the isolated cold-start and ignored release scaling
-checks. Run it before installing the SDK. A warm gate targets five minutes;
+`make check` runs the entire SQL probe corpus and adds the isolated cold-start
+and ignored release scaling checks. Run it before installing the SDK. A warm gate targets five minutes;
 the first build includes dependency optimization and Angular preparation.
 
 Build artifacts persist until an explicit `make cache`; commands never prune

@@ -1,0 +1,20 @@
+local tq = require("typeql")
+local s = tq.namespace("s")
+local dwh = tq.namespace("dwh")
+tq.use(s)
+tq.set_default_namespace(s)
+local base = require("support")(s, dwh)
+local O = tq.file_namespace("output")
+s.K = tq.dimension()
+local k = s.K:with_namespace(s)
+k:declare("id", tq.product{a = tq.Number, b = tq.String}, {inverse = true})
+k:declare("v", tq.Integer)
+local t = tq.catalog{schema = s.K, rows = {{A = 1, B = "x", V = 10}, {A = 2.5, B = "y", V = 20}}}
+t.A = k.id.a; t.B = k.id.b; t.V = k.v
+dwh.K = t; k:from{dwh.K}
+local D, d = base("D", tq.Integer, {r = tq.Integer | nil, x = tq.Number | nil}, {{ID = 1, R = 1, X = 1.0}, {ID = 2, R = 2, X = 2.5}, {ID = 3, R = 3, X = 1.0000000001}})
+local out = D:with_namespace(O)
+out.id = d.id
+out.vi = k.id:inverse(tq.tuple{a = d.r, b = "x"}):with_namespace(s).v
+out.vn = k.id:inverse(tq.tuple{a = d.x, b = d:case{{d.id:eq(2), "y"}, default = "x"}}):with_namespace(s).v
+return out

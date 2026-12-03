@@ -1,0 +1,48 @@
+local tq = require("typeql")
+local s = tq.namespace("s")
+local dwh = tq.namespace("dwh")
+tq.use(s)
+tq.set_default_namespace(s)
+local base = require("support")(s, dwh)
+local P, p = base("P", tq.Integer, {k = tq.Integer | nil, t = tq.Bool, v = tq.Integer, d1 = tq.String | nil, d2 = tq.String | nil, d3 = tq.String | nil, d4 = tq.String | nil}, {
+  {ID = 1, K = 1, T = true, V = 10, D1 = "2026-01-01", D2 = "2026-01-02", D3 = "bad", D4 = "bad"},
+  {ID = 2, K = 1, T = true, V = 20, D1 = "2026-01-01", D3 = "bad", D4 = "bad"},
+  {ID = 3, K = 1, T = false, V = 30, D1 = "2026-01-01", D2 = "2026-03-03", D3 = "bad", D4 = "bad"},
+  {ID = 4, K = 1, T = true, V = 40, D1 = "2026-01-01", D2 = "2026-01-04", D3 = "bad", D4 = "bad"},
+  {ID = 5, K = 1, T = true, V = 50, D1 = "2026-01-02", D2 = "bad", D3 = "bad", D4 = "bad"},
+  {ID = 6, K = 1, T = false, V = 60, D1 = "2026-02-02", D2 = "bad", D3 = "bad", D4 = "bad"},
+  {ID = 7, K = 1, T = true, V = 70, D2 = "bad", D3 = "bad", D4 = "bad"},
+  {ID = 8, K = 1, T = true, V = 80, D1 = "2026-01-04", D2 = "bad", D3 = "bad", D4 = "bad"},
+  {ID = 9, K = 2, T = false, V = 90, D1 = "2026-01-02", D2 = "2026-01-01", D3 = "bad", D4 = "bad"},
+  {ID = 10, K = 2, T = true, V = 100, D2 = "2026-01-01", D3 = "bad", D4 = "bad"},
+  {ID = 11, K = 2, T = true, V = 110, D1 = "2026-03-03", D2 = "2026-01-01", D3 = "bad", D4 = "bad"},
+  {ID = 12, K = 2, T = false, V = 120, D1 = "2026-01-04", D2 = "2026-01-01", D3 = "bad", D4 = "bad"},
+  {ID = 13, K = 2, T = true, V = 130, D1 = "bad", D2 = "2026-01-02", D3 = "bad", D4 = "bad"},
+  {ID = 14, K = 2, T = true, V = 140, D1 = "bad", D2 = "2026-02-02", D3 = "bad", D4 = "bad"},
+  {ID = 15, K = 2, T = false, V = 150, D1 = "bad", D3 = "bad", D4 = "bad"},
+  {ID = 16, K = 2, T = true, V = 160, D1 = "bad", D2 = "2026-01-04", D3 = "bad", D4 = "bad"},
+  {ID = 17, K = 3, T = true, V = 170, D1 = "bad", D2 = "bad", D3 = "2026-01-01", D4 = "2026-01-02"},
+  {ID = 18, K = 3, T = false, V = 180, D1 = "bad", D2 = "bad", D3 = "2026-01-01"},
+  {ID = 19, K = 3, T = true, V = 190, D1 = "bad", D2 = "bad", D3 = "2026-01-01", D4 = "2026-03-03"},
+  {ID = 20, K = 3, T = true, V = 200, D1 = "bad", D2 = "bad", D3 = "2026-01-01", D4 = "2026-01-04"},
+  {ID = 21, K = 3, T = false, V = 210, D1 = "bad", D2 = "bad", D3 = "2026-01-02", D4 = "bad"},
+  {ID = 22, K = 3, T = true, V = 220, D1 = "bad", D2 = "bad", D3 = "2026-02-02", D4 = "bad"},
+  {ID = 23, K = 3, T = true, V = 230, D1 = "bad", D2 = "bad", D4 = "bad"},
+  {ID = 24, K = 3, T = false, V = 240, D1 = "bad", D2 = "bad", D3 = "2026-01-04", D4 = "bad"},
+  {ID = 25, K = 4, T = true, V = 250, D1 = "bad", D2 = "bad", D3 = "2026-01-02", D4 = "2026-01-01"},
+  {ID = 26, K = 4, T = true, V = 260, D1 = "bad", D2 = "bad", D4 = "2026-01-01"},
+  {ID = 27, K = 4, T = false, V = 270, D1 = "bad", D2 = "bad", D3 = "2026-03-03", D4 = "2026-01-01"},
+  {ID = 28, K = 4, T = true, V = 280, D1 = "bad", D2 = "bad", D3 = "2026-01-04", D4 = "2026-01-01"},
+  {ID = 29, K = 4, T = true, V = 290, D1 = "bad", D2 = "bad", D3 = "bad", D4 = "2026-01-02"},
+  {ID = 30, K = 4, T = false, V = 300, D1 = "bad", D2 = "bad", D3 = "bad", D4 = "2026-02-02"},
+  {ID = 31, K = 4, T = true, V = 310, D1 = "bad", D2 = "bad", D3 = "bad"},
+  {ID = 32, K = 4, T = true, V = 320, D1 = "bad", D2 = "bad", D3 = "bad", D4 = "2026-01-04"},
+  {ID = 33, T = false, V = 330, D1 = "bad", D2 = "bad", D3 = "bad", D4 = "bad"},
+  {ID = 34, K = 99, T = true, V = 340, D1 = "bad", D2 = "bad", D3 = "bad", D4 = "bad"}})
+local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1", N = "1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2", N = "2"}, {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3", N = "3"}, {ID = tq.value(tq.Day, "2026-01-04"), NAME = "jan4"}})
+local O = tq.file_namespace("output")
+local function cn(k) return cal.id:inverse(k):with_namespace(s) end
+local out = P:with_namespace(O)
+out.id = p.id
+out.x = P:case{{p.k:eq(1), P:case{{cn(p.d1:to_date()).name:eq("jan1"), cn(p.d2:to_date()).name}, default = "s0"}}, {p.k:eq(2), P:case{{cn(p.d2:to_date()).name:eq("jan1"), cn(p.d1:to_date()).name}, default = "s0"}}, {p.k:eq(3), P:case{{cn(p.d3:to_date()).name:eq("jan1"), cn(p.d4:to_date()).name}, default = "s0"}}, {p.k:eq(4), P:case{{cn(p.d4:to_date()).name:eq("jan1"), cn(p.d3:to_date()).name}, default = "s0"}}}
+return out

@@ -107,6 +107,13 @@ struct Process {
     entrypoint: String,
     resources: std::collections::BTreeMap<std::path::PathBuf, Option<crate::inputs::Stamp>>,
 }
+#[cfg(feature = "sql-check")]
+static PROBE_LUA_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "sql-check")]
+pub fn probe_lua_start_time() -> std::time::Duration {
+    std::time::Duration::from_nanos(PROBE_LUA_START.load(Ordering::Relaxed))
+}
 impl Drop for Process {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -133,6 +140,8 @@ impl Process {
         cancellation: Option<&Arc<AtomicBool>>,
         deadline: Option<Deadline>,
     ) -> Result<Self, RequestFailure> {
+        #[cfg(feature = "sql-check")]
+        let started = std::time::Instant::now();
         let resources = resources(workspace)?;
         let endpoint = host
             .connect_cancellable(|| {
@@ -162,6 +171,8 @@ impl Process {
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(|e| format!("cannot start Lua worker: {e}"))?;
+        #[cfg(feature = "sql-check")]
+        PROBE_LUA_START.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let session = endpoint.session;
         drop(endpoint);
         let input = child.stdin.take().unwrap();

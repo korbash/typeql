@@ -134,7 +134,7 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
             let mut query = query.clone();
             query["name"] = json!(name);
             if query["expected_compile_error"].is_string() {
-                query["compile_error"] = compiled.err().map_or(Value::Null, Value::String);
+                query["compile_error"] = compiled.err().map_or(Value::Null, |error| json!(error.to_string()));
             } else {
                 let compiled =
                     compiled.map_err(|error| format!("fixture query {selector}: {error}"))?;
@@ -221,12 +221,12 @@ fn check_declarations(model: &crate::model_builder::ModelBuilder) -> Result<()> 
 fn compile_saved(
     model: &crate::model_builder::ModelBuilder,
     request: DisplayRequest,
-) -> Result<SavedSql> {
+) -> std::result::Result<SavedSql, saved::RequestFailure> {
     let request = SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request)));
     let SavedReply::Explorer(result) = model.execute_saved(request, || false)? else {
         return Err("Unexpected saved SQL response".into());
     };
-    serde_json::from_value(result).map_err(|error| error.to_string())
+    serde_json::from_value(result).map_err(|error| error.to_string().into())
 }
 
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
@@ -349,4 +349,58 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         println!("{result}")
     }
     Ok(0)
+}
+
+/// Check a synthetic project with the normal saved builder and query planner,
+/// without starting a separate workspace owner or shelling out to the CLI.
+#[cfg(feature = "sql-check")]
+pub fn probe_project(
+    w: Workspace,
+    check_all_views: bool,
+    rebuild: &mut std::time::Duration,
+    plan: &mut std::time::Duration,
+) -> Result<(Value, Option<typeql_core::read_model::CompiledQuery>)> {
+    let path = w.entrypoint_path().ok_or("missing probe entrypoint")?;
+    let request = DisplayRequest {
+        selector: DisplayTarget::File {
+            path: crate::platform::normalized(&path),
+        },
+        scope: None,
+    };
+    let start = std::time::Instant::now();
+    let model = crate::model_builder::ModelBuilder::owned_with_watcher(w, false)?;
+    let check = || -> Result<Value> {
+        let SavedReply::Checked(errors) = model.execute_saved(SavedRequest::Check, || false)? else {
+            return Err("Unexpected check response".into());
+        };
+        Ok(errors)
+    };
+    // Compile the entry view only once in the common single-model case.
+    // On failure use check's diagnostic selection and declaration locations.
+    let errors = if check_all_views {
+        check()?
+    } else {
+        model.rebuild_errors(|| false)?
+    };
+    *rebuild = start.elapsed();
+    let start = std::time::Instant::now();
+    if !errors.as_array().is_some_and(Vec::is_empty) {
+        return Ok((if check_all_views { errors } else { check()? }, None));
+    }
+    let compiled = compile_saved(&model, request);
+    *plan = start.elapsed();
+    match compiled {
+        Ok(compiled) => Ok((errors, Some(compiled.query))),
+        Err(error) if matches!(error.data, Some(typeql_core::ReadFailure::NoReturnedDimension)) => {
+            Ok((errors, None))
+        }
+        Err(error) => {
+            let errors = check()?;
+            if errors.as_array().is_some_and(Vec::is_empty) {
+                Err(error.into())
+            } else {
+                Ok((errors, None))
+            }
+        }
+    }
 }

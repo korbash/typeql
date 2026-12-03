@@ -17,7 +17,7 @@ pub(in crate::sql) use share::{finish_select, share_row_expressions, temporal_lo
 
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
@@ -489,6 +489,9 @@ impl Sql {
     }
 
     pub(super) fn native(operation: NativeOp, operands: impl IntoIterator<Item = Self>) -> Self {
+        if let NativeOp::Predicates { and, wrapped } = operation {
+            return Self::predicates(and, wrapped, operands);
+        }
         Self::new(Expression::Native(
             operation,
             operands.into_iter().collect(),
@@ -607,13 +610,35 @@ impl Sql {
         wrapped: bool,
         operands: impl IntoIterator<Item = Self>,
     ) -> Self {
-        let operands = operands.into_iter().collect::<Vec<_>>();
-        if !wrapped {
-            if let [operand] = operands.as_slice() {
-                return operand.clone();
+        let operands = Self::predicate_terms(and, operands);
+        match operands.as_slice() {
+            [] => Self::bool(and),
+            [operand] => operand.clone(),
+            _ => Self::new(Expression::Native(NativeOp::Predicates { and, wrapped }, operands)),
+        }
+    }
+
+    pub(super) fn predicate_terms(
+        and: bool,
+        operands: impl IntoIterator<Item = Self>,
+    ) -> Vec<Self> {
+        let mut active = Vec::new();
+        let mut seen = HashSet::new();
+        for value in operands {
+            let children = match value.0.as_ref() {
+                Expression::Native(NativeOp::Predicates { and: same, .. }, parts) if *same == and => parts.as_slice(),
+                _ => std::slice::from_ref(&value),
+            };
+            for term in children {
+                match term.constant_bool() {
+                    Some(value) if value != and => return vec![Self::bool(value)],
+                    Some(_) => {}
+                    None if seen.insert(term.clone()) => active.push(term.clone()),
+                    None => {}
+                }
             }
         }
-        Self::native(NativeOp::Predicates { and, wrapped }, operands)
+        active
     }
 
     pub(super) fn in_list(
@@ -633,8 +658,9 @@ impl Sql {
         mut fallback: Option<Self>,
     ) -> Self {
         let mut kept = Vec::new();
-        for (when, then) in arms {
+        for (mut when, then) in arms {
             if base.is_none() {
+                when = when.truth_test();
                 match when.constant_bool() {
                     Some(false) => continue,
                     Some(true) => {
@@ -659,6 +685,50 @@ impl Sql {
                 .chain(kept.into_iter().flat_map(|(when, then)| [when, then]))
                 .chain(fallback),
         )
+    }
+
+    /// Keep a test of the selected arm in Boolean form when the only
+    /// earlier arm is a null check of that Boolean. The comparison and
+    /// the Boolean select the same rows in CASE and WHERE, even for NULL.
+    pub(super) fn truth_test(self) -> Self {
+        fn bare(mut value: &Sql) -> &Sql {
+            loop {
+                match value.0.as_ref() {
+                    Expression::Shared(_, input) => value = input,
+                    Expression::Native(NativeOp::Parenthesized, parts) => value = &parts[0],
+                    _ => return value,
+                }
+            }
+        }
+        let Expression::Native(
+            NativeOp::Binary { op: Binary::Operator(Operator::Equal), .. },
+            parts,
+        ) = bare(&self).0.as_ref() else { return self };
+        let [decision, target] = parts.as_slice() else { return self };
+        let arms = match bare(decision).0.as_ref() {
+            Expression::Value(ValueOp::Case, parts)
+            | Expression::Native(NativeOp::Case { simple: false, fallback: true }, parts) => parts,
+            _ => return self,
+        };
+        let [missing, not_selected, selected, matched, otherwise] = arms.as_slice() else {
+            return self;
+        };
+        let absent = match bare(missing).0.as_ref() {
+            Expression::Native(NativeOp::IsNull { negated: false, .. }, parts)
+            | Expression::Value(ValueOp::IsNull(false), parts) => &parts[0],
+            _ => return self,
+        };
+        match (target.constant(), matched.constant(), not_selected.constant(), otherwise.constant()) {
+            (Some(target), Some(matched), Some(not_selected), Some(otherwise))
+                if target == matched && target != not_selected && target != otherwise
+                    && bare(absent) == bare(selected)
+                    && selected.physical() == PhysicalType::Bool
+                    && !selected.local_failure() =>
+            {
+                selected.clone()
+            }
+            _ => self,
+        }
     }
 
     pub(super) fn window(
@@ -2159,14 +2229,60 @@ fn reuse_input_lookup(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String
     (ctes, rewrite(output, &inputs))
 }
 
+fn rename_input_columns(query: &Query, aliases: &HashMap<String, HashMap<String, String>>) -> Query {
+    if aliases.is_empty() {
+        return query.clone();
+    }
+    query.map_selects(&mut |mut select| {
+        let inputs = select
+            .from
+            .iter()
+            .chain(select.joins.iter().map(JoinClause::target))
+            .filter_map(|from| {
+                let RelationRef::Cte(name) = &from.relation else {
+                    return None;
+                };
+                Some((
+                    from.alias.as_deref().unwrap_or(name).to_owned(),
+                    aliases.get(name)?,
+                ))
+            })
+            .collect::<HashMap<_, _>>();
+        if inputs.is_empty() {
+            return select;
+        }
+        select.expressions_mut(|value| {
+            value.map_columns(&|column| {
+                inputs
+                    .get(&column.relation)?
+                    .get(&column.name)
+                    .map(|name| column.at(&column.relation, name))
+            })
+        });
+        for join in &mut select.joins {
+            let names = join.alias().and_then(|alias| inputs.get(alias));
+            if let Some(names) = names {
+                for key in join.equality_keys() {
+                    if let Some(name) = names.get(&key.column) {
+                        key.column = name.clone();
+                    }
+                }
+            }
+        }
+        select
+    })
+}
+
 /// Both CTEs have already been laid out. A common FROM/join/filter/grain
 /// can compute the union of their projections without changing the rows.
 fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Query)>, Query) {
     let mut aliases = HashMap::<String, RelationRef>::new();
+    let mut columns = HashMap::new();
     let mut skeletons = HashMap::<Query, Vec<usize>>::new();
     let mut result = Vec::<(String, Query)>::new();
     for (name, input) in ctes {
-        let input = input.map_ctes(&|name| aliases.get(name).cloned());
+        let input = rename_input_columns(&input, &columns)
+            .map_ctes(&|name| aliases.get(name).cloned());
         let Node::Select(select) = input.0.as_ref() else {
             result.push((name, input));
             continue;
@@ -2205,7 +2321,20 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
                     .get(value.output_name().unwrap())
                     .is_some_and(|previous| *previous != value)
             }) {
-                return None;
+                // The same lookup population can carry different visible
+                // columns at different levels. Reuse an existing superset
+                // even when a carried value received a different name.
+                let by_value = old.projection.iter().filter_map(|field| match field.0.as_ref() {
+                    Expression::Alias { name, value } => Some(((value, value.physical()), name)),
+                    _ => None,
+                }).collect::<HashMap<_, _>>();
+                let renamed = select.projection.iter().map(|field| match field.0.as_ref() {
+                    Expression::Alias { name, value } => by_value
+                        .get(&(value, value.physical()))
+                        .map(|previous| (name.clone(), (*previous).clone())),
+                    _ => None,
+                }).collect::<Option<HashMap<_, _>>>()?;
+                return Some((*index, old.clone().query(), renamed));
             }
             let mut merged = old.clone();
             merged.projection.extend(
@@ -2215,9 +2344,12 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
                     .filter(|value| !existing.contains_key(value.output_name().unwrap()))
                     .cloned(),
             );
-            Some((*index, merged.query()))
+            Some((*index, merged.query(), HashMap::new()))
         });
-        if let Some((index, merged)) = merge {
+        if let Some((index, merged, renamed)) = merge {
+            if !renamed.is_empty() {
+                columns.insert(name.clone(), renamed);
+            }
             aliases.insert(name, RelationRef::Cte(result[index].0.clone()));
             result[index].1 = merged;
         } else {
@@ -2225,7 +2357,7 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
             result.push((name, input));
         }
     }
-    (result, query.map_ctes(&|name| aliases.get(name).cloned()))
+    (result, rename_input_columns(&query, &columns).map_ctes(&|name| aliases.get(name).cloned()))
 }
 
 /// Equal physical columns of one relation have one name. Composite lowering
@@ -2235,47 +2367,10 @@ fn share_projection_columns(
     ctes: Vec<(String, Query)>,
     output: Query,
 ) -> (Vec<(String, Query)>, Query) {
-    fn rewrite(query: &Query, aliases: &HashMap<String, HashMap<String, String>>) -> Query {
-        query.map_selects(&mut |mut select| {
-            let inputs = select
-                .from
-                .iter()
-                .chain(select.joins.iter().map(JoinClause::target))
-                .filter_map(|from| {
-                    let RelationRef::Cte(name) = &from.relation else {
-                        return None;
-                    };
-                    Some((
-                        from.alias.as_deref().unwrap_or(name).to_owned(),
-                        aliases.get(name)?.clone(),
-                    ))
-                })
-                .collect::<HashMap<_, _>>();
-            select.expressions_mut(|value| {
-                value.map_columns(&|column| {
-                    inputs
-                        .get(&column.relation)?
-                        .get(&column.name)
-                        .map(|name| column.at(&column.relation, name))
-                })
-            });
-            for join in &mut select.joins {
-                let names = join.alias().and_then(|alias| inputs.get(alias)).cloned();
-                if let Some(names) = names {
-                    for key in join.equality_keys() {
-                        if let Some(name) = names.get(&key.column) {
-                            key.column = name.clone();
-                        }
-                    }
-                }
-            }
-            select
-        })
-    }
     let mut aliases = HashMap::<String, HashMap<String, String>>::new();
     let mut result = Vec::new();
     for (name, query) in ctes {
-        let query = rewrite(&query, &aliases);
+        let query = rename_input_columns(&query, &aliases);
         let query = match query.0.as_ref() {
             Node::Select(select) if !select.distinct => {
                 let mut select = select.clone();
@@ -2302,7 +2397,7 @@ fn share_projection_columns(
         };
         result.push((name, query));
     }
-    (result, rewrite(&output, &aliases))
+    (result, rename_input_columns(&output, &aliases))
 }
 
 /// `select` with the relations it reads renamed by position.
@@ -2353,6 +2448,11 @@ fn grouping_input(select: &Select, inputs: &HashMap<&str, &Select>) -> Select {
         else {
             break;
         };
+        // Reopening a projection also exposes its existing lookup when
+        // all of its output fields can be mapped to the same input.
+        if input.joins.iter().any(|join| join.alias() == Some(alias)) {
+            break;
+        }
         let mut columns = HashMap::new();
         for field in &input.projection {
             let Some(name) = field.output_name() else {
@@ -2380,23 +2480,68 @@ fn grouping_input(select: &Select, inputs: &HashMap<&str, &Select>) -> Select {
                     .flatten()
             });
         });
+        select.joins = input.joins.clone();
+        for join in &mut select.joins {
+            join.expressions_mut(&mut |value| {
+                value.map_columns(&|column| {
+                    (column.relation == *input_alias).then(|| column.at(&alias, &column.name))
+                });
+            });
+        }
     }
     // A named projection can hide the value from scalar lowering when
     // it lowers IS [NOT] NULL. After reopening the projection, use the
     // same presence rule as on the level that uses the value directly.
-    for clause in &mut select.clauses {
-        if let Clause::Where(terms) = clause {
-            for term in terms {
-                *term = term.rewrite_local(&mut |_, value| match value.0.as_ref() {
-                    Expression::Native(NativeOp::IsNull { negated, .. }, parts) => {
-                        Some(flat::null_test(&parts[0], *negated))
-                    }
-                    _ => None,
-                });
-            }
-        }
-    }
+    select.expressions_mut(|expression| {
+        *expression = expression.rewrite_local(&mut |_, value| match value.0.as_ref() {
+                Expression::Native(NativeOp::IsNull { negated, .. }, parts) => {
+                    Some(flat::null_test(&parts[0], *negated))
+                }
+                _ => None,
+            });
+    });
+    select.clauses.retain_mut(|clause| {
+        let Clause::Where(terms) = clause else {
+            return true;
+        };
+        // Reopening a total key can turn its presence check into TRUE.
+        // Remove it before comparing the populations of different levels.
+        *terms = Sql::predicate_terms(true, std::mem::take(terms).into_iter().map(Sql::truth_test));
+        !terms.is_empty()
+    });
     canonical_aliases(&select)
+}
+
+/// One population of observations before grouping. The relation and its
+/// joins determine fact identity and multiplicity. Normalized predicates
+/// determine which of those facts reach the grouping. The projection and
+/// the level's grouping keys do not participate in this identity.
+#[derive(PartialEq, Eq, Hash)]
+struct GroupingPopulation {
+    relation: From,
+    joins: Vec<JoinClause>,
+    restrictions: BTreeSet<Sql>,
+}
+
+impl GroupingPopulation {
+    fn of(input: &Select) -> Option<Self> {
+        let relation = input.from.clone()?;
+        let restrictions = input.clauses.iter().flat_map(|clause| match clause {
+            Clause::Where(terms) => terms.as_slice(),
+            _ => &[],
+        }).cloned().collect();
+        Some(Self { relation, joins: input.joins.clone(), restrictions })
+    }
+
+    fn select(self) -> Select {
+        let mut select = Select::new(Vec::new());
+        select.from = Some(self.relation);
+        select.joins = self.joins;
+        if !self.restrictions.is_empty() {
+            select.clauses.push(Clause::Where(self.restrictions.into_iter().collect()));
+        }
+        select
+    }
 }
 
 /// Prepare values that must be shared between the population filter,
@@ -2469,7 +2614,6 @@ fn combine_grouping_sets(
             };
             (!select.distinct
                 && select.clauses.is_empty()
-                && select.joins.is_empty()
                 && select
                     .projection
                     .iter()
@@ -2493,7 +2637,7 @@ fn combine_grouping_sets(
             Node::Union { .. } => None,
         })
         .collect::<Vec<_>>();
-    let mut candidates = HashMap::<(Query, Vec<Sql>), Vec<Level>>::new();
+    let mut candidates = HashMap::<GroupingPopulation, Vec<Level>>::new();
     for (position, select) in canonical.iter().enumerate() {
         let Some(select) = select else {
             continue;
@@ -2514,18 +2658,7 @@ fn combine_grouping_sets(
         {
             continue;
         }
-        let mut aggregates = select
-            .projection
-            .iter()
-            .filter_map(|item| match item.0.as_ref() {
-                Expression::Alias { value, .. } if value.contains_group_aggregate() => {
-                    Some(value.clone())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        aggregates.sort();
-        aggregates.dedup();
+        let aggregates = select.projection.iter().any(Sql::contains_group_aggregate);
         let keys = select.clauses.iter().find_map(|clause| match clause {
             Clause::Group(keys) => Some(keys),
             _ => None,
@@ -2539,25 +2672,21 @@ fn combine_grouping_sets(
                 .filter(|key| !key.static_term())
                 .cloned()
                 .collect::<Vec<_>>(),
-            None if !aggregates.is_empty() => Vec::new(),
+            None if aggregates => Vec::new(),
             None => continue,
         };
         keys.sort();
         keys.dedup();
-        let mut skeleton = select.clone();
-        skeleton.projection.clear();
-        skeleton
-            .clauses
-            .retain(|clause| !matches!(clause, Clause::Group(_)));
+        let population = GroupingPopulation::of(select).expect("a grouping has an input");
         candidates
-            .entry((skeleton.query(), aggregates))
+            .entry(population)
             .or_default()
             .push(Level { position, keys });
     }
 
     let mut before = HashMap::new();
     let mut replacements = HashMap::new();
-    for ((shape, _), levels) in candidates {
+    for (population, levels) in candidates {
         let distinct = levels
             .iter()
             .map(|level| &level.keys)
@@ -2583,10 +2712,7 @@ fn combine_grouping_sets(
         sets.dedup();
         let start = levels[0].position;
         let name = numbered_name("__typeql_grouping_sets_", start + 1);
-        let Node::Select(select) = shape.0.as_ref() else {
-            unreachable!()
-        };
-        let mut shared = select.clone();
+        let mut shared = population.select();
         shared
             .projection
             .push(level_keys.clone().aliased("__level"));
@@ -2633,7 +2759,14 @@ fn combine_grouping_sets(
             replacements.insert(position, wrapper.query());
         }
         for (index, (value, masks)) in columns.into_iter().enumerate() {
-            let value = if masks.len() == level_count {
+            // Each consumer reads its own level. A key, aggregate or
+            // constant is legal on the other levels as well and the
+            // unused column needs no additional level test.
+            let value = if masks.len() == level_count
+                || matches!(value.0.as_ref(), Expression::GroupAggregate(_))
+                || all.contains(&value)
+                || (value.static_term() && !value.row_may_raise())
+            {
                 value
             } else {
                 let when = Sql::in_list(&level_keys, masks.into_iter().map(Sql::int), false);

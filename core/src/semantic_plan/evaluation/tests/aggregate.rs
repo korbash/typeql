@@ -662,10 +662,9 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
         let cell = insert(&mut cells, formula, completed);
         let sql = compile(&cells, &cell);
         assert!(sql.contains(wanted), "{sql}");
-        assert!(
-            sql.contains("WHERE") && sql.contains("IS NOT NULL") && sql.contains("GROUP BY"),
-            "{sql}"
-        );
+        let null_filter = sql.find("IS NOT NULL").expect("nullable key filter");
+        let grouping = sql.find("GROUP BY").expect("grouping");
+        assert!(null_filter < grouping, "{sql}");
         if method != "uniq" {
             assert!(
                 !sql.contains("SUM(DISTINCT") && !sql.contains("COUNT(DISTINCT"),
@@ -721,10 +720,10 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
     let completed = evaluate(&mut evaluator, &formula, &cells);
     let cell = insert(&mut cells, formula, completed);
     let sql = compile(&cells, &cell);
-    assert!(
-        sql.contains("WHERE") && sql.contains("FALSE") && sql.contains("IS NOT NULL"),
-        "source predicate and key filter must both precede grouping: {sql}"
-    );
+    let empty_source = sql.find("WHERE FALSE").expect("empty source filter");
+    let grouping = sql.find("GROUP BY").expect("grouping");
+    assert!(empty_source < grouping, "empty source filter must precede grouping: {sql}");
+    assert!(!sql.contains("IS NOT NULL"), "empty source needs no key filter: {sql}");
 }
 
 #[test]

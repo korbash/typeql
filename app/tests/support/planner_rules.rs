@@ -3493,8 +3493,19 @@ return out
 #[test]
 fn four_cyclic_lookup_orders_use_their_required_stages() {
     let source = r#"
-local D,d=base('D',tq.Integer,{k=tq.Integer,a=tq.String,b=tq.String,c=tq.String,e=tq.String},{
- {ID=1,K=1,A='2026-01-01',B='2026-01-01',C='2026-01-01',E='2026-01-01'}})
+local data = {{ID=0,K=0,A='bad',B='bad',C='bad',E='bad'}}
+local fields = {'A','B','C','E'}
+for i=1,4 do
+ local success, broken = {ID=i,K=i}, {ID=i+4,K=i}
+ for offset=0,3 do
+   local field=fields[(i+offset-1)%4+1]
+   success[field]='2026-01-01'
+   broken[field]=({'2026-01-01','2026-01-02','bad','bad'})[offset+1]
+ end
+ data[#data+1]=success
+ data[#data+1]=broken
+end
+local D,d=base('D',tq.Integer,{k=tq.Integer,a=tq.String,b=tq.String,c=tq.String,e=tq.String},data)
 local C,c=base('Calendar',tq.Day,{label=tq.String},{{ID='2026-01-01',LABEL='one'}})
 local function lookup(value) return c.id:inverse(value:to_date()).label end
 local probes={lookup(d.a),lookup(d.b),lookup(d.c),lookup(d.e)}
@@ -3508,12 +3519,63 @@ for i=1,4 do
  arms[i]={d.k:eq(i),value}
 end
 local out=D:with_namespace(O)
+out.id=d.id
 out.label=D:case(arms)
 return out
 "#;
     let sql = sql_of(source);
     assert_eq!(structural_joins(&sql), 16, "{sql}");
-    assert_sql_rows(&sql, json!([{"label":"one"}]));
+    let expected = (0..=8)
+        .map(|id| json!({"id":id,"label":(1..=4).contains(&id).then_some("one")}))
+        .collect::<Vec<_>>();
+    assert_sql_rows(&sql, json!(expected));
+}
+
+#[test]
+fn guarded_lookup_uses_the_second_stage_only_on_its_remaining_rows() {
+    let sql = sql_of(r#"
+local E,e=base('Events',tq.Integer,{k=tq.Integer,a=tq.String,b=tq.String},{
+ {ID=0,K=0,A='bad',B='bad'},
+ {ID=1,K=1,A='2026-01-01',B='2026-01-01'},
+ {ID=2,K=2,A='2026-01-01',B='2026-01-01'},
+ {ID=3,K=1,A='2026-01-02',B='bad'},
+ {ID=4,K=2,A='bad',B='2026-01-02'}})
+local C,c=base('Calendar',tq.Day,{label=tq.String},{
+ {ID='2026-01-01',LABEL='2026-01-01'}})
+local a=c.id:inverse(e.a:to_date()).label
+local b=c.id:inverse(e.b:to_date()).label
+local day=tq.value(tq.Day,'2026-01-01')
+local out=E:with_namespace(O)
+out.id=e.id
+out.label=E:case{
+ {e.k:eq(1),E:case{{a:to_date():eq(day),b}}},
+ {e.k:eq(2),E:case{{b:to_date():eq(day),a}}},
+}
+return out
+"#);
+    assert_eq!(structural_joins(&sql), 4, "{sql}");
+    assert_sql_rows(&sql, json!([
+        {"id":0,"label":null},
+        {"id":1,"label":"2026-01-01"},
+        {"id":2,"label":"2026-01-01"},
+        {"id":3,"label":null},
+        {"id":4,"label":null}
+    ]));
+}
+
+#[test]
+fn absorbed_lookup_guard_keeps_its_independent_seed() {
+    const SOURCE: &str = include_str!("../../../spec/probes/acceptance/cyclic_lookup_guards.lua");
+    const WORLD: &str = include_str!("../../../spec/probes/shared/w9.lua");
+    const SUPPORT: &str = include_str!("../../../spec/probes/shared/support.lua");
+    const MANIFEST: &str = include_str!("../../../spec/probes/acceptance.json");
+    let model = Model::new(&[("demo/model.lua", SOURCE), ("w9.lua", WORLD), ("support.lua", SUPPORT)]);
+    let result = model.command(&["sql"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let sql = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(structural_joins(&sql), 2, "{sql}");
+    let manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    assert_sql_rows(&sql, manifest["cyclic_lookup_guards"]["rows"].clone());
 }
 
 const LOOKUP_SCHEDULE: &str = r#"
@@ -3561,10 +3623,12 @@ end
 "#;
     let mut samples = Vec::new();
     for width in 2..=8 {
-        let sql = sql_of(&lookup_schedule(width, [0, 1], &format!("{ring}\nout.x=ring(1,n)\nreturn out")));
+        let source = lookup_schedule(width, [0, 1, width + 1], &format!("{ring}\nout.x=ring(1,n)\nreturn out"))
+            .replace("local E,e=base", "data[3].K=1\ndata[3].D1='2026-01-02'\ndata[3].D2='bad'\nlocal E,e=base");
+        let sql = sql_of(&source);
         assert_eq!(structural_joins(&sql), 2 * width, "width {width}\n{sql}");
         samples.push((width, sql_execution::expression_nodes(&sql)));
-        assert_sql_rows(&sql, json!([{"id":0,"x":null},{"id":1,"x":"one"}]));
+        assert_sql_rows(&sql, json!([{"id":0,"x":null},{"id":1,"x":"one"},{"id":width+1,"x":"missing"}]));
     }
     let stride = samples[2].1 - samples[1].1;
     for pair in samples[2..].windows(2) {
@@ -3639,7 +3703,7 @@ return output
 "#;
     for width in 2..=6 {
         let sql = sql_of(&lookup_schedule(width, 0..=width, body));
-        assert!(structural_joins(&sql) <= 2 * width, "width {width}\n{sql}");
+        assert_eq!(structural_joins(&sql), width, "width {width}\n{sql}");
         let expected = (1..=width).map(|id| {
             let mut row = serde_json::Map::new();
             row.insert("id".into(), json!(id));

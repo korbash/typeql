@@ -486,13 +486,17 @@ impl VisitorMut for Translate {
 }
 fn validated_query(sql: &str) -> Vec<Statement> {
     let statements = parse_sql(sql).unwrap_or_else(|e| panic!("Snowflake parse: {e}"));
+    validate_statements(&statements);
+    statements
+}
+
+fn validate_statements(statements: &[Statement]) {
     assert_eq!(statements.len(), 1);
     assert!(matches!(statements[0], Statement::Query(_)));
-    let _ = statements.visit(&mut Validate {
+    let _ = statements[0].visit(&mut Validate {
         withs: 0,
         expression_depth: 0,
     });
-    statements
 }
 
 /// Enforce the SQL forms verified against the live target before SQLite
@@ -1845,11 +1849,11 @@ fn check_profile(query: &Json, sql: &str, parsed: &Profile) {
     }
 }
 
-pub fn check(group: &Json, dates: bool) -> usize {
+fn seeded(tables: &Json) -> Connection {
     let db = Connection::open_in_memory().unwrap();
     register(&db);
     let mut schemas = BTreeSet::new();
-    for t in list(&group["tables"]) {
+    for t in list(tables) {
         let schema = t["database"].as_str().unwrap();
         if schemas.insert(schema) && schema != "main" {
             db.execute_batch(&format!("ATTACH DATABASE ':memory:' AS {}", quote(schema)))
@@ -1914,6 +1918,11 @@ pub fn check(group: &Json, dates: bool) -> usize {
             .unwrap();
         }
     }
+    db
+}
+
+pub fn check(group: &Json, dates: bool) -> usize {
+    let db = seeded(&group["tables"]);
     let queries = list(&group["queries"]);
     for q in queries {
         if let Some(expected) = q["expected_compile_error"].as_str() {
@@ -1970,42 +1979,8 @@ pub fn check(group: &Json, dates: bool) -> usize {
             );
             continue;
         }
-        let columns: Vec<_> = statement
-            .column_names()
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let named = q["expected"]
-            .as_array()
-            .and_then(|r| r.first())
-            .is_some_and(Json::is_object);
-        let mut cursor = statement.query([]).unwrap();
-        let mut rows = vec![];
-        while let Some(row) = cursor
-            .next()
-            .unwrap_or_else(|e| panic!("{}: {e}", q["name"]))
-        {
-            let values: Vec<_> = (0..columns.len())
-                .map(|i| match row.get_ref(i).unwrap() {
-                    ValueRef::Blob(b) => {
-                        let value = json_cell(ValueRef::Blob(b));
-                        match value["__snowflake_scalar"].as_str() {
-                            Some("DATE" | "DECFLOAT") => value["text"].clone(),
-                            Some("TIMESTAMP_TZ") => json!(parse(value["text"].as_str().unwrap())
-                                .unwrap()
-                                .to_rfc3339_opts(SecondsFormat::AutoSi, true)),
-                            _ => json!(std::str::from_utf8(b).unwrap()),
-                        }
-                    }
-                    v => json_cell(v),
-                })
-                .collect();
-            rows.push(if named {
-                Json::Object(columns.iter().cloned().zip(values).collect())
-            } else {
-                Json::Array(values)
-            });
-        }
+        let named = q["expected"].as_array().and_then(|r| r.first()).is_some_and(Json::is_object);
+        let (columns, rows) = read_rows(&mut statement, named).unwrap_or_else(|e| panic!("{}: {e}", q["name"]));
         if let Some(expected) = q.get("expected") {
             // Numeric text has a database-owned spelling. Only explicitly named
             // columns use value comparison; every other text cell stays exact.
@@ -2045,6 +2020,186 @@ pub fn check(group: &Json, dates: bool) -> usize {
         }
     }
     list(&group["queries"]).len()
+}
+
+fn read_rows(statement: &mut rusqlite::Statement<'_>, named: bool) -> rusqlite::Result<(Vec<String>, Vec<Json>)> {
+    let columns: Vec<_> = statement
+        .column_names()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut cursor = statement.query([])?;
+    let mut rows = vec![];
+    while let Some(row) = cursor.next()?
+    {
+        let values: Vec<_> = (0..columns.len())
+            .map(|i| match row.get_ref(i).unwrap() {
+                ValueRef::Blob(b) => {
+                    let value = json_cell(ValueRef::Blob(b));
+                    match value["__snowflake_scalar"].as_str() {
+                        Some("DATE" | "DECFLOAT") => value["text"].clone(),
+                        Some("TIMESTAMP_TZ") => json!(parse(value["text"].as_str().unwrap())
+                            .unwrap()
+                            .to_rfc3339_opts(SecondsFormat::AutoSi, true)),
+                        _ => json!(std::str::from_utf8(b).unwrap()),
+                    }
+                }
+                v => json_cell(v),
+            })
+            .collect();
+        rows.push(if named {
+            Json::Object(columns.iter().cloned().zip(values).collect())
+        } else {
+            Json::Array(values)
+        });
+    }
+    Ok((columns, rows))
+}
+
+#[cfg(feature = "sql-check")]
+pub const PROBE_VM_STEPS: i32 = 20_000_000;
+
+#[cfg(feature = "sql-check")]
+pub fn probe_rows(mut query: ProbeQuery, sql: &str, parameters: &Json, tables: &Json, bindings: &Json, named: bool) -> rusqlite::Result<(Vec<String>, Vec<Json>)> {
+    let db = seeded(tables);
+    // Wide and deeply nested historical plans also exercise the adapter.
+    // Count VM instructions so a bad plan cannot stall the corpus.
+    const INTERVAL: i32 = 1_000;
+    let mut steps = PROBE_VM_STEPS;
+    db.progress_handler(INTERVAL, Some(move || {
+        steps -= INTERVAL;
+        steps <= 0
+    }))?;
+    let translated = if list(parameters).is_empty() && bindings.as_object().is_some_and(|values| values.is_empty()) {
+        assert!(placeholders(&query.statements).is_empty(), "parameter contract");
+        let _ = VisitMut::visit(&mut query.statements, &mut Translate);
+        query.statements[0].to_string()
+    } else {
+        translate(sql, parameters, bindings)
+    };
+    let mut statement = db.prepare(&translated)?;
+    read_rows(&mut statement, named)
+}
+
+#[cfg(feature = "sql-check")]
+pub fn probe_row_bag(rows: &[Json]) -> BTreeMap<String, usize> {
+    let mut result = BTreeMap::new();
+    for row in rows {
+        // JSON preserves the SQLite adapter's cell kinds, including 1 vs
+        // 1.0, Boolean JSON cells, and the exact spelling of text values.
+        *result.entry(row.to_string()).or_default() += 1;
+    }
+    result
+}
+
+#[cfg(feature = "sql-check")]
+pub struct ProbeQuery {
+    statements: Vec<Statement>,
+}
+
+#[cfg(feature = "sql-check")]
+impl ProbeQuery {
+    pub fn parse(sql: &str) -> Self {
+        Self { statements: validated_query(sql) }
+    }
+
+    pub fn metrics(&self, bytes: usize) -> Json {
+        let mut profile = Profile::default();
+        let _ = self.statements.visit(&mut profile);
+        let mut inline = InlineReads::default();
+        let _ = self.statements.visit(&mut inline);
+        profile.table_reads.extend(inline.reads);
+        let mut nodes = 0;
+        let _ = visit_expressions(&self.statements, |_| {
+            nodes += 1;
+            ControlFlow::<()>::Continue(())
+        });
+        json!({
+            "joins": profile.joins,
+            "reads": profile.table_reads,
+            "grouping_sets": profile.occurrences("clause:grouping_sets"),
+            "ctes": profile.ctes,
+            "bytes": bytes,
+            "nodes": nodes,
+        })
+    }
+
+    pub fn conjunction_violations(&self) -> Vec<String> {
+        fn terms<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+            match expr {
+                Expr::Nested(inner) => terms(inner, out),
+                Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
+                    terms(left, out);
+                    terms(right, out);
+                }
+                other => out.push(other),
+            }
+        }
+        let mut issues = BTreeSet::new();
+        let _ = visit_expressions(&self.statements, |expr| {
+            if matches!(expr, Expr::BinaryOp { op: BinaryOperator::And, .. }) {
+                let mut parts = Vec::new();
+                terms(expr, &mut parts);
+                let mut seen = BTreeSet::new();
+                for part in parts {
+                    if matches!(part, Expr::Value(value) if value.value == Value::Boolean(true)) {
+                        issues.insert("AND TRUE".into());
+                    }
+                    if !seen.insert(part) && issues.len() < 5 {
+                        issues.insert(format!("duplicate conjunct {part}"));
+                    }
+                }
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        issues.into_iter().collect()
+    }
+}
+
+/// Read CTEs with no input relation are inline table fixtures. Keep the
+/// source identity from the read name without its allocated CTE position.
+#[cfg(feature = "sql-check")]
+#[derive(Default)]
+struct InlineReads {
+    sources: BTreeMap<String, String>,
+    reads: BTreeMap<String, usize>,
+}
+
+#[cfg(feature = "sql-check")]
+impl Visitor for InlineReads {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                let name = &cte.alias.name.value;
+                let Some((_, identity)) = name.split_once("_read_") else {
+                    continue;
+                };
+                fn literal(body: &SetExpr) -> bool {
+                    match body {
+                        SetExpr::Select(select) => select.from.is_empty(),
+                        SetExpr::SetOperation { left, right, .. } => literal(left) && literal(right),
+                        SetExpr::Values(_) => true,
+                        _ => false,
+                    }
+                }
+                if literal(&cte.query.body) {
+                    self.sources.insert(cte.alias.name.to_string(), format!("inline:{identity}"));
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
+        if relation.0.len() == 1 {
+            if let Some(source) = self.sources.get(&relation.to_string()) {
+                *self.reads.entry(source.clone()).or_default() += 1;
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 fn list(value: &Json) -> &[Json] {

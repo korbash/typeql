@@ -20,10 +20,7 @@ pub enum ReadFailure {
     SqlLowering {
         message: String,
     },
-    CyclicLookupGuards {
-        searches: Vec<String>,
-        location: Option<String>,
-    },
+    NoReturnedDimension,
     AmbiguousMetric {
         name: String,
         context: AmbiguityContext,
@@ -104,13 +101,7 @@ impl fmt::Display for ReadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SqlLowering { message } => f.write_str(message),
-            Self::CyclicLookupGuards { searches, location } => {
-                write!(f, "cyclic lookup guards cannot be scheduled: {}", searches.join(", "))?;
-                if let Some(location) = location {
-                    write!(f, " ({location})")?;
-                }
-                Ok(())
-            }
+            Self::NoReturnedDimension => f.write_str("saved file has no returned dimension"),
             Self::AmbiguousMetric {
                 name,
                 context,

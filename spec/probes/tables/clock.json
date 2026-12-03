@@ -1,0 +1,51 @@
+[
+  {
+    "database": "fixture",
+    "name": "ev",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "MOMENT",
+        "kind": "datetime"
+      },
+      {
+        "name": "STATUS",
+        "kind": "string"
+      },
+      {
+        "name": "TEXT",
+        "kind": "string"
+      },
+      {
+        "name": "A",
+        "kind": "number"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "MOMENT": "2024-03-31T22:30:00Z",
+        "STATUS": "unpaid",
+        "TEXT": "bad",
+        "A": -1
+      },
+      {
+        "ID": 2,
+        "MOMENT": "2024-03-31T23:30:00Z",
+        "STATUS": "paid",
+        "TEXT": "2026-01-01",
+        "A": 1
+      },
+      {
+        "ID": 3,
+        "MOMENT": "2024-04-01T00:30:00Z",
+        "STATUS": "unpaid",
+        "TEXT": "bad",
+        "A": 0
+      }
+    ]
+  }
+]

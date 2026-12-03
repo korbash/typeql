@@ -172,28 +172,13 @@ fn stored_payload(
     Ok((condition, scalar::tagged_payload(input, physical)))
 }
 
-fn predicates(and: bool, wrapped: bool, terms: impl IntoIterator<Item = Sql>) -> Sql {
-    let mut active = Vec::new();
-    for term in terms {
-        match term.constant_bool() {
-            Some(value) if value != and => return Sql::bool(value),
-            Some(_) => {}
-            None => active.push(term),
-        }
-    }
-    match active.len() {
-        0 => Sql::bool(and),
-        1 => active.pop().unwrap(),
-        _ => Sql::predicates(and, wrapped, active),
-    }
-}
-
 fn case_parts<T>(
     branches: impl IntoIterator<Item = (Sql, T)>,
     mut fallback: T,
 ) -> (Vec<(Sql, T)>, T) {
     let mut arms = Vec::new();
     for (when, then) in branches {
+        let when = when.truth_test();
         match (when.constant_bool(), when.is_untyped_null()) {
             (Some(false), _) | (_, true) => {}
             (Some(true), _) => {
@@ -208,7 +193,7 @@ fn case_parts<T>(
 
 fn scalar_case(branches: impl IntoIterator<Item = (Sql, Sql)>, fallback: Sql) -> Sql {
     let (arms, fallback) = case_parts(branches, fallback);
-    if arms.is_empty() {
+    if arms.iter().all(|(when, then)| then == &fallback && !when.local_failure()) {
         return fallback;
     }
     let fallback = (fallback != Sql::null()).then_some(fallback);
@@ -602,7 +587,7 @@ impl Value {
                 if let (Some((_, single)), None) = (roots.next(), roots.next()) {
                     return single.clone();
                 }
-                let present = predicates(
+                let present = Sql::predicates(
                     false,
                     false,
                     slots
@@ -1039,7 +1024,7 @@ fn compare(left: Value, right: Value, negate: bool) -> Result<Sql> {
         .into_iter()
         .zip(right.project(&layout)?)
         .map(|((_, left), (_, right))| component_equal(left, right));
-    let equal = predicates(true, true, parts);
+    let equal = Sql::predicates(true, true, parts);
     let result = if negate {
         Sql::unary(Unary::Not, equal, false)
     } else {
@@ -1106,7 +1091,7 @@ fn union_scalar_equality(union: &Value, scalar: &Value) -> Result<Option<Sql>> {
             ],
         ));
     }
-    let equal = predicates(false, true, matches);
+    let equal = Sql::predicates(false, true, matches);
     Ok(Some(scalar_case(
         [(
             Sql::predicates(
@@ -1486,7 +1471,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                             Part::Marker(Shape::Product { .. } | Shape::Unit) if !unit
                         )
                     }).map(|(_, value)| null_test(value, true));
-                        let test = predicates(false, true, matches);
+                        let test = Sql::predicates(false, true, matches);
                         scalar_case(
                             [(
                                 null_test(&Value::Flat(slots.clone()).present(), false),
@@ -2202,7 +2187,9 @@ fn lower(
             }
             for clause in &mut output.clauses {
                 match clause {
-                    Clause::Where(terms) => terms.retain(|term| term.constant_bool() != Some(true)),
+                    Clause::Where(terms) => {
+                        *terms = Sql::predicate_terms(true, std::mem::take(terms));
+                    }
                     Clause::Group(terms) => {
                         let mut seen = BTreeSet::new();
                         terms.retain(|term| seen.insert(term.clone()));

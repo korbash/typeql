@@ -1,6 +1,8 @@
 //! Optional development runner, distributed separately from the runtime executable.
 #[path = "../../examples/support/sql.rs"]
 mod sql;
+#[path = "typeql_check/probes.rs"]
+mod probes;
 use std::io::Read;
 use typeql_lsp::web::{
     settings::Settings,
@@ -31,6 +33,9 @@ fn main() {
         typeql_lsp::workspace::Workspace::verify_executable()?;
         if first == "--snowflake-native-timestamp" {
             return native_timestamp_fixture();
+        }
+        if first == "--probes" {
+            return probes::run(&args[1..]);
         }
         if first == "--profile" {
             if args.len() < 2 {

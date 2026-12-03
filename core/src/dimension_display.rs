@@ -93,10 +93,10 @@ pub(crate) fn returned_dimension(
     let Some((value, view)) = store.module_return(path)? else {
         // A failed module returns nothing; its own cause explains why.
         let module = store.module_namespace(path);
-        return Err(store
-            .module_failure_cause(&module)?
-            .unwrap_or_else(|| "saved file has no returned dimension".into())
-            .into());
+        return Err(match store.module_failure_cause(&module)? {
+            Some(cause) => cause.into(),
+            None => CoreError::Read(crate::ReadFailure::NoReturnedDimension),
+        });
     };
     if scope.path.is_none() {
         scope.path = Some(path.into());
@@ -134,9 +134,6 @@ pub(crate) fn compile(
         compile_projection(store, display, location.clone())
     })
     .map_err(|error| {
-        if let CoreError::Read(crate::ReadFailure::CyclicLookupGuards { searches, .. }) = error {
-            return CoreError::Read(crate::ReadFailure::CyclicLookupGuards { searches, location });
-        }
         if crate::interrupt::exhausted(&error) {
             if let (CoreError::Limit(message), Some(location)) = (&error, location) {
                 return CoreError::LocatedLimit {

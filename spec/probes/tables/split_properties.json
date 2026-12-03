@@ -1,0 +1,122 @@
+[
+  {
+    "database": "db",
+    "name": "E",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "AMOUNT",
+        "kind": "number"
+      },
+      {
+        "name": "LABEL",
+        "kind": "string"
+      },
+      {
+        "name": "FLAG",
+        "kind": "boolean"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "AMOUNT": 0,
+        "LABEL": null,
+        "FLAG": false
+      },
+      {
+        "ID": 5,
+        "AMOUNT": 7,
+        "LABEL": "five",
+        "FLAG": true
+      },
+      {
+        "ID": 6,
+        "AMOUNT": 11.5,
+        "LABEL": "six",
+        "FLAG": null
+      },
+      {
+        "ID": 9,
+        "AMOUNT": null,
+        "LABEL": "nine",
+        "FLAG": false
+      }
+    ]
+  },
+  {
+    "database": "db",
+    "name": "E1",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "AMOUNT",
+        "kind": "number"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "AMOUNT": 0
+      },
+      {
+        "ID": 5,
+        "AMOUNT": 7
+      },
+      {
+        "ID": 6,
+        "AMOUNT": 11.5
+      },
+      {
+        "ID": 9,
+        "AMOUNT": null
+      }
+    ]
+  },
+  {
+    "database": "db",
+    "name": "E2",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "LABEL",
+        "kind": "string"
+      },
+      {
+        "name": "FLAG",
+        "kind": "boolean"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "LABEL": null,
+        "FLAG": false
+      },
+      {
+        "ID": 5,
+        "LABEL": "five",
+        "FLAG": true
+      },
+      {
+        "ID": 6,
+        "LABEL": "six",
+        "FLAG": null
+      },
+      {
+        "ID": 9,
+        "LABEL": "nine",
+        "FLAG": false
+      }
+    ]
+  }
+]

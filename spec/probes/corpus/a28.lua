@@ -1,0 +1,30 @@
+local tq = require("typeql")
+local s = tq.namespace("s")
+local dwh = tq.namespace("dwh")
+tq.use(s)
+tq.set_default_namespace(s)
+local W = require("world")(s, dwh)
+local User, user, Bot, bot, Svc, svc, Deal, deal, ref = W.User, W.user, W.Bot, W.bot, W.Svc, W.svc, W.Deal, W.deal, W.ref
+local W2 = require("w2")(s, dwh)
+local T, t = W2.T, W2.t
+local O = tq.file_namespace("output")
+
+s.K = tq.dimension()
+local k = s.K:with_namespace(s)
+k:declare("id", tq.product{a = tq.Integer, b = tq.String}, {inverse = true})
+k:declare("v", tq.Integer)
+local kt = tq.catalog{schema = s.K, rows = {{A = 1, B = "x", V = 10}, {A = 2, B = "y", V = 20}, {A = 3, B = "x", V = 30}}}
+kt.A = k.id.a; kt.B = k.id.b; kt.V = k.v
+dwh.K = kt; k:from{dwh.K}
+local base = require("support")(s, dwh)
+local D, d = base("D", tq.Integer, {r = tq.Integer | nil, kb = tq.String | nil}, {{ID = 1, R = 1, KB = "x"}, {ID = 2, R = 2, KB = "y"}, {ID = 3, R = 3, KB = "x"}, {ID = 4, R = 3, KB = "y"}, {ID = 5, KB = "x"}, {ID = 6, R = 2}, {ID = 7}})
+s.KB = s.K:filter(k.v:gt(15))
+local kb = s.KB:with_namespace(s)
+
+s.K2 = s.KB:filter(k.id.b:eq("x"))
+local k2 = s.K2:with_namespace(s)
+local f = k2.id:inverse(tq.tuple{a = d.r, b = d.kb})
+local out = D:with_namespace(O)
+out.id = d.id
+out.f = f
+return out

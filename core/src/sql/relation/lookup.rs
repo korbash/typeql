@@ -475,10 +475,11 @@ impl Demand {
             return Ok(Self::Always);
         };
         let region = coverage.or(left.region, right.region)?;
-        Ok(if region == left.region {
+        Ok(if Arc::ptr_eq(&left, &right)
+            || (matches!((&left.kind, &right.kind), (GuardKind::Test, GuardKind::Test))
+                && left.sql == right.sql)
+        {
             Self::When(left)
-        } else if region == right.region {
-            Self::When(right)
         } else if let Some(sql) = coverage.independent(region) {
             if region == Region::ALL {
                 Self::Always
@@ -490,9 +491,19 @@ impl Demand {
                 }))
             }
         } else {
+            // A region can absorb another region without absorbing its
+            // evaluation order. The dominated term may be the only guard
+            // that can start a lookup before the dominating term is ready.
+            let sql = if region == left.region {
+                left.sql.clone()
+            } else if region == right.region {
+                right.sql.clone()
+            } else {
+                Sql::case([(left.sql.clone(), Sql::bool(true))], right.sql.clone())
+                    .component(None)
+            };
             Self::When(Arc::new(Guard {
-                sql: Sql::case([(left.sql.clone(), Sql::bool(true))], right.sql.clone())
-                    .component(None),
+                sql,
                 region,
                 kind: GuardKind::Or(left, right),
             }))
@@ -940,52 +951,6 @@ impl<'a> Available<'a> {
         Ok(known)
     }
 
-    /// Throughout this restriction a test can refer directly to the stage
-    /// that already provides its lookup, without rereading its permission.
-    fn scalar(&mut self, resolve: &mut Resolution<'_>, value: &Sql, within: Region) -> Result<Sql> {
-        let mut found = Vec::new();
-        dependencies(value, &mut |lookup| found.push(lookup.clone()))?;
-        let mut aliases = HashMap::new();
-        for lookup in found {
-            if let Some(Joined::Staged { columns, .. }) = self.joined.get(&lookup) {
-                for (region, _, alias) in columns {
-                    if self.coverage.except(within, *region)? == Region::EMPTY {
-                        aliases.insert(lookup.clone(), alias.as_str());
-                        break;
-                    }
-                }
-            }
-        }
-        if aliases.is_empty() {
-            return Ok(resolve.value(value));
-        }
-        Ok(value.rewrite_memo(
-            false,
-            true,
-            &mut |original, node| match node.0.as_ref() {
-                Expression::Found(lookup, column) => {
-                    Some(if let Some(alias) = aliases.get(lookup) {
-                        column.at(alias, &column.name)
-                    } else {
-                        self.joined
-                            .get(lookup)
-                            .map_or_else(Sql::null, |known| known.column(lookup, column))
-                    })
-                }
-                Expression::Shared(
-                    SharedKey::Planned(key) | SharedKey::GuardedPlanned(key, _),
-                    value,
-                ) if original != node => Some(
-                    value
-                        .clone()
-                        .marked(SharedKey::VersionedPlanned(*key, value.clone())),
-                ),
-                _ => None,
-            },
-            &mut HashMap::new(),
-        ))
-    }
-
     fn guard(
         &mut self,
         resolve: &mut Resolution<'_>,
@@ -1034,7 +999,7 @@ impl<'a> Available<'a> {
         }
         let ready = self.ready(value)?;
         let allowed = self.coverage.and(within, ready)?;
-        let test = self.scalar(resolve, value, allowed)?;
+        let test = resolve.value(value);
         if allowed == within {
             Ok(test)
         } else {
@@ -1089,6 +1054,15 @@ fn append_join(lookup: &Lookup, name: &str, staged: bool, joins: &mut Vec<JoinCl
     });
 }
 
+fn exclude_previous(previous: Option<&Joined>, active: Sql) -> Sql {
+    match previous {
+        Some(Joined::Staged { ready, .. }) => {
+            Sql::case([(ready.clone(), Sql::bool(false))], active)
+        }
+        _ => active,
+    }
+}
+
 /// Each lookup encountered on a fact is first demanded by a test or a key
 /// whose own lookups already ran on that fact. Within a cyclic component,
 /// advance these per-fact dependencies in order. With k distinct lookups,
@@ -1117,113 +1091,71 @@ fn stage_component<'a>(
                 let ready = available.ready(probe)?;
                 probe_region = available.coverage.and(probe_region, ready)?;
             }
-            let mut compact = available.coverage.is_total(request.region())?;
-            let ordered = |available: &mut Available<'_>| match request {
-                Demand::Always => Ok(Region::ALL),
-                Demand::When(condition) => available.demand(condition),
+            let request_region = request.region();
+            let ordered = match request {
+                Demand::Always => Region::ALL,
+                Demand::When(condition) => available.demand(condition)?,
             };
-            let mut region = if compact {
-                available.known(request.region())?
+            // The decision diagram can remove tests and reorder the remainder
+            // only if all of them are total. Subtraction can introduce tests
+            // from prior stages, so check the final region as well.
+            let exact = if available.coverage.is_total(request_region)? {
+                let known = available.known(request_region)?;
+                let discovered = available.coverage.and(known, probe_region)?;
+                let added = available.coverage.except(discovered, before)?;
+                (available.coverage.except(ordered, known)? == Region::EMPTY
+                    && available.coverage.is_total(added)?)
+                    .then_some(added)
             } else {
-                ordered(&mut available)?
+                None
             };
-            let mut discovered = available.coverage.and(region, probe_region)?;
-            let mut added = available.coverage.except(discovered, before)?;
-            if compact && !available.coverage.is_total(added)? {
-                compact = false;
-                region = ordered(&mut available)?;
-                discovered = available.coverage.and(region, probe_region)?;
-                added = available.coverage.except(discovered, before)?;
-            }
-            if added == Region::EMPTY {
-                continue;
-            }
-            let (active, ready) = if compact {
+            let (added, active) = if let Some(added) = exact {
                 let condition = available.coverage.render(added)?;
-                let active = Resolution::new(joined, true)
-                    .value(&condition)
-                    .component(None);
-                let permission = match joined.get(lookup) {
-                    Some(Joined::Staged { ready, .. }) => {
-                        either(ready.clone(), active.clone()).component(None)
-                    }
-                    _ => active.clone(),
-                };
-                (active, permission)
+                // The rendered expression is temporary. Its nodes cannot
+                // share the address-keyed memo for live guards and probes.
+                (added, Resolution::new(joined, true).value(&condition))
             } else {
                 let within = available.coverage.except(Region::ALL, before)?;
+                let eligible = available.coverage.and(ordered, probe_region)?;
+                let added = available.coverage.and(eligible, within)?;
+                if added == Region::EMPTY {
+                    continue;
+                }
                 let mut active = match request {
                     Demand::Always => Sql::bool(true),
                     Demand::When(condition) => available.guard(&mut resolve, condition, within)?,
                 };
-                if available.coverage.except(region, probe_region)? != Region::EMPTY {
+                if available.coverage.except(ordered, probe_region)? != Region::EMPTY {
                     for probe in lookup.probes() {
                         active = when(active, resolve.ready(probe)?);
                     }
                 }
-                let ready = match joined.get(lookup) {
-                    Some(Joined::Staged { ready, .. })
-                        if available.coverage.and(discovered, before)? != Region::EMPTY =>
-                    {
-                        active = Sql::case([(ready.clone(), Sql::bool(false))], active);
-                        either(ready.clone(), active.clone()).component(None)
-                    }
-                    Some(Joined::Staged { ready, .. }) => {
-                        either(ready.clone(), active.clone()).component(None)
-                    }
-                    _ => active.clone(),
-                };
-                (active, ready)
+                // guard() is simplified under within. Its SQL has no
+                // guarantee outside that region, even if the unsimplified
+                // demand is disjoint from the previous stage.
+                (added, exclude_previous(joined.get(lookup), active))
+            };
+            if added == Region::EMPTY {
+                continue;
+            }
+            let ready = match joined.get(lookup) {
+                Some(Joined::Staged { ready, .. }) => {
+                    either(ready.clone(), active.clone()).component(None)
+                }
+                _ => active.clone(),
             };
             let active = active.component(None);
-            let mut probes = lookup
-                .probes()
-                .into_iter()
-                .map(|probe| {
-                    let value = available.scalar(&mut resolve, probe, added)?;
-                    Ok(Sql::case([(active.clone(), value)], Sql::null()))
-                })
-                .collect::<Result<Vec<_>>>()?
-                .into_iter();
-            let rewritten = lookup.map_probes(&mut |_| probes.next().expect("one value per probe"));
+            let rewritten = lookup.map_probes(&mut |probe| {
+                Sql::case([(active.clone(), resolve.value(probe))], Sql::null())
+            });
             let complete = available.coverage.or(before, added)?;
             pending.push((lookup.clone(), rewritten, complete, added, active, ready));
         }
         if pending.is_empty() {
-            let blocked = keys
-                .iter()
-                .filter_map(|key| {
-                    let before = joined.get(key).map_or(Region::EMPTY, Joined::region);
-                    match available.coverage.except(demand(key).region(), before) {
-                        Ok(Region::EMPTY) => None,
-                        remaining => Some(remaining.map(|_| key)),
-                    }
-                })
-                .collect::<Result<Vec<_>>>()?;
-            if !blocked.is_empty() {
-                let labels = blocked
-                    .iter()
-                    .map(|key| {
-                        let mut inputs = std::collections::BTreeSet::new();
-                        for probe in key.probes() {
-                            probe.visit_columns(&mut |column| {
-                                inputs.insert(column.name.clone());
-                            });
-                        }
-                        format!(
-                            "{:?} ({})",
-                            key.relation,
-                            inputs.into_iter().collect::<Vec<_>>().join(", ")
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                return Err(crate::CoreError::Read(
-                    crate::ReadFailure::CyclicLookupGuards {
-                        searches: labels,
-                        location: None,
-                    },
-                ));
-            }
+            // Requests originate in an acyclic expression. On each row a
+            // first unserved read must have an already evaluable path from
+            // a root (including its probe). We have tried those paths.
+            // Remaining abstract regions assume a read that never occurs.
             break;
         }
         for (lookup, rewritten, complete, added, active, ready) in pending {

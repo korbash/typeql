@@ -88,7 +88,7 @@ required-features = ["sql-check"]
 [dependencies.rusqlite]
 version = "0.40.2"
 default-features = false
-features = ["bundled", "functions"]
+features = ["bundled", "functions", "hooks"]
 optional = true
 
 [dependencies.sqlparser]

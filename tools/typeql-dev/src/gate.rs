@@ -28,7 +28,11 @@ fn lua(sdk: &Path) -> Result<()> {
     for directory in ["lua", "spec", "examples"] {
         walk(&sdk.join(directory), &mut files)?;
     }
-    files.retain(|p| p.extension().is_some_and(|e| e == "lua"));
+    files.retain(|p| {
+        p.extension().is_some_and(|e| e == "lua")
+            // The probe runner syntax-checks the entire corpus in one Lua VM.
+            && !p.starts_with(sdk.join("spec/probes"))
+    });
     files.sort();
     let next = AtomicUsize::new(0);
     let failures = Mutex::new(Vec::new());
@@ -393,6 +397,10 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         rust_ok &= step!("Rust app", rust(sdk, "app", false, &mut details));
         if full {
             step!("Rust doctests app", cargo(sdk, "app", "test", &["--doc"]));
+            step!(
+                "SQL probe runner tests",
+                cargo(sdk, "app", "test", &["--release", "--features", "sql-check", "--bin", "typeql-check"])
+            );
         }
         if full || rust_ok {
             // The production saved_rebuild suite owns the 20-module functional
@@ -415,9 +423,22 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                     "Lua and SQL suites",
                     stop_owners(sdk).and_then(|()| sql_and_lua(sdk))
                 );
+                step!(
+                    "SQL regression probes",
+                    {
+                        let mut probes = Command::new(
+                            sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX))
+                        );
+                        probes.current_dir(sdk).args(["--probes", "."]);
+                        if !full {
+                            probes.arg("--gate");
+                        }
+                        run(&mut probes)
+                    }
+                );
                 step!("Zed", zed(sdk));
             } else {
-                for name in ["Lua syntax", "Lua and SQL suites", "Zed"] {
+                for name in ["Lua syntax", "Lua and SQL suites", "SQL regression probes", "Zed"] {
                     rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
                 }
             }
@@ -427,6 +448,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 "Rust app production",
                 "Lua syntax",
                 "Lua and SQL suites",
+                "SQL regression probes",
                 "Zed",
             ] {
                 rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
