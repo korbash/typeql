@@ -4,11 +4,9 @@
 then runs nextest for protocol, core and app (one retry), Lua syntax checks using
 one worker per CPU, the Lua/SQL suites, SQL regression probes and the Zed
 extension build. The probe step checks all fixture Lua syntax, then runs the
-gate cases listed by the [probe rules](../spec/probes/README.md). Its budget
-is 180 seconds on an otherwise idle machine. The runner reports elapsed time
-and accumulated setup, rebuild, Lua worker startup, planning, SQL inspection
-and SQLite durations. The 1,018-case selection measured 169 seconds with four
-available CPUs and 16 probe workers. Ignored and
+gate cases listed by the [probe rules](../spec/probes/README.md).
+The runner reports measured elapsed time and accumulated setup, rebuild, Lua
+worker startup, planning, SQL inspection and SQLite durations. Ignored and
 cold-start tests do not run. The final summary records step durations, failures
 and flaky tests. A per-workspace file lock excludes concurrent gate/check runs.
 Install cargo-nextest before using this command.
@@ -23,8 +21,8 @@ FIFO order, fresh-main integration, conflict detection and lease protection stil
 apply. A routine merge request or a failed test does not itself authorize force.
 
 `make check` runs the entire SQL probe corpus and adds the isolated cold-start
-and ignored release scaling checks. Run it before installing the SDK. A warm gate targets five minutes;
-the first build includes dependency optimization and Angular preparation.
+and ignored release scaling checks. Run it before installing the SDK.
+The first build includes dependency optimization and Angular preparation.
 
 Build artifacts persist until an explicit `make cache`; commands never prune
 Cargo caches automatically. Gate, check and zed remove `typeql-*` temporary

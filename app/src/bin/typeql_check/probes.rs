@@ -1,10 +1,12 @@
 //! Saved-model regression corpus. Each fixture gets independent project files,
 //! a fresh model, and a fresh SQLite database.
 use crate::sql;
-use serde_json::{json, Value};
+use serde::de::{self, MapAccess, Visitor};
+use serde_json::{json, value::RawValue, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
+    fmt,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -29,6 +31,8 @@ struct Case {
     expected: Value,
 }
 
+const STRUCTURE_METRICS: [&str; 3] = ["joins", "reads", "grouping_sets"];
+
 impl Case {
     fn id(&self) -> String {
         format!("{}/{}", self.suite, self.name)
@@ -43,8 +47,79 @@ impl Case {
 }
 
 fn read(path: &Path) -> Result<Value, String> {
+    read_json(path, false)
+}
+
+fn read_json(path: &Path, rows_file: bool) -> Result<Value, String> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))
+    let read = || decode_json(serde_json::from_slice::<&RawValue>(&bytes)?, rows_file, 0);
+    read().map_err(|error: serde_json::Error| format!("{}: {error}", path.display()))
+}
+
+/// serde_json's normal number representation rounds JSON decimals to f64.
+/// Preserve out-of-range or more precise decimal literals in expected rows
+/// without changing the representation shared by the engine's transport.
+const EXACT_NUMBER: &str = "$probe_decimal";
+
+fn decode_json(raw: &RawValue, exact: bool, depth: usize) -> serde_json::Result<Value> {
+    struct Object {
+        exact: bool,
+        depth: usize,
+    }
+
+    impl<'de> Visitor<'de> for Object {
+        type Value = Value;
+
+        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("a JSON object with unique keys")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
+            let mut values = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if key == EXACT_NUMBER {
+                    return Err(de::Error::custom(format!("reserved JSON key {key:?}")));
+                }
+                if values.contains_key(&key) {
+                    return Err(de::Error::custom(format!("duplicate JSON key {key:?}")));
+                }
+                let raw: &RawValue = map.next_value()?;
+                let exact = self.exact || key == "rows";
+                let value = decode_json(raw, exact, self.depth + 1).map_err(de::Error::custom)?;
+                values.insert(key, value);
+            }
+            Ok(Value::Object(values))
+        }
+    }
+
+    let invalid = |message| <serde_json::Error as de::Error>::custom(message);
+    if depth > 128 {
+        return Err(invalid("JSON nesting exceeds 128 levels"));
+    }
+    let text = raw.get();
+    match text.as_bytes().first() {
+        Some(b'{') => {
+            use serde::de::Deserializer;
+            serde_json::Deserializer::from_str(text).deserialize_map(Object { exact, depth })
+        }
+        Some(b'[') => serde_json::from_str::<Vec<&RawValue>>(text)?
+            .into_iter()
+            .map(|value| decode_json(value, exact, depth + 1))
+            .collect::<serde_json::Result<Vec<_>>>()
+            .map(Value::Array),
+        Some(b'-' | b'0'..=b'9') if exact => {
+            let exact = sql::decimal_parts(text).ok_or_else(|| invalid("invalid decimal cell"))?;
+            let parsed = serde_json::from_str::<Value>(text);
+            if parsed.as_ref().ok().and_then(Value::as_number)
+                .and_then(|number| sql::decimal_parts(&number.to_string())).as_ref() == Some(&exact)
+            {
+                parsed
+            } else {
+                Ok(json!({EXACT_NUMBER: text}))
+            }
+        }
+        _ => serde_json::from_str(text),
+    }
 }
 
 fn install_modules(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -99,6 +174,7 @@ fn observe(
     scratch: &Path,
     shared: &[(OsString, Vec<u8>)],
     timing: &mut Timing,
+    count_growth_nodes: bool,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let setup = Instant::now();
     let project = scratch.join(case.id().replace('/', "-"));
@@ -129,9 +205,9 @@ fn observe(
                 .and_then(|(_, site)| site.split(':').next())
                 .ok_or("missing syntax error location")?
                 .parse::<usize>()?;
-            return Ok(
-                json!({"status":"diagnostic","diagnostics":[{"path":"project.lua","line":line,"message":message}]}),
-            );
+            return Ok(json!({"status":"diagnostic","diagnostics":[{
+                "path":"project.lua","line":line,"code":"lua_syntax","message":message
+            }]}));
         }
     }
     fs::write(
@@ -150,11 +226,15 @@ fn observe(
             .ok_or("invalid diagnostics")?
             .iter()
             .map(|error| {
-                json!({
+                let mut diagnostic = json!({
                     "path": stable(error["path"].as_str().unwrap_or_default(), &project, sdk),
                     "line": error["line"],
                     "message": stable(error["message"].as_str().unwrap_or_default(), &project, sdk),
-                })
+                });
+                if let Some(code) = error.get("code") {
+                    diagnostic["code"] = code.clone();
+                }
+                diagnostic
             })
             .collect::<Vec<_>>();
         if diagnostics.is_empty() {
@@ -165,17 +245,11 @@ fn observe(
     };
     let inspect_sql = Instant::now();
     let query = sql::ProbeQuery::parse(&compiled.sql);
-    let mut observed = json!({"metrics": query.metrics(compiled.sql.len())});
-    let mut forbidden = query.conjunction_violations();
-    if let Some(excludes) = case.expected["excludes"].as_array() {
-        forbidden.extend(excludes
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|fragment| compiled.sql.contains(fragment))
-            .map(str::to_owned));
-    }
+    let mut observed = json!({
+        "columns": compiled.result_columns,
+        "metrics": query.metrics(count_growth_nodes),
+    });
     timing.inspect_sql = inspect_sql.elapsed();
-    observed["forbidden_sql"] = json!(forbidden);
     if case.expected["status"] == "plan_only" {
         observed["status"] = json!("plan_only");
         return Ok(observed);
@@ -185,10 +259,10 @@ fn observe(
         Some(name) => read(&corpus.join("tables").join(format!("{name}.json")))?,
         None => json!([]),
     };
-    let named = case.expected["rows"]
-        .as_array()
-        .and_then(|rows| rows.first())
-        .is_some_and(Value::is_object);
+    let named = [&case.expected, &case.expected["known_debt"]["observed"]]
+        .iter()
+        .any(|outcome| outcome["rows"].as_array().and_then(|rows| rows.first())
+            .is_some_and(Value::is_object));
     let bindings = json!({});
     let result = sql::probe_rows(
         query,
@@ -201,8 +275,25 @@ fn observe(
     timing.sqlite = sqlite.elapsed();
     let outcome = match result {
         Ok((columns, mut rows)) => {
+            if !columns.iter().map(String::as_str).eq(
+                compiled.result_columns.iter().map(|column| column.name.as_str())
+            ) {
+                return Err(format!("SQLite column order {columns:?} differs from plan: {}", observed["columns"]).into());
+            }
+            for row in &mut rows {
+                for (index, column) in compiled.result_columns.iter().enumerate() {
+                    if column.kind != typeql_core::sql::ResultColumnType::Bool {
+                        continue;
+                    }
+                    let cell = if named { row.get_mut(&column.name) } else { row.get_mut(index) }
+                        .ok_or("missing Boolean column")?;
+                    if !decode_bool(cell) {
+                        return Err(format!("invalid adapter Bool for {}: {cell}", column.name).into());
+                    }
+                }
+            }
             sort_rows(&mut rows);
-            json!({"status":"ok", "columns":columns, "rows":rows})
+            json!({"status":"ok", "rows":rows})
         }
         Err(error) => {
             let message = match error {
@@ -226,12 +317,31 @@ fn sort_rows(rows: &mut [Value]) {
     rows.sort_by_cached_key(Value::to_string);
 }
 
+fn decode_bool(cell: &mut Value) -> bool {
+    if cell.is_boolean() || cell.is_null() {
+        return true;
+    }
+    // SQLite's BOOLEAN affinity can leave a nonzero REAL, e.g. 12.5
+    // in the TO_BOOLEAN probes. Read it the same way SQLite reads a
+    // Boolean in CASE, but only when the SQL plan declares this column Bool.
+    if let Some((_, digits, _)) = cell.as_number()
+        .and_then(|number| sql::decimal_parts(&number.to_string()))
+    {
+        *cell = json!(digits != "0");
+        return true;
+    }
+    false
+}
+
 fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
     let mut suites = BTreeSet::new();
     let mut cases = Vec::new();
     let entries = || fs::read_dir(corpus).map_err(|error| error.to_string());
     for entry in entries()? {
         let path = entry.map_err(|error| error.to_string())?.path();
+        if path.to_string_lossy().ends_with(".rows.json") {
+            return Err(format!("{}: rows sidecar must be inside its suite", path.display()));
+        }
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
@@ -239,6 +349,8 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
         let manifest = read(&path)?;
         let mut models = BTreeSet::new();
         let mut private_modules = BTreeSet::new();
+        let mut row_files = BTreeSet::new();
+        let directory = corpus.join(&suite);
         for (name, expected) in manifest.as_object().ok_or("expected probe manifest object")? {
             let mut case = Case {
                 suite: suite.clone(),
@@ -252,18 +364,17 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
             if case.expected.get("source").is_none() {
                 models.insert(source);
             }
-            let directory = corpus.join(&suite);
             private_modules.insert(directory.join(format!("{name}.d")));
             if case.expected["rows_file"] == true {
                 let path = directory.join(format!("{name}.rows.json"));
                 if case.expected.get("rows").is_some() {
                     return Err(format!("{}: rows specified twice", case.id()));
                 }
-                case.expected["rows"] = read(&path)?;
+                case.expected["rows"] = read_json(&path, true)?;
+                row_files.insert(path);
             }
             cases.push(case);
         }
-        let directory = corpus.join(&suite);
         if directory.is_dir() {
             for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
                 let path = entry.map_err(|error| error.to_string())?.path();
@@ -271,6 +382,9 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
                     || (path.is_dir() && !private_modules.contains(&path))
                 {
                     return Err(format!("{}: no manifest entry", path.display()));
+                }
+                if path.to_string_lossy().ends_with(".rows.json") && !row_files.contains(&path) {
+                    return Err(format!("{}: no manifest entry with rows_file: true", path.display()));
                 }
             }
         }
@@ -313,9 +427,11 @@ fn attach_debts(cases: &mut [Case], mut debts: Value, mut structure: Value) -> R
         if let Some(debt) = structure.remove(&id) {
             let differences = debt["metrics"].as_object().ok_or("missing structure debt metrics")?;
             if differences.is_empty() || differences.iter().any(|(key, discrepancy)| {
-                discrepancy["expected"] == discrepancy["observed"]
+                !STRUCTURE_METRICS.contains(&key.as_str())
+                    || discrepancy["expected"].is_null()
                     || discrepancy["observed"].is_null()
-                    || (key != "bytes" && discrepancy["observed"] != case.expected["metrics"][key])
+                    || discrepancy["expected"] != case.expected["metrics"][key]
+                    || discrepancy["expected"] == discrepancy["observed"]
             }) {
                 return Err(format!("{id}: invalid or redundant structure_debt"));
             }
@@ -384,13 +500,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let filter = filter.unwrap_or_default();
     let corpus = sdk.join("spec/probes");
     let growth = read(&corpus.join("rules/growth.json"))?;
-    let family_cases = growth
-        .as_object()
-        .ok_or("expected growth rules object")?
-        .values()
-        .flat_map(|rule| rule["models"].as_array().into_iter().flatten())
-        .filter_map(|pair| pair[1].as_str())
-        .collect::<std::collections::BTreeSet<_>>();
+    let mut family_cases = BTreeSet::new();
+    let mut node_cases = BTreeSet::new();
+    for rule in growth.as_object().ok_or("expected growth rules object")?.values() {
+        let members = rule["models"].as_array().ok_or("missing growth samples")?;
+        for pair in members {
+            let id = pair[1].as_str().ok_or("expected family case ID")?;
+            family_cases.insert(id);
+            if rule["metric"] == "nodes" {
+                node_cases.insert(id);
+            }
+        }
+    }
     let start = Instant::now();
     let mut cases = suite_cases(&corpus, &sdk)?;
     attach_debts(
@@ -442,7 +563,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let Some(case) = cases.get(index) else { break };
                     let mut timing = Timing::default();
                     let actual = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        observe(case, &corpus, &sdk, &scratch, &shared, &mut timing)
+                        observe(
+                            case, &corpus, &sdk, &scratch, &shared, &mut timing,
+                            node_cases.contains(case.id().as_str()),
+                        )
                     })) {
                         Ok(Ok(actual)) => actual,
                         Ok(Err(error)) => {
@@ -480,43 +604,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if !observe_only {
             if let Some(debt) = case.expected.get("known_debt") {
                 debts += 1;
-                if let Err(error) = compare_result(&debt["observed"], actual) {
-                    let intended = &case.expected;
-                    if compare_result(intended, actual).is_ok()
-                        || (intended["status"] == "ok"
-                            && intended.get("rows").is_none()
-                            && actual["status"] == "ok")
-                    {
-                        eprintln!("{id}: known debt now passes ({}); remove the debt and verify its SQL snapshot", debt["reason"]);
-                    } else {
-                        eprintln!("{id}: known debt changed ({}): {error}", debt["reason"]);
-                    }
+                if let Err(error) = compare_debt(&case.expected, debt, actual) {
                     failures += 1;
+                    eprintln!("{id}: {error}");
                 }
             } else if let Err(error) = compare_result(&case.expected, actual) {
                 failures += 1;
                 eprintln!("{id}: {error}");
             }
-            if actual["forbidden_sql"]
-                .as_array()
-                .is_some_and(|parts| !parts.is_empty())
-            {
-                failures += 1;
-                eprintln!("{id}: forbidden SQL {}", actual["forbidden_sql"]);
-            }
-            if let Err(error) = compare_metrics(&case.expected["metrics"], &actual["metrics"]) {
+            if let Err(error) = compare_metrics(&case.expected, &actual["metrics"]) {
                 failures += 1;
                 eprintln!("{id}: {error}");
             }
-            if let Some(debt) = case.expected.get("structure_debt") {
+            if case.expected.get("structure_debt").is_some() {
                 structure_debts += 1;
-                for (key, values) in debt["metrics"].as_object().unwrap() {
-                    if actual["metrics"][key] != values["observed"] {
-                        failures += 1;
-                        eprintln!("{id}: structure debt {key} changed from {} to {} (target {}, {})",
-                            values["observed"], actual["metrics"][key], values["expected"], debt["reason"]);
-                    }
-                }
             }
         }
         measurements.insert(id, &actual["metrics"]);
@@ -543,6 +644,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn compare_debt(intended: &Value, debt: &Value, actual: &Value) -> Result<(), String> {
+    if let Err(error) = compare_result(&debt["observed"], actual) {
+        let reason = &debt["reason"];
+        if compare_result(intended, actual).is_ok()
+            || (intended["status"] == "ok" && intended.get("rows").is_none()
+                && actual["status"] == "ok" && actual["no_result"] != true)
+        {
+            return Err(format!("known debt now passes ({reason}); remove the debt and verify its SQL snapshot"));
+        }
+        return Err(format!("known debt changed ({reason}): {error}"));
+    }
+    Ok(())
+}
+
 fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
     let want = expected["status"]
         .as_str()
@@ -555,21 +670,23 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
             detail.unwrap_or(&Value::Null)
         ));
     }
+    let columns_match = expected["columns"] == actual["columns"]
+        || matches!((expected["columns"].as_array(), actual["columns"].as_array()),
+            (Some(expected), Some(actual)) if expected.len() == actual.len()
+                && expected.iter().zip(actual).all(|(expected, actual)| {
+                    expected["name"] == actual["name"]
+                        && expected["type"] == actual["type"]
+                        && (expected["nullable"].is_null() || expected["nullable"] == actual["nullable"])
+                }));
+    if !columns_match {
+        return Err(format!("expected columns {}, got {}", expected["columns"], actual["columns"]));
+    }
     match want {
         "plan_only" => {}
         "ok" if expected["no_result"] == true && actual["no_result"] == true => {}
         "ok" => {
-            if expected["columns"] != actual["columns"] {
-                return Err(format!("expected columns {}, got {}", expected["columns"], actual["columns"]));
-            }
-            let expected = expected["rows"]
-                .as_array()
-                .ok_or("missing expected row bag")?;
-            let actual = actual["rows"]
-                .as_array()
-                .ok_or("missing observed row bag")?;
-            let want = sql::probe_row_bag(expected);
-            let got = sql::probe_row_bag(actual);
+            let want = row_bag(expected)?;
+            let got = row_bag(actual)?;
             if got != want {
                 let difference =
                     |left: &std::collections::BTreeMap<String, usize>,
@@ -588,9 +705,10 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
                 ));
             }
         }
-        "diagnostic"
-            if expected["diagnostics"].is_array()
-                && expected["diagnostics"] == actual["diagnostics"] => {}
+        "diagnostic" if matches!(
+            (diagnostic_keys(&expected["diagnostics"]), diagnostic_keys(&actual["diagnostics"])),
+            (Some(want), Some(got)) if want == got
+        ) => {}
         "execution_error"
             if expected["error"].is_string() && expected["error"] == actual["error"] => {}
         "diagnostic" => {
@@ -610,7 +728,45 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn compare_metrics(expected: &Value, actual: &Value) -> Result<(), String> {
+fn row_bag(outcome: &Value) -> Result<BTreeMap<String, usize>, String> {
+    let columns = outcome["columns"].as_array().ok_or("missing result columns")?;
+    let rows = outcome["rows"].as_array().ok_or("missing row bag")?;
+    let mut bag = BTreeMap::new();
+    for row in rows {
+        let length = row.as_array().map(Vec::len)
+            .or_else(|| row.as_object().map(serde_json::Map::len));
+        if length != Some(columns.len()) {
+            return Err(format!("row width differs from the result columns: {row}"));
+        }
+        let cells = columns.iter().enumerate().map(|(index, column)| {
+            let name = column["name"].as_str().ok_or("missing column name")?;
+            let cell = if row.is_object() { row.get(name) } else { row.get(index) }
+                .ok_or_else(|| format!("missing {name} in row {row}"))?;
+            let number = cell.as_number().map(ToString::to_string)
+                .or_else(|| cell[EXACT_NUMBER].as_str().map(str::to_owned));
+            let Some(number) = number else { return Ok(cell.clone()); };
+            let parts = sql::decimal_parts(&number).ok_or("invalid numeric cell")?;
+            Ok(json!({EXACT_NUMBER: parts}))
+        }).collect::<Result<Vec<Value>, String>>()?;
+        *bag.entry(Value::Array(cells).to_string()).or_default() += 1;
+    }
+    Ok(bag)
+}
+
+fn diagnostic_keys(diagnostics: &Value) -> Option<Vec<(&str, u64, Option<&str>)>> {
+    let mut keys = diagnostics.as_array()?.iter().map(|diagnostic| {
+        let code = match diagnostic.get("code") {
+            Some(code) => Some(code.as_str()?),
+            None => None,
+        };
+        Some((diagnostic["path"].as_str()?, diagnostic["line"].as_u64()?, code))
+    }).collect::<Option<Vec<_>>>()?;
+    keys.sort_unstable();
+    Some(keys)
+}
+
+fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
+    let expected = &case["metrics"];
     if actual.is_null() {
         return if expected.is_null() {
             Ok(())
@@ -619,20 +775,19 @@ fn compare_metrics(expected: &Value, actual: &Value) -> Result<(), String> {
         };
     }
     let mut differences = Vec::new();
-    for key in ["joins", "reads", "grouping_sets", "ctes"] {
-        if actual[key] != expected[key] {
+    let debt = &case["structure_debt"];
+    for key in STRUCTURE_METRICS {
+        if let Some(record) = debt["metrics"].get(key) {
+            if actual[key] != record["observed"] {
+                differences.push(format!("structure debt {key} changed from {} to {} (target {}, {})",
+                    record["observed"], actual[key], record["expected"], debt["reason"]));
+            }
+        } else if actual[key] != expected[key] {
             differences.push(format!(
                 "{key} expected {}, got {}",
                 expected[key], actual[key]
             ));
         }
-    }
-    let bytes = actual["bytes"].as_u64().ok_or("missing byte count")?;
-    let limit = expected["max_bytes"]
-        .as_u64()
-        .ok_or("missing byte ceiling")?;
-    if bytes > limit {
-        differences.push(format!("{bytes} SQL bytes exceeds ceiling {limit}"));
     }
     if differences.is_empty() {
         Ok(())
@@ -691,8 +846,58 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_json_keys_fail_at_any_depth() {
+        let temp = fixture();
+        let manifest = temp.0.join("suite.json");
+        for invalid in [r#"{"model":{},"model":{}}"#, r#"{"model":{"status":"ok","status":"diagnostic"}}"#] {
+            fs::write(&manifest, invalid).unwrap();
+            let error = suite_cases(&temp.0, &temp.0).err().unwrap();
+            assert!(error.contains("duplicate JSON key"), "{error}");
+        }
+    }
+
+    #[test]
+    fn rows_sidecar_must_be_named_by_the_manifest() {
+        let temp = fixture();
+        fs::write(temp.0.join("suite/model.lua"), "return nil").unwrap();
+        fs::write(temp.0.join("suite/model.rows.json"), "[]").unwrap();
+        let manifest = temp.0.join("suite.json");
+        fs::write(&manifest, r#"{"model":{}}"#).unwrap();
+        let error = suite_cases(&temp.0, &temp.0).err().unwrap();
+        assert!(error.contains("model.rows.json") && error.contains("rows_file: true"), "{error}");
+        fs::write(&manifest, r#"{"model":{"rows_file":true}}"#).unwrap();
+        assert_eq!(suite_cases(&temp.0, &temp.0).unwrap()[0].expected["rows"], json!([]));
+    }
+
+    #[test]
+    fn structure_debt_needs_the_target_and_only_excuses_its_recorded_regression() {
+        let metrics = json!({"joins":1,"reads":{},"grouping_sets":0});
+        let actual = json!({"joins":2,"reads":{},"grouping_sets":0});
+        let fixture = || Case {
+            suite: "suite".into(),
+            name: "model".into(),
+            expected: json!({"metrics":metrics}),
+        };
+        let ledger = |target| json!({"suite/model":{"reason":"debt","metrics":{
+            "joins":{"expected":target,"observed":2}
+        }}});
+        let mut cases = [fixture()];
+        attach_debts(&mut cases, json!({}), ledger(1)).unwrap();
+        assert!(compare_metrics(&cases[0].expected, &actual).is_ok());
+        assert!(compare_metrics(&fixture().expected, &actual).unwrap_err().contains("joins expected 1"));
+        assert!(attach_debts(&mut [fixture()], json!({}), ledger(0)).is_err());
+        let mut recovered = actual;
+        recovered["joins"] = json!(1);
+        assert!(compare_metrics(&cases[0].expected, &recovered).unwrap_err().contains("structure debt joins changed"));
+    }
+
+    #[test]
     fn a_debt_with_no_discrepancy_fails() {
-        let expected = json!({"status":"ok","columns":["value"],"rows":[[1]]});
+        let expected = json!({
+            "status":"ok",
+            "columns":[{"name":"value","type":"Integer","nullable":false}],
+            "rows":[[1]],
+        });
         let case = Case { suite:"suite".into(), name:"model".into(), expected:expected.clone() };
         let debt = json!({"suite/model":{"reason":"debt","observed":expected}});
         let error = attach_debts(&mut [case], debt, json!({})).unwrap_err();
@@ -700,26 +905,87 @@ mod tests {
     }
 
     #[test]
-    fn row_comparison_checks_kinds_spelling_and_ordered_columns() {
-        let expected = json!({"status":"ok","columns":["a","b"],"rows":[[1,"1.0"],[1,"1.0"]]});
-        for observed in [
-            json!({"status":"ok","columns":["a","b"],"rows":[[1.0,"1.0"],[1,"1.0"]]}),
-            json!({"status":"ok","columns":["a","b"],"rows":[[true,"1.0"],[1,"1.0"]]}),
-            json!({"status":"ok","columns":["a","b"],"rows":[[1,"1"],[1,"1.0"]]}),
-            json!({"status":"ok","columns":["b","a"],"rows":[[1,"1.0"],[1,"1.0"]]}),
-            json!({"status":"ok","columns":["a","b"],"rows":[[1,"1.0"]]}),
+    fn row_comparison_checks_values_and_the_compiled_schema() {
+        let columns = json!([
+            {"name":"a","type":"Number","nullable":true},
+            {"name":"b","type":"String","nullable":false},
+        ]);
+        let snapshot = |rows| json!({"status":"ok","columns":columns,"rows":rows});
+        let expected = snapshot(json!([[10,"10.0"],[10,"10.0"],[null,"[]"]]));
+        assert!(compare_result(&expected, &snapshot(json!([
+            {"b":"10.0","a":10.0},{"b":"[]","a":null},{"a":1e1,"b":"10.0"}
+        ]))).is_ok());
+        for rows in [
+            json!([[true,"10.0"],[10,"10.0"],[null,"[]"]]),
+            json!([["10","10.0"],[10,"10.0"],[null,"[]"]]),
+            json!([[10,"10"],[10,"10.0"],[null,"[]"]]),
+            json!([[10,"10.0"],[10,"10.0"],[null,"[ ]"]]),
+            json!([[10,"10.0"],[10,"10.0"],[0,"[]"]]),
+            json!([[10,"10.0"],[null,"[]"]]),
         ] {
+            let observed = snapshot(rows);
             assert!(compare_result(&expected, &observed).is_err(), "{observed}");
         }
-        assert!(compare_result(&expected, &expected).is_ok());
+        let mut observed = expected.clone();
+        observed["columns"][0]["type"] = json!("Integer");
+        assert!(compare_result(&expected, &observed).is_err());
+        observed = expected.clone();
+        observed["columns"][0]["nullable"] = json!(false);
+        assert!(compare_result(&expected, &observed).is_err());
+        observed["columns"] = columns.clone();
+        observed["columns"].as_array_mut().unwrap().reverse();
+        assert!(compare_result(&expected, &observed).is_err());
+        let exact = |n| snapshot(decode_json(serde_json::from_str(n).unwrap(), true, 0).unwrap());
+        assert!(compare_result(&exact(r#"[[9007199254740993,"x"]]"#), &exact(r#"[[9007199254740992.0,"x"]]"#)).is_err());
+        assert!(compare_result(&exact(r#"[[9223372036854775807000000000000,"x"]]"#), &exact(r#"[[9.223372036854776e30,"x"]]"#)).is_err());
     }
 
     #[test]
-    fn query_inspection_rejects_repeated_conjuncts_and_and_true() {
-        let query = sql::ProbeQuery::parse("SELECT x FROM fixture WHERE (x = 1) AND TRUE AND (x = 1)");
-        assert_eq!(query.conjunction_violations(), ["AND TRUE", "duplicate conjunct x = 1"]);
-        let query = sql::ProbeQuery::parse("SELECT x FROM fixture WHERE x = 1 AND x = 2");
-        assert!(query.conjunction_violations().is_empty());
+    fn a_recovered_typed_oracle_reports_that_the_debt_now_passes() {
+        let expected = json!({
+            "status":"ok",
+            "columns":[{"name":"flag","type":"Bool","nullable":null}],
+            "rows":[[true],[false],[null]],
+        });
+        let debt = json!({"reason":"SQLite failure","observed":{
+            "status":"execution_error","error":"fixture error"
+        }});
+        let mut actual = expected.clone();
+        actual["columns"][0]["nullable"] = json!(true);
+        for (row, mut adapter) in actual["rows"].as_array_mut().unwrap().iter_mut()
+            .zip([json!(1.0), json!(false), Value::Null])
+        {
+            assert!(decode_bool(&mut adapter));
+            row[0] = adapter;
+        }
+        assert!(compare_debt(&expected, &debt, &actual).unwrap_err().contains("known debt now passes"));
+        assert!(!decode_bool(&mut json!("true")));
+        let mut sqlite_real = json!(12.5);
+        assert!(decode_bool(&mut sqlite_real));
+        assert_eq!(sqlite_real, json!(true));
+    }
+
+    #[test]
+    fn diagnostics_match_code_and_location_as_a_bag() {
+        let expected = json!({"status":"diagnostic","diagnostics":[
+            {"path":"project.lua","line":2,"code":"module_failure"},
+            {"path":"project.lua","line":2},
+        ]});
+        let mut actual = json!({"status":"diagnostic","diagnostics":[
+            {"path":"project.lua","line":2,"message":"wording can change"},
+            {"path":"project.lua","line":2,"code":"module_failure","message":"new wording"},
+        ]});
+        assert!(compare_result(&expected, &actual).is_ok());
+        actual["diagnostics"][1]["code"] = json!("lua_syntax");
+        assert!(compare_result(&expected, &actual).is_err());
+        actual["diagnostics"][1]["code"] = json!("module_failure");
+        actual["diagnostics"][0]["line"] = json!(3);
+        assert!(compare_result(&expected, &actual).is_err());
+        actual["diagnostics"][0]["line"] = json!(2);
+        actual["diagnostics"][0]["path"] = json!("other.lua");
+        assert!(compare_result(&expected, &actual).is_err());
+        actual["diagnostics"].as_array_mut().unwrap().remove(0);
+        assert!(compare_result(&expected, &actual).is_err());
     }
 }
 

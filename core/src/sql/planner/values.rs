@@ -7,7 +7,7 @@ use super::{defect, guard, unsupported, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
 use crate::semantic_plan::values::{Completed, Value as Plan};
 use crate::semantic_plan::Expr;
-use crate::sql::relation::{Call, Literal, Unary, ValueOp};
+use crate::sql::relation::{Call, Expression, Literal, NativeOp, Unary, ValueOp};
 use crate::sql::{scalar, scalar::PhysicalType, ParameterRole, Sql};
 use crate::storage::{CellFormula, CellId};
 
@@ -657,8 +657,27 @@ impl Planner<'_> {
             .map(|value| value.sql.physical())
             .collect::<std::collections::BTreeSet<_>>();
         let multi = carriers.len() > 1;
-        // One selected-arm number names the whole decision. A component of
-        // arm k reads equality with this number, never a copied prefix.
+        // One selected-arm number names the whole decision if its guard
+        // needs the preceding tests. A sole condition, or a total Boolean
+        // preceded only by null tests of that same value, can guard its
+        // own arm: TRUE never selects any of those preceding arms.
+        let sole_arm = arms.len() == 1;
+        let direct = if sole_arm {
+            Some((1, arms[0].0.clone()))
+        } else {
+            arms.iter().enumerate().skip(1).find_map(|(index, (when, _))| {
+                (when.physical() == PhysicalType::Bool
+                    && !when.row_may_raise()
+                    && arms[..index].iter().all(|(earlier, _)| match earlier.0.as_ref() {
+                        Expression::Value(ValueOp::IsNull(false), parts)
+                        | Expression::Native(NativeOp::IsNull { negated: false, .. }, parts) => {
+                            parts[0] == *when
+                        }
+                        _ => false,
+                    }))
+                .then(|| (index as i64 + 1, when.clone()))
+            })
+        };
         let selected = Sql::case(
             arms.iter()
                 .enumerate()
@@ -666,10 +685,9 @@ impl Planner<'_> {
             Sql::int(0),
         )
         .component(None);
-        let only_condition = (arms.len() == 1).then(|| arms[0].0.clone());
-        let selects = |index| match (&only_condition, index) {
-            (Some(when), 1) => when.clone(),
-            (Some(when), 0) => Sql::unary(
+        let selects = |index| match (&direct, index) {
+            (Some((arm, when)), index) if index == *arm => when.clone(),
+            (Some((_, when)), 0) if sole_arm => Sql::unary(
                 Unary::Not,
                 Sql::value(ValueOp::Coalesce, [when.clone(), Sql::bool(false)]),
                 true,

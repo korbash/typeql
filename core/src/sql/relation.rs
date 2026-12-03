@@ -658,9 +658,8 @@ impl Sql {
         mut fallback: Option<Self>,
     ) -> Self {
         let mut kept = Vec::new();
-        for (mut when, then) in arms {
+        for (when, then) in arms {
             if base.is_none() {
-                when = when.truth_test();
                 match when.constant_bool() {
                     Some(false) => continue,
                     Some(true) => {
@@ -685,50 +684,6 @@ impl Sql {
                 .chain(kept.into_iter().flat_map(|(when, then)| [when, then]))
                 .chain(fallback),
         )
-    }
-
-    /// Keep a test of the selected arm in Boolean form when the only
-    /// earlier arm is a null check of that Boolean. The comparison and
-    /// the Boolean select the same rows in CASE and WHERE, even for NULL.
-    pub(super) fn truth_test(self) -> Self {
-        fn bare(mut value: &Sql) -> &Sql {
-            loop {
-                match value.0.as_ref() {
-                    Expression::Shared(_, input) => value = input,
-                    Expression::Native(NativeOp::Parenthesized, parts) => value = &parts[0],
-                    _ => return value,
-                }
-            }
-        }
-        let Expression::Native(
-            NativeOp::Binary { op: Binary::Operator(Operator::Equal), .. },
-            parts,
-        ) = bare(&self).0.as_ref() else { return self };
-        let [decision, target] = parts.as_slice() else { return self };
-        let arms = match bare(decision).0.as_ref() {
-            Expression::Value(ValueOp::Case, parts)
-            | Expression::Native(NativeOp::Case { simple: false, fallback: true }, parts) => parts,
-            _ => return self,
-        };
-        let [missing, not_selected, selected, matched, otherwise] = arms.as_slice() else {
-            return self;
-        };
-        let absent = match bare(missing).0.as_ref() {
-            Expression::Native(NativeOp::IsNull { negated: false, .. }, parts)
-            | Expression::Value(ValueOp::IsNull(false), parts) => &parts[0],
-            _ => return self,
-        };
-        match (target.constant(), matched.constant(), not_selected.constant(), otherwise.constant()) {
-            (Some(target), Some(matched), Some(not_selected), Some(otherwise))
-                if target == matched && target != not_selected && target != otherwise
-                    && bare(absent) == bare(selected)
-                    && selected.physical() == PhysicalType::Bool
-                    && !selected.local_failure() =>
-            {
-                selected.clone()
-            }
-            _ => self,
-        }
     }
 
     pub(super) fn window(
@@ -2506,7 +2461,7 @@ fn grouping_input(select: &Select, inputs: &HashMap<&str, &Select>) -> Select {
         };
         // Reopening a total key can turn its presence check into TRUE.
         // Remove it before comparing the populations of different levels.
-        *terms = Sql::predicate_terms(true, std::mem::take(terms).into_iter().map(Sql::truth_test));
+        *terms = Sql::predicate_terms(true, std::mem::take(terms));
         !terms.is_empty()
     });
     canonical_aliases(&select)

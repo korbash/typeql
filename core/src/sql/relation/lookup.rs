@@ -1149,6 +1149,11 @@ fn stage_component<'a>(
                 Sql::case([(active.clone(), resolve.value(probe))], Sql::null())
             });
             let complete = available.coverage.or(before, added)?;
+            #[cfg(debug_assertions)]
+            {
+                debug_assert_ne!(complete, before, "lookup stage must extend its coverage");
+                debug_assert_ne!(active.constant_bool(), Some(false), "stage has no SQL permission");
+            }
             pending.push((lookup.clone(), rewritten, complete, added, active, ready));
         }
         if pending.is_empty() {
@@ -1180,6 +1185,111 @@ fn stage_component<'a>(
             *region = complete;
             columns.push((added, active, name));
         }
+    }
+    Ok(())
+}
+
+/// Independently follow the root expressions after scheduling. Mark as
+/// blocked the rows that can reach an unserved read, visiting only the
+/// selected CASE arm or the evaluated prefix of COALESCE. This check uses
+/// neither the scheduler's merged demands nor either ready() method.
+#[cfg(debug_assertions)]
+fn verify_staged_reads(
+    roots: &[Sql],
+    joined: &HashMap<Arc<Lookup>, Joined>,
+    coverage: &mut Coverage,
+) -> Result<()> {
+    struct Verify<'a> {
+        joined: &'a HashMap<Arc<Lookup>, Joined>,
+        coverage: &'a mut Coverage,
+        blocked: HashMap<*const Expression, Region>,
+    }
+
+    impl Verify<'_> {
+        fn blocked(&mut self, value: &Sql) -> Result<Region> {
+            let address = Arc::as_ptr(&value.0);
+            if let Some(&known) = self.blocked.get(&address) {
+                return Ok(known);
+            }
+            crate::interrupt::planning_charge(1)?;
+            let mut blocked = Region::EMPTY;
+            match value.0.as_ref() {
+                Expression::Found(lookup, _) => {
+                    let served = self.joined.get(lookup).map_or(Region::EMPTY, Joined::region);
+                    blocked = self.coverage.except(Region::ALL, served)?;
+                    for probe in lookup.probes() {
+                        let missing = self.blocked(probe)?;
+                        blocked = self.coverage.or(blocked, missing)?;
+                    }
+                }
+                Expression::Shared(_, input) | Expression::Alias { value: input, .. }
+                | Expression::GroupAggregate(input) => blocked = self.blocked(input)?,
+                Expression::Value(ValueOp::LookupDemand, parts) => blocked = self.blocked(&parts[0])?,
+                Expression::Value(ValueOp::Case, parts) => {
+                    let (fallback, arms) = parts.split_last().expect("CASE has a default");
+                    blocked = self.choice(None, arms, Some(fallback))?;
+                }
+                Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
+                    let start = usize::from(*simple);
+                    let end = parts.len() - usize::from(*fallback);
+                    blocked = self.choice((*simple).then(|| &parts[0]), &parts[start..end], parts.get(end))?;
+                }
+                Expression::Value(ValueOp::Coalesce, parts) | Expression::Native(NativeOp::Coalesce, parts) => {
+                    let mut reaches = Region::ALL;
+                    for part in parts {
+                        self.check(part, &mut reaches, &mut blocked)?;
+                        let missing = self.coverage.null_rows(part)?;
+                        reaches = self.coverage.and(reaches, missing)?;
+                    }
+                }
+                Expression::Value(_, parts) | Expression::Native(_, parts) => {
+                    for part in parts {
+                        let missing = self.blocked(part)?;
+                        blocked = self.coverage.or(blocked, missing)?;
+                    }
+                }
+                _ => {}
+            }
+            self.blocked.insert(address, blocked);
+            Ok(blocked)
+        }
+
+        fn check(&mut self, value: &Sql, reaches: &mut Region, blocked: &mut Region) -> Result<()> {
+            let missing = self.blocked(value)?;
+            let here = self.coverage.and(*reaches, missing)?;
+            *blocked = self.coverage.or(*blocked, here)?;
+            *reaches = self.coverage.except(*reaches, here)?;
+            Ok(())
+        }
+
+        fn choice(&mut self, subject: Option<&Sql>, arms: &[Sql], fallback: Option<&Sql>) -> Result<Region> {
+            let mut reaches = Region::ALL;
+            let mut blocked = Region::EMPTY;
+            if let Some(subject) = subject {
+                self.check(subject, &mut reaches, &mut blocked)?;
+            }
+            for arm in arms.chunks_exact(2) {
+                self.check(&arm[0], &mut reaches, &mut blocked)?;
+                let selects = match subject {
+                    None => self.coverage.true_rows(&arm[0])?,
+                    Some(subject) => self.coverage.true_rows(&Sql::binary(
+                        Operator::Equal, subject.clone(), arm[0].clone(), false,
+                    ))?,
+                };
+                let mut selected = self.coverage.and(reaches, selects)?;
+                self.check(&arm[1], &mut selected, &mut blocked)?;
+                reaches = self.coverage.except(reaches, selects)?;
+            }
+            if let Some(fallback) = fallback {
+                self.check(fallback, &mut reaches, &mut blocked)?;
+            }
+            Ok(blocked)
+        }
+    }
+
+    let mut verify = Verify { joined, coverage, blocked: HashMap::new() };
+    for root in roots {
+        assert_eq!(verify.blocked(root)?, Region::EMPTY, "reachable unserved staged lookup in {root:?}");
     }
     Ok(())
 }
@@ -1320,9 +1430,15 @@ pub(in crate::sql) fn hoist_lookups(
         }
     }
     let mut joined = HashMap::new();
+    #[cfg(debug_assertions)]
+    let mut staged = false;
     for component in components.ordered {
         let lookup = &component[0];
         if component.len() > 1 || edges[lookup].contains(lookup) {
+            #[cfg(debug_assertions)]
+            {
+                staged = true;
+            }
             stage_component(
                 &component,
                 &demand,
@@ -1357,6 +1473,10 @@ pub(in crate::sql) fn hoist_lookups(
     }
     let mut resolve = Resolution::new(&joined, false);
     resolve.use_sites = specialize_uses(&graph, &conditions, &mut coverage, &joined)?;
+    #[cfg(debug_assertions)]
+    if staged {
+        crate::interrupt::with_planning_budget(|| verify_staged_reads(&expressions, &joined, &mut coverage))?;
+    }
     select.expressions_mut(|value| {
         if graph.expressions.contains_key(&Arc::as_ptr(&value.0)) {
             *value = resolve.value(value);
@@ -1368,6 +1488,23 @@ pub(in crate::sql) fn hoist_lookups(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_stalled_stage_is_valid_only_if_its_remaining_reads_are_unreachable() {
+        let lookup = Lookup::equal(RelationRef::Cte("target".into()), Sql::int(1), "id", false, "q");
+        let value = Sql::found(&lookup, "value", PhysicalType::Text);
+        let joined = HashMap::new();
+        let mut coverage = Coverage::default();
+        verify_staged_reads(
+            &[Sql::case([(Sql::bool(false), value.clone())], Sql::null())],
+            &joined,
+            &mut coverage,
+        ).unwrap();
+        assert!(std::panic::catch_unwind(|| {
+            verify_staged_reads(&[value], &joined, &mut Coverage::default()).unwrap();
+        }).is_err());
+    }
 
     #[test]
     fn equal_lookups_with_different_hints_share_one_join() {

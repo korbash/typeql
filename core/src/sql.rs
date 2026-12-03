@@ -209,6 +209,29 @@ pub struct CompiledQuery {
     pub dialect: String,
     pub sql: String,
     pub parameters: Vec<Parameter>,
+    pub result_columns: Vec<ResultColumn>,
+}
+
+/// The output schema after all display conversions and set operations.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ResultColumn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: ResultColumnType,
+    pub nullable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum ResultColumnType {
+    Bool,
+    Integer,
+    Number,
+    Double,
+    String,
+    Day,
+    DateTime,
+    Time,
+    Variant,
 }
 
 /// `read_<12 hex>` of a stable hash of the physical table name.

@@ -178,7 +178,6 @@ fn case_parts<T>(
 ) -> (Vec<(Sql, T)>, T) {
     let mut arms = Vec::new();
     for (when, then) in branches {
-        let when = when.truth_test();
         match (when.constant_bool(), when.is_untyped_null()) {
             (Some(false), _) | (_, true) => {}
             (Some(true), _) => {

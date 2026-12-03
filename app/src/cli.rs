@@ -395,10 +395,19 @@ pub fn probe_project(
             Ok((errors, None))
         }
         Err(error) => {
-            let errors = check()?;
+            let mut errors = check()?;
             if errors.as_array().is_some_and(Vec::is_empty) {
                 Err(error.into())
             } else {
+                // Check supplies the diagnostic site. Preserve the existing
+                // typed compile failure when it identifies that one diagnostic.
+                if let (Some(data), Some([diagnostic])) =
+                    (&error.data, errors.as_array_mut().map(Vec::as_mut_slice))
+                {
+                    if diagnostic.get("code").is_none() && diagnostic["message"] == error.message {
+                        diagnostic["code"] = saved::wire(data)?["kind"].clone();
+                    }
+                }
                 Ok((errors, None))
             }
         }

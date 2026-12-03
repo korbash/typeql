@@ -397,11 +397,11 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
         rust_ok &= step!("Rust app", rust(sdk, "app", false, &mut details));
         if full {
             step!("Rust doctests app", cargo(sdk, "app", "test", &["--doc"]));
-            step!(
-                "SQL probe runner tests",
-                cargo(sdk, "app", "test", &["--release", "--features", "sql-check", "--bin", "typeql-check"])
-            );
         }
+        step!(
+            "SQL probe runner tests",
+            cargo(sdk, "app", "test", &["--release", "--features", "sql-check", "--bin", "typeql-check"])
+        );
         if full || rust_ok {
             // The production saved_rebuild suite owns the 20-module functional
             // acceptance. The 20k timing budget is scheduled for migration step 7.

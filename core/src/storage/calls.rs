@@ -64,12 +64,9 @@ impl Store {
         resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
     ) -> Result<CallMemo> {
         let db = self;
-        let bypass = |reason: String| {
-            eprintln!("exported Lua memo: {reason}");
-            CallMemo::Bypass {
-                bypass: true,
-                reason,
-            }
+        let bypass = |reason: String| CallMemo::Bypass {
+            bypass: true,
+            reason,
         };
         if let Some(reason) = request.reason {
             return Ok(bypass(reason));

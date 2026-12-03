@@ -25,7 +25,7 @@ mod value;
 mod values;
 
 use super::relation::{From, Query, Select};
-use super::{CompiledQuery, Sql};
+use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
 use crate::semantic_plan::values::Completed;
 use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
 use scope::{Rows, RowsId, Scope};
@@ -121,12 +121,13 @@ pub(crate) fn compile(
         values: HashMap::new(),
     };
     match planner.display(root, columns, places, population_place) {
-        Ok(query) => {
+        Ok((query, result_columns)) => {
             let ctes = planner.finish(&query)?;
             Ok(CompiledQuery {
                 dialect: "snowflake".into(),
                 sql: super::relation::print(&ctes, &query)?,
                 parameters: std::mem::take(&mut planner.parameters),
+                result_columns,
             })
         }
         Err(Failure::Unsupported(form)) => {
@@ -424,7 +425,7 @@ impl Planner<'_> {
         columns: &[(String, Option<(CellFormula, Completed)>)],
         places: &[Option<String>],
         population_place: Option<&DisplayedPopulation>,
-    ) -> Result<Query> {
+    ) -> Result<(Query, Vec<ResultColumn>)> {
         // Population failures describe the displayed set before any column
         // is read. A column's location would misattribute their cause.
         let scopes =
@@ -545,6 +546,30 @@ impl Planner<'_> {
                 .any(|(projection, _)| projection[index].nullable());
             carriers.push((physical, nullable));
         }
+        let mut result_columns = columns.iter().zip(&carriers).map(
+            |((name, _), &(physical, nullable))| ResultColumn {
+                name: name.clone(),
+                kind: match physical {
+                    PhysicalType::Bool => ResultColumnType::Bool,
+                    PhysicalType::Int => ResultColumnType::Integer,
+                    PhysicalType::Decimal => ResultColumnType::Number,
+                    PhysicalType::Double => ResultColumnType::Double,
+                    PhysicalType::Text => ResultColumnType::String,
+                    PhysicalType::Date => ResultColumnType::Day,
+                    PhysicalType::Timestamp => ResultColumnType::DateTime,
+                    PhysicalType::Time => ResultColumnType::Time,
+                    PhysicalType::Variant => ResultColumnType::Variant,
+                },
+                nullable,
+            },
+        ).collect::<Vec<_>>();
+        if result_columns.is_empty() {
+            result_columns.push(ResultColumn {
+                name: "__row".into(),
+                kind: ResultColumnType::Integer,
+                nullable: false,
+            });
+        }
         let several = parts.len() > 1;
         let mut selects = Vec::new();
         for (projection, scope) in parts {
@@ -571,20 +596,25 @@ impl Planner<'_> {
             self.parameter(parameter)?;
         }
         match selects.len() {
-            1 => Ok(selects.pop().expect("one select")),
+            1 => Ok((selects.pop().expect("one select"), result_columns)),
             _ => {
                 let rows = self.cte(&Query::union(selects, true), "rows")?;
                 let alias = self.alias("q");
-                let projection = columns
+                let mut projection = columns
                     .iter()
                     .zip(carriers)
                     .map(|((name, _), (physical, nullable))| {
                         Sql::column(&alias, name, physical, nullable).aliased(name)
                     })
                     .collect::<Vec<_>>();
+                if projection.is_empty() {
+                    projection.push(Sql::column(
+                        &alias, "__row", PhysicalType::Int, false,
+                    ).aliased("__row"));
+                }
                 let mut select = Select::new(projection);
                 select.from = Some(From::aliased(rows, &alias));
-                Ok(select.query())
+                Ok((select.query(), result_columns))
             }
         }
     }

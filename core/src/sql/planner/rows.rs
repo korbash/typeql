@@ -217,7 +217,23 @@ impl Planner<'_> {
             let range = self.time_range(formula, predicate, &condition, rows)?;
             parts.push((condition, range));
         }
-        // A part that may fail keeps the conjunction's order.
+        // A total conjunct already enforced at the input is TRUE on every
+        // fact of this population. Remove it before constructing the
+        // short-circuit expression, so its enclosing guard is the only test.
+        if parts.len() > 1 && parts.iter().any(|(condition, _)| condition.row_may_raise()) {
+            parts.retain(|(condition, _)| {
+                condition.row_may_raise()
+                    || !scope.read_conditions.iter().chain(&scope.local_read_conditions).any(
+                        |prior| prior == condition || matches!(
+                            (prior.as_column(), condition.as_column()),
+                            (Some(prior), Some(current))
+                                if prior.relation == current.relation && prior.name == current.name
+                        ),
+                    )
+            });
+        }
+        // If more than one conjunct remains and a part may fail, preserve
+        // the expression's own evaluation order.
         if parts.len() > 1
             && parts
                 .iter()

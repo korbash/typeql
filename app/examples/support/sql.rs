@@ -15,7 +15,7 @@ use std::{
 
 #[path = "../../../spec/snowflake_conformance/numeric_text.rs"]
 mod numeric_text;
-use numeric_text::decimal_parts;
+pub(crate) use numeric_text::decimal_parts;
 
 // Every recursive syntactic descent consumes input. The already budgeted
 // SQL byte length is an upper bound; the parser's stack growth protection
@@ -1437,11 +1437,17 @@ impl Visitor for Profile {
 
 pub fn expression_nodes(sql: &str) -> usize {
     let statements = parse_sql(sql).expect("SQL expression count parse");
+    count_expression_nodes(&statements)
+}
+
+fn count_expression_nodes(statements: &[Statement]) -> usize {
     let mut count = 0;
-    let _ = visit_expressions(&statements, |_| {
-        count += 1;
-        ControlFlow::<()>::Continue(())
-    });
+    for statement in statements {
+        let _ = visit_expressions(statement, |_| {
+            count += 1;
+            ControlFlow::<()>::Continue(())
+        });
+    }
     count
 }
 
@@ -2082,17 +2088,6 @@ pub fn probe_rows(mut query: ProbeQuery, sql: &str, parameters: &Json, tables: &
 }
 
 #[cfg(feature = "sql-check")]
-pub fn probe_row_bag(rows: &[Json]) -> BTreeMap<String, usize> {
-    let mut result = BTreeMap::new();
-    for row in rows {
-        // JSON preserves the SQLite adapter's cell kinds, including 1 vs
-        // 1.0, Boolean JSON cells, and the exact spelling of text values.
-        *result.entry(row.to_string()).or_default() += 1;
-    }
-    result
-}
-
-#[cfg(feature = "sql-check")]
 pub struct ProbeQuery {
     statements: Vec<Statement>,
 }
@@ -2103,56 +2098,21 @@ impl ProbeQuery {
         Self { statements: validated_query(sql) }
     }
 
-    pub fn metrics(&self, bytes: usize) -> Json {
+    pub fn metrics(&self, count_growth_nodes: bool) -> Json {
         let mut profile = Profile::default();
         let _ = self.statements.visit(&mut profile);
         let mut inline = InlineReads::default();
         let _ = self.statements.visit(&mut inline);
         profile.table_reads.extend(inline.reads);
-        let mut nodes = 0;
-        let _ = visit_expressions(&self.statements, |_| {
-            nodes += 1;
-            ControlFlow::<()>::Continue(())
-        });
-        json!({
+        let mut metrics = json!({
             "joins": profile.joins,
             "reads": profile.table_reads,
             "grouping_sets": profile.occurrences("clause:grouping_sets"),
-            "ctes": profile.ctes,
-            "bytes": bytes,
-            "nodes": nodes,
-        })
-    }
-
-    pub fn conjunction_violations(&self) -> Vec<String> {
-        fn terms<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
-            match expr {
-                Expr::Nested(inner) => terms(inner, out),
-                Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
-                    terms(left, out);
-                    terms(right, out);
-                }
-                other => out.push(other),
-            }
-        }
-        let mut issues = BTreeSet::new();
-        let _ = visit_expressions(&self.statements, |expr| {
-            if matches!(expr, Expr::BinaryOp { op: BinaryOperator::And, .. }) {
-                let mut parts = Vec::new();
-                terms(expr, &mut parts);
-                let mut seen = BTreeSet::new();
-                for part in parts {
-                    if matches!(part, Expr::Value(value) if value.value == Value::Boolean(true)) {
-                        issues.insert("AND TRUE".into());
-                    }
-                    if !seen.insert(part) && issues.len() < 5 {
-                        issues.insert(format!("duplicate conjunct {part}"));
-                    }
-                }
-            }
-            ControlFlow::<()>::Continue(())
         });
-        issues.into_iter().collect()
+        if count_growth_nodes {
+            metrics["nodes"] = json!(count_expression_nodes(&self.statements));
+        }
+        metrics
     }
 }
 
