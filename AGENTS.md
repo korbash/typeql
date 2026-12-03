@@ -1,7 +1,9 @@
 # Source of truth
 
 Language semantics: [docs/semantics.md](docs/semantics.md). Target architecture:
-[docs/architecture.md](docs/architecture.md). They override every other document,
+[docs/architecture.md](docs/architecture.md); its SQL planning and printing part is refined by
+[docs/sql-generation.md](docs/sql-generation.md), reached by [docs/sql-generation-plan.md](docs/sql-generation-plan.md).
+They override every other document,
 comment, plan and the existing code. Read the relevant one before changing
 semantics, the engine, storage, recomputation or the Lua/Rust boundary. If code or a
 task contradicts them, follow them and report the conflict; do not silently keep
