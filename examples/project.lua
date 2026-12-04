@@ -1,4 +1,4 @@
-local tq = require('typeql')
+
 local example = tq.namespace('example')
 tq.set_default_namespace(example)
 tq.use(example)
@@ -11,7 +11,7 @@ Item.next_amount = Item.amount + 1
 -- Anonymous computed expressions need no publication name.
 local doubled = Item.amount * 2
 Item.adjusted = doubled + 1
-require('examples.metrics')
+
 local storage = tq.namespace('example_storage')
 local items = Item:materialized_as{database = 'example', table = 'ITEMS'}
 items.ID = Item.id

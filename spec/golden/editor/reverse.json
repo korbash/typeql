@@ -8,40 +8,6 @@
     [
       "examples/reverse_sources.lua",
       "hover",
-      3,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/reverse_sources.lua",
-      "hover",
-      3,
-      9,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 16,
-            "line": 3
-          },
-          "start": {
-            "character": 9,
-            "line": 3
-          }
-        }
-      }
-    ],
-    [
-      "examples/reverse_sources.lua",
-      "hover",
       4,
       6,
       {

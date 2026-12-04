@@ -48,7 +48,7 @@ fn saved_conformance_sql_uses_only_verified_expression_forms() {
             .map(|(path, source)| (*path, source.as_str()))
             .collect::<Vec<_>>();
         let model = Model::new(&borrowed);
-        let output = model.command(&["sql"]);
+        let output = model.command(&["sql", "demo/model.lua"]);
         assert!(
             output.status.success(),
             "{name}: {}",
@@ -110,7 +110,7 @@ return I
 
 /// Users, bots and deals whose actor is a user or a bot.
 const MODEL: &str = r#"
-local tq=require('typeql')
+
 local s,dwh=tq.namespace('s'),tq.namespace('dwh')
 tq.use(s)
 tq.set_default_namespace(s)
@@ -405,7 +405,7 @@ fn a_returned_local_image_does_not_repeat_its_field_declaration_error() {
         assert!(!declarations["errors"].as_array().unwrap().is_empty());
         let checked=model.check();
         assert_eq!(checked["errors"], declarations["errors"], "{checked}");
-        let sql=model.command(&["sql"]);
+        let sql=model.command(&["sql", "demo/model.lua"]);
         assert!(!sql.status.success());
         for error in checked["errors"].as_array().unwrap() {
             assert!(String::from_utf8_lossy(&sql.stderr).contains(error["message"].as_str().unwrap()));
@@ -723,7 +723,7 @@ return out
 #[test]
 fn a_stored_image_fact_is_the_key_of_the_computed_image() {
     let source = r#"
-local tq=require('typeql')
+
 local reports,deals,dwh=tq.namespace('reports'),tq.namespace('deals'),tq.namespace('dwh')
 tq.set_default_namespace(reports)
 deals.Deal=tq.dimension()
@@ -1101,7 +1101,7 @@ return out
 #[test]
 fn a_population_failure_does_not_blame_the_first_display_column() {
     let source = r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Missing=tq.dimension()
@@ -1110,7 +1110,7 @@ return s.Missing
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_errors(&model.rebuild(), &[]);
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("no storage is selected"), "{message}");
@@ -1190,7 +1190,7 @@ fn a_local_prepared_tuple_is_displayed_as_json() {
     );
     let model = Model::new(&[("demo/model.lua", source.as_str())]);
     assert_errors(&model.rebuild(), &[]);
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(
         output.status.success(),
         "{}",
@@ -1424,7 +1424,7 @@ return P
 /// A physical-layout refusal is contextualized at the requested column.
 #[test]
 fn an_unsupported_stored_layout_names_the_column_and_its_declaration() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local s,dwh=tq.namespace('s'),tq.namespace('dwh')
 tq.use(s);tq.set_default_namespace(s)
 s.Person=tq.dimension()
@@ -1456,7 +1456,7 @@ return out
         ),
         "{report}"
     );
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -1955,7 +1955,7 @@ return out
     );
     let model = Model::new(&[("demo/model.lua", source.as_str())]);
     assert_errors(&model.rebuild(), &[]);
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(
         output.status.success(),
         "{}",
@@ -2047,7 +2047,7 @@ return A:with_namespace(s:only{'label'})
 #[test]
 fn a_population_failure_locates_the_returned_local_set() {
     let source = r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Missing=tq.dimension()
@@ -2141,9 +2141,9 @@ return O.Groups:with_namespace(O)
 
 #[test]
 fn returned_view_check_recomputes_after_another_modules_storage_changes() {
-    let schema = "local tq=require('typeql')\nlocal s=tq.namespace('s'); s.D=tq.dimension()\ns.D:with_namespace(s):declare('id',tq.Integer,{inverse=true})\nreturn true\n";
-    let storage = "local tq=require('typeql')\nlocal s=tq.use('s');local d=tq.namespace('dwh')\nlocal D=s.D:with_namespace(s)\nlocal t=tq.catalog{schema=s.D,rows={{ID=1}}};t.ID=D.id\nd.D=t;D:from{d.D}\nreturn true\n";
-    let view = "local tq=require('typeql')\nrequire('demo.schema');require('demo.storage')\nlocal s=tq.use('s')\nreturn s.D\n";
+    let schema = "\nlocal s=tq.namespace('s'); s.D=tq.dimension()\ns.D:with_namespace(s):declare('id',tq.Integer,{inverse=true})\nreturn true\n";
+    let storage = "\nlocal s=tq.use('s');local d=tq.namespace('dwh')\nlocal D=s.D:with_namespace(s)\nlocal t=tq.catalog{schema=s.D,rows={{ID=1}}};t.ID=D.id\nd.D=t;D:from{d.D}\nreturn true\n";
+    let view = "\n\nlocal s=tq.use('s')\nreturn s.D\n";
     let model = Model::new(&[
         ("demo/schema.lua", schema),
         ("demo/storage.lua", storage),
@@ -2350,7 +2350,7 @@ fn every_checked_returned_view_in_the_phase_boundary_corpus_builds_sql() {
         let model=Model::new(&[("demo/model.lua", &source)]);
         let check=model.command(&["check"]);
         assert_eq!(check.status.success(),accepted,"{body}: {} {}",String::from_utf8_lossy(&check.stdout),String::from_utf8_lossy(&check.stderr));
-        let sql=model.command(&["sql"]);
+        let sql=model.command(&["sql", "demo/model.lua"]);
         assert_eq!(sql.status.success(),accepted,"{body}: {}",String::from_utf8_lossy(&sql.stderr));
     }
     let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2372,7 +2372,7 @@ fn every_checked_returned_view_in_the_phase_boundary_corpus_builds_sql() {
                     "examples/dimensions/main.lua",
                 ),
             ],
-            "return require('examples.dimensions.main')".to_owned(),
+            "return tq.namespace('dimension_queries').profiles:with_namespace(tq.namespace('dimension_query.profiles'))".to_owned(),
         ),
         (
             vec![("support.lua", "spec/snowflake_conformance/support.lua")],
@@ -2404,7 +2404,7 @@ fn every_checked_returned_view_in_the_phase_boundary_corpus_builds_sql() {
             String::from_utf8_lossy(&check.stdout),
             String::from_utf8_lossy(&check.stderr)
         );
-        let sql = model.command(&["sql"]);
+        let sql = model.command(&["sql", "demo/model.lua"]);
         assert!(
             sql.status.success(),
             "{}",
@@ -2744,9 +2744,9 @@ return out
 #[test]
 fn declaration_errors_do_not_hide_independent_returned_view_diagnostics() {
     let model=Model::new(&[
-        ("demo/model.lua", "local tq=require('typeql');require('demo.view');require('demo.bad');return true"),
-        ("demo/bad.lua", "local tq=require('typeql');local ns=tq.namespace('bad');ns.X=nil;return true"),
-        ("demo/view.lua", "local tq=require('typeql');local ns=tq.namespace('view');ns.Items=tq.dimension();return ns.Items"),
+        ("demo/model.lua", "return true"),
+        ("demo/bad.lua", "local ns=tq.namespace('bad');ns.X=nil;return true"),
+        ("demo/view.lua", "local ns=tq.namespace('view');ns.Items=tq.dimension();return ns.Items"),
     ]);
     let report = model.check();
     let errors = report["errors"].as_array().unwrap();
@@ -2786,7 +2786,7 @@ local out=D:with_namespace(O);out.id=d.id;out.year=d.at:to_year():to_number();re
 fn duplicate_file_namespace_exports_hide_the_wire_key() {
     let model = Model::new(&[(
         "demo/model.lua",
-        r#"local tq=require('typeql')
+        r#"
 local ns=tq.file_namespace('output')
 ns.Rows=tq.dimension()
 ns.Rows=tq.dimension()
@@ -2839,7 +2839,7 @@ local out=D:with_namespace(O);out.id=d.id;out.json=tq.tuple(d.n,d.id);return out
 fn a_builtin_without_enumerable_storage_does_not_expose_sdk_paths() {
     let model = Model::new(&[(
         "demo/model.lua",
-        "local tq=require('typeql');return tq.Integer",
+        "return tq.Integer",
     )]);
     let check = model.check();
     let errors = check["errors"].as_array().unwrap();
@@ -3375,7 +3375,7 @@ fn nested_case_arms_keep_the_same_lookup_keys_at_every_depth() {
     let expected = json!([{"x":"u1"},{"x":"BOT"},{"x":"ubig"},{"x":"BOT"},{"x":"u1"}]);
     let compile_and_compare = |source: &str| {
         let model = Model::new(&[("demo/model.lua", source), ("probe_rows.lua", SEED)]);
-        let result = model.command(&["sql"]);
+        let result = model.command(&["sql", "demo/model.lua"]);
         assert!(
             result.status.success(),
             "{}",
@@ -3584,7 +3584,7 @@ fn absorbed_lookup_guard_keeps_its_independent_seed() {
     const SUPPORT: &str = include_str!("../../../spec/probes/shared/support.lua");
     const MANIFEST: &str = include_str!("../../../spec/probes/acceptance.json");
     let model = Model::new(&[("demo/model.lua", SOURCE), ("w9.lua", WORLD), ("support.lua", SUPPORT)]);
-    let result = model.command(&["sql"]);
+    let result = model.command(&["sql", "demo/model.lua"]);
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let sql = String::from_utf8(result.stdout).unwrap();
     assert_eq!(structural_joins(&sql), 2, "{sql}");
@@ -4187,7 +4187,7 @@ return I
 
 #[test]
 fn wide_valid_case_source_proofs_keep_the_declaration_allowance() {
-    let source = r#"local tq = require('typeql')
+    let source = r#"
 local n = tq.namespace('events')
 tq.use(n)
 local source = tq.namespace('fixture_tables')

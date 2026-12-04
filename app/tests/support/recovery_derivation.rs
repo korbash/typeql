@@ -25,7 +25,7 @@ fn compile(model: &Model) -> String {
 /// A money table whose amount column stores cents. `FORMULA` is replaced by the
 /// column formula of a test.
 const MONEY: &str = r#"
-local tq=require('typeql')
+
 local schema=tq.namespace('money_schema')
 schema.Money=tq.dimension()
 local money=schema.Money:with_namespace(schema)
@@ -98,7 +98,7 @@ fn multiplication_by_a_literal_is_inverted_and_division_needs_an_explicit_invers
 }
 
 const ROUTES: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('routes')
 ns.Trip=tq.dimension()
 local trip=ns.Trip:with_namespace(ns)
@@ -152,7 +152,7 @@ fn a_nullable_tuple_needs_a_presence_flag() {
 /// reader of a metric outside the table joins the recovered facts by the same
 /// key value as the computed image.
 const DAILY: &str = r#"
-local tq=require('typeql')
+
 local reports=tq.namespace('reports')
 tq.set_default_namespace(reports)
 local deals=tq.namespace('deals')

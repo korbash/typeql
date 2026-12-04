@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local n = tq.namespace("partitioned_inverse")
 tq.use(n)
 tq.set_default_namespace(n)

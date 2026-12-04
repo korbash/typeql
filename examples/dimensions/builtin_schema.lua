@@ -1,5 +1,5 @@
 -- Logical declarations are independent of both table and catalog bindings.
-local tq=require('typeql')
+
 local schema=tq.namespace('builtin_schema')
 local objects=tq.namespace('builtin_objects')
 for _,name in ipairs{'Europe','Asia','Channels'} do

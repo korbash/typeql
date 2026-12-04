@@ -1,9 +1,9 @@
 //! Real provider edits substitute selected application inputs without consumer Lua.
 use super::*;
 fn provider(offset: u64, raw: &str) -> String {
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension()\nns.Deal=tq.dimension()\nns.Other=tq.dimension()\nns.Deal:with_namespace(ns):declare('buyer',ns.User|nil)\nns.User:with_namespace(ns):declare('raw',tq.{raw})\ntq.use('core')\nns.User:with_namespace(ns).label=ns.User.raw+{offset}\nreturn true\n")
+    format!("\nlocal ns=tq.namespace('core')\nns.User=tq.dimension()\nns.Deal=tq.dimension()\nns.Other=tq.dimension()\nns.Deal:with_namespace(ns):declare('buyer',ns.User|nil)\nns.User:with_namespace(ns):declare('raw',tq.{raw})\ntq.use('core')\nns.User:with_namespace(ns).label=ns.User.raw+{offset}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\n\nlocal out=tq.namespace('out')\nDeal:with_namespace(out).label=Deal.buyer.label\nDeal:with_namespace(out).missing=Deal.buyer.label:is()\nreturn true\n";
+const CONSUMER:&str="\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\n\nlocal out=tq.namespace('out')\nDeal:with_namespace(out).label=Deal.buyer.label\nDeal:with_namespace(out).missing=Deal.buyer.label:is()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -13,7 +13,7 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn saved(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.model", "demo.provider"]),
+        json!(["demo.provider"]),
         "{report}"
     );
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
@@ -24,7 +24,7 @@ fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_an
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", &initial),
         ("demo/consumer.lua", CONSUMER),
@@ -74,7 +74,7 @@ fn application_provider_body_rebinding_and_error_repair_preserve_consumer_lua_an
     );
     // A unique Name is rebound to another declaration; its domain is checked
     // after binding, and the prior immutable result remains independent.
-    let other="local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.User=tq.dimension()\nns.Deal=tq.dimension()\nns.Other=tq.dimension()\nns.Deal:with_namespace(ns):declare('buyer',ns.User|nil)\nns.Other:with_namespace(ns):declare('label',tq.Number)\nreturn true\n";
+    let other="\nlocal ns=tq.namespace('core')\nns.User=tq.dimension()\nns.Deal=tq.dimension()\nns.Other=tq.dimension()\nns.Deal:with_namespace(ns):declare('buyer',ns.User|nil)\nns.Other:with_namespace(ns):declare('label',tq.Number)\nreturn true\n";
     let disjoint = model.save("demo/provider.lua", other);
     saved(&model, &disjoint);
     assert_eq!(

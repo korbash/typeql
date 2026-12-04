@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local seed = require("probe_rows")
+
+local seed = tq.use("probe_rows").seed()
 local deals = tq.namespace('deals')
 tq.use(deals)
 deals.User = tq.dimension()

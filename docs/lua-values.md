@@ -8,7 +8,6 @@ field set to nil is absent, so `m:sum{by = nil}` computes a grand total.
 Reading an undeclared module global is an error.
 
 ```lua
-local tq = require("typeql")
 local shop = tq.use("shop")
 tq.set_default_namespace(shop)
 shop.Order = tq.dimension()

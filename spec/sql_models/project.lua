@@ -1,21 +1,21 @@
-local tq = require('typeql')
-local recover = require('spec.reverse_source_model_fixture')
-require('sample')
-require('set_union')
-require('constants')
-require('products')
-require('imports')
-require('money')
-require('nominal_identity')
-require('decoded_union')
-require('normalization')
-require('finite_actors')
-require('three_sources')
-require('robux')
-require('inverse_keys')
-require('image_projection_inverse')
-require('row_keys')
-require('shapes')
+
+local recover = tq.use('fixture_reverse_source').build
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 for _, mode in ipairs {'plain', 'filtered', 'archive'} do
   local namespace = 'sql.reverse_' .. mode

@@ -124,7 +124,7 @@ fn types(source: &str, expected: &[(&str, &str)]) {
 fn saved_type_inspection_preserves_temporal_precision_and_nullable_windows() {
     types(
         r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('input')
 ns.Event=tq.dimension()
 local Event=ns.Event:with_namespace(ns)
@@ -270,7 +270,7 @@ return out
 fn saved_types_follow_guards_and_keep_the_exact_falsy_and_null_branches() {
     types(
         r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('input')
 ns.Row=tq.dimension()
 local Row=ns.Row:with_namespace(ns)
@@ -368,7 +368,7 @@ return out
 fn saved_product_roles_constants_and_nested_projection_types_are_exact() {
     types(
         r#"
-local tq=require('typeql')
+
 local ns=tq.use('records')
 ns.A=tq.dimension()
 ns.B=tq.dimension()
@@ -496,7 +496,7 @@ return outro
 fn saved_scope_selection_keeps_broad_specific_partial_and_renamed_results() {
     types(
         r#"
-local tq=require('typeql')
+
 local base=tq.use('original')
 local alternate=tq.use('specific')
 local alias=tq.use('alias')
@@ -592,7 +592,7 @@ return user_out
 fn saved_membership_types_are_total_and_nominal_branches_keep_their_carriers() {
     types(
         r#"
-local tq=require('typeql')
+
 local ns=tq.use('participants')
 ns.Person=tq.dimension()
 ns.Machine=tq.dimension()
@@ -662,7 +662,7 @@ return result
 fn saved_identity_lookups_aggregate_results_and_inverse_references_keep_exact_returns() {
     types(
         r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local ns=tq.use('input')
 ns.Calendar=tq.dimension()
@@ -728,7 +728,7 @@ return out
 fn saved_types_normalize_unions_and_follow_strict_operations() {
     types(
         r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('input')
 ns.User=tq.dimension()
 ns.Bot=tq.dimension()
@@ -777,7 +777,7 @@ ns.Both=Emailed & ns.User
 ns.Both:with_namespace(obs).mark=1
 local emailed=Emailed:with_namespace(obs)
 emailed.seen=emailed.mark
-local report=require('spec.grouped_report')
+local report=tq.use('probe_cube').build
 local cube=report(Row,nil,function(input) return {note=input.note,day=input.day} end,
   {'note','day'},{{'note','day'},{'note'},{}},
   {n=function(input,key) return input:count{by=key} end})

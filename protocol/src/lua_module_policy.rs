@@ -20,7 +20,6 @@ pub fn module_paths(library: &str, root: &str, name: &str) -> [String; 7] {
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModulePolicy {
-    pub imports: Vec<String>,
     pub conservative: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_conservative: Option<Vec<String>>,
@@ -33,13 +32,6 @@ pub fn constructor_policy(source: &str) -> ModulePolicy {
 }
 fn constructor_effects(root: Node<'_>, source: &str, policy: &mut ModulePolicy) {
     let reasons = &mut policy.conservative;
-    if policy
-        .imports
-        .iter()
-        .any(|name| name.starts_with("typeql."))
-    {
-        reasons.push("runtime SDK access bypasses declared handles".into());
-    }
     fn visit(node: Node<'_>, source: &str, reasons: &mut Vec<String>) {
         if node.kind() == "identifier" {
             let name = &source[node.byte_range()];
@@ -80,7 +72,7 @@ fn constructor_effects(root: Node<'_>, source: &str, policy: &mut ModulePolicy) 
             if !key
                 && !matches!(
                     name,
-                    "require"
+                    "tq"
                         | "assert"
                         | "error"
                         | "type"
@@ -227,33 +219,6 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
         {
             p.conservative.push("global function declaration".into());
         }
-        if n.kind() == "identifier" && text == "require" {
-            let call = n.parent().filter(|n| n.kind() == "function_call");
-            let imported = call
-                .and_then(|call| call.child_by_field_name("arguments"))
-                .and_then(|args| {
-                    let mut cursor = args.walk();
-                    let children = args.named_children(&mut cursor).collect::<Vec<_>>();
-                    if children.len() != 1 || children[0].kind() != "string" {
-                        return None;
-                    }
-                    let text = &source[children[0].byte_range()];
-                    if text.len() > 1
-                        && matches!(text.as_bytes()[0], b'\'' | b'"')
-                        && !text.contains('\\')
-                    {
-                        Some(text[1..text.len() - 1].to_owned())
-                    } else {
-                        None
-                    }
-                });
-            match imported {
-                Some(name) => p.imports.push(name),
-                None => {
-                    p.conservative.push("dynamic or aliased require".into());
-                }
-            }
-        }
         if n.kind() == "function_call" {
             if let Some(name) = n.child_by_field_name("name") {
                 let target = &source[name.byte_range()];
@@ -286,8 +251,7 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
                             })
                             && !matches!(
                                 target,
-                                "require"
-                                    | "assert"
+                                "assert"
                                     | "type"
                                     | "pairs"
                                     | "ipairs"
@@ -320,8 +284,6 @@ fn policy(source: &str, constructors: bool) -> ModulePolicy {
     if constructors && policy.conservative.is_empty() {
         constructor_effects(tree.root_node(), source, &mut policy);
     }
-    policy.imports.sort();
-    policy.imports.dedup();
     policy.conservative.sort();
     policy.conservative.dedup();
     policy
@@ -350,18 +312,14 @@ mod tests {
                 [format!("untracked module call: receiver:{name}")]
             );
         }
-        let source = "local tq=require('typeql');return tq.catalog{'a'}";
+        let source = "return tq.catalog{'a'}";
         assert!(module_policy(source).conservative.is_empty());
     }
     #[test]
     fn constructor_memo_does_not_hide_mutation_in_another_export_or_external_reads() {
-        assert_eq!(
-            constructor_policy("local other=require('other');return other").imports,
-            ["other"]
-        );
         for source in [
-            "local tq=require('typeql');local M={};function M.declare(p) return p:dimension('Item',tq.Number) end;return M",
-            "local tq=require('typeql');local helper=tq.Number;return function(p) return p:dimension('Item',helper) end",
+            "local M={};function M.declare(p) return p:dimension('Item',tq.Number) end;return M",
+            "local helper=tq.Number;return function(p) return p:dimension('Item',helper) end",
         ] { assert!(constructor_policy(source).conservative.is_empty(), "{source}"); }
         for source in [
             "local counter=0;local M={};function M.tick() counter=counter+1 end;function M.declare(p) return p:dimension(tostring(counter)) end;return M",

@@ -41,7 +41,9 @@ local function location(value)
 end
 local function emit_record(record)
   records[#records+1]=record
-  if #records>=64 then M.flush() end
+  -- Keep the semantic work of one transport request bounded even when a
+  -- factory has already populated the graph and the caller adds deep filters.
+  if #records>=48 then M.flush() end
 end
 local function nominal_channel()
   if not nominals then nominals=N.nominal_references(emit_record) end

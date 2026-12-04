@@ -126,7 +126,7 @@ describe('Warmup caches',function()
   it('constructs public declarations and namespace exports without synchronous exchanges',function()
     local records=require('typeql.runtime.declarations')
     records.flush()
-    expect.transport({exchanges=0,notifications=7},function()
+    expect.transport({exchanges=0,notifications=9},function()
       local ns=tq.namespace('TransportDeclarations')
       for i=1,100 do
         ns['Row'..i]=tq.dimension()

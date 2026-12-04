@@ -1,8 +1,8 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 s.U = tq.dimension()
 local U = s.U:with_namespace(s)

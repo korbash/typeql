@@ -1,8 +1,8 @@
 -- A file returns a dimension. Each query is an exact population with its own
 -- ordinary namespace of output metrics; no report/model object is constructed.
-local tq=require('typeql')
-local schema=require('examples.dimensions.schema')
-require('examples.dimensions.storage')
+
+local schema=tq.namespace('core')
+
 tq.use('core');tq.use('bots')
 local core,bots=tq.namespace('core'),tq.namespace('bots')
 local User,Bot,Deal=schema.User,schema.Bot,schema.Deal

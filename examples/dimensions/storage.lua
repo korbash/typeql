@@ -1,8 +1,7 @@
-local tq=require('typeql')
-local schema=require('examples.dimensions.schema')
+
 local core=tq.namespace('core')
 local dwh=tq.namespace('dwh')
-local User,Bot,Deal=schema.User,schema.Bot,schema.Deal
+local User,Bot,Deal=core.User,core.Bot,core.Deal
 local user=User:with_namespace(core)
 local users=User:materialized_as{database='DEFAULT',table='Users'}
 users.user_id=user.id;users.name=user.name;users.email=user.email

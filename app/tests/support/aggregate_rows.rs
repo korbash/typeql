@@ -1,5 +1,5 @@
 const AGGREGATE_SOURCE: &str = r#"
-local tq=require('typeql')
+
 local schema=tq.namespace('observations')
 schema.Group=tq.dimension()
 schema.Observation=tq.dimension()
@@ -23,12 +23,13 @@ observations.group=Observation.group:with_namespace(schema).id
 for _,name in ipairs{'amount','flag','note','day'} do observations[name]=Observation[name] end
 tables.OBSERVATIONS=observations
 Observation:from{tables.OBSERVATIONS}
+tq.namespace('observation_fixture').schema=function() return schema end
 return schema
 "#;
 
 const AGGREGATE_QUERY: &str = r#"
-local tq=require('typeql')
-require('demo.observations')
+
+
 local schema=tq.namespace('observations')
 local Observation=schema.Observation:with_namespace(schema)
 local out=schema.Group:with_namespace(tq.file_namespace('totals'))
@@ -50,17 +51,17 @@ out.flags=Observation.flag:count(key)
 out.flag_values=Observation.flag:uniq(key)
 out.notes=Observation.note:count(key)
 out.note_min=Observation.note:min(key)
-require('demo.total_zero')
-require('demo.total_all_null')
-require('demo.total_no_facts')
-require('demo.populated')
+
+
+
+
 return out
 "#;
 
 const POPULATED_GROUPS: &str = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-local schema=require('demo.observations')
+local schema=tq.use('observations')
 local observed=schema.Observation:with_namespace(schema)
 local total=observed.amount:sum{by=observed.group}
 local out=total:defined()
@@ -72,8 +73,8 @@ return out
 fn aggregate_unit_query(group: u8) -> String {
     format!(
         r#"
-local tq=require('typeql')
-require('demo.observations')
+
+
 local schema=tq.namespace('observations')
 local observations=schema.Observation:with_namespace(schema)
 local selected=observations:filter({selection}):with_namespace(schema)
@@ -108,7 +109,7 @@ fn aggregate_sql(model: &Model, file: &str) -> Value {
 #[test]
 fn sums_generalize_integer_subtypes_and_use_the_result_in_filters() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('sums')
 ns.Row=tq.dimension()
 ns.Small=tq.dimension(tq.Integer)
@@ -121,14 +122,14 @@ rows.small=Row.small
 local tables=tq.namespace('sum_tables')
 tables.ROWS=rows
 Row:from{tables.ROWS}
-local computed=ns.Row:with_namespace(tq.file_namespace('computed'))
+local computed=ns.Row:with_namespace(tq.namespace('computed_sums'))
 computed.one=computed:case{{true,1}}
-return {row=Row,one=computed.one}
+return Row
 "#;
     let filtered = r#"
-local tq=require('typeql')
-local source=require('demo.source')
-local total=source.one:sum()
+
+local source=tq.namespace('sums').Row;local one=source:with_namespace(tq.namespace('computed_sums')).one
+local total=one:sum()
 local out=tq.Unit:filter(total:is(2))
 out.total=total
 return out
@@ -138,14 +139,14 @@ return out
         (
             "demo/model.lua",
             r#"
-local tq=require('typeql')
-local source=require('demo.source')
-require('demo.filtered')
-require('demo.rejected')
+
+local source=tq.namespace('sums').Row;local one=source:with_namespace(tq.namespace('computed_sums')).one
+
+
 local out=tq.Unit:with_namespace(tq.file_namespace('result'))
-out.total=source.one:sum()
-out.subset=source.row.small:sum()
-out.minimum=source.one:min()
+out.total=one:sum()
+out.subset=source:with_namespace(tq.namespace('sums')).small:sum()
+out.minimum=one:min()
 return out
 "#,
         ),
@@ -196,7 +197,7 @@ return out
 #[test]
 fn builder_option_typos_have_exact_diagnostics() {
     let setup = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('options')
 ns.Row=tq.dimension()
 local row=ns.Row:with_namespace(ns)
@@ -343,16 +344,13 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
     let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap();
-    let fixture_source = fs::read_to_string(sdk.join("spec/asof_sql_fixtures.lua")).unwrap();
-    let (definitions, _) = fixture_source
-        .split_once("\nreturn {\n  model=model,")
-        .unwrap();
-    let provider = format!("{definitions}\nreturn model()");
+    let provider = fs::read_to_string(sdk.join("spec/asof_sql_model.lua")).unwrap();
+    let lookup = "return tq.namespace('rates_reports').lookup:with_namespace(tq.namespace('rates_lookup'))";
     let model = Model::new(&[
         ("demo/rates.lua", &provider),
-        ("demo/model.lua", "local q=require('demo.rates').queries;require('demo.renamed');require('demo.total');return q.lookup"),
-        ("demo/renamed.lua", "return require('demo.rates').queries.renamed"),
-        ("demo/total.lua", "return require('demo.rates').queries.aggregate"),
+        ("demo/model.lua", lookup),
+        ("demo/renamed.lua", "local ns=tq.namespace('rates_reports');return ns.renamed:with_namespace(ns)"),
+        ("demo/total.lua", "return tq.namespace('rates_reports').aggregate:with_namespace(tq.namespace('rates_aggregate'))"),
     ]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
@@ -429,7 +427,7 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
     assert_eq!(sql_execution::check(&fixture, false), 3);
 
     let invalid = model.save("demo/model.lua",
-        "local f=require('demo.rates');local invalid=f.mapping:asof(f.event.day,{fallback='nearest'});return f.queries.lookup");
+        "local ns=tq.namespace('historical_rates');local Rate=ns.Rate:with_namespace(ns);local mapping=Rate.value:min{by=Rate.day};local invalid=mapping:asof(ns.Event:with_namespace(ns).day,{fallback='nearest'});return tq.namespace('rates_reports').lookup:with_namespace(tq.namespace('rates_lookup'))");
     assert!(
         has_error(&invalid, "asof fallback must be 'next' or 'none'"),
         "{}",
@@ -440,8 +438,8 @@ fn durable_restart_rebinds_saved_asof_and_preserves_original_rows() {
 #[test]
 fn declared_inverse_navigates_identity_and_returns_null_for_a_missing_key() {
     let query = r#"
-local tq=require('typeql')
-require('demo.observations')
+
+
 local schema=tq.namespace('observations')
 tq.use(schema,{only={'note'}})
 local Observation=schema.Observation:with_namespace(schema)
@@ -471,11 +469,11 @@ return out
 #[test]
 fn empty_sql_cube_total_preserves_the_fact_and_has_null_observations() {
     let query = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-local schema=require('demo.observations')
+local schema=tq.use('observation_fixture').schema()
 local rows=schema.Observation:with_namespace(schema)
-local factory=require('spec.grouped_report')
+local factory=tq.use('probe_cube').build
 local measures={}
 for _,name in ipairs{'sum','count','uniq','avg','min','max'} do
   measures[name]=function(input,key)
@@ -512,7 +510,7 @@ return factory(rows,schema,function(input) return {key=input.note} end,
 #[test]
 fn e2_aggregates_published_on_bots_preserve_their_exact_domain() {
     let source = r#"
-local tq=require('typeql')
+
 local schema=tq.namespace('actors')
 local User=tq.dimension()
 schema.User=User
@@ -578,7 +576,7 @@ return users_out
 #[test]
 fn asof_uses_calendar_date_buckets_with_date_keys() {
     let source = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local schema=tq.namespace('calendar')
 local Rate,Event=tq.dimension(),tq.dimension()

@@ -169,7 +169,7 @@ async fn http_disconnect_cancels_sql_and_releases_query_limit() {
     let directory = Directory::new();
     fs::write(
         directory.0.join("model.lua"),
-        r#"local tq=require('typeql')
+        r#"
 local ns=tq.namespace('core')
 ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
@@ -188,7 +188,7 @@ return ns.Item
     .unwrap();
     fs::write(
         directory.0.join("typeql.json"),
-        json!({"library":repository,"entrypoint":"model"}).to_string(),
+        json!({"library":repository}).to_string(),
     )
     .unwrap();
     let model = crate::model_builder::ModelBuilder::owned(
@@ -325,13 +325,13 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
         .unwrap();
     fs::write(
         root.join("typeql.json"),
-        json!({"entrypoint":"project","library":sdk}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     let path = root.join("project.lua");
     fs::write(
         &path,
-        "local tq=require('typeql');tq.namespace('fixture');return true",
+        "tq.namespace('fixture');return true",
     )
     .unwrap();
     let settings = Settings::with_environment(root, Default::default()).unwrap();
@@ -358,7 +358,7 @@ async fn http_request_after_recorded_save_does_not_share_older_work() {
     started.recv().await.unwrap();
     fs::write(
         &path,
-        "local tq=require('typeql');tq.namespace('fixture').changed=tq.Number;return true",
+        "tq.namespace('fixture').changed=tq.Number;return true",
     )
     .unwrap();
     model.did_save(&path).unwrap();

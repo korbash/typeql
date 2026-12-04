@@ -5,7 +5,6 @@ use crate::syntax::{self, Position};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-const DIMENSIONS_MODEL: &str = "return require('examples.dimensions.main')\n";
 
 fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
@@ -21,11 +20,15 @@ fn copy_tree(from: &Path, to: &Path) {
         }
     }
 }
-fn example_workspace(root: &Path) {
+fn example_workspace(root: &Path, files: &[&str]) {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     copy_tree(&repository.join("lua/typeql"), &root.join("lua/typeql"));
     fs::copy(repository.join("sdk.json"), root.join("sdk.json")).unwrap();
-    copy_tree(&repository.join("examples"), &root.join("examples"));
+    for file in files {
+        let target = root.join(file);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(repository.join(file), target).unwrap();
+    }
     fs::create_dir_all(root.join("app/target/release")).unwrap();
     let binary = format!("typeql-lsp{}", std::env::consts::EXE_SUFFIX);
     fs::copy(
@@ -35,11 +38,7 @@ fn example_workspace(root: &Path) {
         root.join("app/target/release").join(&binary),
     )
     .unwrap();
-    fs::write(
-        root.join("typeql.json"),
-        r#"{"entrypoint":"examples.project","library":"."}"#,
-    )
-    .unwrap();
+    fs::write(root.join("typeql.json"), r#"{"library":"."}"#).unwrap();
 }
 
 struct SnapshotWorkspaces {
@@ -609,26 +608,13 @@ fn public_examples_editor_snapshot_equivalence() {
         root,
         logs: output.join(format!("typeql-editor-logs-{fixture_id}")),
     };
-    // Each workspace has one entrypoint. Independent example projects must
-    // not be evaluated as buffers belonging to examples.project's model.
-    // Keep these names in sync with EDITOR_MODELS in tools/typeql-dev/src/gate.rs.
-    let models: &[(&str, &str, Option<&str>, &[&str])] = &[
-        (
-            "project",
-            "examples.project",
-            None,
-            &["examples/project.lua"],
-        ),
-        (
-            "schema",
-            "project",
-            Some("local tq=require('typeql');require('examples.dimensions.schema');tq.use('core');return tq.namespace('core').User\n"),
-            &["examples/dimensions/schema.lua"],
-        ),
+    // Each fixture root contains the saved files of one example. Keep the
+    // names in sync with EDITOR_MODELS in tools/typeql-dev/src/gate.rs.
+    let models: &[(&str, &[&str])] = &[
+        ("project", &["examples/project.lua"]),
+        ("schema", &["examples/dimensions/schema.lua"]),
         (
             "dimensions",
-            "project",
-            Some(DIMENSIONS_MODEL),
             &[
                 "examples/dimensions/schema.lua",
                 "examples/dimensions/storage.lua",
@@ -637,19 +623,15 @@ fn public_examples_editor_snapshot_equivalence() {
         ),
         (
             "builtins",
-            "project",
-            Some("return require('examples.dimensions.builtins')\n"),
-            &["examples/dimensions/builtin_schema.lua","examples/dimensions/builtins.lua"],
+            &[
+                "examples/dimensions/builtin_schema.lua",
+                "examples/dimensions/builtins.lua",
+            ],
         ),
-        (
-            "reverse",
-            "project",
-            Some("return require('examples.reverse_sources')\n"),
-            &["examples/reverse_sources.lua"],
-        ),
+        ("reverse", &["examples/reverse_sources.lua"]),
     ];
     let mut snapshot = serde_json::Map::new();
-    for &(name, entrypoint, wrapper, files) in models {
+    for &(name, files) in models {
         if std::env::var("TYPEQL_EDITOR_MODEL").is_ok_and(|selected| selected != name)
             || std::env::var("TYPEQL_EDITOR_FILE")
                 .is_ok_and(|selected| !files.contains(&selected.as_str()))
@@ -657,15 +639,7 @@ fn public_examples_editor_snapshot_equivalence() {
             continue;
         }
         let root = workspaces.root.join(name);
-        example_workspace(&root);
-        if let Some(wrapper) = wrapper {
-            fs::write(root.join("project.lua"), wrapper).unwrap();
-        }
-        fs::write(
-            root.join("typeql.json"),
-            serde_json::to_vec(&json!({"entrypoint":entrypoint,"library":"."})).unwrap(),
-        )
-        .unwrap();
+        example_workspace(&root, files);
         let mut model = capture(&root, files);
         if std::env::var_os("TYPEQL_EDITOR_FILE").is_none() {
             let minimum = match name {
@@ -716,8 +690,8 @@ fn public_examples_editor_snapshot_equivalence() {
         Value::Object(
             models
                 .iter()
-                .filter(|(name, _, _, _)| actual.get(*name).is_some())
-                .map(|(name, _, _, _)| {
+                .filter(|(name, _)| actual.get(*name).is_some())
+                .map(|(name, _)| {
                     let value = serde_json::from_slice(
                         &fs::read(baseline.join(format!("{name}.json"))).unwrap(),
                     )

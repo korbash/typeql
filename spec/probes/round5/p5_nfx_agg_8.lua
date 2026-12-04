@@ -1,12 +1,12 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local W = require("w3")(s, dwh)
+local W = tq.use("probe_w3").build(s, dwh)
 local G, g = W.G, W.g
 local O = tq.file_namespace("output")
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local D, d = base("D", tq.Integer, {ds = tq.String | nil, ok = tq.Bool | nil, k = tq.Integer | nil, zone = tq.String | nil, at = tq.Time | nil}, {
   {ID = 1, DS = "2026-01-01", OK = true, K = 1, ZONE = "UTC", AT = tq.value(tq.Time, "2026-01-01T10:00:00Z")},
   {ID = 2, DS = "2026-01-02", OK = false, K = 1, ZONE = "UTC", AT = tq.value(tq.Time, "2026-01-02T10:00:00Z")},

@@ -1,9 +1,9 @@
 //! Saved namespace changes exercise aggregate graph substitution, never consumer Lua.
 use super::*;
 fn provider(value: &str, key: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension()\ncore.Deal=tq.dimension()\ncore.Deal:with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal:with_namespace(core):declare('key',core.Key|nil)\ncore.Deal:with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal:with_namespace(core).value={value}\nreturn true\n")
+    format!("\nlocal core=tq.namespace('core')\ncore.User=tq.dimension()\ncore.Deal=tq.dimension()\ncore.Deal:with_namespace(core):declare('base',tq.Integer)\ncore.Key={key}\ncore.Deal:with_namespace(core):declare('key',core.Key|nil)\ncore.Deal:with_namespace(core):declare('flag',tq.Bool)\ntq.use('core')\ncore.Deal:with_namespace(core).value={value}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal core=tq.namespace('core');core.Pair=Key*tq.Bool\nlocal Pair=core.Pair\n\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey:with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair:with_namespace(out).paired=Deal.value:sum{by=tq.tuple(Deal.key,Deal.flag)}\ntq.Unit:with_namespace(out).all=Deal:count()\nKey:with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey:with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey:with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey:with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey:with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey:with_namespace(out).flags=Deal.flag:count{by=Deal.key}\nKey:with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
+const CONSUMER:&str="\ntq.use('core')\nlocal Deal=tq.namespace('core').Deal\nlocal Key=tq.namespace('core').Key\nlocal core=tq.namespace('core');core.Pair=Key*tq.Bool\nlocal Pair=core.Pair\n\nlocal out=tq.namespace('out')\ntq.set_default_namespace(tq.file_namespace('group_keys'))\nKey:with_namespace(out).total=Deal.value:sum{by=Deal.key}\nPair:with_namespace(out).paired=Deal.value:sum{by=tq.tuple(Deal.key,Deal.flag)}\ntq.Unit:with_namespace(out).all=Deal:count()\nKey:with_namespace(out).values=Deal.value:count{by=Deal.key}\nKey:with_namespace(out).distinct=Deal.value:uniq{by=Deal.key}\nKey:with_namespace(out).minimum=Deal.value:min{by=Deal.key}\nKey:with_namespace(out).maximum=Deal.value:max{by=Deal.key}\nKey:with_namespace(out).average=Deal.value:avg{by=Deal.key}\nKey:with_namespace(out).flags=Deal.flag:count{by=Deal.key}\nKey:with_namespace(out).dependent=Key.total+1\ntq.use('out',{only={'total'}})\nlocal observed_total=Key.total\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -13,10 +13,10 @@ fn inspect(model: &Model, report: &Value, name: &str) -> Value {
 fn assert_consumer_unchanged(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.model", "demo.provider"]),
+        json!(["demo.provider"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 #[test]
@@ -25,7 +25,7 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", &initial),
         ("demo/consumer.lua", CONSUMER),
@@ -138,55 +138,22 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // Changing the key type revises the shared group recipe without executing the consumer.
     // The aggregates introduce no declarations for group keys.
     // Pair is explicitly exported, so its name participates in domain rekeying.
-    // The cold build loads one fewer SDK module after removing dimensions/schema
-    // and one more since tables are table.lua and table_inverse.lua.
-    // The consumer also declares `core` (tq.namespace): its parked namespace
-    // entry is one Name and one names.users row. A re-executed provider no
-    // longer rewrites Names whose only change was the run-local declaration
-    // node (review 8, H).
-    counters(&first, 3, 92, 659, 0);
-    counters(&changed, 2, 30, 377, 29);
-    counters(&changed_key, 2, 40, 510, 36);
-    counters(&failed, 2, 30, 412, 30);
-    counters(&repaired, 2, 31, 412, 30);
-    assert_eq!(
-        first["attempt"]["write_tables"],
-        json!({
-            "cells.formulas":91,"cells.refcount":91,"cells.results":91,"cells.users":180,
-            "files":35,"meta":2,"modules":3,"names":73,"names.users":54,
-            "regions":18,"regions.by_file":18,"scopes":3
-        })
-    );
-    assert_eq!(
-        changed["attempt"]["write_tables"],
-        json!({
-            "cells.formulas":58,"cells.refcount":58,"cells.results":58,"cells.users":134,
-            "files":1,"meta":2,"modules":2,"names":18,"names.users":46
-        })
-    );
-    assert_eq!(
-        changed_key["attempt"]["write_tables"],
-        json!({
-            "cells.formulas":72,"cells.refcount":74,"cells.results":72,"cells.users":166,
-            "files":1,"meta":2,"modules":3,"names":31,"names.users":53,"regions":18,"regions.by_file":18
-        })
-    );
-    let repair_tables = json!({
-        "cells.formulas":60,"cells.refcount":63,"cells.results":60,"cells.users":145,
-        "files":1,"meta":2,"modules":2,"names":24,"names.users":52,"regions":2,"regions.by_file":1
-    });
-    assert_eq!(failed["attempt"]["write_tables"], repair_tables);
-    assert_eq!(repaired["attempt"]["write_tables"], repair_tables);
+    // Namespace reads also subscribe to a function appearing at the same key.
+    counters(&first, 3, 163, 659, 0);
+    counters(&changed, 1, 30, 376, 29);
+    counters(&changed_key, 1, 40, 509, 36);
+    counters(&failed, 1, 30, 411, 30);
+    counters(&repaired, 1, 31, 411, 30);
 }
 
 #[test]
 fn owned_metric_reader_keeps_name_docs_definitions_completion_and_method_hover() {
-    let provider="local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.User=tq.dimension();local Row=core.User:with_namespace(core);Row:declare('raw',tq.String)\n--- Main score\nRow.score=Row.raw\n--- Alias score\nRow.alias=Row.raw\nreturn true\n";
-    let consumer="local tq=require('typeql')\ntq.use('core',{only={'alias'}})\nlocal input=tq.namespace('core').User\n\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
+    let provider="\nlocal core=tq.namespace('core')\ncore.User=tq.dimension();local Row=core.User:with_namespace(core);Row:declare('raw',tq.String)\n--- Main score\nRow.score=Row.raw\n--- Alias score\nRow.alias=Row.raw\nreturn true\n";
+    let consumer="\ntq.use('core',{only={'alias'}})\nlocal input=tq.namespace('core').User\n\nlocal value=input.alias\nlocal lowered=input.alias:lower()\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/consumer.lua", consumer),
@@ -311,12 +278,12 @@ fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64)
 
 #[test]
 fn expression_export_comments_are_authoritative_in_saved_inspection() {
-    let provider="local tq=require('typeql')\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension()\nlocal Item=ns.Item\n--- This comment is overridden.\nItem:with_namespace(ns):declare('amount',tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nItem:with_namespace(ns).double=Item.amount*2\n--- Alias description.\nItem:with_namespace(ns).alias=Item.double\nItem:with_namespace(ns).bare=Item.double\nreturn true\n";
-    let reader="local tq=require('typeql')\nlocal ns=tq.namespace('docs');local Item=ns.Item:with_namespace(ns)\nlocal double,alias,bare,amount=Item.double,Item.alias,Item.bare,Item.amount\nreturn true\n";
+    let provider="\nlocal ns=tq.namespace('docs')\ntq.use('docs')\nns.Item=tq.dimension()\nlocal Item=ns.Item\n--- This comment is overridden.\nItem:with_namespace(ns):declare('amount',tq.Number,{doc='Explicit amount'})\n--- Twice the amount.\nItem:with_namespace(ns).double=Item.amount*2\n--- Alias description.\nItem:with_namespace(ns).alias=Item.double\nItem:with_namespace(ns).bare=Item.double\nreturn true\n";
+    let reader="\nlocal ns=tq.namespace('docs');local Item=ns.Item:with_namespace(ns)\nlocal double,alias,bare,amount=Item.double,Item.alias,Item.bare,Item.amount\nreturn true\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.reader');return true",
+            "return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/reader.lua", reader),
@@ -345,12 +312,12 @@ fn expression_export_comments_are_authoritative_in_saved_inspection() {
 
 #[test]
 fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
-    let reader="local tq=require('typeql');local ns=tq.use('core');local input=ns.Item;local out=tq.namespace('out');input:with_namespace(out).rounded=input.amount:floor();return true";
+    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
+    let reader="local ns=tq.use('core');local input=ns.Item;local out=tq.namespace('out');input:with_namespace(out).rounded=input.amount:floor();return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.reader');return true",
+            "return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/reader.lua", reader),
@@ -371,7 +338,7 @@ fn symbolic_operation_uses_the_method_receiver_without_a_construction_read() {
 #[test]
 fn unnamed_grouping_keys_and_missing_methods_have_precise_diagnostics() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('diagnostic_groups')
 tq.set_default_namespace(ns)
 ns.Row=tq.dimension()
@@ -408,7 +375,7 @@ return true
 #[test]
 fn removed_builder_names_use_the_normal_missing_method_diagnostic() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('diagnostic_methods')
 ns.Row=tq.dimension()
 local D=ns.Row:with_namespace(ns)

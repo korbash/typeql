@@ -1,5 +1,5 @@
-require("other")
-local tq = require("typeql")
+
+
 local n = tq.namespace("constant_key")
 tq.use(n)
 tq.set_default_namespace(n)

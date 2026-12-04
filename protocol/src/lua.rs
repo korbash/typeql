@@ -213,6 +213,12 @@ pub fn fingerprint(source: &str) -> String {
 pub fn invalid_fingerprint(source: &str) -> String {
     format!("invalid:{:x}", Sha256::digest(source.as_bytes()))
 }
+/// A saved module follows its full relative file path. Escape literal dots
+/// and percent signs so a dotted filename cannot alias a nested source.
+pub fn saved_module_name(path: &str) -> String {
+    path.strip_suffix(".lua").unwrap_or(path)
+        .replace('%', "%25").replace('.', "%2E").replace('/', ".")
+}
 /// Canonical wire spelling of a file namespace with an explicit suffix.
 pub fn named_file_namespace(base: &str, suffix: &str) -> String {
     format!("file-named:{}", serde_json::json!([base, suffix]))
@@ -263,13 +269,13 @@ mod tests {
             "global=1;return global",
             "_G.value=1;return 1",
             "function exported() end;return exported",
-            "local r=require;return r('child')",
+            "local r=dynamic;return r('child')",
             "local f=io.open('out','w');return true",
         ] {
             assert!(!module_policy(source).conservative.is_empty(), "{source}");
         }
         assert!(module_policy(
-            "local tq=require('typeql');return function(p) return p:dimension('Model') end"
+            "return function(p) return p:dimension('Model') end"
         )
         .conservative
         .is_empty());

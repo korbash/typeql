@@ -1,6 +1,6 @@
-local tq = require("typeql")
-local support = require("support")
-local M = {}
+local support = tq.use("probe_support")
+local support = support.build
+local M = tq.namespace("probe_round16_work")
 
 function M.terms(n, fields, storage)
     local base = support(fields, storage)
@@ -17,4 +17,4 @@ function M.terms(n, fields, storage)
     return output
 end
 
-return M
+

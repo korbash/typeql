@@ -18,8 +18,8 @@ struct Lsp {
     replies: mpsc::Receiver<Value>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
-const MODEL: &str = "local tq=require('typeql');local ns=tq.namespace('demo');ns.Item=tq.dimension();tq.use(ns);ns.Item:with_namespace(ns):declare('field',tq.String);local field=ns.Item.field;return true";
-const SOURCE: &str = "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.namespace('demo').Item.field\n";
+const MODEL: &str = "local ns=tq.namespace('demo');ns.Item=tq.dimension();tq.use(ns);ns.Item:with_namespace(ns):declare('field',tq.String);local field=ns.Item.field;return true";
+const SOURCE: &str = "tq.use('demo')\nlocal value=tq.namespace('demo').Item.field\n";
 impl Lsp {
     fn new(trusted: bool) -> Self {
         Self::configured(trusted, true)
@@ -33,7 +33,7 @@ impl Lsp {
             .unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         fs::write(root.join("demo/model.lua"), MODEL).unwrap();
@@ -187,10 +187,8 @@ if ok then
   getmetatable('').__index.match=function() return nil end
 end
 assert(not ok and tostring(err):find('undeclared global getmetatable',1,true),tostring(err))
-local library=require('string')
+local library=string
 library.match=function() return nil end
-assert(not pcall(require,'typeql.native'))
-assert(not pcall(require,'debug'))
 "#;
     fs::write(
         lsp.root.join("demo/model.lua"),

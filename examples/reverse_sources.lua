@@ -1,7 +1,7 @@
 -- Two tables store the parts of one logical event contract
 -- (docs/reverse-sources.md). Each table states, in the forward direction, which
 -- set it stores and which formula fills each column; Rust derives the recovery.
-local tq=require('typeql')
+
 local schema=tq.namespace('reverse_sources')
 tq.use(schema)
 local function literal(value) return tq.value(tq.String,value) end

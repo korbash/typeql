@@ -4,26 +4,20 @@
 -- is invisible to other modules, to later rebuilds and to the SDK itself, which
 -- keeps its own references. Trusted SDK specifications keep the process globals.
 local M={}
+require('typeql')
+local environments=setmetatable({},{__mode='k'})
+local stateful_defaults=setmetatable({},{__mode='k'})
+function M.environment_defaults(env) return environments[env] end
+function M.stateful_default(fn)
+  local binding=stateful_defaults[fn]
+  if binding then return binding[1],binding[2] end
+end
 local base=_G
-local getenv=os.getenv
-local prefix=string.sub
 local load_text=load
-function M.enabled() return getenv('TYPEQL_LSP_RESTRICT')=='1' end
 local function copy(value) local result={};for k,v in pairs(value) do result[k]=v end;return result end
 local pure_libraries={'string','table','math','utf8','coroutine'}
-local pure_library={};for _,name in ipairs(pure_libraries) do pure_library[name]=true end
 local base_functions={'assert','error','pcall','xpcall','ipairs','pairs','next','select','tonumber','tostring','type',
   'rawequal','rawget','rawset','rawlen','setmetatable','print','collectgarbage','_VERSION'}
--- Model code reaches the SDK only through its public modules. Debug and package
--- tables would expose SDK upvalues, loaded internals and the native host; io and
--- os are external inputs and effects.
-local model_hidden={debug=true,package=true,io=true,os=true,_G=true}
-function M.model_module(name)
-  if model_hidden[name] or (prefix(name,1,7)=='typeql.' and name~='typeql.json') then
-    local where=require('typeql.dimensions.scope').location()
-    error(where.path..':'..where.line..': module is unavailable to model code: '..name,0)
-  end
-end
 -- A module result depends only on saved sources (semantics §3.3): random
 -- numbers, heap statistics and object addresses are not inputs.
 local function unavailable(name)
@@ -117,41 +111,47 @@ local function deterministic_format(text,...)
 end
 -- Strings index the process string table: `('%p'):format(t)` is covered too.
 string.format=deterministic_format
-local function strict(env,standards)
+-- Resolve the missing operation at access time so a tail call still has a
+-- source location after Lua removes the caller's stack frame.
+local function removed_require()
+  local scope=require('typeql.dimensions.scope')
+  local access=scope.location()
+  return function()
+    local where=scope.location()
+    if where.path=='<runtime>' then where=access end
+    local message=where.path..':'..where.line..': require is unavailable in TypeQL model files; use tq.use for exported functions'
+    local definitions=require('typeql.runtime.definitions')
+    definitions.forbidden=definitions.forbidden or message
+    error(message,0)
+  end
+end
+local function set_local_field(value,key,field)
+  local D=require('typeql.dimensions.core')
+  if D.is(value) or require('typeql.namespaces').state(value)
+    or require('typeql.table').state(value) or rawequal(value,require('typeql.table').unused) then
+    error('rawset cannot change a TypeQL object',2)
+  end
+  return rawset(value,key,field)
+end
+local function strict(env)
   local declared={}
   for name in pairs(env) do declared[name]=true end
   return setmetatable(env,{
     __index=function(_,name)
       if declared[name] then return nil end
-      if standards and standards[name]~=nil then return standards[name] end
+      if name=='require' then return removed_require() end
       error('undeclared global '..tostring(name),2)
     end,
     __newindex=function(self,name,value) declared[name]=true;rawset(self,name,value) end,
   })
 end
--- Fresh public modules for one model module: a frozen `tq` and a copy of the
--- JSON helpers. The SDK keeps the originals in package.loaded.
-local function public_modules()
-  local modules={}
-  return function(name)
-    local value=modules[name]
-    if value==nil then
-      if name=='typeql' then value=require('typeql.api')()
-      else value=copy(require('typeql.json')) end
-      modules[name]=value
-    end
-    return value
-  end
-end
-function M.environment(require_module,values,trusted)
+function M.environment(values)
   local env=values or {}
-  if trusted then
-    env.require=require_module;env._G=env
-    return strict(env,base)
-  end
+  env.tq=require('typeql.api')()
   for _,name in ipairs(base_functions) do
     if env[name]==nil then env[name]=base[name] end
   end
+  env.rawset=set_local_field
   local libraries={}
   for _,name in ipairs(pure_libraries) do libraries[name]=copy(base[name]);env[name]=libraries[name] end
   libraries.math.random=unavailable('math.random')
@@ -166,26 +166,14 @@ function M.environment(require_module,values,trusted)
   local ordinal
   env.tostring,ordinal=ordinal_tostring()
   env.pairs,env.next=ordered_iteration(ordinal)
-  local public=public_modules()
-  env.require=function(name)
-    if pure_library[name] then return libraries[name] end
-    if name=='typeql' or name=='typeql.json' then
-      require_module(name)
-      return public(name)
-    end
-    return require_module(name)
-  end
   env._G=env
   env.load=function(chunk,name,_,environment)
     return load_text(chunk,name,'t',environment or env)
   end
-  return strict(env)
-end
-function M.allow_module(name,path)
-  if not M.enabled() then return end
-  assert(type(name)=='string','module name must be a string')
-  if prefix(name,1,7)=='typeql.' or (not path and not pure_library[name]) then
-    error('module is unavailable during restricted LSP evaluation: '..tostring(name),2)
+  environments[env]=copy(env)
+  for _,name in ipairs{'load','next','pairs','tostring'} do
+    stateful_defaults[env[name]]={env,name}
   end
+  return strict(env)
 end
 return M

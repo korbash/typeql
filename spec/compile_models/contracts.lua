@@ -1,6 +1,6 @@
 -- Saved models for the former Lua compile assertions.
-local tq = require('typeql')
-local saved = require('spec.saved_support')
+local fixture_readings, fixture_grouped_report = tq.use('fixture_readings'), tq.use('fixture_grouped_report')
+local saved, sql_fixtures = tq.use('fixture_saved_support'), tq.use('sql_fixtures')
 local namespace = 'sql.compile_contracts'
 local queries = tq.namespace(namespace)
 local function scope(name) return tq.namespace(namespace .. '.' .. name) end
@@ -54,8 +54,8 @@ end
 
 -- The compiler preserves the level of nested subtotals.
 do
-  local Reading, columns = require('spec.readings_fixture')('per_sensor')
-  local report = require('spec.grouped_report')
+  local Reading, columns = fixture_readings.build('per_sensor')
+  local report = fixture_grouped_report.build
   local rows = report(Reading, columns,
     function(input) return {site=input.country,sensor=input.sensor} end,
     {'sensor','site'}, {{'sensor'},{'sensor','site'}},
@@ -218,7 +218,7 @@ end
 -- Navigation through a nested sum uses the selected inverse identity.
 do
   local ns=tq.namespace('ActorNavigationDetails')
-  local fixture=require('spec.sql_models.support')
+  local fixture=sql_fixtures
   local function catalog(name, properties, rows)
     return fixture.catalog(ns, 'actor_navigation', name, tq.String, properties, rows)
   end
@@ -238,7 +238,7 @@ end
 -- Finite actor labels remain available under renaming.
 do
   local ns=scope('finite_actor_types')
-  local fixture=require('spec.sql_models.support')
+  local fixture=sql_fixtures
   local function catalog(name, properties, rows)
     return fixture.catalog(ns,'finite_actor_types',name,tq.String,properties,rows)
   end
@@ -395,7 +395,7 @@ do
   Archive:declare('id',tq.Number,{inverse=true})
   Item:declare('amount',tq.Number)
   Archive:declare('amount',tq.Number)
-  local bind=require('spec.saved_support').bind
+  local bind=saved.bind
   bind(schema.Item,Item,{'id','amount'},'current_items',{{id=1,amount=5}})
   bind(schema.Archive,Archive,{'id','amount'},'archived_items',{{id=1,amount=2}})
   local ns=tq.namespace('CallableUnionQuery')
@@ -529,8 +529,8 @@ end
 
 -- Fixed and rolled axes retain their roles in the library factory.
 do
-  local rows, columns = require('spec.readings_fixture')('day_country')
-  local report = require('spec.grouped_report')
+  local rows, columns = fixture_readings.build('day_country')
+  local report = fixture_grouped_report.build
   local function grouped(name, levels)
     local view = scope(name)
     local result = report(rows, columns,

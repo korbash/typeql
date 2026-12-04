@@ -11,9 +11,8 @@ test('HTTP saved Explorer opens the chosen declaration without physical bindings
  const root=await mkdtemp(join(tmpdir(),'typeql-saved-explorer-'));
  const repository=fileURLToPath(new URL('../../',import.meta.url));
  await mkdir(join(root,'lua/sample'),{recursive:true});
- await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'sample.project',library:repository}));
- const source=`local tq=require('typeql')
-local ns=tq.namespace('sample')
+ await writeFile(join(root,'typeql.json'),JSON.stringify({library:repository}));
+ const source=`local ns=tq.namespace('sample')
 ns.Model=tq.dimension(tq.Number);local Row=ns.Model:with_namespace(ns);Row:declare('raw',tq.String)
 local metric=Row.raw
 --- First name
@@ -54,7 +53,7 @@ return true
  // the same Cell/Name in another workspace to that workspace's own metadata.
  const otherRoot=await mkdtemp(join(tmpdir(),'typeql-saved-other-'));
  await mkdir(join(otherRoot,'lua/sample'),{recursive:true});
- await writeFile(join(otherRoot,'typeql.json'),JSON.stringify({entrypoint:'sample.project',library:repository}));
+ await writeFile(join(otherRoot,'typeql.json'),JSON.stringify({library:repository}));
  await writeFile(join(otherRoot,'lua/sample/project.lua'),source.replace('--- First name','\n\n--- Other store name'));
  const other=await startServer(otherRoot);
  t.after(async()=>{await other.close();await rm(otherRoot,{recursive:true,force:true});});

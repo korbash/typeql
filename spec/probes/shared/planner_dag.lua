@@ -1,9 +1,9 @@
-local tq = require("typeql")
+local support = tq.use("probe_support")
 
-local M = {}
+local M = tq.namespace("probe_planner_dag")
 
 function M.guarded_lookups(n, storage, fields)
-    local base = require("support")(fields, storage)
+    local base = support.build(fields, storage)
     local data = {}
     for id = 1, 16 do data[id] = {ID = id, LIVE = id < 16} end
     local rows, row = base("rows", tq.Integer, {live = tq.Bool}, data)
@@ -45,7 +45,7 @@ function M.recovery_terms(n, storage, fields)
 end
 
 function M.branch_populations(n, storage, fields)
-    local base = require("support")(fields, storage)
+    local base = support.build(fields, storage)
     local rows, row = base("rows", tq.Integer, {live = tq.Bool}, {
         {ID = 1, LIVE = true}, {ID = 2, LIVE = false},
     })
@@ -59,4 +59,4 @@ function M.branch_populations(n, storage, fields)
     return out
 end
 
-return M
+

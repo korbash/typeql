@@ -1,6 +1,6 @@
-local tq = require('typeql')
-return function(s, dwh)
-  local base = require("support")(s, dwh)
+local support = tq.use("probe_support")
+tq.namespace("probe_world").build = function(s, dwh)
+  local base = support.build(s, dwh)
   local W = {}
   W.User, W.user = base("User", tq.Integer, {name = tq.String, tier = tq.String | nil, score = tq.Integer | nil}, {
     {ID = 42, NAME = "u42", TIER = "gold", SCORE = 5},

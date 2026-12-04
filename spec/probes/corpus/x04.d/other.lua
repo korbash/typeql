@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local m = tq.namespace("m4")
 local deal = s.Deal:with_namespace(m)

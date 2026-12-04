@@ -1,6 +1,6 @@
-local tq = require('typeql')
-return function(s, dwh)
-  local base = require("support")(s, dwh)
+local support = tq.use("probe_support")
+tq.namespace("probe_w2").build = function(s, dwh)
+  local base = support.build(s, dwh)
   local W = {}
   W.T, W.t = base("T", tq.Integer, {s = tq.String | nil, n = tq.Integer | nil, x = tq.Number | nil, b = tq.Bool | nil, g = tq.String | nil, ds = tq.String | nil, ok = tq.Bool | nil, big = tq.Integer | nil}, {
     {ID = 1, S = "true", N = 0, X = 1.5, B = true, G = "a", DS = "2026-01-01", OK = true, BIG = 9223372036854775807},

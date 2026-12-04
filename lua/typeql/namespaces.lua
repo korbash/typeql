@@ -28,19 +28,30 @@ function M.begin_file(path)
   path=require('typeql.paths').absolute(path);file_imports[path]=J.array();declarations.file_scope(path,file_imports[path])
 end
 function M.state(value) return spaces[value] or views[value] end
-local function object_member(ns,key,on_call)
+local function object_member(ns,key,on_call,receiver)
   local published=ns.published[key]
-  if published~=true then
-    local definitions=require('typeql.runtime.definitions')
-    if published then return definitions.namespace_function(published) end
-    local exports=callable_exports[ns.name]
-    local saved=exports and exports[key]
-    if saved and saved.owner~=definitions.executing_module() then
-      local current=native.request{operation='storage',method='read_namespace_callable',namespace=ns.name,name=key}
-      if current and not rawequal(current,J.null) then return definitions.namespace_function(nil,current) end
-    end
+  local definitions=require('typeql.runtime.definitions')
+  local module=definitions.executing_module()
+  if published and published.module==module and published.fn then return published.fn end
+  local function resolve()
+    local current=native.namespace_callable(ns.name,key)
+    if current and not rawequal(current,J.null) then return current end
   end
-  return declarations.returned_dimension({Name={kind='object',value={namespace=ns.name,name=key}}},on_call)
+  local current
+  if not published and (module or callable_exports[ns.name] and callable_exports[ns.name][key]) then
+    current=resolve()
+  end
+  local lookup_site=D().scope.location()
+  local function call(_,...)
+    if on_call and rawequal((...),receiver) then return on_call(_,...) end
+    return definitions.call_namespace(ns.name,key,resolve(),lookup_site,...)
+  end
+  if current then
+    return definitions.namespace_reference(current,call)
+  end
+  return declarations.returned_dimension({Name={kind='object',value={namespace=ns.name,name=key}}},
+    call)
+
 end
 function M.restore(state)
   state.published={}
@@ -52,7 +63,7 @@ function M.restore(state)
       local object=object_member(spaces[self],key,function(_,...)
         if rawequal((...),self) then return method(...) end
         return declarations.invalid('attempt to call a dimension value')
-      end)
+      end,self)
       if type(object)~='function' then return object end
       return function(...)
         if rawequal((...),self) then return method(...) end
@@ -62,7 +73,8 @@ function M.restore(state)
     __newindex=function(self,name,value)
       local ns=spaces[self];local where=D().scope.location()
       local valid=declarations.export(self,name,value,where)
-      if valid and ns.published[name]==nil then ns.published[name]=type(value)=='function' and value or true end
+      if valid and ns.published[name]==nil then ns.published[name]={module=require('typeql.runtime.definitions').executing_module(),
+        fn=type(value)=='function' and value or nil} end
     end,__metatable=false},'namespace'))
   spaces[value]=state;registry[state.name]=value
   return value
@@ -132,6 +144,18 @@ for _,key in ipairs{'only','hide','rename','prefix','suffix'} do
     if err then return declarations.invalid(err) end
     return view(self,options,'namespace view')
   end
+end
+-- A captured namespace has a fresh facade at each cross-file invocation.
+function M.detached(value)
+  local ns=spaces[value]
+  if ns then
+    local old=registry[ns.name]
+    local result=M.restore{name=ns.name,borrowed=ns.borrowed}
+    registry[ns.name]=old
+    declarations.namespace(result,ns.name,D().scope.location(),true)
+    return result
+  end
+  return M.restore_view(views[value])
 end
 function M.restore_view(state)
   local value=namespace(state.namespace,true,true)

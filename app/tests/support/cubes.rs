@@ -1,5 +1,5 @@
 const CUBE_SOURCE: &str = r#"
-local tq=require('typeql')
+
 local schema=tq.namespace('trading')
 schema.User=tq.dimension()
 schema.Deal=tq.dimension()
@@ -25,6 +25,7 @@ local function bind(target, table_name, fields, references)
 end
 bind(schema.User,'users',{'id','label'})
 bind(schema.Deal,'deals',{'id','amount'},{'buyer','seller'})
+tq.namespace('trading_fixture').schema=function() return schema end
 return schema
 "#;
 
@@ -47,12 +48,12 @@ fn cube_tables() -> Value {
 #[test]
 fn computed_cube_axis_reads_and_groups_its_input_once() {
     let query = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-local schema=require('demo.trading')
+local schema=tq.use('trading_fixture').schema()
 tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
-local report=require('spec.grouped_report')
+local report=tq.use('probe_cube').build
 local function axes(input) return {half=input.amount/2} end
 return report(Deal:filter(Deal.id:lt(14)),schema,axes,{'half'},{{},{'half'}},{
   n=function(input,key) return input:count{by=key} end,
@@ -97,17 +98,17 @@ return report(Deal:filter(Deal.id:lt(14)),schema,axes,{'half'},{{},{'half'}},{
 #[test]
 fn saved_cube_sql_counts_original_rows_and_keeps_equal_user_keys_in_distinct_roles() {
     let query = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-require('demo.trading')
+
 local schema=tq.namespace('trading')
 local User=schema.User:with_namespace(schema)
 schema.User._value=User.id:to_string()
 tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
-local factory=require('spec.grouped_report')
+local factory=tq.use('probe_cube').build
 local function axes(input) return {buyer=input.buyer,seller=input.seller} end
-local paid=require('demo.paid')
+local paid=tq.use('fixture_paid').measure
 local Rows=factory(Deal,schema,axes,{'buyer','seller'},
   {{},{'buyer'},{'seller'},{'buyer','seller'}},{
     a_paid=paid,
@@ -119,8 +120,8 @@ Rows.buyer_label=Rows.buyer.label
 return Rows
 "#;
     let paid = r#"
-local tq=require('typeql')
-return function(input,key,key_at)
+
+tq.namespace('fixture_paid').measure=function(input,key,key_at)
   local Paid=input:filter(input.id:lt(12)):with_namespace(tq.namespace('trading'))
   return Paid.amount:sum{by=key and key_at(Paid)}
 end
@@ -236,14 +237,14 @@ end
 #[test]
 fn partial_cube_keeps_fixed_axis_and_rename_keeps_grouping_identity() {
     let query = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-require('demo.trading')
-local schema=tq.namespace('trading')
+
+local schema=tq.use('trading_fixture').schema()
 local User=schema.User:with_namespace(schema)
 schema.User._value=User.id:to_string()
 local Deal=schema.Deal:with_namespace(schema)
-local factory=require('spec.grouped_report')
+local factory=tq.use('probe_cube').build
 local output=tq.file_namespace('partial')
 local Rows=factory(Deal,schema,
   function(input) return {buyer=input.buyer,seller=input.seller} end,
@@ -295,12 +296,12 @@ return Rows:with_namespace(output)
 #[test]
 fn nested_cube_counts_seller_groups_at_the_selected_subtotal() {
     let body = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-require('demo.trading')
-local schema=tq.namespace('trading')
+
+local schema=tq.use('trading_fixture').schema()
 local Deal=schema.Deal:with_namespace(schema)
-local factory=require('spec.grouped_report')
+local factory=tq.use('probe_cube').build
 local ns=tq.file_namespace('seller_groups')
 local Rows=factory(Deal,schema,
   function(input) return {buyer=input.buyer,seller=input.seller} end,
@@ -359,8 +360,8 @@ return out
 #[test]
 fn metrics_and_builder_methods_can_share_filter_and_count() {
     let query = r#"
-local tq=require('typeql')
-local schema=require('demo.trading')
+
+local schema=tq.use('trading_fixture').schema()
 local methods=tq.file_namespace('metrics')
 tq.set_default_namespace(methods)
 tq.use(methods,{only={'count'}})
@@ -392,8 +393,8 @@ return out
 #[test]
 fn named_group_roles_keep_projected_nominal_facts_under_reordering() {
     let query = r#"
-local tq=require('typeql')
-local schema=require('demo.trading')
+
+local schema=tq.use('trading_fixture').schema()
 tq.use(schema)
 local Deal=schema.Deal:with_namespace(schema)
 local keys=tq.namespace('sales_keys')
@@ -441,8 +442,8 @@ return keys.Sales:with_namespace(keys:hide{'buyer'})
 #[test]
 fn reference_display_uses_a_label_without_changing_nominal_group_keys() {
     let source = r#"
-local tq = require('typeql')
-local schema = require('demo.trading')
+
+local schema = tq.use('trading_fixture').schema()
 local User = schema.User
 local Deal = schema.Deal:with_namespace(schema)
 User._value = 'same'
@@ -491,8 +492,8 @@ fn reference_display_inherits_a_bound_parent_label_and_rejects_a_nominal_result(
             "bind(schema.User,'users',{'id','label'})\nbind(schema.Member,'users',{'id','label'})",
         );
     let source = r#"
-local tq=require('typeql')
-local schema=require('demo.trading')
+
+local schema=tq.use('trading')
 local User=schema.User:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
 schema.User._value=User.label
@@ -556,7 +557,7 @@ fn display_label_does_not_merge_independent_roots_with_equal_ids() {
             "bind(schema.User,'users',{'id','label'})\nbind(schema.Bot,'users',{'id','label'})",
         );
     let source = r#"
-local schema=require('demo.trading')
+local schema=tq.use('trading_fixture').schema()
 local User=schema.User:with_namespace(schema)
 local Bot=schema.Bot:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
@@ -619,8 +620,8 @@ fn reference_display_uses_exact_union_setting_or_the_common_parent_label() {
             "bind(schema.User,'users',{'id','label'})\nbind(schema.Guest,'users',{'id','label'})\nbind(schema.Member,'users',{'id','label'})",
         );
     let source = r#"
-local tq=require('typeql')
-local schema=require('demo.trading')
+
+local schema=tq.use('trading')
 local User=schema.User:with_namespace(schema)
 local Deal=schema.Deal:with_namespace(schema)
 local Either=schema.Guest | schema.Member

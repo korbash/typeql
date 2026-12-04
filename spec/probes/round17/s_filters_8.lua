@@ -1,5 +1,5 @@
-local tq = require("typeql")
-local m = require("tv17")()
+
+local m = tq.use("probe_tv17").build()
 local r = m.row
 local v = r.b
 local rows = m.rows

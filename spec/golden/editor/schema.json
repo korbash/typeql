@@ -8,40 +8,6 @@
     [
       "examples/dimensions/schema.lua",
       "hover",
-      0,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "hover",
-      0,
-      9,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 16,
-            "line": 0
-          },
-          "start": {
-            "character": 9,
-            "line": 0
-          }
-        }
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "hover",
       1,
       6,
       {

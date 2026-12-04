@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local Cal, cal = base("Cal", tq.Day, {code = tq.Integer | nil}, {
   {ID = tq.value(tq.Day, "2026-01-01"), CODE = 1}, {ID = tq.value(tq.Day, "2026-01-02"), CODE = 2}, {ID = tq.value(tq.Day, "2026-01-03")}})
 local function C(x) return cal.id:inverse(x:to_date()):with_namespace(s).code end

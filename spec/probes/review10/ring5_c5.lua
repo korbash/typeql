@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local N, K = 5, 5
 local rows = {}
 local id = 0

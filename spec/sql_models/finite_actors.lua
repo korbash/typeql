@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local schema = tq.file_namespace('schema')
 local derived = tq.file_namespace('derived')
 tq.use(schema, {only={'comment'}})

@@ -5,9 +5,7 @@ use serde::de::{self, MapAccess, Visitor};
 use serde_json::{json, value::RawValue, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::OsString,
-    fmt,
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -15,8 +13,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use typeql_lsp::{cli::probe_project, workspace::Workspace};
 use typeql_core::interrupt::{WorkCounters, WorkKind};
+use typeql_lsp::{cli::probe_project, workspace::Workspace};
 
 const WORK_METRICS: [(&str, WorkKind); 6] = [
     ("sql_pairs", WorkKind::SqlPairs),
@@ -39,6 +37,50 @@ struct Case {
     suite: String,
     name: String,
     expected: Value,
+}
+
+struct SharedModules {
+    by_case: BTreeMap<String, Vec<String>>,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl SharedModules {
+    fn read(corpus: &Path, cases: &[Case]) -> Result<Self, String> {
+        let manifest = corpus.join("rules/shared.json");
+        let by_case: BTreeMap<String, Vec<String>> =
+            serde_json::from_value(read(&manifest)?).map_err(|error| error.to_string())?;
+        let ids = cases.iter().map(Case::id).collect::<BTreeSet<_>>();
+        let mut files = BTreeMap::new();
+        for (case, names) in &by_case {
+            if !ids.contains(case) {
+                return Err(format!("shared module list for unknown probe {case}"));
+            }
+            let mut seen = BTreeSet::new();
+            for name in names {
+                let path = Path::new(name);
+                if path.file_name().and_then(|part| part.to_str()) != Some(name.as_str())
+                    || path.extension().is_none_or(|part| part != "lua")
+                    || !seen.insert(name)
+                {
+                    return Err(format!("{case}: invalid or duplicate shared Lua file {name}"));
+                }
+                if !files.contains_key(name) {
+                    let path = corpus.join("shared").join(path);
+                    let bytes = fs::read(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    files.insert(name.clone(), bytes);
+                }
+            }
+        }
+        Ok(Self { by_case, files })
+    }
+
+    fn install(&self, id: &str, project: &Path) -> std::io::Result<()> {
+        for name in self.by_case.get(id).into_iter().flatten() {
+            fs::write(project.join(name), &self.files[name])?;
+        }
+        Ok(())
+    }
 }
 
 const STRUCTURE_METRICS: [&str; 3] = ["joins", "reads", "grouping_sets"];
@@ -120,8 +162,13 @@ fn decode_json(raw: &RawValue, exact: bool, depth: usize) -> serde_json::Result<
         Some(b'-' | b'0'..=b'9') if exact => {
             let exact = sql::decimal_parts(text).ok_or_else(|| invalid("invalid decimal cell"))?;
             let parsed = serde_json::from_str::<Value>(text);
-            if parsed.as_ref().ok().and_then(Value::as_number)
-                .and_then(|number| sql::decimal_parts(&number.to_string())).as_ref() == Some(&exact)
+            if parsed
+                .as_ref()
+                .ok()
+                .and_then(Value::as_number)
+                .and_then(|number| sql::decimal_parts(&number.to_string()))
+                .as_ref()
+                == Some(&exact)
             {
                 parsed
             } else {
@@ -182,7 +229,7 @@ fn observe(
     corpus: &Path,
     sdk: &Path,
     scratch: &Path,
-    shared: &[(OsString, Vec<u8>)],
+    shared: &SharedModules,
     timing: &mut Timing,
     count_growth_nodes: bool,
     count_growth_work: bool,
@@ -192,16 +239,12 @@ fn observe(
     fs::create_dir(&project)?;
     let _project = Scratch(project.clone());
     let source = corpus.join(&case.suite);
-    // Independent files retain stable source stamps while other probes
-    // start and finish. Creating or removing hard links changes ctime.
-    for (name, bytes) in shared {
-        fs::write(project.join(name), bytes)?;
-    }
+    let script = case.source(corpus, sdk);
     let modules = source.join(format!("{}.d", case.name));
     if modules.is_dir() {
         install_modules(&modules, &project)?;
     }
-    let script = case.source(corpus, sdk);
+    shared.install(&case.id(), &project)?;
     let entry = project.join("project.lua");
     fs::copy(script, &entry)?;
     if case.expected["lua_syntax"] == true {
@@ -224,17 +267,23 @@ fn observe(
     fs::write(
         project.join("typeql.json"),
         serde_json::to_vec(&json!({
-            "library": sdk, "entrypoint": "project",
+            "library": sdk,
         }))?,
     )?;
     let workspace = Workspace::load(&project)?;
     timing.setup = setup.elapsed();
     let work = count_growth_work.then(WorkCounters::default);
     let _scope = work.as_ref().map(WorkCounters::enter);
-    let (diagnostics, compiled) =
-        probe_project(workspace, modules.is_dir(), &mut timing.rebuild, &mut timing.plan)?;
+    let (diagnostics, compiled) = probe_project(
+        workspace,
+        &entry,
+        modules.is_dir(),
+        &mut timing.rebuild,
+        &mut timing.plan,
+    )?;
     let measured = work.as_ref().map(|work| {
-        WORK_METRICS.into_iter()
+        WORK_METRICS
+            .into_iter()
             .map(|(name, kind)| (name.to_owned(), json!(work.count(kind))))
             .collect::<serde_json::Map<String, Value>>()
     });
@@ -273,7 +322,10 @@ fn observe(
         "metrics": query.metrics(count_growth_nodes),
     });
     if let Some(measured) = measured {
-        observed["metrics"].as_object_mut().unwrap().extend(measured);
+        observed["metrics"]
+            .as_object_mut()
+            .unwrap()
+            .extend(measured);
     }
     timing.inspect_sql = inspect_sql.elapsed();
     if case.expected["status"] == "plan_only" {
@@ -287,8 +339,12 @@ fn observe(
     };
     let named = [&case.expected, &case.expected["known_debt"]["observed"]]
         .iter()
-        .any(|outcome| outcome["rows"].as_array().and_then(|rows| rows.first())
-            .is_some_and(Value::is_object));
+        .any(|outcome| {
+            outcome["rows"]
+                .as_array()
+                .and_then(|rows| rows.first())
+                .is_some_and(Value::is_object)
+        });
     let bindings = json!({});
     let result = sql::probe_rows(
         query,
@@ -301,20 +357,32 @@ fn observe(
     timing.sqlite = sqlite.elapsed();
     let outcome = match result {
         Ok((columns, mut rows)) => {
-            if !columns.iter().map(String::as_str).eq(
-                compiled.result_columns.iter().map(|column| column.name.as_str())
-            ) {
-                return Err(format!("SQLite column order {columns:?} differs from plan: {}", observed["columns"]).into());
+            if !columns.iter().map(String::as_str).eq(compiled
+                .result_columns
+                .iter()
+                .map(|column| column.name.as_str()))
+            {
+                return Err(format!(
+                    "SQLite column order {columns:?} differs from plan: {}",
+                    observed["columns"]
+                )
+                .into());
             }
             for row in &mut rows {
                 for (index, column) in compiled.result_columns.iter().enumerate() {
                     if column.kind != typeql_core::sql::ResultColumnType::Bool {
                         continue;
                     }
-                    let cell = if named { row.get_mut(&column.name) } else { row.get_mut(index) }
-                        .ok_or("missing Boolean column")?;
+                    let cell = if named {
+                        row.get_mut(&column.name)
+                    } else {
+                        row.get_mut(index)
+                    }
+                    .ok_or("missing Boolean column")?;
                     if !decode_bool(cell) {
-                        return Err(format!("invalid adapter Bool for {}: {cell}", column.name).into());
+                        return Err(
+                            format!("invalid adapter Bool for {}: {cell}", column.name).into()
+                        );
                     }
                 }
             }
@@ -328,14 +396,20 @@ fn observe(
                 rusqlite::Error::SqliteFailure(code, _)
                     if code.code == rusqlite::ErrorCode::OperationInterrupted =>
                 {
-                    format!("SQLite exceeded the {}-instruction probe budget", sql::PROBE_VM_STEPS)
+                    format!(
+                        "SQLite exceeded the {}-instruction probe budget",
+                        sql::PROBE_VM_STEPS
+                    )
                 }
                 _ => error.to_string(),
             };
             json!({"status":"execution_error", "error":message})
         }
     };
-    observed.as_object_mut().unwrap().extend(outcome.as_object().unwrap().clone());
+    observed
+        .as_object_mut()
+        .unwrap()
+        .extend(outcome.as_object().unwrap().clone());
     Ok(observed)
 }
 
@@ -350,7 +424,8 @@ fn decode_bool(cell: &mut Value) -> bool {
     // SQLite's BOOLEAN affinity can leave a nonzero REAL, e.g. 12.5
     // in the TO_BOOLEAN probes. Read it the same way SQLite reads a
     // Boolean in CASE, but only when the SQL plan declares this column Bool.
-    if let Some((_, digits, _)) = cell.as_number()
+    if let Some((_, digits, _)) = cell
+        .as_number()
         .and_then(|number| sql::decimal_parts(&number.to_string()))
     {
         *cell = json!(digits != "0");
@@ -366,7 +441,10 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
     for entry in entries()? {
         let path = entry.map_err(|error| error.to_string())?.path();
         if path.to_string_lossy().ends_with(".rows.json") {
-            return Err(format!("{}: rows sidecar must be inside its suite", path.display()));
+            return Err(format!(
+                "{}: rows sidecar must be inside its suite",
+                path.display()
+            ));
         }
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
@@ -377,7 +455,10 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
         let mut private_modules = BTreeSet::new();
         let mut row_files = BTreeSet::new();
         let directory = corpus.join(&suite);
-        for (name, expected) in manifest.as_object().ok_or("expected probe manifest object")? {
+        for (name, expected) in manifest
+            .as_object()
+            .ok_or("expected probe manifest object")?
+        {
             let mut case = Case {
                 suite: suite.clone(),
                 name: name.clone(),
@@ -385,7 +466,11 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
             };
             let source = case.source(corpus, sdk);
             if !source.is_file() {
-                return Err(format!("{}: model missing at {}", case.id(), source.display()));
+                return Err(format!(
+                    "{}: model missing at {}",
+                    case.id(),
+                    source.display()
+                ));
             }
             if case.expected.get("source").is_none() {
                 models.insert(source);
@@ -410,7 +495,10 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
                     return Err(format!("{}: no manifest entry", path.display()));
                 }
                 if path.to_string_lossy().ends_with(".rows.json") && !row_files.contains(&path) {
-                    return Err(format!("{}: no manifest entry with rows_file: true", path.display()));
+                    return Err(format!(
+                        "{}: no manifest entry with rows_file: true",
+                        path.display()
+                    ));
                 }
             }
         }
@@ -436,29 +524,37 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
 
 fn attach_debts(cases: &mut [Case], mut debts: Value, mut structure: Value) -> Result<(), String> {
     let debts = debts.as_object_mut().ok_or("expected known_debt object")?;
-    let structure = structure.as_object_mut().ok_or("expected structure_debt object")?;
+    let structure = structure
+        .as_object_mut()
+        .ok_or("expected structure_debt object")?;
     for case in cases {
         let id = case.id();
         if let Some(debt) = debts.remove(&id) {
             let intended = &case.expected;
             let observed = &debt["observed"];
             if compare_result(intended, observed).is_ok()
-                || (intended["status"] == "ok" && observed["status"] == "ok"
-                    && intended.get("rows").is_none() && intended["no_result"] != true)
+                || (intended["status"] == "ok"
+                    && observed["status"] == "ok"
+                    && intended.get("rows").is_none()
+                    && intended["no_result"] != true)
             {
                 return Err(format!("{id}: known_debt has no result discrepancy"));
             }
             case.expected["known_debt"] = debt;
         }
         if let Some(debt) = structure.remove(&id) {
-            let differences = debt["metrics"].as_object().ok_or("missing structure debt metrics")?;
-            if differences.is_empty() || differences.iter().any(|(key, discrepancy)| {
-                !STRUCTURE_METRICS.contains(&key.as_str())
-                    || discrepancy["expected"].is_null()
-                    || discrepancy["observed"].is_null()
-                    || discrepancy["expected"] != case.expected["metrics"][key]
-                    || discrepancy["expected"] == discrepancy["observed"]
-            }) {
+            let differences = debt["metrics"]
+                .as_object()
+                .ok_or("missing structure debt metrics")?;
+            if differences.is_empty()
+                || differences.iter().any(|(key, discrepancy)| {
+                    !STRUCTURE_METRICS.contains(&key.as_str())
+                        || discrepancy["expected"].is_null()
+                        || discrepancy["observed"].is_null()
+                        || discrepancy["expected"] != case.expected["metrics"][key]
+                        || discrepancy["expected"] == discrepancy["observed"]
+                })
+            {
                 return Err(format!("{id}: invalid or redundant structure_debt"));
             }
             case.expected["structure_debt"] = debt;
@@ -497,7 +593,10 @@ fn check_syntax(corpus: &Path, sdk: &Path, cases: &[Case]) -> Result<(), String>
             files.insert(source);
         }
     }
-    let files = files.into_iter().map(|file| file.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    let files = files
+        .into_iter()
+        .map(|file| file.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
     typeql_lsp::lua_worker::check_files(&files)?;
     eprintln!("probe Lua syntax: {} files", files.len());
     Ok(())
@@ -529,7 +628,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut family_cases = BTreeSet::new();
     let mut node_cases = BTreeSet::new();
     let mut work_cases = BTreeSet::new();
-    for rule in growth.as_object().ok_or("expected growth rules object")?.values() {
+    for rule in growth
+        .as_object()
+        .ok_or("expected growth rules object")?
+        .values()
+    {
         let members = rule["models"].as_array().ok_or("missing growth samples")?;
         for pair in members {
             let id = pair[1].as_str().ok_or("expected family case ID")?;
@@ -544,6 +647,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let start = Instant::now();
     let mut cases = suite_cases(&corpus, &sdk)?;
+    let shared = SharedModules::read(&corpus, &cases)?;
     attach_debts(
         &mut cases,
         read(&corpus.join("rules/known_debt.json"))?,
@@ -569,14 +673,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .join(format!("typeql-probes-{}", std::process::id()));
     fs::create_dir_all(&scratch).map_err(|error| error.to_string())?;
     let _scratch = Scratch(scratch.clone());
-    let shared = fs::read_dir(corpus.join("shared"))
-        .and_then(|entries| {
-            entries.map(|entry| {
-                let entry = entry?;
-                Ok((entry.file_name(), fs::read(entry.path())?))
-            }).collect::<std::io::Result<Vec<_>>>()
-        })
-        .map_err(|error| error.to_string())?;
     std::env::set_var("TYPEQL_STORE_FILE", ":memory:");
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
@@ -592,13 +688,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(case) = cases.get(index) else { break };
                     let mut timing = Timing::default();
-                    let actual = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        observe(
-                            case, &corpus, &sdk, &scratch, &shared, &mut timing,
-                            node_cases.contains(case.id().as_str()),
-                            work_cases.contains(case.id().as_str()),
-                        )
-                    })) {
+                    let actual = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || {
+                            observe(
+                                case,
+                                &corpus,
+                                &sdk,
+                                &scratch,
+                                &shared,
+                                &mut timing,
+                                node_cases.contains(case.id().as_str()),
+                                work_cases.contains(case.id().as_str()),
+                            )
+                        },
+                    )) {
                         Ok(Ok(actual)) => actual,
                         Ok(Err(error)) => {
                             json!({"status":"runner_error","error":error.to_string()})
@@ -656,7 +759,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if !observe_only {
         failures += check_growth(&growth, &measurements, &filter)?;
     }
-    eprintln!("checked {debts} result debts and {structure_debts} structure debts, {failures} failures");
+    eprintln!(
+        "checked {debts} result debts and {structure_debts} structure debts, {failures} failures"
+    );
     eprintln!(
         "probe elapsed sums: setup {:.2}s, rebuild {:.2}s (Lua start {:.2}s), plan {:.2}s, SQL inspection {:.2}s, SQLite {:.2}s",
         totals.setup.as_secs_f64(), totals.rebuild.as_secs_f64(),
@@ -679,10 +784,14 @@ fn compare_debt(intended: &Value, debt: &Value, actual: &Value) -> Result<(), St
     if let Err(error) = compare_result(&debt["observed"], actual) {
         let reason = &debt["reason"];
         if compare_result(intended, actual).is_ok()
-            || (intended["status"] == "ok" && intended.get("rows").is_none()
-                && actual["status"] == "ok" && actual["no_result"] != true)
+            || (intended["status"] == "ok"
+                && intended.get("rows").is_none()
+                && actual["status"] == "ok"
+                && actual["no_result"] != true)
         {
-            return Err(format!("known debt now passes ({reason}); remove the debt and verify its SQL snapshot"));
+            return Err(format!(
+                "known debt now passes ({reason}); remove the debt and verify its SQL snapshot"
+            ));
         }
         return Err(format!("known debt changed ({reason}): {error}"));
     }
@@ -703,14 +812,17 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
     }
     let columns_match = expected["columns"] == actual["columns"]
         || matches!((expected["columns"].as_array(), actual["columns"].as_array()),
-            (Some(expected), Some(actual)) if expected.len() == actual.len()
-                && expected.iter().zip(actual).all(|(expected, actual)| {
-                    expected["name"] == actual["name"]
-                        && expected["type"] == actual["type"]
-                        && (expected["nullable"].is_null() || expected["nullable"] == actual["nullable"])
-                }));
+        (Some(expected), Some(actual)) if expected.len() == actual.len()
+            && expected.iter().zip(actual).all(|(expected, actual)| {
+                expected["name"] == actual["name"]
+                    && expected["type"] == actual["type"]
+                    && (expected["nullable"].is_null() || expected["nullable"] == actual["nullable"])
+            }));
     if !columns_match {
-        return Err(format!("expected columns {}, got {}", expected["columns"], actual["columns"]));
+        return Err(format!(
+            "expected columns {}, got {}",
+            expected["columns"], actual["columns"]
+        ));
     }
     match want {
         "plan_only" => {}
@@ -736,10 +848,11 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
                 ));
             }
         }
-        "diagnostic" if matches!(
-            (diagnostic_keys(&expected["diagnostics"]), diagnostic_keys(&actual["diagnostics"])),
-            (Some(want), Some(got)) if want == got
-        ) => {}
+        "diagnostic"
+            if matches!(
+                (diagnostic_keys(&expected["diagnostics"]), diagnostic_keys(&actual["diagnostics"])),
+                (Some(want), Some(got)) if want == got
+            ) => {}
         "execution_error"
             if expected["error"].is_string() && expected["error"] == actual["error"] => {}
         "diagnostic" => {
@@ -760,38 +873,62 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
 }
 
 fn row_bag(outcome: &Value) -> Result<BTreeMap<String, usize>, String> {
-    let columns = outcome["columns"].as_array().ok_or("missing result columns")?;
+    let columns = outcome["columns"]
+        .as_array()
+        .ok_or("missing result columns")?;
     let rows = outcome["rows"].as_array().ok_or("missing row bag")?;
     let mut bag = BTreeMap::new();
     for row in rows {
-        let length = row.as_array().map(Vec::len)
+        let length = row
+            .as_array()
+            .map(Vec::len)
             .or_else(|| row.as_object().map(serde_json::Map::len));
         if length != Some(columns.len()) {
             return Err(format!("row width differs from the result columns: {row}"));
         }
-        let cells = columns.iter().enumerate().map(|(index, column)| {
-            let name = column["name"].as_str().ok_or("missing column name")?;
-            let cell = if row.is_object() { row.get(name) } else { row.get(index) }
+        let cells = columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                let name = column["name"].as_str().ok_or("missing column name")?;
+                let cell = if row.is_object() {
+                    row.get(name)
+                } else {
+                    row.get(index)
+                }
                 .ok_or_else(|| format!("missing {name} in row {row}"))?;
-            let number = cell.as_number().map(ToString::to_string)
-                .or_else(|| cell[EXACT_NUMBER].as_str().map(str::to_owned));
-            let Some(number) = number else { return Ok(cell.clone()); };
-            let parts = sql::decimal_parts(&number).ok_or("invalid numeric cell")?;
-            Ok(json!({EXACT_NUMBER: parts}))
-        }).collect::<Result<Vec<Value>, String>>()?;
+                let number = cell
+                    .as_number()
+                    .map(ToString::to_string)
+                    .or_else(|| cell[EXACT_NUMBER].as_str().map(str::to_owned));
+                let Some(number) = number else {
+                    return Ok(cell.clone());
+                };
+                let parts = sql::decimal_parts(&number).ok_or("invalid numeric cell")?;
+                Ok(json!({EXACT_NUMBER: parts}))
+            })
+            .collect::<Result<Vec<Value>, String>>()?;
         *bag.entry(Value::Array(cells).to_string()).or_default() += 1;
     }
     Ok(bag)
 }
 
 fn diagnostic_keys(diagnostics: &Value) -> Option<Vec<(&str, u64, Option<&str>)>> {
-    let mut keys = diagnostics.as_array()?.iter().map(|diagnostic| {
-        let code = match diagnostic.get("code") {
-            Some(code) => Some(code.as_str()?),
-            None => None,
-        };
-        Some((diagnostic["path"].as_str()?, diagnostic["line"].as_u64()?, code))
-    }).collect::<Option<Vec<_>>>()?;
+    let mut keys = diagnostics
+        .as_array()?
+        .iter()
+        .map(|diagnostic| {
+            let code = match diagnostic.get("code") {
+                Some(code) => Some(code.as_str()?),
+                None => None,
+            };
+            Some((
+                diagnostic["path"].as_str()?,
+                diagnostic["line"].as_u64()?,
+                code,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
     keys.sort_unstable();
     Some(keys)
 }
@@ -810,8 +947,10 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
     for key in STRUCTURE_METRICS {
         if let Some(record) = debt["metrics"].get(key) {
             if actual[key] != record["observed"] {
-                differences.push(format!("structure debt {key} changed from {} to {} (target {}, {})",
-                    record["observed"], actual[key], record["expected"], debt["reason"]));
+                differences.push(format!(
+                    "structure debt {key} changed from {} to {} (target {}, {})",
+                    record["observed"], actual[key], record["expected"], debt["reason"]
+                ));
             }
         } else if actual[key] != expected[key] {
             differences.push(format!(
@@ -845,7 +984,10 @@ mod tests {
     #[test]
     fn directory_without_manifest_fails() {
         let temp = fixture();
-        assert!(suite_cases(&temp.0, &temp.0).err().unwrap().contains("suite has no manifest"));
+        assert!(suite_cases(&temp.0, &temp.0)
+            .err()
+            .unwrap()
+            .contains("suite has no manifest"));
     }
 
     #[test]
@@ -853,7 +995,10 @@ mod tests {
         let temp = fixture();
         fs::write(temp.0.join("suite.json"), "{}").unwrap();
         fs::write(temp.0.join("suite/model.lua"), "return nil").unwrap();
-        assert!(suite_cases(&temp.0, &temp.0).err().unwrap().contains("no manifest entry"));
+        assert!(suite_cases(&temp.0, &temp.0)
+            .err()
+            .unwrap()
+            .contains("no manifest entry"));
     }
 
     #[test]
@@ -866,21 +1011,30 @@ mod tests {
         assert_eq!(suite_cases(&temp.0, &temp.0).unwrap().len(), 2);
         fs::write(&manifest, r#"{"other":{}}"#).unwrap();
         let error = suite_cases(&temp.0, &temp.0).err().unwrap();
-        assert!(error.contains("model.lua") && error.contains("no manifest entry"), "{error}");
+        assert!(
+            error.contains("model.lua") && error.contains("no manifest entry"),
+            "{error}"
+        );
     }
 
     #[test]
     fn manifest_entry_without_model_fails() {
         let temp = fixture();
         fs::write(temp.0.join("suite.json"), r#"{"model":{}}"#).unwrap();
-        assert!(suite_cases(&temp.0, &temp.0).err().unwrap().contains("model missing"));
+        assert!(suite_cases(&temp.0, &temp.0)
+            .err()
+            .unwrap()
+            .contains("model missing"));
     }
 
     #[test]
     fn duplicate_json_keys_fail_at_any_depth() {
         let temp = fixture();
         let manifest = temp.0.join("suite.json");
-        for invalid in [r#"{"model":{},"model":{}}"#, r#"{"model":{"status":"ok","status":"diagnostic"}}"#] {
+        for invalid in [
+            r#"{"model":{},"model":{}}"#,
+            r#"{"model":{"status":"ok","status":"diagnostic"}}"#,
+        ] {
             fs::write(&manifest, invalid).unwrap();
             let error = suite_cases(&temp.0, &temp.0).err().unwrap();
             assert!(error.contains("duplicate JSON key"), "{error}");
@@ -895,9 +1049,15 @@ mod tests {
         let manifest = temp.0.join("suite.json");
         fs::write(&manifest, r#"{"model":{}}"#).unwrap();
         let error = suite_cases(&temp.0, &temp.0).err().unwrap();
-        assert!(error.contains("model.rows.json") && error.contains("rows_file: true"), "{error}");
+        assert!(
+            error.contains("model.rows.json") && error.contains("rows_file: true"),
+            "{error}"
+        );
         fs::write(&manifest, r#"{"model":{"rows_file":true}}"#).unwrap();
-        assert_eq!(suite_cases(&temp.0, &temp.0).unwrap()[0].expected["rows"], json!([]));
+        assert_eq!(
+            suite_cases(&temp.0, &temp.0).unwrap()[0].expected["rows"],
+            json!([])
+        );
     }
 
     #[test]
@@ -909,17 +1069,23 @@ mod tests {
             name: "model".into(),
             expected: json!({"metrics":metrics}),
         };
-        let ledger = |target| json!({"suite/model":{"reason":"debt","metrics":{
-            "joins":{"expected":target,"observed":2}
-        }}});
+        let ledger = |target| {
+            json!({"suite/model":{"reason":"debt","metrics":{
+                "joins":{"expected":target,"observed":2}
+            }}})
+        };
         let mut cases = [fixture()];
         attach_debts(&mut cases, json!({}), ledger(1)).unwrap();
         assert!(compare_metrics(&cases[0].expected, &actual).is_ok());
-        assert!(compare_metrics(&fixture().expected, &actual).unwrap_err().contains("joins expected 1"));
+        assert!(compare_metrics(&fixture().expected, &actual)
+            .unwrap_err()
+            .contains("joins expected 1"));
         assert!(attach_debts(&mut [fixture()], json!({}), ledger(0)).is_err());
         let mut recovered = actual;
         recovered["joins"] = json!(1);
-        assert!(compare_metrics(&cases[0].expected, &recovered).unwrap_err().contains("structure debt joins changed"));
+        assert!(compare_metrics(&cases[0].expected, &recovered)
+            .unwrap_err()
+            .contains("structure debt joins changed"));
     }
 
     #[test]
@@ -929,10 +1095,17 @@ mod tests {
             "columns":[{"name":"value","type":"Integer","nullable":false}],
             "rows":[[1]],
         });
-        let case = Case { suite:"suite".into(), name:"model".into(), expected:expected.clone() };
+        let case = Case {
+            suite: "suite".into(),
+            name: "model".into(),
+            expected: expected.clone(),
+        };
         let debt = json!({"suite/model":{"reason":"debt","observed":expected}});
         let error = attach_debts(&mut [case], debt, json!({})).unwrap_err();
-        assert!(error.contains("known_debt has no result discrepancy"), "{error}");
+        assert!(
+            error.contains("known_debt has no result discrepancy"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -942,17 +1115,21 @@ mod tests {
             {"name":"b","type":"String","nullable":false},
         ]);
         let snapshot = |rows| json!({"status":"ok","columns":columns,"rows":rows});
-        let expected = snapshot(json!([[10,"10.0"],[10,"10.0"],[null,"[]"]]));
-        assert!(compare_result(&expected, &snapshot(json!([
-            {"b":"10.0","a":10.0},{"b":"[]","a":null},{"a":1e1,"b":"10.0"}
-        ]))).is_ok());
+        let expected = snapshot(json!([[10, "10.0"], [10, "10.0"], [null, "[]"]]));
+        assert!(compare_result(
+            &expected,
+            &snapshot(json!([
+                {"b":"10.0","a":10.0},{"b":"[]","a":null},{"a":1e1,"b":"10.0"}
+            ]))
+        )
+        .is_ok());
         for rows in [
-            json!([[true,"10.0"],[10,"10.0"],[null,"[]"]]),
-            json!([["10","10.0"],[10,"10.0"],[null,"[]"]]),
-            json!([[10,"10"],[10,"10.0"],[null,"[]"]]),
-            json!([[10,"10.0"],[10,"10.0"],[null,"[ ]"]]),
-            json!([[10,"10.0"],[10,"10.0"],[0,"[]"]]),
-            json!([[10,"10.0"],[null,"[]"]]),
+            json!([[true, "10.0"], [10, "10.0"], [null, "[]"]]),
+            json!([["10", "10.0"], [10, "10.0"], [null, "[]"]]),
+            json!([[10, "10"], [10, "10.0"], [null, "[]"]]),
+            json!([[10, "10.0"], [10, "10.0"], [null, "[ ]"]]),
+            json!([[10, "10.0"], [10, "10.0"], [0, "[]"]]),
+            json!([[10, "10.0"], [null, "[]"]]),
         ] {
             let observed = snapshot(rows);
             assert!(compare_result(&expected, &observed).is_err(), "{observed}");
@@ -967,8 +1144,16 @@ mod tests {
         observed["columns"].as_array_mut().unwrap().reverse();
         assert!(compare_result(&expected, &observed).is_err());
         let exact = |n| snapshot(decode_json(serde_json::from_str(n).unwrap(), true, 0).unwrap());
-        assert!(compare_result(&exact(r#"[[9007199254740993,"x"]]"#), &exact(r#"[[9007199254740992.0,"x"]]"#)).is_err());
-        assert!(compare_result(&exact(r#"[[9223372036854775807000000000000,"x"]]"#), &exact(r#"[[9.223372036854776e30,"x"]]"#)).is_err());
+        assert!(compare_result(
+            &exact(r#"[[9007199254740993,"x"]]"#),
+            &exact(r#"[[9007199254740992.0,"x"]]"#)
+        )
+        .is_err());
+        assert!(compare_result(
+            &exact(r#"[[9223372036854775807000000000000,"x"]]"#),
+            &exact(r#"[[9.223372036854776e30,"x"]]"#)
+        )
+        .is_err());
     }
 
     #[test]
@@ -983,13 +1168,17 @@ mod tests {
         }});
         let mut actual = expected.clone();
         actual["columns"][0]["nullable"] = json!(true);
-        for (row, mut adapter) in actual["rows"].as_array_mut().unwrap().iter_mut()
-            .zip([json!(1.0), json!(false), Value::Null])
-        {
+        for (row, mut adapter) in actual["rows"].as_array_mut().unwrap().iter_mut().zip([
+            json!(1.0),
+            json!(false),
+            Value::Null,
+        ]) {
             assert!(decode_bool(&mut adapter));
             row[0] = adapter;
         }
-        assert!(compare_debt(&expected, &debt, &actual).unwrap_err().contains("known debt now passes"));
+        assert!(compare_debt(&expected, &debt, &actual)
+            .unwrap_err()
+            .contains("known debt now passes"));
         assert!(!decode_bool(&mut json!("true")));
         let mut sqlite_real = json!(12.5);
         assert!(decode_bool(&mut sqlite_real));
@@ -1029,9 +1218,11 @@ fn check_growth(
     for (name, rule) in rules.as_object().ok_or("expected growth rules object")? {
         let metric = rule["metric"].as_str().ok_or("missing growth metric")?;
         let models = rule["models"].as_array().ok_or("missing growth samples")?;
-        if !filter.is_empty() && !models.iter().all(|model| {
-            model[1].as_str().is_some_and(|id| id.contains(filter))
-        }) {
+        if !filter.is_empty()
+            && !models
+                .iter()
+                .all(|model| model[1].as_str().is_some_and(|id| id.contains(filter)))
+        {
             continue;
         }
         let samples = models
@@ -1039,18 +1230,23 @@ fn check_growth(
             .map(|sample| {
                 let n = sample[0].as_i64().ok_or("expected family size")?;
                 let id = sample[1].as_str().ok_or("expected family case ID")?;
-                let size = observations.get(id).and_then(|metrics| metrics[metric].as_i64());
+                let size = observations
+                    .get(id)
+                    .and_then(|metrics| metrics[metric].as_i64());
                 Ok((n, id, size))
             })
             .collect::<Result<Vec<_>, String>>()?;
         if let Some(limit) = rule.get("limit") {
             let fixed = limit["fixed"].as_i64().ok_or("missing fixed work limit")?;
-            let per_step = limit["per_step"].as_i64().ok_or("missing work limit per step")?;
+            let per_step = limit["per_step"]
+                .as_i64()
+                .ok_or("missing work limit per step")?;
             if samples.is_empty() || fixed < 0 || per_step < 0 {
                 return Err(format!("{name}: invalid work limit"));
             }
             for (n, id, work) in samples {
-                let maximum = fixed.checked_add(per_step.checked_mul(n).ok_or("work limit overflow")?)
+                let maximum = fixed
+                    .checked_add(per_step.checked_mul(n).ok_or("work limit overflow")?)
                     .ok_or("work limit overflow")?;
                 match work {
                     Some(work) if work <= maximum => {}
@@ -1062,9 +1258,13 @@ fn check_growth(
             }
             continue;
         }
-        let samples = samples.into_iter().map(|(n, id, size)| {
-            size.map(|size| (n, size)).ok_or_else(|| format!("{name}: missing {metric} for {id}"))
-        }).collect::<Result<Vec<_>, _>>()?;
+        let samples = samples
+            .into_iter()
+            .map(|(n, id, size)| {
+                size.map(|size| (n, size))
+                    .ok_or_else(|| format!("{name}: missing {metric} for {id}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         if samples.len() < 3 || samples.windows(2).any(|w| w[0].0 >= w[1].0) {
             return Err(format!(
                 "{name}: need at least three increasing family sizes"

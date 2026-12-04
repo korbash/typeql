@@ -48,6 +48,21 @@ impl Graph {
                     use crate::semantic_plan::values::{resolve_source, StaticType, Value};
                     return crate::context::with(|c| {
                         let result = c.store.require_result(&cell)?;
+                        if matches!(result.value, Value::Error(_)) {
+                            use crate::operations::Method;
+                            return Ok(!qualified_write
+                                && matches!(
+                                    formula.operation,
+                                    Operation::Image
+                                        | Operation::Defined
+                                        | Operation::OneOf
+                                        | Operation::SetExpression { .. }
+                                        | Operation::Call {
+                                            method: Method::Filter | Method::Defined,
+                                            ..
+                                        }
+                                ));
+                        }
                         let StaticType::Set(_) = result.r#type else {
                             return Ok(false);
                         };

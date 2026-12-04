@@ -26,7 +26,6 @@ impl Project {
         command
             .current_dir(&self.root)
             .env_remove("TYPEQL_ROOT")
-            .env_remove("TYPEQL_PROJECT_MODULE")
             .env_remove("TYPEQL_LIBRARY_ROOT")
             .env_remove("TYPEQL_STORE_FILE");
         command
@@ -311,14 +310,14 @@ fn run_cases(sdk: &Path, selected: &[String], journal: &mut impl Write) -> Resul
     let project = Project { root, launcher };
     fs::write(
         project.root.join("typeql.json"),
-        json!({"library": sdk, "entrypoint": "project"}).to_string(),
+        json!({"library": sdk}).to_string(),
     )?;
     fs::copy(suite.join("support.lua"), project.root.join("support.lua"))?;
     fs::copy(
         suite.join("probe_rows.lua"),
         project.root.join("probe_rows.lua"),
     )?;
-    // Install the initial entrypoint before Explorer starts. Every subsequent
+    // Install the initial view before Explorer starts. Every subsequent
     // request sees a saved replacement of this independent model.
     fs::write(project.root.join("project.lua"), "return true\n")?;
     let explorer = Explorer::start(&project)?;

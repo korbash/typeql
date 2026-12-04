@@ -1,5 +1,5 @@
-local tq = require("typeql")
-local f = require("u16")({{tag = "i", kind = "int", table = "T_INT"}, {tag = "j", kind = "int", table = "T_INT2"}})
+
+local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"}, {tag = "j", kind = "int", table = "T_INT2"}})
 local p = f.probe
 local x = f.fact("j", p.n)
 local out = x:image{"t"}

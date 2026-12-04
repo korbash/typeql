@@ -14,40 +14,6 @@
     [
       "examples/dimensions/schema.lua",
       "hover",
-      0,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "hover",
-      0,
-      9,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 16,
-            "line": 0
-          },
-          "start": {
-            "character": 9,
-            "line": 0
-          }
-        }
-      }
-    ],
-    [
-      "examples/dimensions/schema.lua",
-      "hover",
       1,
       6,
       {
@@ -13765,40 +13731,6 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      0,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "hover",
-      0,
-      9,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 16,
-            "line": 0
-          },
-          "start": {
-            "character": 9,
-            "line": 0
-          }
-        }
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "hover",
       1,
       6,
       {
@@ -13812,40 +13744,6 @@
       "examples/dimensions/storage.lua",
       "hover",
       1,
-      13,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 20,
-            "line": 1
-          },
-          "start": {
-            "character": 13,
-            "line": 1
-          }
-        }
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "hover",
-      2,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `core`"
-        }
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "hover",
-      2,
       11,
       {
         "contents": {
@@ -13857,7 +13755,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      2,
+      1,
       14,
       {
         "contents": {
@@ -13867,11 +13765,11 @@
         "range": {
           "end": {
             "character": 23,
-            "line": 2
+            "line": 1
           },
           "start": {
             "character": 14,
-            "line": 2
+            "line": 1
           }
         }
       }
@@ -13879,7 +13777,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       14,
       {
         "isIncomplete": false,
@@ -14190,7 +14088,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       15,
       {
         "isIncomplete": false,
@@ -14207,7 +14105,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       16,
       {
         "isIncomplete": false,
@@ -14224,7 +14122,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       17,
       {
         "isIncomplete": false,
@@ -14241,7 +14139,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       18,
       {
         "isIncomplete": false,
@@ -14258,7 +14156,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       19,
       {
         "isIncomplete": false,
@@ -14275,7 +14173,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       20,
       {
         "isIncomplete": false,
@@ -14292,7 +14190,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       21,
       {
         "isIncomplete": false,
@@ -14309,7 +14207,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       22,
       {
         "isIncomplete": false,
@@ -14326,7 +14224,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      2,
+      1,
       23,
       {
         "isIncomplete": false,
@@ -14343,7 +14241,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      3,
+      2,
       6,
       {
         "contents": {
@@ -14355,7 +14253,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      3,
+      2,
       10,
       {
         "contents": {
@@ -14367,7 +14265,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      3,
+      2,
       13,
       {
         "contents": {
@@ -14377,11 +14275,11 @@
         "range": {
           "end": {
             "character": 22,
-            "line": 3
+            "line": 2
           },
           "start": {
             "character": 13,
-            "line": 3
+            "line": 2
           }
         }
       }
@@ -14389,7 +14287,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       13,
       {
         "isIncomplete": false,
@@ -14700,7 +14598,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       14,
       {
         "isIncomplete": false,
@@ -14717,7 +14615,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       15,
       {
         "isIncomplete": false,
@@ -14734,7 +14632,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       16,
       {
         "isIncomplete": false,
@@ -14751,7 +14649,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       17,
       {
         "isIncomplete": false,
@@ -14768,7 +14666,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       18,
       {
         "isIncomplete": false,
@@ -14785,7 +14683,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       19,
       {
         "isIncomplete": false,
@@ -14802,7 +14700,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       20,
       {
         "isIncomplete": false,
@@ -14819,7 +14717,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       21,
       {
         "isIncomplete": false,
@@ -14836,7 +14734,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      3,
+      2,
       22,
       {
         "isIncomplete": false,
@@ -14853,7 +14751,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
+      3,
       6,
       {
         "contents": {
@@ -14863,11 +14761,11 @@
         "range": {
           "end": {
             "character": 10,
-            "line": 4
+            "line": 3
           },
           "start": {
             "character": 6,
-            "line": 4
+            "line": 3
           }
         }
       }
@@ -14875,7 +14773,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
+      3,
       11,
       {
         "contents": {
@@ -14885,11 +14783,11 @@
         "range": {
           "end": {
             "character": 14,
-            "line": 4
+            "line": 3
           },
           "start": {
             "character": 11,
-            "line": 4
+            "line": 3
           }
         }
       }
@@ -14897,7 +14795,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
+      3,
       15,
       {
         "contents": {
@@ -14907,11 +14805,11 @@
         "range": {
           "end": {
             "character": 19,
-            "line": 4
+            "line": 3
           },
           "start": {
             "character": 15,
-            "line": 4
+            "line": 3
           }
         }
       }
@@ -14919,7 +14817,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
+      3,
       20,
       {
         "contents": {
@@ -14931,8 +14829,8 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
-      27,
+      3,
+      25,
       {
         "contents": {
           "kind": "markdown",
@@ -14940,12 +14838,12 @@
         },
         "range": {
           "end": {
-            "character": 31,
-            "line": 4
+            "character": 29,
+            "line": 3
           },
           "start": {
-            "character": 27,
-            "line": 4
+            "character": 25,
+            "line": 3
           }
         }
       }
@@ -14953,8 +14851,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      27,
+      3,
+      25,
       {
         "isIncomplete": false,
         "items": [
@@ -14982,7 +14880,41 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
+      3,
+      26,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "User",
+            "kind": 7,
+            "label": "User",
+            "sortText": "1_User"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/storage.lua",
+      "completion",
+      3,
+      27,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "User",
+            "kind": 7,
+            "label": "User",
+            "sortText": "1_User"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/storage.lua",
+      "completion",
+      3,
       28,
       {
         "isIncomplete": false,
@@ -14999,7 +14931,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
+      3,
       29,
       {
         "isIncomplete": false,
@@ -15015,43 +14947,9 @@
     ],
     [
       "examples/dimensions/storage.lua",
-      "completion",
-      4,
-      30,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "User",
-            "kind": 7,
-            "label": "User",
-            "sortText": "1_User"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
-      "completion",
-      4,
-      31,
-      {
-        "isIncomplete": false,
-        "items": [
-          {
-            "detail": "User",
-            "kind": 7,
-            "label": "User",
-            "sortText": "1_User"
-          }
-        ]
-      }
-    ],
-    [
-      "examples/dimensions/storage.lua",
       "hover",
-      4,
-      32,
+      3,
+      30,
       {
         "contents": {
           "kind": "markdown",
@@ -15062,8 +14960,8 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
-      39,
+      3,
+      35,
       {
         "contents": {
           "kind": "markdown",
@@ -15071,12 +14969,12 @@
         },
         "range": {
           "end": {
-            "character": 42,
-            "line": 4
+            "character": 38,
+            "line": 3
           },
           "start": {
-            "character": 39,
-            "line": 4
+            "character": 35,
+            "line": 3
           }
         }
       }
@@ -15084,8 +14982,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      39,
+      3,
+      35,
       {
         "isIncomplete": false,
         "items": [
@@ -15113,8 +15011,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      40,
+      3,
+      36,
       {
         "isIncomplete": false,
         "items": [
@@ -15130,8 +15028,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      41,
+      3,
+      37,
       {
         "isIncomplete": false,
         "items": [
@@ -15147,8 +15045,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      42,
+      3,
+      38,
       {
         "isIncomplete": false,
         "items": [
@@ -15164,8 +15062,8 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
-      43,
+      3,
+      39,
       {
         "contents": {
           "kind": "markdown",
@@ -15176,8 +15074,8 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      4,
-      50,
+      3,
+      44,
       {
         "contents": {
           "kind": "markdown",
@@ -15185,12 +15083,12 @@
         },
         "range": {
           "end": {
-            "character": 54,
-            "line": 4
+            "character": 48,
+            "line": 3
           },
           "start": {
-            "character": 50,
-            "line": 4
+            "character": 44,
+            "line": 3
           }
         }
       }
@@ -15198,8 +15096,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      50,
+      3,
+      44,
       {
         "isIncomplete": false,
         "items": [
@@ -15227,8 +15125,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      51,
+      3,
+      45,
       {
         "isIncomplete": false,
         "items": [
@@ -15244,8 +15142,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      52,
+      3,
+      46,
       {
         "isIncomplete": false,
         "items": [
@@ -15261,8 +15159,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      53,
+      3,
+      47,
       {
         "isIncomplete": false,
         "items": [
@@ -15278,8 +15176,8 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      4,
-      54,
+      3,
+      48,
       {
         "isIncomplete": false,
         "items": [
@@ -15295,7 +15193,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      5,
+      4,
       6,
       {
         "contents": {
@@ -15305,11 +15203,11 @@
         "range": {
           "end": {
             "character": 10,
-            "line": 5
+            "line": 4
           },
           "start": {
             "character": 6,
-            "line": 5
+            "line": 4
           }
         }
       }
@@ -15317,7 +15215,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      5,
+      4,
       11,
       {
         "contents": {
@@ -15327,11 +15225,11 @@
         "range": {
           "end": {
             "character": 15,
-            "line": 5
+            "line": 4
           },
           "start": {
             "character": 11,
-            "line": 5
+            "line": 4
           }
         }
       }
@@ -15339,7 +15237,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      5,
+      4,
       16,
       {
         "contents": {
@@ -15349,11 +15247,11 @@
         "range": {
           "end": {
             "character": 30,
-            "line": 5
+            "line": 4
           },
           "start": {
             "character": 16,
-            "line": 5
+            "line": 4
           }
         }
       }
@@ -15361,7 +15259,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       16,
       {
         "isIncomplete": false,
@@ -15486,7 +15384,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       17,
       {
         "isIncomplete": false,
@@ -15503,7 +15401,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       18,
       {
         "isIncomplete": false,
@@ -15520,7 +15418,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       19,
       {
         "isIncomplete": false,
@@ -15537,7 +15435,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       20,
       {
         "isIncomplete": false,
@@ -15554,7 +15452,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       21,
       {
         "isIncomplete": false,
@@ -15571,7 +15469,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       22,
       {
         "isIncomplete": false,
@@ -15588,7 +15486,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       23,
       {
         "isIncomplete": false,
@@ -15605,7 +15503,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       24,
       {
         "isIncomplete": false,
@@ -15622,7 +15520,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       25,
       {
         "isIncomplete": false,
@@ -15639,7 +15537,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       26,
       {
         "isIncomplete": false,
@@ -15656,7 +15554,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       27,
       {
         "isIncomplete": false,
@@ -15673,7 +15571,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       28,
       {
         "isIncomplete": false,
@@ -15690,7 +15588,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       29,
       {
         "isIncomplete": false,
@@ -15707,7 +15605,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      5,
+      4,
       30,
       {
         "isIncomplete": false,
@@ -15724,7 +15622,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      5,
+      4,
       31,
       {
         "contents": {
@@ -15736,7 +15634,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      6,
+      5,
       6,
       {
         "contents": {
@@ -15746,11 +15644,11 @@
         "range": {
           "end": {
             "character": 11,
-            "line": 6
+            "line": 5
           },
           "start": {
             "character": 6,
-            "line": 6
+            "line": 5
           }
         }
       }
@@ -15758,7 +15656,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      6,
+      5,
       12,
       {
         "contents": {
@@ -15768,11 +15666,11 @@
         "range": {
           "end": {
             "character": 16,
-            "line": 6
+            "line": 5
           },
           "start": {
             "character": 12,
-            "line": 6
+            "line": 5
           }
         }
       }
@@ -15780,7 +15678,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      6,
+      5,
       17,
       {
         "contents": {
@@ -15790,11 +15688,11 @@
         "range": {
           "end": {
             "character": 32,
-            "line": 6
+            "line": 5
           },
           "start": {
             "character": 17,
-            "line": 6
+            "line": 5
           }
         }
       }
@@ -15802,7 +15700,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       17,
       {
         "isIncomplete": false,
@@ -15927,7 +15825,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       18,
       {
         "isIncomplete": false,
@@ -15944,7 +15842,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       19,
       {
         "isIncomplete": false,
@@ -15961,7 +15859,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       20,
       {
         "isIncomplete": false,
@@ -15978,7 +15876,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       21,
       {
         "isIncomplete": false,
@@ -15995,7 +15893,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       22,
       {
         "isIncomplete": false,
@@ -16012,7 +15910,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       23,
       {
         "isIncomplete": false,
@@ -16029,7 +15927,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       24,
       {
         "isIncomplete": false,
@@ -16046,7 +15944,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       25,
       {
         "isIncomplete": false,
@@ -16063,7 +15961,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       26,
       {
         "isIncomplete": false,
@@ -16080,7 +15978,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       27,
       {
         "isIncomplete": false,
@@ -16097,7 +15995,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       28,
       {
         "isIncomplete": false,
@@ -16114,7 +16012,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       29,
       {
         "isIncomplete": false,
@@ -16131,7 +16029,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       30,
       {
         "isIncomplete": false,
@@ -16148,7 +16046,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       31,
       {
         "isIncomplete": false,
@@ -16165,7 +16063,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      6,
+      5,
       32,
       {
         "isIncomplete": false,
@@ -16182,7 +16080,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       0,
       {
         "contents": {
@@ -16192,11 +16090,11 @@
         "range": {
           "end": {
             "character": 5,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 0,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16204,14 +16102,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       6,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       6,
       {
         "isIncomplete": false,
@@ -16221,7 +16119,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       7,
       {
         "isIncomplete": false,
@@ -16231,7 +16129,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       8,
       {
         "isIncomplete": false,
@@ -16241,7 +16139,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       9,
       {
         "isIncomplete": false,
@@ -16251,7 +16149,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       10,
       {
         "isIncomplete": false,
@@ -16261,7 +16159,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       11,
       {
         "isIncomplete": false,
@@ -16271,7 +16169,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       12,
       {
         "isIncomplete": false,
@@ -16281,7 +16179,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       13,
       {
         "isIncomplete": false,
@@ -16291,7 +16189,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       14,
       {
         "contents": {
@@ -16301,11 +16199,11 @@
         "range": {
           "end": {
             "character": 18,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 14,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16313,7 +16211,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       19,
       {
         "contents": {
@@ -16323,11 +16221,11 @@
         "range": {
           "end": {
             "character": 21,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 19,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16335,7 +16233,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       19,
       {
         "isIncomplete": false,
@@ -16416,7 +16314,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       20,
       {
         "isIncomplete": false,
@@ -16437,7 +16335,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       21,
       {
         "isIncomplete": false,
@@ -16458,7 +16356,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       22,
       {
         "contents": {
@@ -16468,11 +16366,11 @@
         "range": {
           "end": {
             "character": 27,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 22,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16480,14 +16378,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       28,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       28,
       {
         "isIncomplete": false,
@@ -16497,7 +16395,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       29,
       {
         "isIncomplete": false,
@@ -16507,7 +16405,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       30,
       {
         "isIncomplete": false,
@@ -16517,7 +16415,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       31,
       {
         "isIncomplete": false,
@@ -16527,7 +16425,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       32,
       {
         "isIncomplete": false,
@@ -16537,7 +16435,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       33,
       {
         "contents": {
@@ -16547,11 +16445,11 @@
         "range": {
           "end": {
             "character": 37,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 33,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16559,7 +16457,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       38,
       {
         "contents": {
@@ -16569,11 +16467,11 @@
         "range": {
           "end": {
             "character": 42,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 38,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16581,7 +16479,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       38,
       {
         "isIncomplete": false,
@@ -16662,7 +16560,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       39,
       {
         "isIncomplete": false,
@@ -16683,7 +16581,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       40,
       {
         "isIncomplete": false,
@@ -16704,7 +16602,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       41,
       {
         "isIncomplete": false,
@@ -16725,7 +16623,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       42,
       {
         "isIncomplete": false,
@@ -16746,7 +16644,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       43,
       {
         "contents": {
@@ -16756,11 +16654,11 @@
         "range": {
           "end": {
             "character": 48,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 43,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16768,14 +16666,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       49,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       49,
       {
         "isIncomplete": false,
@@ -16785,7 +16683,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       50,
       {
         "isIncomplete": false,
@@ -16795,7 +16693,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       51,
       {
         "isIncomplete": false,
@@ -16805,7 +16703,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       52,
       {
         "isIncomplete": false,
@@ -16815,7 +16713,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       53,
       {
         "isIncomplete": false,
@@ -16825,7 +16723,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       54,
       {
         "isIncomplete": false,
@@ -16835,7 +16733,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       55,
       {
         "contents": {
@@ -16845,11 +16743,11 @@
         "range": {
           "end": {
             "character": 59,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 55,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16857,7 +16755,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      7,
+      6,
       60,
       {
         "contents": {
@@ -16867,11 +16765,11 @@
         "range": {
           "end": {
             "character": 65,
-            "line": 7
+            "line": 6
           },
           "start": {
             "character": 60,
-            "line": 7
+            "line": 6
           }
         }
       }
@@ -16879,7 +16777,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       60,
       {
         "isIncomplete": false,
@@ -16960,7 +16858,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       61,
       {
         "isIncomplete": false,
@@ -16981,7 +16879,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       62,
       {
         "isIncomplete": false,
@@ -17002,7 +16900,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       63,
       {
         "isIncomplete": false,
@@ -17023,7 +16921,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       64,
       {
         "isIncomplete": false,
@@ -17044,7 +16942,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      7,
+      6,
       65,
       {
         "isIncomplete": false,
@@ -17065,7 +16963,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       0,
       {
         "contents": {
@@ -17075,11 +16973,11 @@
         "range": {
           "end": {
             "character": 5,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 0,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -17087,14 +16985,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       6,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       6,
       {
         "isIncomplete": false,
@@ -17104,7 +17002,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       7,
       {
         "isIncomplete": false,
@@ -17114,7 +17012,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       8,
       {
         "isIncomplete": false,
@@ -17124,7 +17022,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       9,
       {
         "isIncomplete": false,
@@ -17134,7 +17032,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       10,
       {
         "isIncomplete": false,
@@ -17144,7 +17042,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       11,
       {
         "isIncomplete": false,
@@ -17154,7 +17052,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       12,
       {
         "isIncomplete": false,
@@ -17164,7 +17062,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       13,
       {
         "isIncomplete": false,
@@ -17174,7 +17072,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       14,
       {
         "isIncomplete": false,
@@ -17184,7 +17082,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       15,
       {
         "isIncomplete": false,
@@ -17194,7 +17092,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       16,
       {
         "isIncomplete": false,
@@ -17204,7 +17102,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       17,
       {
         "contents": {
@@ -17214,11 +17112,11 @@
         "range": {
           "end": {
             "character": 21,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 17,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -17226,7 +17124,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       22,
       {
         "contents": {
@@ -17236,11 +17134,11 @@
         "range": {
           "end": {
             "character": 39,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 22,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -17248,7 +17146,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       22,
       {
         "isIncomplete": false,
@@ -17329,7 +17227,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       23,
       {
         "isIncomplete": false,
@@ -17350,7 +17248,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       24,
       {
         "isIncomplete": false,
@@ -17371,7 +17269,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       25,
       {
         "isIncomplete": false,
@@ -17392,7 +17290,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       26,
       {
         "isIncomplete": false,
@@ -17413,7 +17311,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       27,
       {
         "isIncomplete": false,
@@ -17434,7 +17332,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       28,
       {
         "isIncomplete": false,
@@ -17455,7 +17353,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       29,
       {
         "isIncomplete": false,
@@ -17476,7 +17374,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       30,
       {
         "isIncomplete": false,
@@ -17497,7 +17395,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       31,
       {
         "isIncomplete": false,
@@ -17518,7 +17416,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       32,
       {
         "isIncomplete": false,
@@ -17539,7 +17437,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       33,
       {
         "isIncomplete": false,
@@ -17560,7 +17458,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       34,
       {
         "isIncomplete": false,
@@ -17581,7 +17479,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       35,
       {
         "isIncomplete": false,
@@ -17602,7 +17500,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       36,
       {
         "isIncomplete": false,
@@ -17623,7 +17521,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       37,
       {
         "isIncomplete": false,
@@ -17644,7 +17542,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       38,
       {
         "isIncomplete": false,
@@ -17665,7 +17563,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       39,
       {
         "isIncomplete": false,
@@ -17686,7 +17584,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       40,
       {
         "contents": {
@@ -17696,11 +17594,11 @@
         "range": {
           "end": {
             "character": 45,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 40,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -17708,14 +17606,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       46,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       46,
       {
         "isIncomplete": false,
@@ -17725,7 +17623,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       47,
       {
         "isIncomplete": false,
@@ -17735,7 +17633,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       48,
       {
         "isIncomplete": false,
@@ -17745,7 +17643,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       49,
       {
         "isIncomplete": false,
@@ -17755,7 +17653,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       50,
       {
         "isIncomplete": false,
@@ -17765,7 +17663,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       51,
       {
         "contents": {
@@ -17775,11 +17673,11 @@
         "range": {
           "end": {
             "character": 55,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 51,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -17787,7 +17685,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       56,
       {
         "contents": {
@@ -17797,11 +17695,11 @@
         "range": {
           "end": {
             "character": 60,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 56,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -17809,7 +17707,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       56,
       {
         "isIncomplete": false,
@@ -17890,7 +17788,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       57,
       {
         "isIncomplete": false,
@@ -17911,7 +17809,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       58,
       {
         "isIncomplete": false,
@@ -17932,7 +17830,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       59,
       {
         "isIncomplete": false,
@@ -17953,7 +17851,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       60,
       {
         "isIncomplete": false,
@@ -17974,7 +17872,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       61,
       {
         "contents": {
@@ -17984,11 +17882,11 @@
         "range": {
           "end": {
             "character": 66,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 61,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -17996,14 +17894,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       67,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       67,
       {
         "isIncomplete": false,
@@ -18013,7 +17911,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       68,
       {
         "isIncomplete": false,
@@ -18023,7 +17921,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       69,
       {
         "isIncomplete": false,
@@ -18033,7 +17931,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       70,
       {
         "isIncomplete": false,
@@ -18043,7 +17941,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       71,
       {
         "isIncomplete": false,
@@ -18053,7 +17951,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       72,
       {
         "isIncomplete": false,
@@ -18063,7 +17961,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       73,
       {
         "isIncomplete": false,
@@ -18073,7 +17971,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       74,
       {
         "isIncomplete": false,
@@ -18083,7 +17981,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       75,
       {
         "isIncomplete": false,
@@ -18093,7 +17991,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       76,
       {
         "isIncomplete": false,
@@ -18103,7 +18001,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       77,
       {
         "contents": {
@@ -18113,11 +18011,11 @@
         "range": {
           "end": {
             "character": 81,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 77,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -18125,7 +18023,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      8,
+      7,
       82,
       {
         "contents": {
@@ -18135,11 +18033,11 @@
         "range": {
           "end": {
             "character": 91,
-            "line": 8
+            "line": 7
           },
           "start": {
             "character": 82,
-            "line": 8
+            "line": 7
           }
         }
       }
@@ -18147,7 +18045,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       82,
       {
         "isIncomplete": false,
@@ -18228,7 +18126,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       83,
       {
         "isIncomplete": false,
@@ -18249,7 +18147,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       84,
       {
         "isIncomplete": false,
@@ -18270,7 +18168,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       85,
       {
         "isIncomplete": false,
@@ -18291,7 +18189,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       86,
       {
         "isIncomplete": false,
@@ -18312,7 +18210,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       87,
       {
         "isIncomplete": false,
@@ -18333,7 +18231,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       88,
       {
         "isIncomplete": false,
@@ -18354,7 +18252,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       89,
       {
         "isIncomplete": false,
@@ -18375,7 +18273,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       90,
       {
         "isIncomplete": false,
@@ -18396,7 +18294,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      8,
+      7,
       91,
       {
         "isIncomplete": false,
@@ -18417,7 +18315,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      9,
+      8,
       0,
       {
         "contents": {
@@ -18429,14 +18327,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      9,
+      8,
       4,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      9,
+      8,
       4,
       {
         "isIncomplete": false,
@@ -18465,7 +18363,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      9,
+      8,
       5,
       {
         "isIncomplete": false,
@@ -18482,7 +18380,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      9,
+      8,
       6,
       {
         "isIncomplete": false,
@@ -18499,7 +18397,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      9,
+      8,
       7,
       {
         "isIncomplete": false,
@@ -18516,7 +18414,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      9,
+      8,
       8,
       {
         "isIncomplete": false,
@@ -18533,7 +18431,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      9,
+      8,
       9,
       {
         "isIncomplete": false,
@@ -18550,7 +18448,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      9,
+      8,
       10,
       {
         "contents": {
@@ -18560,11 +18458,11 @@
         "range": {
           "end": {
             "character": 15,
-            "line": 9
+            "line": 8
           },
           "start": {
             "character": 10,
-            "line": 9
+            "line": 8
           }
         }
       }
@@ -18572,7 +18470,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      10,
+      9,
       6,
       {
         "contents": {
@@ -18582,11 +18480,11 @@
         "range": {
           "end": {
             "character": 10,
-            "line": 10
+            "line": 9
           },
           "start": {
             "character": 6,
-            "line": 10
+            "line": 9
           }
         }
       }
@@ -18594,7 +18492,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      10,
+      9,
       11,
       {
         "contents": {
@@ -18604,11 +18502,11 @@
         "range": {
           "end": {
             "character": 15,
-            "line": 10
+            "line": 9
           },
           "start": {
             "character": 11,
-            "line": 10
+            "line": 9
           }
         }
       }
@@ -18616,7 +18514,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      10,
+      9,
       16,
       {
         "contents": {
@@ -18626,11 +18524,11 @@
         "range": {
           "end": {
             "character": 30,
-            "line": 10
+            "line": 9
           },
           "start": {
             "character": 16,
-            "line": 10
+            "line": 9
           }
         }
       }
@@ -18638,7 +18536,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       16,
       {
         "isIncomplete": false,
@@ -18763,7 +18661,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       17,
       {
         "isIncomplete": false,
@@ -18780,7 +18678,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       18,
       {
         "isIncomplete": false,
@@ -18797,7 +18695,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       19,
       {
         "isIncomplete": false,
@@ -18814,7 +18712,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       20,
       {
         "isIncomplete": false,
@@ -18831,7 +18729,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       21,
       {
         "isIncomplete": false,
@@ -18848,7 +18746,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       22,
       {
         "isIncomplete": false,
@@ -18865,7 +18763,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       23,
       {
         "isIncomplete": false,
@@ -18882,7 +18780,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       24,
       {
         "isIncomplete": false,
@@ -18899,7 +18797,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       25,
       {
         "isIncomplete": false,
@@ -18916,7 +18814,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       26,
       {
         "isIncomplete": false,
@@ -18933,7 +18831,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       27,
       {
         "isIncomplete": false,
@@ -18950,7 +18848,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       28,
       {
         "isIncomplete": false,
@@ -18967,7 +18865,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       29,
       {
         "isIncomplete": false,
@@ -18984,7 +18882,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      10,
+      9,
       30,
       {
         "isIncomplete": false,
@@ -19001,7 +18899,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      10,
+      9,
       31,
       {
         "contents": {
@@ -19013,7 +18911,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      11,
+      10,
       6,
       {
         "contents": {
@@ -19023,11 +18921,11 @@
         "range": {
           "end": {
             "character": 11,
-            "line": 11
+            "line": 10
           },
           "start": {
             "character": 6,
-            "line": 11
+            "line": 10
           }
         }
       }
@@ -19035,7 +18933,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      11,
+      10,
       12,
       {
         "contents": {
@@ -19045,11 +18943,11 @@
         "range": {
           "end": {
             "character": 16,
-            "line": 11
+            "line": 10
           },
           "start": {
             "character": 12,
-            "line": 11
+            "line": 10
           }
         }
       }
@@ -19057,7 +18955,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      11,
+      10,
       17,
       {
         "contents": {
@@ -19067,11 +18965,11 @@
         "range": {
           "end": {
             "character": 32,
-            "line": 11
+            "line": 10
           },
           "start": {
             "character": 17,
-            "line": 11
+            "line": 10
           }
         }
       }
@@ -19079,7 +18977,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       17,
       {
         "isIncomplete": false,
@@ -19204,7 +19102,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       18,
       {
         "isIncomplete": false,
@@ -19221,7 +19119,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       19,
       {
         "isIncomplete": false,
@@ -19238,7 +19136,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       20,
       {
         "isIncomplete": false,
@@ -19255,7 +19153,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       21,
       {
         "isIncomplete": false,
@@ -19272,7 +19170,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       22,
       {
         "isIncomplete": false,
@@ -19289,7 +19187,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       23,
       {
         "isIncomplete": false,
@@ -19306,7 +19204,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       24,
       {
         "isIncomplete": false,
@@ -19323,7 +19221,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       25,
       {
         "isIncomplete": false,
@@ -19340,7 +19238,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       26,
       {
         "isIncomplete": false,
@@ -19357,7 +19255,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       27,
       {
         "isIncomplete": false,
@@ -19374,7 +19272,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       28,
       {
         "isIncomplete": false,
@@ -19391,7 +19289,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       29,
       {
         "isIncomplete": false,
@@ -19408,7 +19306,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       30,
       {
         "isIncomplete": false,
@@ -19425,7 +19323,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       31,
       {
         "isIncomplete": false,
@@ -19442,7 +19340,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      11,
+      10,
       32,
       {
         "isIncomplete": false,
@@ -19459,7 +19357,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       0,
       {
         "contents": {
@@ -19469,11 +19367,11 @@
         "range": {
           "end": {
             "character": 5,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 0,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -19481,14 +19379,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       6,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       6,
       {
         "isIncomplete": false,
@@ -19498,7 +19396,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       7,
       {
         "isIncomplete": false,
@@ -19508,7 +19406,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       8,
       {
         "isIncomplete": false,
@@ -19518,7 +19416,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       9,
       {
         "isIncomplete": false,
@@ -19528,7 +19426,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       10,
       {
         "isIncomplete": false,
@@ -19538,7 +19436,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       11,
       {
         "isIncomplete": false,
@@ -19548,7 +19446,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       12,
       {
         "isIncomplete": false,
@@ -19558,7 +19456,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       13,
       {
         "isIncomplete": false,
@@ -19568,7 +19466,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       14,
       {
         "contents": {
@@ -19578,11 +19476,11 @@
         "range": {
           "end": {
             "character": 18,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 14,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -19590,7 +19488,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       19,
       {
         "contents": {
@@ -19600,11 +19498,11 @@
         "range": {
           "end": {
             "character": 21,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 19,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -19612,7 +19510,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       19,
       {
         "isIncomplete": false,
@@ -19653,7 +19551,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       20,
       {
         "isIncomplete": false,
@@ -19674,7 +19572,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       21,
       {
         "isIncomplete": false,
@@ -19695,7 +19593,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       22,
       {
         "contents": {
@@ -19705,11 +19603,11 @@
         "range": {
           "end": {
             "character": 27,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 22,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -19717,14 +19615,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       28,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       28,
       {
         "isIncomplete": false,
@@ -19734,7 +19632,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       29,
       {
         "isIncomplete": false,
@@ -19744,7 +19642,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       30,
       {
         "isIncomplete": false,
@@ -19754,7 +19652,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       31,
       {
         "isIncomplete": false,
@@ -19764,7 +19662,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       32,
       {
         "isIncomplete": false,
@@ -19774,7 +19672,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       33,
       {
         "isIncomplete": false,
@@ -19784,7 +19682,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       34,
       {
         "isIncomplete": false,
@@ -19794,7 +19692,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       35,
       {
         "isIncomplete": false,
@@ -19804,7 +19702,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       36,
       {
         "isIncomplete": false,
@@ -19814,7 +19712,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       37,
       {
         "contents": {
@@ -19824,11 +19722,11 @@
         "range": {
           "end": {
             "character": 41,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 37,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -19836,7 +19734,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       42,
       {
         "contents": {
@@ -19846,11 +19744,11 @@
         "range": {
           "end": {
             "character": 47,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 42,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -19858,7 +19756,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       42,
       {
         "isIncomplete": false,
@@ -19899,7 +19797,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       43,
       {
         "isIncomplete": false,
@@ -19920,7 +19818,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       44,
       {
         "isIncomplete": false,
@@ -19941,7 +19839,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       45,
       {
         "isIncomplete": false,
@@ -19962,7 +19860,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       46,
       {
         "isIncomplete": false,
@@ -19983,7 +19881,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       47,
       {
         "isIncomplete": false,
@@ -20004,7 +19902,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       48,
       {
         "contents": {
@@ -20014,11 +19912,11 @@
         "range": {
           "end": {
             "character": 62,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 48,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -20026,7 +19924,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       48,
       {
         "isIncomplete": false,
@@ -20145,7 +20043,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       49,
       {
         "isIncomplete": false,
@@ -20162,7 +20060,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       50,
       {
         "isIncomplete": false,
@@ -20179,7 +20077,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       51,
       {
         "isIncomplete": false,
@@ -20196,7 +20094,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       52,
       {
         "isIncomplete": false,
@@ -20213,7 +20111,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       53,
       {
         "isIncomplete": false,
@@ -20230,7 +20128,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       54,
       {
         "isIncomplete": false,
@@ -20247,7 +20145,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       55,
       {
         "isIncomplete": false,
@@ -20264,7 +20162,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       56,
       {
         "isIncomplete": false,
@@ -20281,7 +20179,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       57,
       {
         "isIncomplete": false,
@@ -20298,7 +20196,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       58,
       {
         "isIncomplete": false,
@@ -20315,7 +20213,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       59,
       {
         "isIncomplete": false,
@@ -20332,7 +20230,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       60,
       {
         "isIncomplete": false,
@@ -20349,7 +20247,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       61,
       {
         "isIncomplete": false,
@@ -20366,7 +20264,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       62,
       {
         "isIncomplete": false,
@@ -20383,7 +20281,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       63,
       {
         "contents": {
@@ -20395,7 +20293,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       69,
       {
         "contents": {
@@ -20405,11 +20303,11 @@
         "range": {
           "end": {
             "character": 71,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 69,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -20417,7 +20315,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       69,
       {
         "isIncomplete": false,
@@ -20498,7 +20396,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       70,
       {
         "isIncomplete": false,
@@ -20519,7 +20417,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       71,
       {
         "isIncomplete": false,
@@ -20540,7 +20438,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       72,
       {
         "contents": {
@@ -20550,11 +20448,11 @@
         "range": {
           "end": {
             "character": 77,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 72,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -20562,14 +20460,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       78,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       78,
       {
         "isIncomplete": false,
@@ -20579,7 +20477,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       79,
       {
         "isIncomplete": false,
@@ -20589,7 +20487,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       80,
       {
         "isIncomplete": false,
@@ -20599,7 +20497,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       81,
       {
         "isIncomplete": false,
@@ -20609,7 +20507,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       82,
       {
         "isIncomplete": false,
@@ -20619,7 +20517,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       83,
       {
         "isIncomplete": false,
@@ -20629,7 +20527,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       84,
       {
         "isIncomplete": false,
@@ -20639,7 +20537,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       85,
       {
         "contents": {
@@ -20649,11 +20547,11 @@
         "range": {
           "end": {
             "character": 89,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 85,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -20661,7 +20559,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      12,
+      11,
       90,
       {
         "contents": {
@@ -20671,11 +20569,11 @@
         "range": {
           "end": {
             "character": 96,
-            "line": 12
+            "line": 11
           },
           "start": {
             "character": 90,
-            "line": 12
+            "line": 11
           }
         }
       }
@@ -20683,7 +20581,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       90,
       {
         "isIncomplete": false,
@@ -20724,7 +20622,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       91,
       {
         "isIncomplete": false,
@@ -20745,7 +20643,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       92,
       {
         "isIncomplete": false,
@@ -20766,7 +20664,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       93,
       {
         "isIncomplete": false,
@@ -20787,7 +20685,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       94,
       {
         "isIncomplete": false,
@@ -20808,7 +20706,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       95,
       {
         "isIncomplete": false,
@@ -20829,7 +20727,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      12,
+      11,
       96,
       {
         "isIncomplete": false,
@@ -20850,7 +20748,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      13,
+      12,
       0,
       {
         "contents": {
@@ -20862,14 +20760,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      13,
+      12,
       4,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      13,
+      12,
       4,
       {
         "isIncomplete": false,
@@ -20898,7 +20796,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      13,
+      12,
       5,
       {
         "isIncomplete": false,
@@ -20915,7 +20813,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      13,
+      12,
       6,
       {
         "isIncomplete": false,
@@ -20932,7 +20830,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      13,
+      12,
       7,
       {
         "isIncomplete": false,
@@ -20949,7 +20847,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      13,
+      12,
       8,
       {
         "isIncomplete": false,
@@ -20966,7 +20864,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      13,
+      12,
       9,
       {
         "isIncomplete": false,
@@ -20983,7 +20881,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      13,
+      12,
       10,
       {
         "contents": {
@@ -20993,11 +20891,11 @@
         "range": {
           "end": {
             "character": 15,
-            "line": 13
+            "line": 12
           },
           "start": {
             "character": 10,
-            "line": 13
+            "line": 12
           }
         }
       }
@@ -21005,7 +20903,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      15,
+      14,
       6,
       {
         "contents": {
@@ -21015,11 +20913,11 @@
         "range": {
           "end": {
             "character": 10,
-            "line": 15
+            "line": 14
           },
           "start": {
             "character": 6,
-            "line": 15
+            "line": 14
           }
         }
       }
@@ -21027,7 +20925,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      15,
+      14,
       11,
       {
         "contents": {
@@ -21037,11 +20935,11 @@
         "range": {
           "end": {
             "character": 14,
-            "line": 15
+            "line": 14
           },
           "start": {
             "character": 11,
-            "line": 15
+            "line": 14
           }
         }
       }
@@ -21049,7 +20947,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      15,
+      14,
       15,
       {
         "contents": {
@@ -21059,11 +20957,11 @@
         "range": {
           "end": {
             "character": 30,
-            "line": 15
+            "line": 14
           },
           "start": {
             "character": 15,
-            "line": 15
+            "line": 14
           }
         }
       }
@@ -21071,7 +20969,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       15,
       {
         "isIncomplete": false,
@@ -21196,7 +21094,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       16,
       {
         "isIncomplete": false,
@@ -21213,7 +21111,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       17,
       {
         "isIncomplete": false,
@@ -21230,7 +21128,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       18,
       {
         "isIncomplete": false,
@@ -21247,7 +21145,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       19,
       {
         "isIncomplete": false,
@@ -21264,7 +21162,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       20,
       {
         "isIncomplete": false,
@@ -21281,7 +21179,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       21,
       {
         "isIncomplete": false,
@@ -21298,7 +21196,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       22,
       {
         "isIncomplete": false,
@@ -21315,7 +21213,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       23,
       {
         "isIncomplete": false,
@@ -21332,7 +21230,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       24,
       {
         "isIncomplete": false,
@@ -21349,7 +21247,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       25,
       {
         "isIncomplete": false,
@@ -21366,7 +21264,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       26,
       {
         "isIncomplete": false,
@@ -21383,7 +21281,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       27,
       {
         "isIncomplete": false,
@@ -21400,7 +21298,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       28,
       {
         "isIncomplete": false,
@@ -21417,7 +21315,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       29,
       {
         "isIncomplete": false,
@@ -21434,7 +21332,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      15,
+      14,
       30,
       {
         "isIncomplete": false,
@@ -21451,7 +21349,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       0,
       {
         "contents": {
@@ -21461,11 +21359,11 @@
         "range": {
           "end": {
             "character": 4,
-            "line": 16
+            "line": 15
           },
           "start": {
             "character": 0,
-            "line": 16
+            "line": 15
           }
         }
       }
@@ -21473,14 +21371,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       5,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       5,
       {
         "isIncomplete": false,
@@ -21490,7 +21388,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       6,
       {
         "isIncomplete": false,
@@ -21500,7 +21398,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       7,
       {
         "isIncomplete": false,
@@ -21510,7 +21408,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       8,
       {
         "isIncomplete": false,
@@ -21520,7 +21418,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       9,
       {
         "isIncomplete": false,
@@ -21530,7 +21428,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       10,
       {
         "isIncomplete": false,
@@ -21540,7 +21438,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       11,
       {
         "isIncomplete": false,
@@ -21550,7 +21448,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       12,
       {
         "isIncomplete": false,
@@ -21560,7 +21458,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       13,
       {
         "contents": {
@@ -21570,11 +21468,11 @@
         "range": {
           "end": {
             "character": 17,
-            "line": 16
+            "line": 15
           },
           "start": {
             "character": 13,
-            "line": 16
+            "line": 15
           }
         }
       }
@@ -21582,7 +21480,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       18,
       {
         "contents": {
@@ -21592,11 +21490,11 @@
         "range": {
           "end": {
             "character": 20,
-            "line": 16
+            "line": 15
           },
           "start": {
             "character": 18,
-            "line": 16
+            "line": 15
           }
         }
       }
@@ -21604,7 +21502,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       18,
       {
         "isIncomplete": false,
@@ -21685,7 +21583,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       19,
       {
         "isIncomplete": false,
@@ -21706,7 +21604,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       20,
       {
         "isIncomplete": false,
@@ -21727,7 +21625,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       21,
       {
         "contents": {
@@ -21737,11 +21635,11 @@
         "range": {
           "end": {
             "character": 25,
-            "line": 16
+            "line": 15
           },
           "start": {
             "character": 21,
-            "line": 16
+            "line": 15
           }
         }
       }
@@ -21749,14 +21647,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       26,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       26,
       {
         "isIncomplete": false,
@@ -21766,7 +21664,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       27,
       {
         "isIncomplete": false,
@@ -21776,7 +21674,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       28,
       {
         "isIncomplete": false,
@@ -21786,7 +21684,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       29,
       {
         "isIncomplete": false,
@@ -21796,7 +21694,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       30,
       {
         "isIncomplete": false,
@@ -21806,7 +21704,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       31,
       {
         "contents": {
@@ -21816,11 +21714,11 @@
         "range": {
           "end": {
             "character": 35,
-            "line": 16
+            "line": 15
           },
           "start": {
             "character": 31,
-            "line": 16
+            "line": 15
           }
         }
       }
@@ -21828,7 +21726,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      16,
+      15,
       36,
       {
         "contents": {
@@ -21838,11 +21736,11 @@
         "range": {
           "end": {
             "character": 40,
-            "line": 16
+            "line": 15
           },
           "start": {
             "character": 36,
-            "line": 16
+            "line": 15
           }
         }
       }
@@ -21850,7 +21748,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       36,
       {
         "isIncomplete": false,
@@ -21931,7 +21829,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       37,
       {
         "isIncomplete": false,
@@ -21952,7 +21850,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       38,
       {
         "isIncomplete": false,
@@ -21973,7 +21871,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       39,
       {
         "isIncomplete": false,
@@ -21994,7 +21892,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      16,
+      15,
       40,
       {
         "isIncomplete": false,
@@ -22015,7 +21913,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       0,
       {
         "contents": {
@@ -22025,11 +21923,11 @@
         "range": {
           "end": {
             "character": 4,
-            "line": 17
+            "line": 16
           },
           "start": {
             "character": 0,
-            "line": 17
+            "line": 16
           }
         }
       }
@@ -22037,7 +21935,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       5,
       {
         "contents": {
@@ -22047,11 +21945,11 @@
         "range": {
           "end": {
             "character": 17,
-            "line": 17
+            "line": 16
           },
           "start": {
             "character": 5,
-            "line": 17
+            "line": 16
           }
         }
       }
@@ -22059,7 +21957,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       5,
       {
         "isIncomplete": false,
@@ -22076,7 +21974,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       6,
       {
         "isIncomplete": false,
@@ -22093,7 +21991,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       7,
       {
         "isIncomplete": false,
@@ -22110,7 +22008,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       8,
       {
         "isIncomplete": false,
@@ -22127,7 +22025,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       9,
       {
         "isIncomplete": false,
@@ -22144,7 +22042,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       10,
       {
         "isIncomplete": false,
@@ -22161,7 +22059,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       11,
       {
         "isIncomplete": false,
@@ -22178,7 +22076,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       12,
       {
         "isIncomplete": false,
@@ -22195,7 +22093,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       13,
       {
         "isIncomplete": false,
@@ -22212,7 +22110,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       14,
       {
         "isIncomplete": false,
@@ -22229,7 +22127,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       15,
       {
         "isIncomplete": false,
@@ -22246,7 +22144,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       16,
       {
         "isIncomplete": false,
@@ -22263,7 +22161,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       17,
       {
         "isIncomplete": false,
@@ -22280,28 +22178,28 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       27,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       40,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       45,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       45,
       {
         "isIncomplete": false,
@@ -22311,7 +22209,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       46,
       {
         "isIncomplete": false,
@@ -22321,7 +22219,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       47,
       {
         "isIncomplete": false,
@@ -22331,7 +22229,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       48,
       {
         "isIncomplete": false,
@@ -22341,7 +22239,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       49,
       {
         "isIncomplete": false,
@@ -22351,7 +22249,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       50,
       {
         "isIncomplete": false,
@@ -22361,7 +22259,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       51,
       {
         "isIncomplete": false,
@@ -22371,21 +22269,21 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       52,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       57,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       57,
       {
         "isIncomplete": false,
@@ -22395,7 +22293,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       58,
       {
         "isIncomplete": false,
@@ -22405,7 +22303,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       59,
       {
         "isIncomplete": false,
@@ -22415,7 +22313,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       60,
       {
         "isIncomplete": false,
@@ -22425,7 +22323,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       61,
       {
         "isIncomplete": false,
@@ -22435,14 +22333,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      17,
+      16,
       62,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       62,
       {
         "isIncomplete": false,
@@ -22452,7 +22350,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       63,
       {
         "isIncomplete": false,
@@ -22462,7 +22360,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      17,
+      16,
       64,
       {
         "isIncomplete": false,
@@ -22472,7 +22370,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      18,
+      17,
       0,
       {
         "contents": {
@@ -22484,14 +22382,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      18,
+      17,
       4,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      18,
+      17,
       4,
       {
         "isIncomplete": false,
@@ -22520,7 +22418,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      18,
+      17,
       5,
       {
         "isIncomplete": false,
@@ -22537,7 +22435,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      18,
+      17,
       6,
       {
         "isIncomplete": false,
@@ -22554,7 +22452,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      18,
+      17,
       7,
       {
         "isIncomplete": false,
@@ -22571,7 +22469,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      18,
+      17,
       8,
       {
         "isIncomplete": false,
@@ -22588,7 +22486,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      18,
+      17,
       9,
       {
         "contents": {
@@ -22598,11 +22496,11 @@
         "range": {
           "end": {
             "character": 13,
-            "line": 18
+            "line": 17
           },
           "start": {
             "character": 9,
-            "line": 18
+            "line": 17
           }
         }
       }
@@ -22610,7 +22508,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      19,
+      18,
       0,
       {
         "contents": {
@@ -22620,11 +22518,11 @@
         "range": {
           "end": {
             "character": 4,
-            "line": 19
+            "line": 18
           },
           "start": {
             "character": 0,
-            "line": 19
+            "line": 18
           }
         }
       }
@@ -22632,7 +22530,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      19,
+      18,
       5,
       {
         "contents": {
@@ -22642,11 +22540,11 @@
         "range": {
           "end": {
             "character": 19,
-            "line": 19
+            "line": 18
           },
           "start": {
             "character": 5,
-            "line": 19
+            "line": 18
           }
         }
       }
@@ -22654,7 +22552,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       5,
       {
         "isIncomplete": false,
@@ -22779,7 +22677,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       6,
       {
         "isIncomplete": false,
@@ -22796,7 +22694,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       7,
       {
         "isIncomplete": false,
@@ -22813,7 +22711,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       8,
       {
         "isIncomplete": false,
@@ -22830,7 +22728,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       9,
       {
         "isIncomplete": false,
@@ -22847,7 +22745,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       10,
       {
         "isIncomplete": false,
@@ -22864,7 +22762,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       11,
       {
         "isIncomplete": false,
@@ -22881,7 +22779,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       12,
       {
         "isIncomplete": false,
@@ -22898,7 +22796,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       13,
       {
         "isIncomplete": false,
@@ -22915,7 +22813,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       14,
       {
         "isIncomplete": false,
@@ -22932,7 +22830,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       15,
       {
         "isIncomplete": false,
@@ -22949,7 +22847,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       16,
       {
         "isIncomplete": false,
@@ -22966,7 +22864,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       17,
       {
         "isIncomplete": false,
@@ -22983,7 +22881,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       18,
       {
         "isIncomplete": false,
@@ -23000,7 +22898,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       19,
       {
         "isIncomplete": false,
@@ -23017,7 +22915,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      19,
+      18,
       20,
       {
         "contents": {
@@ -23029,14 +22927,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      19,
+      18,
       25,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       25,
       {
         "isIncomplete": false,
@@ -23046,7 +22944,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       26,
       {
         "isIncomplete": false,
@@ -23056,7 +22954,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       27,
       {
         "isIncomplete": false,
@@ -23066,7 +22964,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       28,
       {
         "isIncomplete": false,
@@ -23076,7 +22974,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       29,
       {
         "isIncomplete": false,
@@ -23086,14 +22984,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      19,
+      18,
       91,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       91,
       {
         "isIncomplete": false,
@@ -23103,7 +23001,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       92,
       {
         "isIncomplete": false,
@@ -23113,7 +23011,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       93,
       {
         "isIncomplete": false,
@@ -23123,7 +23021,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       94,
       {
         "isIncomplete": false,
@@ -23133,7 +23031,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       95,
       {
         "isIncomplete": false,
@@ -23143,7 +23041,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      19,
+      18,
       96,
       {
         "contents": {
@@ -23155,21 +23053,21 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      19,
+      18,
       100,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`dwh.USERS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L10)\n\n**Columns**\n`user_id`, `name`, `email`, `registered`, `kind`, `confirmed`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`User`](file://$SDK_ROOT/examples/dimensions/schema.lua#L5)\n\n**Binding:** [`dwh.USERS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L9)\n\n**Columns**\n`user_id`, `name`, `email`, `registered`, `kind`, `confirmed`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
             "character": 105,
-            "line": 19
+            "line": 18
           },
           "start": {
             "character": 100,
-            "line": 19
+            "line": 18
           }
         }
       }
@@ -23177,7 +23075,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       100,
       {
         "isIncomplete": false,
@@ -23206,7 +23104,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       101,
       {
         "isIncomplete": false,
@@ -23223,7 +23121,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       102,
       {
         "isIncomplete": false,
@@ -23240,7 +23138,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       103,
       {
         "isIncomplete": false,
@@ -23257,7 +23155,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       104,
       {
         "isIncomplete": false,
@@ -23274,7 +23172,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      19,
+      18,
       105,
       {
         "isIncomplete": false,
@@ -23291,7 +23189,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      20,
+      19,
       0,
       {
         "contents": {
@@ -23301,11 +23199,11 @@
         "range": {
           "end": {
             "character": 4,
-            "line": 20
+            "line": 19
           },
           "start": {
             "character": 0,
-            "line": 20
+            "line": 19
           }
         }
       }
@@ -23313,7 +23211,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      20,
+      19,
       5,
       {
         "contents": {
@@ -23323,11 +23221,11 @@
         "range": {
           "end": {
             "character": 19,
-            "line": 20
+            "line": 19
           },
           "start": {
             "character": 5,
-            "line": 20
+            "line": 19
           }
         }
       }
@@ -23335,7 +23233,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       5,
       {
         "isIncomplete": false,
@@ -23460,7 +23358,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       6,
       {
         "isIncomplete": false,
@@ -23477,7 +23375,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       7,
       {
         "isIncomplete": false,
@@ -23494,7 +23392,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       8,
       {
         "isIncomplete": false,
@@ -23511,7 +23409,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       9,
       {
         "isIncomplete": false,
@@ -23528,7 +23426,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       10,
       {
         "isIncomplete": false,
@@ -23545,7 +23443,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       11,
       {
         "isIncomplete": false,
@@ -23562,7 +23460,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       12,
       {
         "isIncomplete": false,
@@ -23579,7 +23477,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       13,
       {
         "isIncomplete": false,
@@ -23596,7 +23494,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       14,
       {
         "isIncomplete": false,
@@ -23613,7 +23511,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       15,
       {
         "isIncomplete": false,
@@ -23630,7 +23528,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       16,
       {
         "isIncomplete": false,
@@ -23647,7 +23545,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       17,
       {
         "isIncomplete": false,
@@ -23664,7 +23562,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       18,
       {
         "isIncomplete": false,
@@ -23681,7 +23579,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       19,
       {
         "isIncomplete": false,
@@ -23698,7 +23596,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      20,
+      19,
       20,
       {
         "contents": {
@@ -23710,14 +23608,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      20,
+      19,
       25,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       25,
       {
         "isIncomplete": false,
@@ -23727,7 +23625,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       26,
       {
         "isIncomplete": false,
@@ -23737,7 +23635,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       27,
       {
         "isIncomplete": false,
@@ -23747,7 +23645,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       28,
       {
         "isIncomplete": false,
@@ -23757,7 +23655,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       29,
       {
         "isIncomplete": false,
@@ -23767,14 +23665,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      20,
+      19,
       54,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       54,
       {
         "isIncomplete": false,
@@ -23784,7 +23682,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       55,
       {
         "isIncomplete": false,
@@ -23794,7 +23692,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       56,
       {
         "isIncomplete": false,
@@ -23804,7 +23702,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       57,
       {
         "isIncomplete": false,
@@ -23814,7 +23712,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       58,
       {
         "isIncomplete": false,
@@ -23824,7 +23722,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      20,
+      19,
       59,
       {
         "contents": {
@@ -23836,21 +23734,21 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      20,
+      19,
       63,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`dwh.DEALS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L14)\n\n**Columns**\n`deal_id`, `buyer_id`, `amount`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.Deals`\n\n**Rows:** [`Deal`](file://$SDK_ROOT/examples/dimensions/schema.lua#L7)\n\n**Binding:** [`dwh.DEALS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L13)\n\n**Columns**\n`deal_id`, `buyer_id`, `amount`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
             "character": 68,
-            "line": 20
+            "line": 19
           },
           "start": {
             "character": 63,
-            "line": 20
+            "line": 19
           }
         }
       }
@@ -23858,7 +23756,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       63,
       {
         "isIncomplete": false,
@@ -23887,7 +23785,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       64,
       {
         "isIncomplete": false,
@@ -23904,7 +23802,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       65,
       {
         "isIncomplete": false,
@@ -23921,7 +23819,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       66,
       {
         "isIncomplete": false,
@@ -23938,7 +23836,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       67,
       {
         "isIncomplete": false,
@@ -23955,7 +23853,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      20,
+      19,
       68,
       {
         "isIncomplete": false,
@@ -23972,7 +23870,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      21,
+      20,
       0,
       {
         "contents": {
@@ -23982,11 +23880,11 @@
         "range": {
           "end": {
             "character": 3,
-            "line": 21
+            "line": 20
           },
           "start": {
             "character": 0,
-            "line": 21
+            "line": 20
           }
         }
       }
@@ -23994,7 +23892,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      21,
+      20,
       4,
       {
         "contents": {
@@ -24004,11 +23902,11 @@
         "range": {
           "end": {
             "character": 18,
-            "line": 21
+            "line": 20
           },
           "start": {
             "character": 4,
-            "line": 21
+            "line": 20
           }
         }
       }
@@ -24016,7 +23914,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       4,
       {
         "isIncomplete": false,
@@ -24141,7 +24039,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       5,
       {
         "isIncomplete": false,
@@ -24158,7 +24056,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       6,
       {
         "isIncomplete": false,
@@ -24175,7 +24073,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       7,
       {
         "isIncomplete": false,
@@ -24192,7 +24090,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       8,
       {
         "isIncomplete": false,
@@ -24209,7 +24107,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       9,
       {
         "isIncomplete": false,
@@ -24226,7 +24124,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       10,
       {
         "isIncomplete": false,
@@ -24243,7 +24141,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       11,
       {
         "isIncomplete": false,
@@ -24260,7 +24158,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       12,
       {
         "isIncomplete": false,
@@ -24277,7 +24175,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       13,
       {
         "isIncomplete": false,
@@ -24294,7 +24192,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       14,
       {
         "isIncomplete": false,
@@ -24311,7 +24209,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       15,
       {
         "isIncomplete": false,
@@ -24328,7 +24226,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       16,
       {
         "isIncomplete": false,
@@ -24345,7 +24243,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       17,
       {
         "isIncomplete": false,
@@ -24362,7 +24260,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       18,
       {
         "isIncomplete": false,
@@ -24379,7 +24277,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      21,
+      20,
       19,
       {
         "contents": {
@@ -24391,14 +24289,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      21,
+      20,
       24,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       24,
       {
         "isIncomplete": false,
@@ -24408,7 +24306,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       25,
       {
         "isIncomplete": false,
@@ -24418,7 +24316,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       26,
       {
         "isIncomplete": false,
@@ -24428,7 +24326,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       27,
       {
         "isIncomplete": false,
@@ -24438,7 +24336,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       28,
       {
         "isIncomplete": false,
@@ -24448,14 +24346,14 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      21,
+      20,
       36,
       null
     ],
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       36,
       {
         "isIncomplete": false,
@@ -24465,7 +24363,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       37,
       {
         "isIncomplete": false,
@@ -24475,7 +24373,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       38,
       {
         "isIncomplete": false,
@@ -24485,7 +24383,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       39,
       {
         "isIncomplete": false,
@@ -24495,7 +24393,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       40,
       {
         "isIncomplete": false,
@@ -24505,7 +24403,7 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      21,
+      20,
       41,
       {
         "contents": {
@@ -24517,21 +24415,21 @@
     [
       "examples/dimensions/storage.lua",
       "hover",
-      21,
+      20,
       45,
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`dwh.BOTS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L19)\n\n**Columns**\n`user_id`, `kind`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.Users`\n\n**Rows:** [`Bot`](file://$SDK_ROOT/examples/dimensions/schema.lua#L6)\n\n**Binding:** [`dwh.BOTS`](file://$SDK_ROOT/examples/dimensions/storage.lua#L18)\n\n**Columns**\n`user_id`, `kind`\n\n`t.name` reads the metric `name` of the rows.\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
             "character": 49,
-            "line": 21
+            "line": 20
           },
           "start": {
             "character": 45,
-            "line": 21
+            "line": 20
           }
         }
       }
@@ -24539,7 +24437,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       45,
       {
         "isIncomplete": false,
@@ -24568,7 +24466,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       46,
       {
         "isIncomplete": false,
@@ -24585,7 +24483,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       47,
       {
         "isIncomplete": false,
@@ -24602,7 +24500,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       48,
       {
         "isIncomplete": false,
@@ -24619,7 +24517,7 @@
     [
       "examples/dimensions/storage.lua",
       "completion",
-      21,
+      20,
       49,
       {
         "isIncomplete": false,
@@ -24631,40 +24529,6 @@
             "sortText": "1_BOTS"
           }
         ]
-      }
-    ],
-    [
-      "examples/dimensions/main.lua",
-      "hover",
-      2,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/dimensions/main.lua",
-      "hover",
-      2,
-      9,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 16,
-            "line": 2
-          },
-          "start": {
-            "character": 9,
-            "line": 2
-          }
-        }
       }
     ],
     [
@@ -24687,15 +24551,27 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
+          "value": "**namespace:** `typeql`"
+        }
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "hover",
+      3,
+      16,
+      {
+        "contents": {
+          "kind": "markdown",
+          "value": "**function:** `Lua function`\n\nDeclared at [`namespace`](file://$SDK_ROOT/lua/typeql/namespaces.lua#function:namespace)\n\n```lua\nnamespace(name)\n```"
         },
         "range": {
           "end": {
-            "character": 20,
+            "character": 25,
             "line": 3
           },
           "start": {
-            "character": 13,
+            "character": 16,
             "line": 3
           }
         }
@@ -24703,24 +24579,466 @@
     ],
     [
       "examples/dimensions/main.lua",
-      "hover",
-      4,
-      0,
+      "completion",
+      3,
+      16,
       {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 7,
-            "line": 4
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Any",
+            "kind": 7,
+            "label": "Any",
+            "sortText": "1_Any"
           },
-          "start": {
-            "character": 0,
-            "line": 4
+          {
+            "detail": "Bool",
+            "kind": 7,
+            "label": "Bool",
+            "sortText": "1_Bool"
+          },
+          {
+            "detail": "CalendarDuration",
+            "kind": 7,
+            "label": "CalendarDuration",
+            "sortText": "1_CalendarDuration"
+          },
+          {
+            "detail": "Day",
+            "kind": 7,
+            "label": "Date",
+            "sortText": "1_Date"
+          },
+          {
+            "detail": "Time",
+            "kind": 7,
+            "label": "DateTime",
+            "sortText": "1_DateTime"
+          },
+          {
+            "detail": "Day",
+            "kind": 7,
+            "label": "Day",
+            "sortText": "1_Day"
+          },
+          {
+            "detail": "Days",
+            "kind": 7,
+            "label": "Days",
+            "sortText": "1_Days"
+          },
+          {
+            "detail": "Duration",
+            "kind": 7,
+            "label": "Duration",
+            "sortText": "1_Duration"
+          },
+          {
+            "detail": "Empty",
+            "kind": 7,
+            "label": "Empty",
+            "sortText": "1_Empty"
+          },
+          {
+            "detail": "false",
+            "kind": 7,
+            "label": "False",
+            "sortText": "1_False"
+          },
+          {
+            "detail": "Hour",
+            "kind": 7,
+            "label": "Hour",
+            "sortText": "1_Hour"
+          },
+          {
+            "detail": "Hours",
+            "kind": 7,
+            "label": "Hours",
+            "sortText": "1_Hours"
+          },
+          {
+            "detail": "Integer",
+            "kind": 7,
+            "label": "Integer",
+            "sortText": "1_Integer"
+          },
+          {
+            "detail": "Minute",
+            "kind": 7,
+            "label": "Minute",
+            "sortText": "1_Minute"
+          },
+          {
+            "detail": "Minutes",
+            "kind": 7,
+            "label": "Minutes",
+            "sortText": "1_Minutes"
+          },
+          {
+            "detail": "Month",
+            "kind": 7,
+            "label": "Month",
+            "sortText": "1_Month"
+          },
+          {
+            "detail": "Months",
+            "kind": 7,
+            "label": "Months",
+            "sortText": "1_Months"
+          },
+          {
+            "detail": "Number",
+            "kind": 7,
+            "label": "Number",
+            "sortText": "1_Number"
+          },
+          {
+            "detail": "Quarter",
+            "kind": 7,
+            "label": "Quarter",
+            "sortText": "1_Quarter"
+          },
+          {
+            "detail": "Quarters",
+            "kind": 7,
+            "label": "Quarters",
+            "sortText": "1_Quarters"
+          },
+          {
+            "detail": "Second",
+            "kind": 7,
+            "label": "Second",
+            "sortText": "1_Second"
+          },
+          {
+            "detail": "Seconds",
+            "kind": 7,
+            "label": "Seconds",
+            "sortText": "1_Seconds"
+          },
+          {
+            "detail": "String",
+            "kind": 7,
+            "label": "String",
+            "sortText": "1_String"
+          },
+          {
+            "detail": "Time",
+            "kind": 7,
+            "label": "Time",
+            "sortText": "1_Time"
+          },
+          {
+            "detail": "TimeOfDay",
+            "kind": 7,
+            "label": "TimeOfDay",
+            "sortText": "1_TimeOfDay"
+          },
+          {
+            "detail": "true",
+            "kind": 7,
+            "label": "True",
+            "sortText": "1_True"
+          },
+          {
+            "detail": "Unit",
+            "kind": 7,
+            "label": "Unit",
+            "sortText": "1_Unit"
+          },
+          {
+            "detail": "Week",
+            "kind": 7,
+            "label": "Week",
+            "sortText": "1_Week"
+          },
+          {
+            "detail": "Weeks",
+            "kind": 7,
+            "label": "Weeks",
+            "sortText": "1_Weeks"
+          },
+          {
+            "detail": "Year",
+            "kind": 7,
+            "label": "Year",
+            "sortText": "1_Year"
+          },
+          {
+            "detail": "Years",
+            "kind": 7,
+            "label": "Years",
+            "sortText": "1_Years"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "catalog",
+            "sortText": "1_catalog"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "days",
+            "sortText": "1_days"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "dimension",
+            "sortText": "1_dimension"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "file_namespace",
+            "sortText": "1_file_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "hours",
+            "sortText": "1_hours"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "minutes",
+            "sortText": "1_minutes"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "months",
+            "sortText": "1_months"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "one_of",
+            "sortText": "1_one_of"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "product",
+            "sortText": "1_product"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "quarters",
+            "sortText": "1_quarters"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "seconds",
+            "sortText": "1_seconds"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "set_default_namespace",
+            "sortText": "1_set_default_namespace"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "tuple",
+            "sortText": "1_tuple"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "use",
+            "sortText": "1_use"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "value",
+            "sortText": "1_value"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "weeks",
+            "sortText": "1_weeks"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "witness",
+            "sortText": "1_witness"
+          },
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "years",
+            "sortText": "1_years"
           }
-        }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      17,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      18,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      19,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      20,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      21,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      22,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      23,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      24,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
+      }
+    ],
+    [
+      "examples/dimensions/main.lua",
+      "completion",
+      3,
+      25,
+      {
+        "isIncomplete": false,
+        "items": [
+          {
+            "detail": "Lua function",
+            "kind": 3,
+            "label": "namespace",
+            "sortText": "1_namespace"
+          }
+        ]
       }
     ],
     [

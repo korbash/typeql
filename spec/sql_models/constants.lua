@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local query = fixture.queries('constants')
 local schema = tq.file_namespace('schema')
 schema.Values = tq.dimension()

@@ -36,7 +36,7 @@ fn case_rejects_a_metric_receiver_and_non_boolean_conditions() {
     let mut actual = Vec::new();
     for (expression, expected) in cases {
         let source = format!(
-            "local tq=require('typeql');local ns=tq.namespace('probe');ns.Row=tq.dimension();\
+            "local ns=tq.namespace('probe');ns.Row=tq.dimension();\
             ns.Admin=tq.dimension(ns.Row);local Row=ns.Row:with_namespace(ns);local Admin=ns.Admin;\
             Row:declare('id',tq.Integer);local bad={expression};return Row"
         );
@@ -59,7 +59,7 @@ fn case_rejects_a_metric_receiver_and_non_boolean_conditions() {
 #[test]
 fn case_membership_narrows_the_receiver_and_excludes_unreachable_defaults() {
     let source = r#"
-local tq = require('typeql')
+
 local p = tq.namespace('cases')
 p.User = tq.dimension()
 p.Bot = tq.dimension()
@@ -88,7 +88,7 @@ return Actor
     let actual =
         ["complete", "unreachable", "negated"].map(|name| result(&model, &report, "report", name));
     assert_eq!(actual, [integer(), integer(), integer()]);
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -111,7 +111,7 @@ return Actor
 #[test]
 fn case_narrows_its_tested_relation_cell_and_skips_null_boolean_values() {
     let source = r#"
-local tq = require('typeql')
+
 local p = tq.use('cases')
 p.User = tq.dimension()
 p.Admin = tq.dimension(p.User)
@@ -147,7 +147,7 @@ return out
     assert_errors(&report, &[]);
     let actual = ["label", "badge"].map(|name| result(&model, &report, "report", name));
     assert_eq!(actual, [builtin("String"), builtin("String")]);
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -188,7 +188,7 @@ fn column_types(model: &Model, path: &str) -> std::collections::BTreeMap<String,
 }
 
 const NARROWED_ROWS: &str = r#"
-local tq = require('typeql')
+
 local ns = tq.namespace('narrow')
 ns.Row = tq.dimension()
 local Row = ns.Row:with_namespace(ns)
@@ -211,7 +211,7 @@ fn narrowed_rows(body: &str) -> Model {
 }
 
 fn narrowed_rows_sql(model: &Model) -> String {
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -316,7 +316,7 @@ fn case_checks_unreachable_branches_and_defaults_without_typing_them() {
 /// Integer in the archive and a String in the current table. The parts are a
 /// literal partition of `id.source` (rule 7), so `from` assembles them.
 const MIXED_DECODER: &str = r#"
-local tq = require("typeql")
+
 local probe = tq.namespace("probe")
 probe.Event = tq.dimension()
 local Event = probe.Event:with_namespace(probe)
@@ -356,7 +356,7 @@ return out
     );
     let report = model.save("demo/model.lua", &source);
     assert_errors(&report, &[]);
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -380,7 +380,7 @@ return out
 #[test]
 fn published_prepared_alias_of_defined_dimension_preserves_exact_type() {
     let source = r#"
-local tq = require('typeql')
+
 local ns = tq.namespace('probe')
 tq.set_default_namespace(ns)
 ns.Row=tq.dimension()
@@ -402,7 +402,7 @@ return out
 #[test]
 fn case_narrows_product_inputs_and_casts_before_projection() {
     let source = r#"
-local tq = require('typeql')
+
 local ns = tq.namespace('entries')
 tq.use(ns)
 ns.Entry = tq.dimension()
@@ -479,7 +479,7 @@ return out
 #[test]
 fn saved_case_projection_is_specialized_after_a_dependency_widens() {
     let types = r#"
-local tq = require('typeql')
+
 local ns = tq.namespace('entry_types')
 tq.set_default_namespace(ns)
 ns.Linear = tq.product{item_id=tq.String,order_id=tq.String}
@@ -487,7 +487,7 @@ ns.Payload = ns.Linear
 return true
 "#;
     let entry = r#"
-local tq = require('typeql')
+
 local types = tq.namespace('entry_types')
 local ns = tq.namespace('entries')
 tq.use(ns)
@@ -501,7 +501,7 @@ return out
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.types'); require('demo.consumer'); return true",
+            " return true",
         ),
         ("demo/types.lua", types),
         ("demo/consumer.lua", entry),

@@ -13,22 +13,36 @@ struct Saved {
     inputs: modules::CodeInputs,
     outputs: Vec<outputs::Output>,
     names: Vec<(CellNameKey, CellNameKey)>,
+    diagnostics: BTreeSet<CellNameKey>,
 }
 pub(super) struct Frame {
     key: String,
     caller: NameOwner,
     pub(super) inputs: modules::CodeInputs,
-    names: BTreeMap<(CellNameKey, CellId), CellName>,
+    names: BTreeMap<CellNameKey, CellName>,
+    diagnostics: BTreeSet<CellNameKey>,
 }
 impl Store {
     pub(super) fn capture_name(&self, key: &CellNameKey, value: &CellName) {
         if key.call_output() || matches!(key, CellNameKey::Project(ProjectName::Composition(_))) {
             return;
         }
+        let key = match key {
+            // A parked publication can move to its ordinary address without
+            // reexecuting the call. Use that address in both cases.
+            CellNameKey::Project(ProjectName::Parked { key, .. }) => key.as_ref(),
+            _ => key,
+        };
         let owner = value.metadata.owner();
         for frame in self.call_frames.borrow_mut().iter_mut() {
             if owner == frame.caller.declared_by {
-                frame.names.insert((key.clone(), value.cell), value.clone());
+                if matches!(key, CellNameKey::Diagnostic { .. }) {
+                    // Track the diagnostic address without keeping a second
+                    // root alive after the graph resolves a transient error.
+                    frame.diagnostics.insert(key.clone());
+                } else {
+                    frame.names.insert(key.clone(), value.clone());
+                }
             }
         }
     }
@@ -92,10 +106,20 @@ impl Store {
         })?;
         if let Some(saved) = saved {
             let mut available = saved.inputs == saved.inputs.current(db)?;
+            for name in &saved.diagnostics {
+                // Starting the caller retires old diagnostics in the draft.
+                // If one was still active before retirement, rerun the call
+                // so its diagnostic is recomputed at the current location.
+                if db.cell_stored_name(name)?.is_some() || db.cell_saved_name(name)?.is_some() {
+                    available = false;
+                    break;
+                }
+            }
             let mut bindings = Vec::new();
             for (public, cache) in &saved.names {
                 match db.call_name_candidate(cache, &caller)? {
                     Some(value) => {
+                        let public = db.cell_current_domain_key(public, &value.cell)?;
                         let mut cache_value = value.clone();
                         let mut public_value = value;
                         public_value.metadata.restore_declaration()?;
@@ -103,11 +127,11 @@ impl Store {
                         // never in the immutable memo entry.
                         let current = db.cell_get_name(&public)?;
                         let current = if current.is_none() {
-                            db.cell_saved_name(public)?
+                            db.cell_saved_name(&public)?
                         } else {
                             current
                         };
-                        if let Some(current) = current {
+                        if let Some(current) = current.filter(|name| name.metadata.owner() == caller.declared_by) {
                             public_value
                                 .metadata
                                 .refresh_from_publication(&current.metadata);
@@ -118,10 +142,10 @@ impl Store {
                         bindings.push((cache.clone(), cache_value));
                         // A repeated publication is diagnosed where the
                         // function publishes it, as in an unmemoized call.
-                        if public.public_export() && db.cell_check_export(public, None).is_err() {
+                        if public.public_export() && db.cell_check_export(&public, None).is_err() {
                             return Ok(bypass(format!("{public} is already published")));
                         }
-                        bindings.push((public.clone(), public_value));
+                        bindings.push((public, public_value));
                     }
                     None => available = false,
                 }
@@ -133,10 +157,13 @@ impl Store {
                 }
             }
             if available {
-                saved.inputs.observe(db)?;
-                saved.inputs.record_in_caller(db);
+                saved.inputs.record_in_caller(db)?;
                 for (name, value) in bindings {
-                    db.cell_put_name(&name, &value)?;
+                    if matches!(name, CellNameKey::Project(ProjectName::Namespace(_))) {
+                        db.cell_put_shared_name(&name, &value)?;
+                    } else {
+                        db.cell_put_name(&name, &value)?;
+                    }
                 }
                 let outputs = saved
                     .outputs
@@ -164,6 +191,7 @@ impl Store {
             caller,
             inputs: Default::default(),
             names: BTreeMap::new(),
+            diagnostics: BTreeSet::new(),
         });
         Ok(CallMemo::Miss { key, hit: false })
     }
@@ -180,17 +208,18 @@ impl Store {
         let frame = self.call_cancel(&key)?;
         let outputs = outputs::capture(self, &key, &frame.caller, request.results, resolve)?;
         let mut names = Vec::new();
-        for ((public, initial), mut value) in frame.names {
+        for (public, mut value) in frame.names {
             // A produced declaration is rooted independently of its mutable public
             // binding. Borrowed Name outputs do not enter this map.
             let name = format!(
                 "declaration/{:x}",
-                Sha256::digest(canonical_key(&(&public, initial))?)
+                Sha256::digest(canonical_key(&public)?)
             );
             let cache = CellNameKey::Project(ProjectName::CallOutput {
                 call: key.clone(),
                 name,
             });
+            value.metadata.blocked_metric_key = None;
             value.metadata.cache_result();
             self.cell_put_name(&cache, &value)?;
             names.push((public, cache));
@@ -199,6 +228,7 @@ impl Store {
             inputs: frame.inputs,
             outputs,
             names,
+            diagnostics: frame.diagnostics,
         };
         let bytes = encode(&saved)?;
         self.write(|tx| {

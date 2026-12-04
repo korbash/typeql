@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local query = fixture.queries('money')
 local input = tq.file_namespace('input')
 input.A = tq.dimension()

@@ -90,6 +90,7 @@ pub struct SavedDiagnostic {
     pub message: String,
     pub line: usize,
     pub range: Option<typeql_protocol::lua::SyntaxRange>,
+    pub related: Vec<(crate::lua_boundary::DeclarationLocation, Option<String>)>,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -198,6 +199,9 @@ impl PublishedModel {
                     range: row.site.range,
                     line: row.site.location.line as usize,
                     message: row.message,
+                    related: row.site.related.into_iter().map(|related| {
+                        (related.location, related.name)
+                    }).collect(),
                 })
                 .collect()
         } else {
@@ -208,6 +212,7 @@ impl PublishedModel {
                     message: syntax.message.clone(),
                     line: syntax.line,
                     range: Some(syntax.range.clone()),
+                    related: Vec::new(),
                 })
                 .collect()
         };
@@ -321,16 +326,11 @@ impl PublishedModel {
 
     pub fn expression(
         &self,
-        mut request: ExpressionRead,
+        request: ExpressionRead,
     ) -> Result<Option<ExpressionView>, CoreError> {
         self.with_reader(|store, engine| {
             if store.module_unavailable(&request.path)? {
                 return Ok(None);
-            }
-            if let Some(reference) = &mut request.reference {
-                if !resolve_modules(store, reference)? {
-                    return Ok(None);
-                }
             }
             match read_expression(store, engine, &request) {
                 Err(CoreError::UnavailableReference(_)) => Ok(None),
@@ -822,65 +822,6 @@ fn open_saved(
     }
     crate::explorer::open(doc, &address.url(), &version, document_url, options)
 }
-fn resolve_modules(store: &Store, reference: &mut Reference) -> Result<bool, CoreError> {
-    fn resolve_namespace(store: &Store, namespace: &mut Namespace) -> Result<bool, CoreError> {
-        if let Namespace::Module(module) = namespace {
-            let Some(name) = store.saved_namespace_return(module)? else {
-                return Ok(false);
-            };
-            *namespace = Namespace::Global(name);
-        }
-        Ok(true)
-    }
-    match reference {
-        Reference::Namespace {
-            namespace,
-            qualification,
-            ..
-        } => {
-            if !resolve_namespace(store, namespace)? {
-                return Ok(false);
-            }
-            qualification
-                .as_mut()
-                .map_or(Ok(true), |namespace| resolve_namespace(store, namespace))
-        }
-        Reference::Qualified {
-            receiver,
-            qualification,
-        } => Ok(resolve_namespace(store, qualification)? && resolve_modules(store, receiver)?),
-        Reference::Unary { operand }
-        | Reference::Member {
-            receiver: operand, ..
-        }
-        | Reference::Table {
-            domain: operand, ..
-        } => resolve_modules(store, operand),
-        Reference::Binary {
-            operands: [left, right],
-            ..
-        } => Ok(resolve_modules(store, left)? && resolve_modules(store, right)?),
-        Reference::Call {
-            receiver,
-            arguments,
-            ..
-        } => {
-            if !resolve_modules(store, receiver)? {
-                return Ok(false);
-            }
-            for argument in arguments {
-                if !resolve_modules(store, argument)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        Reference::Literal(_) | Reference::LuaGlobal(_) | Reference::LocalDimension { .. } => {
-            Ok(true)
-        }
-    }
-}
-
 /// A table published in a namespace (architecture §3.10 `tables`).
 pub(crate) struct PublishedTable {
     key: String,
@@ -959,7 +900,6 @@ fn namespace_address(
     Ok(match namespace {
         Namespace::Sdk => Some("@sdk".into()),
         Namespace::Global(name) => Some(name.clone()),
-        Namespace::Module(module) => store.saved_namespace_return(module)?,
         Namespace::File(suffix) => Some(crate::file_namespace_name(
             &store.canonical_file_path(path),
             "",

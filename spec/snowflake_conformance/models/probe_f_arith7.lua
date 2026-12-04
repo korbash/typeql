@@ -1,4 +1,4 @@
-local tq = require('typeql')
+
 local n = tq.namespace('arith')
 local tables = tq.namespace('tables')
 n.Order = tq.dimension()

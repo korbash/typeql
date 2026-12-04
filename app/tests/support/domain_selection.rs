@@ -1,5 +1,5 @@
 // D.5–7: public declarations exercise the one shared Rust selection path.
-const DOMAINS:&str="local tq=require('typeql');local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();ns.C=tq.dimension();local A,B,C=ns.A,ns.B,ns.C;ns.Bot=tq.dimension(A);local Bot=ns.Bot;tq.set_default_namespace(ns);tq.use(ns);";
+const DOMAINS:&str="local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();ns.C=tq.dimension();local A,B,C=ns.A,ns.B,ns.C;ns.Bot=tq.dimension(A);local Bot=ns.Bot;tq.set_default_namespace(ns);tq.use(ns);";
 fn metric_cells(report: &Value, namespace: &str, name: &str) -> Vec<String> {
     report["names"]
         .as_array()
@@ -257,13 +257,13 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
     let base = format!(
         "{DOMAINS}local extra=tq.namespace('extra');A:with_namespace(extra).value=1;return true"
     );
-    let empty = "local tq=require('typeql');return true";
-    let narrow="local tq=require('typeql');local core=tq.namespace('core');local extra=tq.namespace('extra');core.Bot:with_namespace(extra).value='bot';return true";
-    let consumer="local tq=require('typeql');local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.Bot:with_namespace(out).chosen=core.Bot.value;return true";
+    let empty = "return true";
+    let narrow="local core=tq.namespace('core');local extra=tq.namespace('extra');core.Bot:with_namespace(extra).value='bot';return true";
+    let consumer="local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.Bot:with_namespace(out).chosen=core.Bot.value;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.base');require('demo.extra');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/base.lua", &base),
         ("demo/extra.lua", empty),
@@ -317,7 +317,7 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
 }
 #[test]
 fn d7_hover_completion_definition_and_execution_share_domain_selection() {
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.Bot=tq.dimension(ns.A)\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.Bot.value='bot'\nlocal out=tq.namespace('out')\nns.Bot:with_namespace(out).chosen=ns.Bot.value\nreturn true\n";
+    let source="\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.Bot=tq.dimension(ns.A)\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.A.value=10\nns.Bot.value='bot'\nlocal out=tq.namespace('out')\nns.Bot:with_namespace(out).chosen=ns.Bot.value\nreturn true\n";
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -350,12 +350,12 @@ fn d7_hover_completion_definition_and_execution_share_domain_selection() {
 #[test]
 fn d6_domain_changes_repeat_registration_and_reselect_without_consumer_lua() {
     let base=format!("{DOMAINS}local extra=tq.namespace('extra');ns.Combined=A|B;ns.Combined:with_namespace(extra).value=1;return true");
-    let provider="local tq=require('typeql');local core=tq.namespace('core');core.Subject=core.C;core.Subject:with_namespace(tq.namespace('extra')).value=2;return true";
-    let consumer="local tq=require('typeql');local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.C:with_namespace(out).chosen=core.C.value;return true";
+    let provider="local core=tq.namespace('core');core.Subject=core.C;core.Subject:with_namespace(tq.namespace('extra')).value=2;return true";
+    let consumer="local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.C:with_namespace(out).chosen=core.C.value;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.base');require('demo.extra');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/base.lua", &base),
         ("demo/extra.lua", provider),
@@ -395,11 +395,11 @@ fn d5_aliases_and_repeated_views_of_one_object_do_not_compete() {
 #[test]
 fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_lua() {
     let provider = format!("{DOMAINS}A.x=A.y+1;A.y=A.x+1;return true");
-    let consumer="local tq=require('typeql');local ns=tq.use('core');ns.A:with_namespace(tq.namespace('out')).dependent=ns.A.x+3;return true";
+    let consumer="local ns=tq.use('core');ns.A:with_namespace(tq.namespace('out')).dependent=ns.A.x+3;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", &provider),
         ("demo/consumer.lua", consumer),
@@ -432,10 +432,10 @@ fn d7_selected_name_cycles_keep_the_original_cause_and_repair_without_consumer_l
 #[test]
 fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
     let provider = format!("{DOMAINS}ns.Subject=tq.dimension(A);return true");
-    let consumer="local tq=require('typeql');local core=tq.namespace('core');local marker='x';core.Subject:with_namespace(tq.namespace('out')):declare('value',tq.Number);return true";
-    let reader="local tq=require('typeql');local core=tq.namespace('core');tq.use('out');core.Subject:with_namespace(tq.namespace('results')).dependent=core.Subject.value+1;return true";
+    let consumer="local core=tq.namespace('core');local marker='x';core.Subject:with_namespace(tq.namespace('out')):declare('value',tq.Number);return true";
+    let reader="local core=tq.namespace('core');tq.use('out');core.Subject:with_namespace(tq.namespace('results')).dependent=core.Subject.value+1;return true";
     let entry =
-        "require('demo.provider');require('demo.consumer');require('demo.reader');return true";
+        "return true";
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/provider.lua", &provider),
@@ -542,7 +542,7 @@ fn d6_symbolic_domain_changes_have_the_same_exact_identity_as_a_fresh_build() {
 }
 
 const EXACT_DOMAINS: &str = r#"
-local tq = require('typeql')
+
 local core = tq.namespace('people')
 core.User = tq.dimension()
 core.Other = tq.dimension()
@@ -574,7 +574,7 @@ tables.PEOPLE = data
 User:with_namespace(core:only{{'id', 'email'}}):from{{tables.PEOPLE}}
 return true");
     let reader = r#"
-local tq = require('typeql')
+
 local people = tq.namespace('people')
 local out = tq.namespace('out')
 tq.use('slots')
@@ -582,8 +582,8 @@ people.User:with_namespace(out).wide = people.User.value
 people.Email:with_namespace(out).narrow = people.Email.value
 return true
 "#;
-    let entry = "require('demo.provider'); require('demo.reader'); require('demo.wide'); require('demo.narrow'); return true";
-    let wide = "local tq = require('typeql'); tq.use('slots'); tq.use('people',{only={'id'}}); return tq.namespace('people').User";
+    let entry = "  return true";
+    let wide = " tq.use('slots'); tq.use('people',{only={'id'}}); return tq.namespace('people').User";
     let narrow = wide.replace(".User", ".Email");
     let model = Model::new(&[
         ("demo/model.lua", entry),
@@ -764,14 +764,14 @@ fn d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains() {
 fn d6_exact_domain_rekey_revalidates_family_and_keeps_the_consumers_saved() {
     let provider = format!("{EXACT_DOMAINS}core.Subject = core.Other\nEmail:with_namespace(slots).value = 1\nreturn true");
     let consumer = r#"
-local tq = require('typeql')
+
 local core = tq.namespace('people')
 
 core.Subject:with_namespace(tq.namespace('slots')).value = 2
 return true
 "#;
     let reader = r#"
-local tq = require('typeql')
+
 local core = tq.namespace('people')
 tq.use('slots')
 
@@ -779,7 +779,7 @@ core.Subject:with_namespace(tq.namespace('out')).chosen = core.Subject.value
 return true
 "#;
     let entry =
-        "require('demo.provider'); require('demo.consumer'); require('demo.reader'); return true";
+        "  return true";
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/provider.lua", &provider),
@@ -968,7 +968,7 @@ fn d7_exact_filter_coverage_wins_before_specificity_and_ignores_unused_imports()
 fn d5_reexported_exact_families_are_validated_without_readers() {
     let provider = format!("{EXACT_DOMAINS}core.Email = Email\nlocal first = tq.namespace('first')\nlocal second = tq.namespace('second')\nEmail:with_namespace(first).value = 1\ncore.Other:with_namespace(second).value = 2\nreturn true");
     let bridge = r#"
-local tq = require('typeql')
+
 local core = tq.namespace('people')
 local first, second = tq.namespace('first'), tq.namespace('second')
 
@@ -981,7 +981,7 @@ mirror:include(first:only{'value'})
 mirror:include(second)
 return true
 "#;
-    let entry = "require('demo.provider'); require('demo.bridge'); return true";
+    let entry = " return true";
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/provider.lua", &provider),
@@ -1050,7 +1050,7 @@ return true
 #[test]
 fn d5_proven_empty_filters_with_disjoint_upper_types_are_duplicate_domains() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.use('empty')
 ns.A=tq.dimension()
 ns.B=tq.dimension()
@@ -1075,7 +1075,7 @@ return true
 #[test]
 fn complementary_nullable_comparisons_keep_unioned_domains_disjoint() {
     let source = r#"
-local tq = require('typeql')
+
 local ns = tq.use('bounds')
 ns.Rows = tq.dimension()
 ns.A = tq.dimension()

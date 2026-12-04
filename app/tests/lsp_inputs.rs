@@ -30,19 +30,19 @@ fn saved_model_inputs(check_completion: bool, helper_namespace: bool) {
         let root =
             std::env::temp_dir().join(format!("typeql large inputs {}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("demo")).unwrap();
-        let absent = "local tq=require('typeql')\nif false then\nlocal absent=tq.file_namespace()\nlocal value=absent.Item\nend\nreturn true\n";
+        let absent = "\nif false then\nlocal absent=tq.file_namespace()\nlocal value=absent.Item\nend\nreturn true\n";
         fs::write(root.join("demo/empty.lua"), absent).unwrap();
-        fs::write(root.join("demo/helper.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.file_namespace();ns.Item=tq.dimension();return ns end\n").unwrap();
+        fs::write(root.join("demo/helper.lua"), "\ntq.namespace('file_helper').item=function() local ns=tq.file_namespace();ns.Item=tq.dimension();return ns end\n").unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         let model = format!(
             "--{}\n{}",
             "padding".repeat(40000),
             r#"
-local tq = require('typeql')
+
 local ns=tq.namespace('inputs');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);ns.Item:with_namespace(ns):declare('number_field',tq.Number)
 tq.use('inputs');tq.use('inputs',{rename={field='renamed'}});local model=ns.Item;tq.namespace('file:demo/model')
 local file=tq.file_namespace()
@@ -54,7 +54,7 @@ local chained=file_alias.Item
 local chain_again=chained
 local file_value=file_alias.Item
 local repeated_value=file_view.saved_short_1
-require('demo.empty')
+
 -- helper namespace scenario
 local chain_value=chain_again.renamed
 local standard_value=ns.Item
@@ -84,13 +84,13 @@ return true
         let model = model.replace(
             "-- helper namespace scenario",
             if helper_namespace {
-                "local foreign=require('demo.helper')()\nlocal foreign_value=foreign.Item"
+                "local foreign=tq.use('file_helper').item()\nlocal foreign_value=foreign.Item"
             } else {
                 ""
             },
         );
         fs::write(root.join("demo/model.lua"), &model).unwrap();
-        let source = "local s = require('demo.model')()\nlocal value = s.Model.field\nlocal tq=require('typeql')\nlocal outside=tq.namespace('inputs')\nlocal ref=outside.Item\n";
+        let source = "\n\n\nlocal outside=tq.namespace('inputs')\nlocal ref=outside.Item\n";
         fs::write(root.join("view.lua"), source).unwrap();
         let uri = typeql_lsp::platform::file_uri(&root.join("view.lua"));
         let mut input = Vec::new();

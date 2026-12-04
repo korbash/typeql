@@ -1,16 +1,16 @@
 //! Public nil exports, saved consumers and strict module error ownership.
 use super::*;
 fn provider(value: &str) -> String {
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension()\nns.Row:with_namespace(ns):declare('seed',tq.Number|nil)\ntq.use('nil_provider')\nns.Row:with_namespace(ns).value={value}\nreturn true\n")
+    format!("\nlocal ns=tq.namespace('nil_provider')\nns.Row=tq.dimension()\nns.Row:with_namespace(ns):declare('seed',tq.Number|nil)\ntq.use('nil_provider')\nns.Row:with_namespace(ns).value={value}\nreturn true\n")
 }
-const CONSUMER: &str = "local tq=require('typeql');tq.use('nil_provider');local out=tq.namespace('nil_provider').Row:with_namespace(tq.namespace('nil_out'));out.value=tq.namespace('nil_provider').Row.value:coalesce(nil,0,nil);return true";
+const CONSUMER: &str = "tq.use('nil_provider');local out=tq.namespace('nil_provider').Row:with_namespace(tq.namespace('nil_out'));out.value=tq.namespace('nil_provider').Row.value:coalesce(nil,0,nil);return true";
 fn inspect(model: &Model, report: &Value, ns: &str, name: &str) -> Value {
     model.rpc("typeql/inspect", json!({"cell":named(report,ns,name)}))
 }
 fn unchanged_consumer(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.model", "demo.provider"]),
+        json!(["demo.provider"]),
         "{report}"
     );
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
@@ -21,7 +21,7 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", &initial),
         ("demo/consumer.lua", CONSUMER),
@@ -91,11 +91,11 @@ fn nil_export_replacement_reopen_and_comparison_error_repair_rebuild_saved_users
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 #[test]
-fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_and_require() {
-    let good="local tq=require('typeql');local helper=require('demo.helper');local n,a,b,c,d,e=helper.forward(nil,false,0,'',nil);assert(n==5 and a==nil and b==false and c==0 and d=='' and e==nil);assert(helper.forward()==0);declared=nil;local value=nil;assert(declared==nil and value==nil);assert(math.abs(-2)==2);local ns=tq.namespace('strict');ns.value=helper.value;return true";
-    let helper="declared=nil;local tq=require('typeql');return {value=tq.String,forward=function(...) return select('#',...),... end}";
+fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_and_exported_calls() {
+    let good="local helper=tq.use('strict_helpers');local n,a,b,c,d,e=helper.forward(nil,false,0,'',nil);assert(n==5 and a==nil and b==false and c==0 and d=='' and e==nil);assert(helper.forward()==0);declared=nil;local value=nil;assert(declared==nil and value==nil);assert(math.abs(-2)==2);local ns=tq.namespace('strict');ns.value=helper.value;return true";
+    let helper="declared=nil;local ns=tq.namespace('strict_helpers');ns.value=tq.String;ns.forward=function(...) return select('#',...),... end";
     let model = Model::new(&[
-        ("demo/model.lua", "require('demo.provider');return true"),
+        ("demo/model.lua", "return true"),
         ("demo/provider.lua", good),
         ("demo/helper.lua", helper),
     ]);
@@ -142,7 +142,7 @@ fn undeclared_module_global_is_owned_error_and_repair_preserves_standards_and_re
 
 #[test]
 fn omitted_nil_and_falsy_arguments_preserve_saved_expression_identity() {
-    let source = r#"local tq = require('typeql')
+    let source = r#"
 local ns = tq.namespace('nil_arguments')
 ns.Row = tq.dimension()
 local Row = ns.Row:with_namespace(ns)

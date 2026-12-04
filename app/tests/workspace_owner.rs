@@ -17,12 +17,12 @@ impl Fixture {
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         fs::write(
             root.join("lua/demo/model.lua"),
-            "local tq=require('typeql');tq.namespace('owner');return true",
+            "tq.namespace('owner');return true",
         )
         .unwrap();
         Self(root)
@@ -306,7 +306,7 @@ fn stale_tcp_discovery_is_never_contacted_and_socket_is_private() {
 fn http_uses_saved_files_and_exposes_no_environment() {
     let fixture = Fixture::new();
     // Queries read only the model (architecture §7): hover a model declaration.
-    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
+    let source = "\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
     fs::write(fixture.0.join("lua/demo/model.lua"), source).unwrap();
     let explorer: Value =
         serde_json::from_slice(&fixture.success(&["--web-start"]).stdout).unwrap();
@@ -344,7 +344,7 @@ fn semantic_errors_commit_but_executor_failures_roll_back_until_retry() {
         // in the saved source. Each megabyte copy is one Lua instruction, so the
         // busy loop meets the rebuild deadline long before the execution budget.
         let model = r#"
-local tq=require('typeql')
+
   if input=='error' then error('deliberately broken model') end
   if input=='timeout' or input=='exit' then while true do local s=string.rep('x',1048576) end end
   tq.namespace('failures')
@@ -435,12 +435,12 @@ fn cli_command_declarations_do_not_publish_after_owner_restart() {
     let fixture = Fixture::new();
     fs::write(
         fixture.0.join("lua/demo/model.lua"),
-        "local tq=require('typeql'); tq.namespace('owner').Row=tq.dimension(); return true",
+        " tq.namespace('owner').Row=tq.dimension(); return true",
     )
     .unwrap();
     fs::write(
         fixture.0.join("lua/demo/cli_only.lua"),
-        "local tq=require('typeql'); tq.namespace('owner').CliOnly=tq.dimension(); it('runs', function() end); return true",
+        " tq.namespace('owner').CliOnly=tq.dimension(); it('runs', function() end); return true",
     )
     .unwrap();
     let workspace = Workspace::load(&fixture.0).unwrap();
@@ -464,7 +464,7 @@ fn cli_command_declarations_do_not_publish_after_owner_restart() {
 #[test]
 fn explorer_hover_accepts_a_large_saved_snippet_and_rejects_a_stale_one() {
     let fixture = Fixture::new();
-    let model = "local tq=require('typeql')\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
+    let model = "\nlocal ns=tq.namespace('owner')\nns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal value=ns.Item.field\nreturn true\n";
     let source = format!("-- {}\n{model}", "large snippet ".repeat(6000));
     assert!(source.len() > 65_536);
     fs::write(fixture.0.join("lua/demo/model.lua"), &source).unwrap();

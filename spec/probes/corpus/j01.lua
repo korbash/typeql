@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local D, d = base("D", tq.Integer, {s = tq.String | nil}, {
   {ID = 1, S = 'q"uote'}, {ID = 2, S = 'back\\slash'}, {ID = 3, S = "new\nline"},

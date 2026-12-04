@@ -1,7 +1,7 @@
-local tq = require("typeql")
+
 local S, I, B, D = tq.String, tq.Integer, tq.Bool, tq.Day
 local function day(s) return tq.value(tq.Day, s) end
-local f = require("k17")({
+local f = tq.use("probe_k17").build({
   {tag = "b", ty = B, cols = {ID = function(x) return x end}, rows = {{ID = true, VALUE = 1}, {ID = false, VALUE = 2}}},
   {tag = "d", ty = D, cols = {ID = function(x) return x end}, rows = {{ID = day("2024-01-01"), VALUE = 3}, {ID = day("2024-01-02"), VALUE = 4}}},
   {tag = "i", ty = I, cols = {ID = function(x) return x end}, rows = {{ID = 1, VALUE = 5}, {ID = 0, VALUE = 6}}},

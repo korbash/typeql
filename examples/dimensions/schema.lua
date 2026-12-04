@@ -1,4 +1,4 @@
-local tq=require('typeql')
+
 local core=tq.namespace('core')
 tq.set_default_namespace(core)
 tq.use(core)

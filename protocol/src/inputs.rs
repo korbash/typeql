@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Read,
+    io::{self, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, Instant, SystemTime},
@@ -20,6 +20,42 @@ fn check_cancelled(cancel: Option<&AtomicBool>) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+fn absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::IsADirectory
+    )
+}
+
+fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if absent(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn input_metadata(path: &Path, root: Option<&Path>) -> io::Result<Option<fs::Metadata>> {
+    if path.extension().is_none_or(|ext| ext != "lua") {
+        return optional(fs::metadata(path)).map(|metadata| metadata.filter(|m| !m.is_dir()));
+    }
+    if let Some(root) = root.filter(|root| !root.as_os_str().is_empty() && path.starts_with(root)) {
+        for parent in path.ancestors().skip(1).take_while(|parent| *parent != root) {
+            if !optional(fs::symlink_metadata(parent))?.is_some_and(|meta| meta.is_dir()) {
+                return Ok(None);
+            }
+        }
+    }
+    optional(fs::symlink_metadata(path)).map(|metadata| metadata.filter(fs::Metadata::is_file))
+}
+
+pub fn open_input(path: &Path, root: Option<&Path>) -> io::Result<Option<fs::File>> {
+    if input_metadata(path, root)?.is_none() {
+        return Ok(None);
+    }
+    optional(fs::File::open(path))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -55,29 +91,22 @@ pub struct File {
 }
 impl File {
     pub fn unchanged(&self, path: &Path) -> bool {
-        match fs::metadata(path) {
-            Ok(metadata) => self.stamp.as_ref() == Some(&Stamp::metadata(&metadata)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.stamp.is_none() && self.hash.is_none()
-            }
+        self.unchanged_in(path, None)
+    }
+    pub fn unchanged_in(&self, path: &Path, root: Option<&Path>) -> bool {
+        match input_metadata(path, root) {
+            Ok(Some(metadata)) => self.stamp.as_ref() == Some(&Stamp::metadata(&metadata)),
+            Ok(None) => self.stamp.is_none() && self.hash.is_none(),
             Err(_) => false,
         }
     }
-    pub fn read(path: &Path) -> Result<Self, String> {
-        Self::read_cancellable(path, None)
+    pub fn read(path: &Path, root: Option<&Path>) -> Result<Self, String> {
+        Self::read_cancellable(path, root, None)
     }
-    fn read_cancellable(path: &Path, cancel: Option<&AtomicBool>) -> Result<Self, String> {
+    fn read_cancellable(path: &Path, root: Option<&Path>, cancel: Option<&AtomicBool>) -> Result<Self, String> {
         check_cancelled(cancel)?;
-        let mut input = match fs::File::open(path) {
-            Ok(input) => input,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self {
-                    stamp: None,
-                    hash: None,
-                    semantic_hash: None,
-                });
-            }
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+        let Some(mut input) = open_input(path, root).map_err(|e| format!("{}: {e}", path.display()))? else {
+            return Ok(Self { stamp: None, hash: None, semantic_hash: None });
         };
         let before = Stamp::metadata(&input.metadata().map_err(|e| e.to_string())?);
         let mut hash = Sha256::new();
@@ -99,7 +128,7 @@ impl File {
                 source.extend_from_slice(&buffer[..n]);
             }
         }
-        if Stamp::at(path).as_ref() != Some(&before)
+        if input_metadata(path, root).ok().flatten().map(|m| Stamp::metadata(&m)).as_ref() != Some(&before)
             || Stamp::metadata(&input.metadata().map_err(|e| e.to_string())?) != before
         {
             return Err(format!(
@@ -141,9 +170,10 @@ fn inventory(
             continue;
         }
         let child = entry.path();
-        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
             inventory(&child, base, group, entries)?;
-        } else if child.extension().is_some_and(|ext| ext == "lua") {
+        } else if kind.is_file() && child.extension().is_some_and(|ext| ext == "lua") {
             entries.push((
                 group,
                 child
@@ -271,13 +301,13 @@ impl Snapshot {
                             // digest even if a writer restores size and mtime.
                             cfg!(unix)
                                 && (artifacts_only.is_empty() || artifacts_only.contains(path))
-                                && file.unchanged(path)
+                                && file.unchanged_in(path, Some(root))
                         });
                         let file = match cached {
                             Some(file) => Ok(file.clone()),
                             None => {
                                 reads.fetch_add(1, Ordering::Relaxed);
-                                File::read_cancellable(path, cancel)
+                                File::read_cancellable(path, Some(root), cancel)
                             }
                         };
                         results.push(file.map(|file| (path.clone(), file)));
@@ -298,7 +328,7 @@ impl Snapshot {
         // Catch inventory changes and writes after an individual reader
         // finished, without reading any file contents twice in this phase.
         if entries != self::paths(root, library)?
-            || files.iter().any(|(path, file)| !file.unchanged(path))
+            || files.iter().any(|(path, file)| !file.unchanged_in(path, Some(root)))
         {
             return Err("source changed during input scan".into());
         }
@@ -379,7 +409,7 @@ mod tests {
     fn cancelled_scans_never_publish_a_partial_or_reused_snapshot() {
         let cancel = AtomicBool::new(true);
         assert_eq!(
-            File::read_cancellable(Path::new("not-opened.lua"), Some(&cancel)).unwrap_err(),
+            File::read_cancellable(Path::new("not-opened.lua"), None, Some(&cancel)).unwrap_err(),
             "input scan cancelled"
         );
         assert_eq!(

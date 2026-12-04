@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local M = {}
+
+local M = tq.namespace('sql_fixtures')
 
 function M.queries(group)
   local namespace = 'sql.' .. group

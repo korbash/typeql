@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local model = tq.namespace("model")
 tq.use(model)
 local tables = tq.namespace("tables")

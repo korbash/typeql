@@ -1,7 +1,7 @@
 use super::*;
 
 const SETUP: &str = r#"
-local tq = require('typeql')
+
 local shop = tq.namespace('shop')
 local reports = tq.namespace('reports')
 tq.set_default_namespace(shop)
@@ -250,7 +250,7 @@ return shop.Sales:with_namespace(shop:only{'buyer','day','total'})
 #[test]
 fn local_root_defers_formula_reads_and_method_calls_until_its_export() {
     let source = r#"
-local tq = require('typeql')
+
 local shop = tq.namespace('shop')
 tq.set_default_namespace(shop)
 tq.use(shop)
@@ -282,8 +282,8 @@ return F
 #[test]
 fn image_sql_deduplicates_rows_and_keeps_tuple_null_components() {
     let source = r#"
-local tq = require('typeql')
-local Deal = require('demo.deals')
+
+local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local key = tq.tuple{buyer = Deal.buyer, country = Deal.country}
 local Days = key:image()
 Days.orders = 2
@@ -396,7 +396,7 @@ fn narrowed_image_roles_and_product_fields_are_sql_scalars() {
 #[test]
 fn scalar_image_sql_drops_null_and_keeps_empty_string() {
     let source = r#"
-local Deal = require('demo.deals')
+local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local People = Deal.buyer:image{'address'}
 People.is_a = People.address:eq('A')
 return People
@@ -590,17 +590,21 @@ fn saved_local_image_returns_keep_their_fields_until_the_caller_exports_them() {
     let producer = format!(
         "{SETUP}{}",
         r#"
+local function days()
 local Days = key:image{'buyer', 'day'}
 Days.orders = 2
 return Days
+end
+tq.namespace('fixture_images').days=days
+return days()
 "#
     );
     let consumer = r#"
-local tq = require('typeql')
+
 local consumer = tq.namespace('consumer')
 local report = tq.namespace('caller_report')
 tq.set_default_namespace(report)
-local Days = require('demo.producer')
+local Days = tq.use('fixture_images').days()
 Days.total = Days.orders + 3
 consumer.Days = Days
 return consumer.Days:with_namespace(report)
@@ -680,8 +684,8 @@ return Days
 #[test]
 fn sales_counts_original_facts_when_all_amounts_are_null() {
     let source = r#"
-local tq = require('typeql')
-local Deal = require('demo.deals')
+
+local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local key = tq.tuple(Deal.buyer, Deal.country)
 local Sales = key:image{'buyer', 'country'}
 Sales.orders = Deal:count{by = key}
@@ -710,9 +714,9 @@ return Sales
 #[test]
 fn factory_preserves_actual_all_and_unit_keys_at_each_level() {
     let source = r#"
-local tq = require('typeql')
-local Deal = require('demo.deals')
-local report = require('spec.grouped_report')
+
+local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
+local report = tq.use('probe_cube').build
 local Rows = report(Deal, tq.namespace('metric_sql'), function(input)
   return {buyer=input:case{{input.id:eq(3),tq.unit},default=input.buyer}}
 end, {'buyer'}, {{},{'buyer'}}, {
@@ -749,7 +753,7 @@ fn scalar_image_without_fields_displays_the_scalar_once() {
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "local Deal=require('demo.deals'); return Deal.buyer:image()",
+            "local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql')); return Deal.buyer:image()",
         ),
         ("demo/deals.lua", DEALS),
     ]);
@@ -769,10 +773,10 @@ fn scalar_image_without_fields_displays_the_scalar_once() {
 #[test]
 fn scalar_image_display_setting_is_terminal_and_keeps_null_labels() {
     let source = r#"
-local Deal = require('demo.deals')
+local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local Buyers = Deal.buyer:image{'address'}
 Buyers._value = Buyers:case{{Buyers.address:eq('A'), ''}}
-local tq = require('typeql')
+
 local shop = tq.namespace('display_shop')
 local printed = tq.namespace('printed')
 shop:with_fields_in(printed).Buyers = Buyers
@@ -801,7 +805,7 @@ return shop.Buyers:with_namespace(tq.namespace('without_fields'))
 #[test]
 fn display_setting_is_reserved_and_unique_on_equivalent_dimensions() {
     let source = r#"
-local tq = require('typeql')
+
 local ns = tq.use('shop')
 ns.Item = tq.dimension()
 local Item = ns.Item
@@ -829,8 +833,8 @@ return true
 #[test]
 fn display_of_a_tuple_defaults_to_json_and_allows_an_explicit_scalar_formula() {
     let source = r#"
-local tq = require('typeql')
-local Deal = require('demo.deals')
+
+local Deal = tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local BuyerCountry = tq.product{buyer=tq.String|nil,country=tq.String|nil}
 local out = Deal:with_namespace(tq.namespace('out'))
 out.pair = tq.tuple{buyer=Deal.buyer,country=Deal.country}
@@ -838,7 +842,7 @@ return out
 "#;
     let model = Model::new(&[("demo/model.lua", source), ("demo/deals.lua", DEALS)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
-    let raw = model.command(&["sql"]);
+    let raw = model.command(&["sql", "demo/model.lua"]);
     assert!(
         raw.status.success(),
         "{}",

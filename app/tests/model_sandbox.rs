@@ -16,7 +16,7 @@ impl Model {
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         let model = Self(root);
@@ -122,13 +122,13 @@ fn published(report: &Value, namespace: &str, name: &str) -> bool {
 }
 
 const ITEM: &str =
-    "local tq=require('typeql')\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\n";
+    "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\n";
 
 #[test]
 fn model_code_has_no_io_or_os_and_exit_is_an_ordinary_error() {
     let model = Model::new(&[(
         "demo/model.lua",
-        "local tq=require('typeql')\nos.exit(0)\nreturn true\n",
+        "\nos.exit(0)\nreturn true\n",
     )]);
     assert_eq!(model.sites(), ["demo/model.lua:2: undeclared global os"]);
     for (source, expected) in [
@@ -142,11 +142,11 @@ fn model_code_has_no_io_or_os_and_exit_is_an_ordinary_error() {
         ),
         (
             "local o=require('os')",
-            "demo/model.lua:1: module is unavailable to model code: os",
+            "demo/model.lua:1: require is unavailable in TypeQL model files; use tq.use for exported functions",
         ),
         (
             "local i=require('io')",
-            "demo/model.lua:1: module is unavailable to model code: io",
+            "demo/model.lua:1: require is unavailable in TypeQL model files; use tq.use for exported functions",
         ),
         (
             "local f=loadfile('x')",
@@ -171,12 +171,12 @@ fn model_code_has_no_io_or_os_and_exit_is_an_ordinary_error() {
 
 #[test]
 fn changes_to_tq_and_standard_tables_stay_in_their_module_and_rebuild() {
-    let breaking = "local tq=require('typeql')\nrawset(tq,'dimension',function() error('patched') end)\nstring.rep=function() return 'patched' end\nrawset(table,'concat',nil)\nreturn true\n";
-    let reader = "local tq=require('typeql')\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\nassert(string.rep('a',2)=='aa' and ('a'):rep(2)=='aa' and table.concat({'a','b'})=='ab')\nreturn ns.Item\n";
+    let breaking = "\nrawset(tq,'dimension',function() error('patched') end)\nstring.rep=function() return 'patched' end\nrawset(table,'concat',nil)\nreturn true\n";
+    let reader = "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\nassert(string.rep('a',2)=='aa' and ('a'):rep(2)=='aa' and table.concat({'a','b'})=='ab')\nreturn ns.Item\n";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.a')\nreturn require('demo.b')\n",
+            "return tq.namespace('probe').Item\n",
         ),
         ("demo/a.lua", breaking),
         ("demo/b.lua", reader),
@@ -215,23 +215,23 @@ fn an_endless_loop_exhausts_the_execution_budget_where_it_stops() {
 }
 
 #[test]
-fn a_require_whose_value_is_unused_is_a_dependency() {
+fn an_exported_call_whose_value_is_unused_is_a_dependency() {
     let model = Model::new(&[
         (
             "demo/model.lua",
-            &format!("{ITEM}require('demo.rep')\nreturn ns.Item\n"),
+            &format!("{ITEM}tq.use('rep').check()\nreturn ns.Item\n"),
         ),
-        ("demo/rep.lua", "return true\n"),
+        ("demo/rep.lua", "tq.namespace('rep').check=function() return true end\n"),
     ]);
     assert_eq!(model.sites(), Vec::<String>::new());
     model.write("demo/rep.lua", b"local x=1\nerror('rep broke')\n");
-    assert_eq!(model.sites(), ["demo/rep.lua:2: rep broke",]);
+    assert_eq!(model.sites(), ["demo/model.lua:4: no exported Lua function rep.check", "demo/rep.lua:2: rep broke",]);
     fs::remove_file(model.0.join("demo/rep.lua")).unwrap();
     assert_eq!(
         model.sites(),
-        ["demo/model.lua:4: module 'demo.rep' not found"]
+        ["demo/model.lua:4: no exported Lua function rep.check"]
     );
-    model.write("demo/rep.lua", b"return true\n");
+    model.write("demo/rep.lua", b"tq.namespace('rep').check=function() return true end\n");
     assert_eq!(model.sites(), Vec::<String>::new());
 }
 
@@ -269,11 +269,12 @@ fn a_failed_module_replaces_its_previous_declarations_with_its_cause() {
     model.write("demo/model.lua", valid.as_bytes());
     assert_eq!(model.sites(), Vec::<String>::new());
     let mut invalid = format!("{ITEM}local s='").into_bytes();
+    let invalid_byte = invalid.len();
     invalid.extend_from_slice(b"\xff'\n");
     model.write("demo/model.lua", &invalid);
     assert_eq!(
         model.sites(),
-        ["demo/model.lua:1: module source is not valid UTF-8 at byte 90"]
+        [format!("demo/model.lua:1: module source is not valid UTF-8 at byte {invalid_byte}")]
     );
     assert!(!published(&model.report(), "probe", "v1_only"));
 
@@ -293,22 +294,8 @@ fn a_failed_module_replaces_its_previous_declarations_with_its_cause() {
 }
 
 #[test]
-fn failures_are_located_at_the_failing_line_and_the_require_chain() {
-    let model = Model::new(&[
-        (
-            "demo/model.lua",
-            "local tq=require('typeql')\nrequire('demo.a')\nreturn true\n",
-        ),
-        ("demo/a.lua", "local x=1\nrequire('demo.b')\nreturn true\n"),
-        (
-            "demo/b.lua",
-            "local y=2\n\nrequire('demo.a')\nreturn true\n",
-        ),
-    ]);
-    assert_eq!(
-        model.sites(),
-        ["demo/b.lua:3: cyclic module dependency: demo.a -> demo.b -> demo.a",]
-    );
+fn failures_are_located_at_the_failing_line() {
+    let model = Model::new(&[("demo/model.lua", "return tq.Unit")]);
     for (source, expected) in [
         (
             "local x=1\n\nerror({})\n",
@@ -338,7 +325,7 @@ fn failures_are_located_at_the_failing_line_and_the_require_chain() {
 fn namespace_view_options_are_checked_once_where_the_view_is_created() {
     let model = Model::new(&[(
         "demo/model.lua",
-        r#"local tq=require('typeql')
+        r#"
 local core=tq.namespace('core')
 core.User=tq.dimension()
 core.User:with_namespace(core):declare('age',tq.Number)
@@ -387,7 +374,7 @@ fn renamed_and_affixed_view_names_must_be_lua_names() {
     ] {
         model.write(
             "demo/model.lua",
-            format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\nlocal view={view}\nreturn true\n").as_bytes(),
+            format!("\nlocal core=tq.namespace('core')\nlocal view={view}\nreturn true\n").as_bytes(),
         );
         assert_eq!(
             model.sites(),
@@ -397,7 +384,7 @@ fn renamed_and_affixed_view_names_must_be_lua_names() {
     }
     model.write(
         "demo/model.lua",
-        b"local tq=require('typeql')\nlocal core=tq.namespace('core')\nlocal view=core:prefix('p_'):suffix('_1'):prefix('')\nreturn true\n",
+        b"\nlocal core=tq.namespace('core')\nlocal view=core:prefix('p_'):suffix('_1'):prefix('')\nreturn true\n",
     );
     assert_eq!(model.sites(), Vec::<String>::new());
 }

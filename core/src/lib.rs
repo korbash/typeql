@@ -173,27 +173,34 @@ impl Engine {
         name: String,
     ) -> Result<Option<lua_boundary::NamespaceCallable>, CoreError> {
         self.attempt("storage:read_namespace_callable", || {
-            self.0.store.read_namespace_callable(namespace, name)
+            let selected = self.0.store.read_namespace_callable(namespace.clone(), name.clone())?;
+            self.0.store.observe_namespace_call(
+                &namespace, &name, selected.as_ref().map(|value| value.key.clone()),
+            )?;
+            Ok(selected)
         })
     }
 
-    pub fn observe_namespace_callable(
-        &self,
-        key: &lua_boundary::CallableKey,
-    ) -> Result<(), CoreError> {
-        self.0.store.observe_namespace_callable(key)
+    pub fn observe_namespace_call(&self, namespace: &str, name: &str, key: Option<lua_boundary::CallableKey>) -> Result<(), CoreError> {
+        self.0.store.observe_namespace_call(namespace, name, key)
     }
-    pub fn plan_modules(&self, root: Option<ModulePath>) -> Result<ModulePlan, CoreError> {
-        self.with(|| ModulePlan::new(&self.0.store, root))
+    pub fn defer_module(&self, module: ModulePath, call: lua_boundary::DeferredCall) -> Result<(), CoreError> {
+        self.0.module_finished();
+        self.0.store.defer_module(module, call)
     }
-    pub fn advance_modules(
-        &self,
-        plan: &mut ModulePlan,
-        project_completed: bool,
-    ) -> Result<ModuleStep, CoreError> {
+    pub fn delete_module(&self, module: &ModulePath) -> Result<(), CoreError> {
+        self.0.store.delete_module(&module.name)
+    }
+    pub fn plan_modules(&self, candidates: Vec<ModulePath>) -> Result<ModulePlan, CoreError> {
+        self.with(|| ModulePlan::new(&self.0.store, candidates))
+    }
+    pub fn advance_modules(&self, plan: &mut ModulePlan) -> Result<ModuleStep, CoreError> {
         self.with(|| {
+            module_graph::advance_saved_wave(false)?;
             let step = plan.next(&self.0.store)?;
-            module_graph::advance_saved_wave(project_completed)?;
+            if matches!(step, ModuleStep::Complete) {
+                module_graph::advance_saved_wave(true)?;
+            }
             Ok(step)
         })
     }
@@ -204,9 +211,6 @@ impl Engine {
         dependency: Option<String>,
     ) -> Result<(), CoreError> {
         self.0.module_finished();
-        if dependency.is_none() && self.0.store.module_attempt_error(&module.name)?.is_some() {
-            return Ok(());
-        }
         self.module_failure(
             Some(&module.name),
             &module.path,
@@ -214,6 +218,17 @@ impl Engine {
             dependency.as_deref(),
         )
     }
+    pub fn record_unresolved_call(
+        &self,
+        module: ModulePath,
+        call: lua_boundary::DeferredCall,
+    ) -> Result<(), CoreError> {
+        self.0.module_finished();
+        self.attempt("module_graph:unresolved_call", || {
+            module_graph::unresolved_call(&self.0, module, call)
+        })
+    }
+
     pub fn start_exported_call(
         &self,
         request: lua_boundary::CallStart,
@@ -369,9 +384,6 @@ impl Engine {
         self.0.module_finished();
         self.0.store.module_executing(module, path)
     }
-    pub fn module_execution_finished(&self, module: &str) {
-        self.0.store.module_execution_finished(module);
-    }
     pub fn saved_name_scope(
         &self,
         module: &str,
@@ -431,32 +443,6 @@ impl Engine {
     pub fn observe_file(&self, path: &str, loaded_source: Option<&str>) -> Result<(), CoreError> {
         self.attempt("storage:file", || {
             self.0.store.observe_loaded_file(path, loaded_source)
-        })
-    }
-
-    pub fn observe_code_file(
-        &self,
-        path: &str,
-        mode: lua_boundary::CodeFileMode,
-    ) -> Result<(), CoreError> {
-        use lua_boundary::CodeFileMode;
-        match mode {
-            CodeFileMode::Bytes => self.attempt("storage:file_bytes", || {
-                self.0.store.observe_code_file(path, mode)
-            }),
-            CodeFileMode::Source => self.attempt("storage:lua_code_file", || {
-                self.0.store.observe_code_file(path, mode)
-            }),
-        }
-    }
-
-    pub fn observe_require(&self, name: &str) -> Result<lua_boundary::ModuleInfo, CoreError> {
-        self.attempt("storage:module_require", || {
-            let cycle = self.0.store.required_cycle(name, false)?;
-            if cycle.is_none() {
-                self.0.store.observe_required_module(name, false)?;
-            }
-            Ok(lua_boundary::ModuleInfo { cycle, ..Default::default() })
         })
     }
 

@@ -1,5 +1,5 @@
-local tq = require('typeql')
-return function(s, dwh)
+
+tq.namespace("probe_support").build = function(s, dwh)
   local function base(name, id_type, props, rows)
     s[name] = tq.dimension()
     local D = s[name]

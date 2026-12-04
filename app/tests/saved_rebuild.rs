@@ -195,7 +195,7 @@ fn rebuild_and_check_build_saved_files_and_check_fails() {
     assert!(!lsp.cli("check").status.success());
     lsp.saved(
         "demo/model.lua",
-        "local tq=require('typeql');error('semantic factory failure')",
+        "error('semantic factory failure')",
     );
     let semantic = lsp.cli("check");
     assert!(
@@ -212,7 +212,7 @@ fn failed_rebuild_rolls_back_and_next_request_retries_pending() {
     let mut lsp = Lsp::baseline();
     let first = |kind: &str, table: &str| {
         format!(
-            r#"local tq=require('typeql')
+            r#"
 local ns=tq.namespace('first');ns.First=tq.dimension();tq.use(ns)
 local first=ns.First:with_namespace(ns)
 first:declare('id',tq.Number,{{inverse=true}})
@@ -225,7 +225,7 @@ return first"#
         )
     };
     let entry = |model_source: String| {
-        "local a=require('demo.first');".to_owned()
+        "local a=tq.namespace('first').First:with_namespace(tq.namespace('first'));".to_owned()
             + &model_source.replace("return true", "return a")
     };
     fs::write(
@@ -306,18 +306,15 @@ return first"#
 }
 fn twenty() -> Lsp {
     let lsp = Lsp::new(0.);
-    let mut entry = String::new();
     for i in 0..20 {
-        entry += &format!("require('demo.m{i}');\n");
-        let mut source=format!("local tq=require('typeql')\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension();tq.use(ns)\n");
+        let mut source=format!("\nlocal ns=tq.namespace('m{i}');ns.Item=tq.dimension();tq.use(ns)\n");
         for j in 0..100 {
             source += &format!("ns.Item:with_namespace(ns):declare('field{j}',tq.String)\n");
         }
         source += "local field0=ns.Item.field0\nreturn true\n";
         fs::write(lsp.root.join(format!("demo/m{i}.lua")), source).unwrap();
     }
-    entry += "return true\n";
-    fs::write(lsp.root.join("demo/model.lua"), entry).unwrap();
+    fs::write(lsp.root.join("demo/model.lua"), "return true\n").unwrap();
     let mut lsp = lsp;
     lsp.open(&SOURCE);
     let path = lsp.root.join("demo/m0.lua");
@@ -360,13 +357,12 @@ fn edited_twenty_module_model() -> (Lsp, Value, Value) {
 #[test]
 fn one_of_twenty_saved_modules_executes_and_rebuilds_only_users() {
     let (_lsp, before, report) = edited_twenty_module_model();
-    // The entry point requires every module, so it executes again (§4.3).
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.model", "demo.m0"]),
+        json!(["demo.m0"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(report["attempt"]["new_cells"], 3, "{}", report["attempt"]);
     assert_eq!(
         report["attempt"]["deleted_cells"], 2,
@@ -467,14 +463,7 @@ fn unchanged_owner_restart_creates_no_cells() {
 fn a_created_module_is_discovered_and_built_on_the_next_request() {
     let mut lsp = Lsp::baseline();
     let extra = lsp.root.join("demo/extra.lua");
-    fs::write(&extra, "local tq=require('typeql');local ns=tq.namespace('extra');ns.Extra=tq.dimension();ns.Extra:with_namespace(ns):declare('tag',tq.String);return true\n").unwrap();
-    // The entry point now requires the new module; only the created file is
-    // reported, so the edited entry point must be found by rehashing known paths.
-    fs::write(
-        lsp.root.join("demo/model.lua"),
-        model(0., "String").replace("return true", "require('demo.extra');return true"),
-    )
-    .unwrap();
+    fs::write(&extra, "local ns=tq.namespace('extra');ns.Extra=tq.dimension();ns.Extra:with_namespace(ns):declare('tag',tq.String);return true\n").unwrap();
     lsp.send(json!({"method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":file_uri(&extra),"type":1}]}}));
     let pending = lsp.report();
     let pending = pending["pending"].as_object().unwrap();
@@ -482,13 +471,10 @@ fn a_created_module_is_discovered_and_built_on_the_next_request() {
         pending.keys().any(|path| path.ends_with("extra.lua")),
         "{pending:?}"
     );
-    assert!(
-        pending.keys().any(|path| path.ends_with("model.lua")),
-        "{pending:?}"
-    );
     string_hover(&lsp.hover_ready(3));
     let report = lsp.report();
     assert_eq!(report["attempt"]["status"], "success", "{report}");
+    assert_eq!(report["attempt"]["modules"], json!(["demo.extra"]));
     assert!(report["cells"]["demo.extra"].is_object(), "{report}");
     assert!(
         report["pending"].as_object().unwrap().is_empty(),
@@ -509,11 +495,11 @@ fn three_thousand_one_line_publications_cold_check() {
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("typeql.json"),
-        json!({"library": sdk, "entrypoint": "model"}).to_string(),
+        json!({"library": sdk}).to_string(),
     )
     .unwrap();
     let mut source = String::from(
-        "local tq=require('typeql')\nlocal ns=tq.namespace('wide')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number)\n",
+        "\nlocal ns=tq.namespace('wide')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number)\n",
     );
     for i in 0..3000 {
         source += &format!("Item.m{i}=Item.amount+{i}\n");

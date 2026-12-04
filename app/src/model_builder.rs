@@ -16,10 +16,26 @@ use std::{
     },
     thread::JoinHandle,
 };
+use typeql_protocol::inputs::Stamp;
+
+type SourceStamps = BTreeMap<PathBuf, Option<Stamp>>;
+
+fn source_stamps(workspace: &Workspace) -> SourceStamps {
+    workspace
+        .model_sources()
+        .into_iter()
+        .map(|path| {
+            let stamp = Stamp::at(&path);
+            (path, stamp)
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct Status {
     generation: u64,
     recording_saves: usize,
+    changed_sources: BTreeSet<PathBuf>,
     demanded: u64,
     completed: u64,
     running: Option<(u64, u64)>,
@@ -134,6 +150,7 @@ pub struct ModelBuilder {
     pub host: Host,
     workspace: Workspace,
     shared: Arc<Shared>,
+    source_stamps: Mutex<SourceStamps>,
     thread: Mutex<Option<JoinHandle<()>>>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     remote: Option<crate::workspace_owner::Client>,
@@ -168,6 +185,7 @@ impl ModelBuilder {
             }),
             host,
             workspace,
+            source_stamps: Mutex::default(),
             thread: Mutex::new(None),
             watcher: Mutex::new(None),
             remote: Some(remote),
@@ -187,7 +205,10 @@ impl ModelBuilder {
     pub(crate) fn owned(workspace: Workspace) -> Result<Arc<Self>, String> {
         Self::owned_with_watcher(workspace, true)
     }
-    pub(crate) fn owned_with_watcher(workspace: Workspace, watch: bool) -> Result<Arc<Self>, String> {
+    pub(crate) fn owned_with_watcher(
+        workspace: Workspace,
+        watch: bool,
+    ) -> Result<Arc<Self>, String> {
         use notify::Watcher;
         workspace.verify()?;
         let host = Host::start_owned(workspace.clone())?;
@@ -210,16 +231,23 @@ impl ModelBuilder {
         let _parse_work = shared.parse_work.enter();
         // Startup only compares saved bytes. The semantic scanner runs at a request barrier.
         let files = host.saved_files().ok_or("Missing saved file controller")?;
-        let mut paths = files.paths().map_err(|e| e.to_string())?;
-        if let Some(path) = workspace.entrypoint_path() {
-            paths.push(path.to_string_lossy().into_owned());
-        }
+        let sources = source_stamps(&workspace);
+        let mut paths: BTreeSet<_> = sources.keys().cloned().collect();
+        paths.extend(
+            files
+                .paths()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(PathBuf::from),
+        );
         files
-            .record_all(paths.iter().map(|path| (Path::new(path), None)))
+            .record_all(paths.iter().map(|path| (path.as_path(), None)))
             .map_err(|e| e.to_string())?;
+        drop(files);
         let watch_shared = shared.clone();
-        let watch_files = files.clone();
+        let watch_journal = host.saved_file_journal().unwrap().clone();
         let root = workspace.root.clone();
+        let watched = workspace.clone();
         let watcher = if watch {
             let mut watcher =
                 notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
@@ -227,14 +255,27 @@ impl ModelBuilder {
                     if matches!(event.kind, notify::EventKind::Access(_)) {
                         return;
                     }
+                    let mut paths = BTreeSet::new();
                     for path in event.paths {
-                        if path.strip_prefix(&root).map_or(true, ignored) {
+                        if !watched.project_path(&path) {
                             continue;
                         }
-                        if model_file(&path) || watch_files.is_tracked(&path).unwrap_or(false) {
-                            if let Err(error) = watch_shared.record_saved(&watch_files, &[path]) {
-                                eprintln!("typeql: cannot record saved file: {error}");
-                            }
+                        if watched.module_name(&path).is_some()
+                            || path.parent() == Some(&root)
+                                && path.extension().is_some_and(|ext| ext == "json")
+                            || path == root.join("typeql.lock")
+                        {
+                            paths.insert(path);
+                        }
+                    }
+                    if !paths.is_empty() && !watch_shared.stop.load(Ordering::Acquire) {
+                        let Some(files) = watch_journal.read() else {
+                            return;
+                        };
+                        if let Err(error) = watch_shared
+                            .record_saved(&files, &paths.into_iter().collect::<Vec<_>>())
+                        {
+                            eprintln!("typeql: cannot record saved file: {error}");
                         }
                     }
                 })
@@ -262,6 +303,7 @@ impl ModelBuilder {
             host,
             workspace,
             shared,
+            source_stamps: Mutex::new(sources),
             thread: Mutex::new(Some(thread)),
             watcher: Mutex::new(watcher),
             remote: None,
@@ -279,10 +321,35 @@ impl ModelBuilder {
             .unwrap()
             .insert(self.workspace.root.clone(), Arc::downgrade(self));
     }
+    fn observe_saved_sources(&self) {
+        let mut previous = self.source_stamps.lock().unwrap();
+        let current = source_stamps(&self.workspace);
+        let changed = previous
+            .iter()
+            .filter_map(|(path, stamp)| (current.get(path) != Some(stamp)).then_some(path))
+            .chain(current.keys().filter(|path| !previous.contains_key(*path)))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !changed.is_empty() {
+            // A request made after a save must select the next attempt even
+            // if the watcher has not observed that save yet.
+            let mut status = self.shared.status.lock().unwrap();
+            status.generation += 1;
+            status.changed_sources.extend(changed);
+            *previous = current;
+        }
+    }
+
     pub fn wait(&self, cancel: impl Fn() -> bool) -> Result<(), RequestFailure> {
         if let Some(remote) = &self.remote {
             return remote.wait(cancel);
         }
+        if saved::catch_request_panic("Owner request", &cancel)?
+            || self.shared.stop.load(Ordering::Acquire)
+        {
+            return Err(RequestFailure::cancelled());
+        }
+        self.observe_saved_sources();
         let mut status = self.shared.status.lock().unwrap();
         let target = status.generation;
         let ticket = match status.running {
@@ -401,6 +468,8 @@ impl ModelBuilder {
         self.diagnostics()
     }
     fn diagnostics(&self) -> Result<Value, RequestFailure> {
+        // Keep this publication scoped to the open model during shutdown.
+        let _files = self.host.saved_files().ok_or("Saved model is unavailable")?;
         Ok(saved::wire(
             self.host
                 .published()?
@@ -421,7 +490,7 @@ impl ModelBuilder {
                 status.report.clone(),
             )
         };
-        let files = self.host.saved_files().unwrap();
+        let files = self.host.saved_files().ok_or("Saved model is unavailable")?;
         let published = self.host.published()?;
         let names = published.names().map_err(|error| error.to_string())?;
         let names = names
@@ -449,8 +518,9 @@ impl ModelBuilder {
             .saved_files()
             .ok_or("missing saved file controller")?;
         paths.extend(files.paths()?.into_iter().map(PathBuf::from));
-        discover(&self.workspace.root, &self.workspace.root, &mut paths);
-        self.record_saved(paths.into_iter().collect())
+        paths.extend(self.workspace.model_sources());
+        self.shared
+            .record_saved(&files, &paths.into_iter().collect::<Vec<_>>())
     }
     pub(crate) fn record_saved(&self, paths: Vec<PathBuf>) -> Result<(), RequestFailure> {
         if let Some(remote) = &self.remote {
@@ -467,15 +537,17 @@ impl ModelBuilder {
         if self.remote.is_some() {
             return;
         }
-        self.watcher.lock().unwrap().take();
+        let mut thread = self.thread.lock().unwrap();
         self.shared.stop.store(true, Ordering::Release);
         if let Some(cancel) = &self.shared.status.lock().unwrap().active_operation {
             cancel.store(true, Ordering::Release);
         }
         self.shared.wake.notify_all();
-        if let Some(thread) = self.thread.lock().unwrap().take() {
+        self.watcher.lock().unwrap().take();
+        if let Some(thread) = thread.take() {
             let _ = thread.join();
         }
+        self.host.shutdown();
     }
     pub fn builds(&self) -> u64 {
         self.shared.status.lock().unwrap().builds
@@ -493,7 +565,7 @@ impl ModelBuilder {
                 .ok_or("Invalid saved inputs".into());
         }
         let _parse_work = self.shared.parse_work.enter();
-        let files = self.host.saved_files().unwrap();
+        let files = self.host.saved_files().ok_or("Saved model is unavailable")?;
         Ok(json!([
             files.revision().map_err(|e| e.to_string())?,
             files.pending().map_err(|e| e.to_string())?
@@ -504,42 +576,6 @@ impl ModelBuilder {
 impl Drop for ModelBuilder {
     fn drop(&mut self) {
         self.shutdown();
-    }
-}
-/// Directories that never contain model sources.
-fn ignored(path: &Path) -> bool {
-    path.components().any(|c| {
-        matches!(
-            c.as_os_str().to_str(),
-            Some(".typeql" | ".git" | ".jj" | "target" | "node_modules" | ".angular")
-        )
-    })
-}
-fn model_file(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "lua")
-        || path.file_name().is_some_and(|n| {
-            matches!(
-                n.to_str(),
-                Some("typeql.json" | "typeql.local.json" | "typeql.lock")
-            )
-        })
-}
-fn discover(root: &Path, directory: &Path, out: &mut BTreeSet<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if ignored(path.strip_prefix(root).unwrap_or(&path)) {
-            continue;
-        }
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => discover(root, &path, out),
-            Ok(kind) if kind.is_file() && model_file(&path) => {
-                out.insert(path);
-            }
-            _ => {}
-        }
     }
 }
 fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
@@ -556,7 +592,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
     let mut worker = builder();
     let files = host.saved_files().expect("owned builder has saved files");
     loop {
-        let attempt = {
+        let (attempt, mut changed_sources) = {
             let mut status = shared.status.lock().unwrap();
             while (status.demanded <= status.completed || status.recording_saves != 0)
                 && status.operations.is_empty()
@@ -598,7 +634,10 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             interrupt.store(false, Ordering::Release);
             status.active_operation = Some(interrupt.clone());
             worker.set_cancellation(interrupt);
-            attempt
+            let changed_sources = std::mem::take(&mut status.changed_sources)
+                .into_iter()
+                .collect::<Vec<_>>();
+            (attempt, changed_sources)
         };
         let parsed = shared.parse_work.count();
         let mut revision = 0;
@@ -610,6 +649,10 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
             #[cfg(test)]
             if shared.panic_before_rebuild.swap(false, Ordering::AcqRel) {
                 panic!("injected builder request panic");
+            }
+            if !changed_sources.is_empty() {
+                shared.journal_saved(&files, &changed_sources)?;
+                changed_sources.clear();
             }
             let pending = shared.capture_pending(&files)?;
             saved::catch_request_panic("Saved rebuild", || {
@@ -637,7 +680,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
                 host.refresh(current.clone())
                     .recv()
                     .map_err(|e| e.to_string())??;
-                let built = worker.build_model(&current);
+                let built = worker.build_model(&current, &pending);
                 let successful = built.is_ok();
                 let storage = host.rebuild_finish(successful, pending);
                 transaction = None;
@@ -672,6 +715,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
         };
         worker.set_cancellation(shared.stop.clone());
         let mut status = shared.status.lock().unwrap();
+        status.changed_sources.extend(changed_sources);
         status.running = None;
         status.active_operation = None;
         host.interrupt().store(false, Ordering::Release);
@@ -688,7 +732,7 @@ fn manage(workspace: Workspace, host: Host, shared: Arc<Shared>) {
 }
 
 #[cfg(test)]
-mod require_rebuild_tests;
+mod callable_rebuild_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -708,12 +752,12 @@ pub(crate) mod tests {
             let library = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
             std::fs::write(
                 root.join("typeql.json"),
-                json!({"library":library,"entrypoint":"project"}).to_string(),
+                json!({"library":library}).to_string(),
             )
             .unwrap();
             std::fs::write(
                 root.join("project.lua"),
-                "local tq=require('typeql');tq.namespace('fixture');return true",
+                "tq.namespace('fixture');return true",
             )
             .unwrap();
             let model =
@@ -744,7 +788,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn missing_entrypoint_does_not_rebuild_when_pending_is_empty() {
+    fn missing_saved_file_does_not_rebuild_when_pending_is_empty() {
         let fixture = Fixture::new();
         let path = fixture.root.join("project.lua");
         std::fs::remove_file(&path).unwrap();
@@ -761,7 +805,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn untracked_entrypoint_waits_for_a_saved_notification() {
+    fn recreated_saved_file_is_discovered_without_a_notification() {
         let fixture = Fixture::with_watcher(false);
         let path = fixture.root.join("project.lua");
         let files = fixture.model.host.saved_files().unwrap();
@@ -771,12 +815,13 @@ pub(crate) mod tests {
         assert!(!files.is_tracked(&path).unwrap());
         assert_eq!(
             fixture.model.rebuild(|| false).unwrap()["attempt"]["status"],
-            "noop"
+            "success"
         );
+        assert!(files.is_tracked(&path).unwrap());
         fixture.model.did_save(&path).unwrap();
         assert_eq!(
             fixture.model.rebuild(|| false).unwrap()["attempt"]["status"],
-            "success"
+            "noop"
         );
     }
 
@@ -787,7 +832,7 @@ pub(crate) mod tests {
         let path = fixture.root.join("project.lua");
         std::fs::write(
             &path,
-            "local tq=require('typeql');tq.namespace('fixture').edited=tq.String;return true",
+            "tq.namespace('fixture').edited=tq.String;return true",
         )
         .unwrap();
         fixture.model.did_save(&path).unwrap();
@@ -900,9 +945,9 @@ pub(crate) mod tests {
             .unwrap()
             .success());
         let write_transaction = {
-            let files = fixture.model.host.saved_files().unwrap();
+            let host = fixture.model.host.clone();
             let fifo = fifo.clone();
-            std::thread::spawn(move || files.record(&fifo, None))
+            std::thread::spawn(move || host.saved_files().unwrap().record(&fifo, None))
         };
         // Opening this endpoint proves the first recorder holds the redb writer.
         let held = OpenOptions::new().write(true).open(&fifo).unwrap();
@@ -989,11 +1034,7 @@ pub(crate) mod tests {
         fixture.model.wait(|| false).unwrap();
         let revision = fixture.model.report().unwrap()["revision"].clone();
         let path = fixture.root.join("project.lua");
-        std::fs::write(
-            &path,
-            "local tq=require('typeql');tq.namespace('fixture').value=tq.String;return true",
-        )
-        .unwrap();
+        std::fs::write(&path, "tq.namespace('fixture').value=tq.String;return true").unwrap();
         fixture.model.did_save(&path).unwrap();
         fixture.model.wait(|| false).unwrap();
         assert!(fixture.model.report().unwrap()["revision"].as_u64() > revision.as_u64());

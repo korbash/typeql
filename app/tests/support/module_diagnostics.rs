@@ -26,19 +26,19 @@ fn metric_on_an_erroneous_domain_is_published_with_the_original_cause() {
     let model = Model::new(&[
         (
             "demo/model.lua",
-            r#"local tq = require('typeql')
+            r#"
 local shop = tq.namespace('shop')
 shop.Item = tq.dimension()
 local Item = shop.Item:with_namespace(shop)
 Item:declare('amount', tq.Integer)
 local Bad = Item:filter(Item.missing)
 Bad:with_namespace(shop).score = Item.amount
-return require('demo.reader')
+return shop.Item:filter(Item.score:defined())
 "#,
         ),
         (
             "demo/reader.lua",
-            r#"local tq = require('typeql')
+            r#"
 local shop = tq.use('shop')
 return shop.Item:filter(shop.Item.score:defined())
 "#,
@@ -61,7 +61,7 @@ return shop.Item:filter(shop.Item.score:defined())
 /// other modules, with or without an import, inherits the original cause.
 #[test]
 fn readers_of_a_metric_on_a_failed_domain_get_the_original_cause() {
-    let provider = r#"local tq = require('typeql')
+    let provider = r#"
 local shop = tq.namespace('shop')
 shop.Item = tq.dimension()
 local Item = shop.Item:with_namespace(shop)
@@ -72,20 +72,20 @@ local Scored = Item:filter(Item:with_namespace(shop).score:defined())
 shop.Scored = Scored
 return Scored
 "#;
-    let imported = r#"local tq = require('typeql')
-require('demo.shop')
+    let imported = r#"
+
 local shop = tq.use('shop')
 return shop.Item:filter(shop.Item.score:gt(1))
 "#;
-    let viewed = r#"local tq = require('typeql')
-require('demo.shop')
+    let viewed = r#"
+
 local shop = tq.namespace('shop')
 return shop.Item:filter(shop.Item:with_namespace(shop).score:defined())
 "#;
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.shop')\nrequire('demo.imported')\nreturn require('demo.viewed')\n",
+            "\n\nreturn true\n",
         ),
         ("demo/shop.lua", provider),
         ("demo/imported.lua", imported),
@@ -127,7 +127,7 @@ return shop.Item:filter(shop.Item:with_namespace(shop).score:defined())
 fn one_cause_is_reported_once_at_its_origin() {
     let model = Model::new(&[(
         "demo/model.lua",
-        r#"local tq = require('typeql')
+        r#"
 local shop = tq.namespace('shop')
 shop.Item = tq.dimension()
 shop.Other = tq.dimension()
@@ -154,7 +154,7 @@ return f
     );
 }
 
-const ITEMS: &str = r#"local tq = require('typeql')
+const ITEMS: &str = r#"
 local shop = tq.namespace('shop')
 shop.Item = tq.dimension()
 local Item = shop.Item:with_namespace(shop)
@@ -178,8 +178,8 @@ return Order
 
 #[test]
 fn recovery_over_a_failing_source_carries_the_original_cause_to_other_modules() {
-    let reader = r#"local tq = require('typeql')
-require('demo.items')
+    let reader = r#"
+
 local shop = tq.use('shop')
 local v = shop.Order:with_namespace(tq.file_namespace('view'))
 v.id = shop.Order.id
@@ -220,7 +220,7 @@ return v
 fn second_default_namespace_names_the_first_call() {
     let model = Model::new(&[(
         "demo/model.lua",
-        r#"local tq = require('typeql')
+        r#"
 local shop = tq.namespace('shop')
 tq.set_default_namespace(shop)
 tq.set_default_namespace(tq.namespace('other'))
@@ -235,7 +235,7 @@ return tq.Unit
 
 #[test]
 fn use_options_name_only_existing_metrics() {
-    let provider = r#"local tq = require('typeql')
+    let provider = r#"
 local shop = tq.namespace('shop')
 shop.Item = tq.dimension()
 local Item = shop.Item:with_namespace(shop)
@@ -271,7 +271,7 @@ return Item
         ),
     ] {
         let source = format!(
-            "local tq = require('typeql')\nrequire('demo.provider')\nlocal shop = tq.use('shop', {{{options}}})\nreturn shop.Item\n"
+            "\n\nlocal shop = tq.use('shop', {{{options}}})\nreturn shop.Item\n"
         );
         let model = Model::new(&[("demo/model.lua", &source), ("demo/provider.lua", provider)]);
         assert_eq!(
@@ -280,11 +280,11 @@ return Item
             "{options}"
         );
     }
-    let source = "local tq = require('typeql')\nrequire('demo.provider')\nlocal shop = tq.use('shop', {only = {'amount', 'name'}, hide = {'name'}, rename = {amount = 'total'}, prefix = 'p_'})\nreturn shop.Item\n";
+    let source = "\n\nlocal shop = tq.use('shop', {only = {'amount', 'name'}, hide = {'name'}, rename = {amount = 'total'}, prefix = 'p_'})\nreturn shop.Item\n";
     let model = Model::new(&[("demo/model.lua", source), ("demo/provider.lua", provider)]);
     assert_eq!(sites(&model, &model.rebuild()), Vec::<String>::new());
     // Declaring the name in the namespace repairs the import without editing it.
-    let source = "local tq = require('typeql')\nrequire('demo.provider')\nlocal shop = tq.use('shop', {hide = {'missing'}})\nreturn shop.Item\n";
+    let source = "\n\nlocal shop = tq.use('shop', {hide = {'missing'}})\nreturn shop.Item\n";
     let model = Model::new(&[("demo/model.lua", source), ("demo/provider.lua", provider)]);
     assert_eq!(
         sites(&model, &model.rebuild()),
@@ -305,7 +305,7 @@ return Item
 /// it, whether it is used by `tq.use`, by `include` or not at all.
 #[test]
 fn namespace_view_options_name_only_existing_metrics() {
-    let provider = r#"local tq = require('typeql')
+    let provider = r#"
 local shop = tq.namespace('shop')
 shop.Item = tq.dimension()
 local Item = shop.Item:with_namespace(shop)
@@ -327,7 +327,7 @@ return Item
             "local unused = true",
         ] {
             let source = format!(
-                "local tq = require('typeql')\nrequire('demo.provider')\nlocal view = tq.namespace('shop'):{view}\n{consumer}\nreturn tq.namespace('shop').Item\n"
+                "\n\nlocal view = tq.namespace('shop'):{view}\n{consumer}\nreturn tq.namespace('shop').Item\n"
             );
             let model = Model::new(&[("demo/model.lua", &source), ("demo/provider.lua", provider)]);
             let expected = if expected.is_empty() {

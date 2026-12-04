@@ -13,7 +13,6 @@ use std::{
 struct Descriptor {
     project: Option<PathBuf>,
     library: Option<PathBuf>,
-    entrypoint: Option<String>,
     sdk: Option<serde_json::Value>,
     execution: Option<serde_json::Value>,
 }
@@ -21,7 +20,6 @@ struct Descriptor {
 pub struct Workspace {
     pub root: PathBuf,
     pub library: PathBuf,
-    pub entrypoint: String,
 }
 #[derive(PartialEq, Eq)]
 struct SelectionStamp(Vec<Option<FileStamp>>);
@@ -81,17 +79,59 @@ fn descriptor(path: &Path) -> Result<Descriptor, String> {
     }
 }
 impl Workspace {
-    pub(crate) fn entrypoint_path(&self) -> Option<PathBuf> {
-        let name = self.entrypoint.replace('.', "/");
-        [
-            format!("lua/{name}.lua"),
-            format!("lua/{name}/init.lua"),
-            format!("{name}.lua"),
-            format!("{name}/init.lua"),
-        ]
-        .into_iter()
-        .map(|path| self.root.join(path))
-        .find(|path| path.is_file())
+    pub(crate) fn project_path(&self, path: &Path) -> bool {
+        let Ok(relative) = path.strip_prefix(&self.root) else {
+            return false;
+        };
+        if self.library != self.root
+            && self.library.starts_with(&self.root)
+            && path.starts_with(&self.library)
+        {
+            return false;
+        }
+        if self.library == self.root && path.starts_with(self.root.join("lua/typeql")) {
+            return false;
+        }
+        !relative.components().any(|part| {
+            matches!(
+                part.as_os_str().to_str(),
+                Some(".typeql" | ".git" | ".jj" | "target" | "node_modules" | ".angular")
+            )
+        })
+    }
+
+    pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
+        if path.extension().is_none_or(|ext| ext != "lua") || !self.project_path(path) {
+            return None;
+        }
+        let relative = path.strip_prefix(&self.root).ok()?;
+        Some(typeql_protocol::lua::saved_module_name(
+            &crate::platform::normalized(relative),
+        ))
+    }
+
+    pub(crate) fn model_sources(&self) -> std::collections::BTreeSet<PathBuf> {
+        let mut files = std::collections::BTreeSet::new();
+        let mut directories = vec![self.root.clone()];
+        while let Some(directory) = directories.pop() {
+            let Ok(entries) = fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !self.project_path(&path) {
+                    continue;
+                }
+                if let Ok(kind) = entry.file_type() {
+                    if kind.is_dir() {
+                        directories.push(path);
+                    } else if kind.is_file() && self.module_name(&path).is_some() {
+                        files.insert(path);
+                    }
+                }
+            }
+        }
+        files
     }
 
     pub fn load(root: &Path) -> Result<Self, String> {
@@ -112,7 +152,6 @@ impl Workspace {
             }
             config.project = local.project.or(config.project);
             config.library = local.library.or(config.library);
-            config.entrypoint = local.entrypoint.or(config.entrypoint);
             if let Some(project) = config.project {
                 if config.execution.is_some() {
                     return Err("execution must be declared in the resolved project's typeql.json, not in a redirect".into());
@@ -139,19 +178,7 @@ impl Workspace {
                     installed.as_deref(),
                 )),
             );
-            let entrypoint = config.entrypoint.unwrap_or_else(|| "project".into());
-            if entrypoint.is_empty()
-                || entrypoint.split('.').any(|part| {
-                    part.is_empty() || !part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                })
-            {
-                return Err("entrypoint must be a Lua module name".into());
-            }
-            return Ok(Self {
-                root,
-                library,
-                entrypoint,
-            });
+            return Ok(Self { root, library });
         }
         Err("typeql.json project redirects form a cycle".into())
     }
@@ -471,8 +498,7 @@ impl Workspace {
             .env(
                 "TYPEQL_LIBRARY_ROOT",
                 crate::platform::normalized(&self.library),
-            )
-            .env("TYPEQL_PROJECT_MODULE", &self.entrypoint);
+            );
         command.env("TYPEQL_LSP_BIN", self.syntax_helper_path());
     }
     pub fn store_path(&self) -> PathBuf {
@@ -549,7 +575,7 @@ mod tests {
         use serde_json::json;
         let root = std::env::temp_dir().join(format!("typeql-lock-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        let mut config = json!({"entrypoint":"demo.model", "sdk": {
+        let mut config = json!({"sdk": {
             "source":"https://example.test/typeql", "version":"0.3.0",
             "revision":"0123456789abcdef0123456789abcdef01234567"
         }});
@@ -567,7 +593,6 @@ mod tests {
         assert_eq!(lock["source"], config["sdk"]["source"]);
         workspace.verify().unwrap();
         // Project settings and JSON formatting do not change the dependency.
-        config["entrypoint"] = "other.model".into();
         fs::write(
             root.join("typeql.json"),
             serde_json::to_vec_pretty(&config).unwrap(),
@@ -745,26 +770,48 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn model_discovery_excludes_a_nested_sdk_and_accepts_a_project_inside_an_sdk_tree() {
+        let root = std::env::temp_dir().join(format!("typeql-discovery-{}", uuid::Uuid::new_v4()));
+        let library = root.join("sdk");
+        let project = library.join("fixtures");
+        fs::create_dir_all(project.join(".typeql")).unwrap();
+        fs::write(project.join("model.lua"), "return tq.Unit").unwrap();
+        fs::write(project.join(".typeql/ignored.lua"), "error('service file')").unwrap();
+        fs::write(root.join("top.lua"), "return tq.Unit").unwrap();
+        assert_eq!(
+            Workspace {
+                root: root.clone(),
+                library: library.clone()
+            }
+            .model_sources(),
+            [root.join("top.lua")].into()
+        );
+        assert_eq!(
+            Workspace {
+                root: project.clone(),
+                library
+            }
+            .model_sources(),
+            [project.join("model.lua")].into()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn project_and_library_paths_are_relative_to_the_descriptor() {
         let root = std::env::temp_dir().join(format!("typeql-layout-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("customer")).unwrap();
         fs::create_dir_all(root.join("sdk")).unwrap();
         fs::write(root.join("typeql.json"), r#"{"project":"customer"}"#).unwrap();
-        fs::write(
-            root.join("customer/typeql.json"),
-            r#"{"library":"../sdk","entrypoint":"acme.model"}"#,
-        )
-        .unwrap();
+        fs::write(root.join("customer/typeql.json"), r#"{"library":"../sdk"}"#).unwrap();
         let config = Workspace::load(&root).unwrap();
         assert_eq!(config.root, root.join("customer").canonicalize().unwrap());
         assert_eq!(config.library, root.join("sdk").canonicalize().unwrap());
-        assert_eq!(config.entrypoint, "acme.model");
         fs::write(
             root.join("customer/typeql.local.json"),
-            r#"{"entrypoint":"local.model"}"#,
+            r#"{"library":"../sdk"}"#,
         )
         .unwrap();
-        assert_eq!(Workspace::load(&root).unwrap().entrypoint, "local.model");
+        assert_eq!(Workspace::load(&root).unwrap().library, config.library);
         fs::write(root.join("customer/typeql.local.json"), "{broken}").unwrap();
         assert_eq!(
             Workspace::load(&root).unwrap_err(),

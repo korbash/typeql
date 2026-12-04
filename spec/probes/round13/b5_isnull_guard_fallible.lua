@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local W = require("w9")(s, dwh)
+local W = tq.use("probe_w9").build(s, dwh)
 local P, p, Cal, cal, Num, num = W.P, W.p, W.Cal, W.cal, W.Num, W.num
 local O = tq.file_namespace("output")
 local function cn(k) return cal.id:inverse(k):with_namespace(s) end

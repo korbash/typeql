@@ -24,15 +24,10 @@ impl Fixture {
         ));
         fs::create_dir_all(root.join("lua/sample")).unwrap();
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        fs::write(root.join("typeql.json"), json!({"library":sdk}).to_string()).unwrap();
         fs::write(
-            root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"sample.project"}).to_string(),
-        )
-        .unwrap();
-        fs::write(root.join("lua/sample/project.lua"),"local tq=require('typeql')\nlocal build=require('sample.alias')\nbuild.left();build.right();return true\n").unwrap();
-        fs::write(
-            root.join("lua/sample/alias.lua"),
-            "return require('sample.models')\n",
+            root.join("lua/sample/project.lua"),
+            "\nlocal build=tq.use('sample_build')\nbuild.left();build.right();return true\n",
         )
         .unwrap();
         fs::write(root.join("lua/sample/models.lua"), MODELS).unwrap();
@@ -85,13 +80,13 @@ impl Drop for Fixture {
         }
     }
 }
-const MODELS:&str="local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension();local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw;return Left end\nlocal function right(p) local Right=tq.dimension();local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw;return Right end\nreturn {left=left,right=right}\n";
+const MODELS:&str="tq.use('left');tq.use('right')\nlocal function left(p) local Left=tq.dimension();local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw;return Left end\nlocal function right(p) local Right=tq.dimension();local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw;return Right end\nlocal build=tq.namespace('sample_build');build.left=left;build.right=right\n";
 
 #[test]
 fn another_declaration_in_the_changed_file_is_current_after_saved_rebuild() {
     let fixture = Fixture::new();
     let path = fixture.0.join("lua/sample/models.lua");
-    let source = "local tq=require('typeql');tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension();local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension();local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw\n return Right\nend\nreturn {left=left,right=right}\n";
+    let source = "tq.use('left');tq.use('right')\nlocal function left(p)\n local Left=tq.dimension();local l=tq.namespace('left');l.Left=Left;local lfield=Left:with_namespace(l);lfield:declare('raw',tq.String);lfield.field=lfield.raw\n return Left\nend\nlocal function right(p)\n local Right=tq.dimension();local r=tq.namespace('right');r.Right=Right;local rfield=Right:with_namespace(r);rfield:declare('raw',tq.String);rfield.field=rfield.raw\n return Right\nend\nlocal build=tq.namespace('sample_build');build.left=left;build.right=right\n";
     fs::write(&path, source).unwrap();
     let mut writer = fixture.worker();
     current(&fixture.hover(&mut writer, "Right"), "String");
@@ -152,37 +147,17 @@ fn a_broken_constructor_invalidates_the_whole_module_without_replay() {
     let counts = fixture.counts();
     assert_eq!(counts["status"], "success", "{counts}");
     assert_eq!(counts["factory_calls"], 0, "{counts}");
-    // The entrypoint reaches its dependency through require (§4.3). Both
-    // executions stop at the failing require and inherit its syntax error.
-    assert_eq!(
-        counts["modules"],
-        json!(["sample.project", "sample.alias"]),
-        "{counts}"
+    assert_eq!(counts["modules"], json!(["lua.sample.project"]), "{counts}");
+    let report = fixture.1.rebuild(|| false).unwrap();
+    let errors = report["errors"].to_string();
+    assert!(
+        errors.contains("Expected identifier in module lua.sample.models"),
+        "{errors}"
     );
-
-    let host = worker.read_handle().unwrap();
-    for name in ["sample.models", "sample.alias", "sample.project"] {
-        let errors = host
-            .published()
-            .unwrap()
-            .inspect(typeql_core::read_model::InspectTarget::Diagnostics {
-                module: name.to_owned(),
-            })
-            .unwrap();
-        let errors = serde_json::to_value(errors).unwrap();
-        let messages = errors
-            .as_object()
-            .unwrap()
-            .values()
-            .flat_map(|group| group.as_array().unwrap())
-            .map(|error| error["message"].as_str().unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            messages,
-            ["Expected identifier in module sample.models"],
-            "{name}: {errors}"
-        );
-    }
+    assert!(
+        errors.contains("no exported Lua function sample_build.left"),
+        "{errors}"
+    );
     fixture.save(&broken.replace("lfield.field=foo.", "lfield.field=lfield.raw"));
     current(&fixture.hover(&mut worker, "Right"), "**metric:** [`Bool`]");
 }
@@ -195,12 +170,7 @@ fn an_unclosed_comment_replaces_the_previous_module_result_with_an_error() {
     fixture.save(&format!("{MODELS}--[[ unfinished"));
     assert!(fixture.hover(&mut worker, "Right").is_null());
     let counts = fixture.counts();
-    // Execution starts at the entrypoint, then reaches the alias (§4.3).
-    assert_eq!(
-        counts["modules"],
-        json!(["sample.project", "sample.alias"]),
-        "{counts}"
-    );
+    assert_eq!(counts["modules"], json!(["lua.sample.project"]), "{counts}");
     let diagnostics = typeql_lsp::requests::diagnostic_report(
         &mut worker,
         &fixture.0,

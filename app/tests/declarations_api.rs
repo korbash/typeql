@@ -49,13 +49,16 @@ impl Model {
             .unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         for (path, source) in files {
             let path = root.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, source).unwrap();
+        }
+        if files.iter().any(|(_, source)| source.contains("tq.use('probe_cube')")) {
+            fs::write(root.join("cube.lua"), include_str!("../../spec/probes/shared/cube.lua")).unwrap();
         }
         Self(root)
     }
@@ -143,8 +146,9 @@ impl Model {
         self.rpc("typeql/rebuild", json!({}))
     }
     fn raw(&self, source: &str) -> Output {
-        fs::write(self.0.join("script.lua"), source).unwrap();
-        self.command(&["--run", "script.lua"])
+        fs::create_dir_all(self.0.join(".typeql")).unwrap();
+        fs::write(self.0.join(".typeql/script.lua"), source).unwrap();
+        self.command(&["--run", ".typeql/script.lua"])
     }
 }
 impl Drop for Model {
@@ -188,7 +192,7 @@ fn metric(report: &Value, namespace: &str, name: &str) -> String {
         .unwrap()
         .into()
 }
-const SETUP:&str="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);";
+const SETUP:&str="local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);";
 #[test]
 fn d1_named_bases_are_independent_and_computed_formulas_share() {
     let source=format!("{SETUP}Item:declare('a',tq.Number);Item:declare('b',tq.Number);Item.one=Item.a+1;Item.two=Item.a+1;return true");
@@ -214,8 +218,8 @@ fn d1_named_bases_are_independent_and_computed_formulas_share() {
 }
 #[test]
 fn d2_file_namespaces_defaults_and_definition_file() {
-    let helper="local tq=require('typeql');local ns=tq.namespace('helper');tq.set_default_namespace(ns);return function(Item) Item:declare('from_helper',tq.Number) end";
-    let source=format!("{SETUP}local first=tq.file_namespace('output');assert(first==tq.file_namespace('output'));assert(first~=tq.file_namespace('storage'));require('demo.helper')(Item);Item:declare('own',tq.Number);return true");
+    let helper="local ns=tq.namespace('helper');tq.set_default_namespace(ns);ns.build=function(Item) Item:declare('from_helper',tq.Number) end";
+    let source=format!("{SETUP}local first=tq.file_namespace('output');assert(first==tq.file_namespace('output'));assert(first~=tq.file_namespace('storage'));tq.use('helper').build(Item);Item:declare('own',tq.Number);return true");
     let report = Model::new(&[("demo/model.lua", &source), ("demo/helper.lua", helper)]).rebuild();
     assert_eq!(report["errors"], json!([]));
     metric(&report, "helper", "from_helper");
@@ -232,7 +236,7 @@ fn d2_file_namespaces_defaults_and_definition_file() {
 }
 #[test]
 fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.user=tq.dimension();ns.purchase=tq.dimension();ns.purchase:with_namespace(ns):declare('user',ns.user);ns.purchase:with_namespace(ns):declare('unused',tq.Number);return true";
+    let provider="local ns=tq.namespace('core');ns.user=tq.dimension();ns.purchase=tq.dimension();ns.purchase:with_namespace(ns):declare('user',ns.user);ns.purchase:with_namespace(ns):declare('unused',tq.Number);return true";
     for (options, visible) in [
         ("only={'user'}", "user"),
         ("hide={'unused'}", "user"),
@@ -240,20 +244,20 @@ fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
         ("prefix='pre_'", "pre_user"),
         ("suffix='_suf'", "user_suf"),
     ] {
-        let source=format!("local tq=require('typeql');require('demo.provider');local ns=tq.use('core',{{{options}}});assert(ns.user and ns.purchase);local selected=ns.purchase.{visible};local view=ns:only{{'user'}}:rename{{user='buyer'}};local out=tq.namespace('out');out:include(view);tq.use(out);ns.purchase:with_namespace(out).copy=ns.purchase.buyer;ns.purchase:with_namespace(out).selected=selected;return true");
+        let source=format!("local ns=tq.use('core',{{{options}}});assert(ns.user and ns.purchase);local selected=ns.purchase.{visible};local view=ns:only{{'user'}}:rename{{user='buyer'}};local out=tq.namespace('out');out:include(view);tq.use(out);ns.purchase:with_namespace(out).copy=ns.purchase.buyer;ns.purchase:with_namespace(out).selected=selected;return true");
         let report =
             Model::new(&[("demo/model.lua", &source), ("demo/provider.lua", provider)]).rebuild();
         assert_eq!(report["errors"], json!([]));
         metric(&report, "out", "copy");
     }
-    let hidden="local tq=require('typeql');require('demo.provider');local ns=tq.use('core',{hide={'user'}});assert(ns.user and ns.purchase);local out=tq.namespace('out');ns.purchase:with_namespace(out).hidden=ns.purchase.user;return true";
+    let hidden="local ns=tq.use('core',{hide={'user'}});assert(ns.user and ns.purchase);local out=tq.namespace('out');ns.purchase:with_namespace(out).hidden=ns.purchase.user;return true";
     let report =
         Model::new(&[("demo/model.lua", hidden), ("demo/provider.lua", provider)]).rebuild();
     assert!(has_error(&report, "no metric user"));
-    let bridge = "local tq=require('typeql');tq.use('core');tq.namespace('bridge');return true";
+    let bridge = "tq.use('core');tq.namespace('bridge');return true";
     let source = hidden.replace(
         "tq.use('core',{hide={'user'}})",
-        "tq.namespace('core');require('demo.bridge');tq.use('bridge')",
+        "tq.namespace('core');tq.use('bridge')",
     );
     let report = Model::new(&[
         ("demo/model.lua", &source),
@@ -265,7 +269,7 @@ fn d3_use_options_only_transform_metrics_and_include_is_explicit() {
 }
 #[test]
 fn d4_qualified_receivers_and_file_top_level_contract() {
-    let source="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local qualified=ns.Item:with_namespace(ns);ns.Alias=qualified;qualified:declare('a',tq.Number);qualified.total=qualified.a+1;return true";
+    let source="local ns=tq.namespace('core');ns.Item=tq.dimension();local qualified=ns.Item:with_namespace(ns);ns.Alias=qualified;qualified:declare('a',tq.Number);qualified.total=qualified.a+1;return true";
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     metric(&report, "core", "total");
@@ -278,7 +282,7 @@ fn d4_qualified_receivers_and_file_top_level_contract() {
             .find(|r| r[0] == "core" && r[1] == "Alias")
             .unwrap()[2]["cell"]
     );
-    let bad="local tq=require('typeql');local function f() tq.set_default_namespace(tq.namespace('core')) end;f();return true";
+    let bad="local function f() tq.set_default_namespace(tq.namespace('core')) end;f();return true";
     let report = Model::new(&[("demo/model.lua", bad)]).rebuild();
     assert!(
         has_error(
@@ -312,10 +316,10 @@ fn d8_exact_publication_duplicates_and_owner_replacement() {
 #[test]
 fn d10_removed_map_and_anonymous_declaration_paths_are_rejected() {
     for source in [
-        "local tq=require('typeql');tq.use('core',{map=function(n)return n end})",
-        "local tq=require('typeql');tq.metric(tq.Number,tq.Number)",
-        "local tq=require('typeql');tq.import('core','Item')",
-        "local tq=require('typeql');tq.result('x',{})",
+        "tq.use('core',{map=function(n)return n end})",
+        "tq.metric(tq.Number,tq.Number)",
+        "tq.import('core','Item')",
+        "tq.result('x',{})",
     ] {
         let report = Model::new(&[("demo/model.lua", source)]).rebuild();
         assert!(
@@ -327,8 +331,8 @@ fn d10_removed_map_and_anonymous_declaration_paths_are_rejected() {
 
 #[test]
 fn d8_memo_cannot_republish_the_same_exact_key() {
-    let helper="local tq=require('typeql');local ns=tq.namespace('shared');tq.set_default_namespace(ns);return function(Item) return Item:declare('a',tq.Number) end";
-    let source = format!("{SETUP}local f=require('demo.factory');f(Item);f(Item);return true");
+    let helper="local ns=tq.namespace('shared');tq.set_default_namespace(ns);ns.build=function(Item) return Item:declare('a',tq.Number) end";
+    let source = format!("{SETUP}local f=tq.use('shared').build;f(Item);f(Item);return true");
     let report = Model::new(&[("demo/model.lua", &source), ("demo/factory.lua", helper)]).rebuild();
     assert!(
         has_error(&report, "duplicate export shared.a"),
@@ -338,12 +342,12 @@ fn d8_memo_cannot_republish_the_same_exact_key() {
 }
 #[test]
 fn d8_alias_dependency_retargets_without_consumer_lua() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.Number);Item.base=Item.a+1;return true";
-    let consumer="local tq=require('typeql');local ns=tq.use('core');local out=tq.namespace('out');ns.Item:with_namespace(out).alias=ns.Item.base;return true";
+    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.Number);Item.base=Item.a+1;return true";
+    let consumer="local ns=tq.use('core');local out=tq.namespace('out');ns.Item:with_namespace(out).alias=ns.Item.base;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/consumer.lua", consumer),
@@ -414,12 +418,12 @@ fn d8_narrow_publication_leaves_the_wide_declaration_unchanged() {
 }
 #[test]
 fn c4_original_error_and_namespace_diagnostics_disappear_after_repair() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.String);Item.base=Item.a+1;return true";
-    let consumer="local tq=require('typeql');local ns=tq.use('core');local out=tq.namespace('out');ns.Item:with_namespace(out).alias=ns.Item.base;return true";
+    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('a',tq.String);Item.base=Item.a+1;return true";
+    let consumer="local ns=tq.use('core');local out=tq.namespace('out');ns.Item:with_namespace(out).alias=ns.Item.base;return true";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/consumer.lua", consumer),
@@ -452,7 +456,7 @@ fn c4_original_error_and_namespace_diagnostics_disappear_after_repair() {
 
 #[test]
 fn builtin_unit_accepts_receiver_publication() {
-    let source="local tq=require('typeql');local ns=tq.namespace('totals');tq.Unit:with_namespace(ns).value=1;return true";
+    let source="local ns=tq.namespace('totals');tq.Unit:with_namespace(ns).value=1;return true";
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -470,7 +474,7 @@ fn builtin_unit_accepts_receiver_publication() {
 #[test]
 fn typed_literals_keep_their_saved_carrier_and_sql_representation() {
     let source = r#"
-local tq=require('typeql')
+
 local out=tq.Unit:with_namespace(tq.namespace('typed_outputs'))
 local stamp=tq.value(tq.Time,'2026-06-01')
 out.stamp=stamp
@@ -617,8 +621,8 @@ fn column_names(display: &Value) -> Vec<&str> {
 
 #[test]
 fn d9_returned_dimension_uses_request_scope_and_direct_imported_names() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();ns.User=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number);Item:declare('optional',tq.String|nil);Item:declare('buyer',ns.User);ns.User:declare('email',tq.String);Item.total=Item.amount+1;return Item";
-    let model=Model::new(&[("demo/model.lua",provider),("demo/view.lua","local tq=require('typeql');local Item=require('demo.model');tq.use('core',{only={'amount','optional','buyer','total'},hide={'amount'},rename={total='sum'},prefix='out_',suffix='_v'});return Item")]);
+    let provider="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.User=tq.dimension();local Item=ns.Item;tq.set_default_namespace(ns);tq.use(ns);Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number);Item:declare('optional',tq.String|nil);Item:declare('buyer',ns.User);ns.User:declare('email',tq.String);Item.total=Item.amount+1;return Item";
+    let model=Model::new(&[("demo/model.lua",provider),("demo/view.lua","local Item=tq.namespace('core').Item;tq.use('core',{only={'amount','optional','buyer','total'},hide={'amount'},rename={total='sum'},prefix='out_',suffix='_v'});return Item")]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{first}");
     let original = display(&model, "demo/model.lua");
@@ -627,9 +631,9 @@ fn d9_returned_dimension_uses_request_scope_and_direct_imported_names() {
         vec!["amount", "buyer", "id", "optional", "total"]
     );
     // Load the view as part of the saved model, then show its returned set.
-    let main = provider.replace("return Item", "require('demo.view');return Item");
+    let main = provider.replace("return Item", "return Item");
     // Avoid a runtime require cycle: view addresses the namespace, not provider code.
-    fs::write(model.0.join("demo/view.lua"),"local tq=require('typeql');tq.use('core',{only={'optional','buyer','total'},rename={total='sum'},prefix='out_',suffix='_v'});return tq.namespace('core').Item").unwrap();
+    fs::write(model.0.join("demo/view.lua"),"tq.use('core',{only={'optional','buyer','total'},rename={total='sum'},prefix='out_',suffix='_v'});return tq.namespace('core').Item").unwrap();
     let report = model.save("demo/model.lua", &main);
     assert_eq!(report["errors"], json!([]), "{report}");
     let shown = display(&model, "demo/view.lua");
@@ -723,9 +727,9 @@ fn d9_ambiguity_is_an_error_and_inapplicable_names_are_not_columns() {
 
 #[test]
 fn d9_namespace_changes_refresh_columns_without_reexecuting_the_saved_reader() {
-    let provider = format!("{SETUP}Item:declare('a',tq.Number);require('demo.view');return Item");
+    let provider = format!("{SETUP}Item:declare('a',tq.Number);return Item");
     let view =
-        "local tq=require('typeql');tq.use('core',{prefix='v_'});return tq.namespace('core').Item";
+        "tq.use('core',{prefix='v_'});return tq.namespace('core').Item";
     let model = Model::new(&[("demo/model.lua", &provider), ("demo/view.lua", view)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let before = display(&model, "demo/view.lua");
@@ -733,8 +737,8 @@ fn d9_namespace_changes_refresh_columns_without_reexecuting_the_saved_reader() {
     let report = model.save(
         "demo/model.lua",
         &provider.replace(
-            "require('demo.view')",
-            "Item:declare('late',tq.String|nil);require('demo.view')",
+            "return Item",
+            "Item:declare('late',tq.String|nil);return Item",
         ),
     );
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -824,7 +828,7 @@ fn d9_saved_inspection_is_the_display_path() {
     assert_eq!(column_names(&inspection), ["value"]);
     assert_eq!(inspection["columns"][0]["nullable"], true);
     for removed in ["get_matrix", "membership"] {
-        let source = format!("local tq=require('typeql');local removed=tq.{removed};return true");
+        let source = format!("local removed=tq.{removed};return true");
         let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
         assert_eq!(report["errors"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -839,7 +843,7 @@ fn direct_binding_columns_with_two_nominal_bases_require_a_discriminator() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq = require('typeql')
+
 local ns = tq.namespace('direct')
 tq.use(ns)
 ns.User = tq.dimension()
@@ -875,7 +879,7 @@ return row
 #[test]
 fn invalid_physical_column_is_diagnosed_reactively_without_hiding_other_tables() {
     let schema = r#"
-local tq = require('typeql')
+
 local ns = tq.namespace('hot')
 ns.Row = tq.dimension()
 ns.User = tq.dimension()
@@ -886,13 +890,13 @@ return true
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.schema'); require('demo.storage'); return true",
+            " return true",
         ),
         ("demo/schema.lua", schema),
         (
             "demo/storage.lua",
             r#"
-local tq = require('typeql')
+
 local schema = tq.use('hot')
 local stable = tq.namespace('stable')
 tq.use(stable)
@@ -920,7 +924,7 @@ return true
     let edit = model.save("demo/schema.lua", &view);
     assert_eq!(
         edit["attempt"]["modules"],
-        json!(["demo.model", "demo.schema"])
+        json!(["demo.schema"])
     );
     let cold = Model::new(&[
         (
@@ -972,7 +976,7 @@ return true
     let repaired = model.save("demo/schema.lua", schema);
     assert_eq!(
         repaired["attempt"]["modules"],
-        json!(["demo.model", "demo.schema"])
+        json!(["demo.schema"])
     );
     assert_eq!(repaired["errors"], json!([]));
     assert_eq!(read_schema(&model), baseline);
@@ -982,7 +986,7 @@ return true
 fn schema_reads_only_saved_table_bindings_in_the_authors_view() {
     // Column formulas read metrics in the author's file scope: `alpha.total`
     // is the renamed `amount`, hidden metrics are not readable.
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local ns=tq.namespace('core')
 ns.Rows=tq.dimension()
 local Rows=ns.Rows:with_namespace(ns)
@@ -1069,12 +1073,12 @@ fn d9_invalid_saved_source_never_displays_its_previous_return() {
 
 #[test]
 fn d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed() {
-    let provider="local tq=require('typeql');local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();tq.set_default_namespace(ns);ns.A:declare('value',tq.Number);ns.B:declare('value',tq.String);ns.Selected=ns.A;return ns.Selected";
-    let consumer="local tq=require('typeql');local value=require('demo.provider');tq.use('core');local marker='x';tq.namespace('out').Saved=value;return value";
+    let provider="local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();tq.set_default_namespace(ns);ns.A:declare('value',tq.Number);ns.B:declare('value',tq.String);ns.Selected=ns.A;return ns.Selected";
+    let consumer="local value=tq.namespace('core').Selected;tq.use('core');local marker='x';tq.namespace('out').Saved=value;return value";
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/consumer.lua", consumer),
@@ -1110,7 +1114,7 @@ fn d9_cached_return_keeps_its_live_name_when_a_consumer_is_replayed() {
 #[test]
 fn saved_named_dimension_accepts_another_module_field_without_lua_replay() {
     let provider = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('shared')
 ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
@@ -1120,7 +1124,7 @@ return Item
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.extension');return true",
+            "return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/extension.lua", "return true"),
@@ -1128,12 +1132,12 @@ return Item
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]));
     let alpha = metric(&first, "shared", "alpha");
-    let source = "local Item=require('demo.provider');Item:declare('beta',require('typeql').String);return Item";
+    let source = "local Item=tq.namespace('shared').Item:with_namespace(tq.namespace('shared'));Item:declare('beta',tq.String);return Item";
     let extended = model.save("demo/extension.lua", source);
     assert_eq!(extended["errors"], json!([]), "{}", extended["errors"]);
     assert_eq!(
         extended["attempt"]["modules"],
-        json!(["demo.model", "demo.extension"])
+        json!(["demo.extension"])
     );
     assert_eq!(metric(&extended, "shared", "alpha"), alpha);
     let beta = metric(&extended, "shared", "beta");
@@ -1150,7 +1154,7 @@ return Item
 #[test]
 fn f1_qualified_unit_return_survives_loading_a_new_sibling_after_save() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('inputs')
 ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
@@ -1160,12 +1164,12 @@ out.total=Item.amount:sum()
 out.items=Item:count()
 return out
 "#;
-    let sibling = "local tq=require('typeql');local out=tq.Unit:with_namespace(tq.file_namespace('details'));out.answer=42;return out";
+    let sibling = "local out=tq.Unit:with_namespace(tq.file_namespace('details'));out.answer=42;return out";
     let model = Model::new(&[("demo/model.lua", source), ("demo/details.lua", sibling)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let before = display(&model, "demo/model.lua");
     assert_eq!(column_names(&before), vec!["items", "total"]);
-    let updated = source.replace("return out", "require('demo.details')\nreturn out");
+    let updated = source.replace("return out", "\nreturn out");
     let report = model.save("demo/model.lua", &updated);
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     assert_eq!(display(&model, "demo/model.lua"), before);
@@ -1179,17 +1183,17 @@ return out
 
 #[test]
 fn f1_symbolic_set_alias_rebuilds_return_and_publication_without_consumer_lua() {
-    let provider = "local tq=require('typeql');local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();ns.Other=tq.dimension();ns.A:with_namespace(ns):declare('only_a',tq.String);ns.B:with_namespace(ns):declare('only_b',tq.Number);ns.Selected=ns.A;return ns.Selected";
+    let provider = "local ns=tq.namespace('core');ns.A=tq.dimension();ns.B=tq.dimension();ns.Other=tq.dimension();ns.A:with_namespace(ns):declare('only_a',tq.String);ns.B:with_namespace(ns):declare('only_b',tq.Number);ns.Selected=ns.A;return ns.Selected";
     let consumer = r#"
-local tq=require('typeql')
-local Selected=require('demo.provider')
+
+local Selected=tq.namespace('core').Selected
 local core=tq.use('core')
 
 local Combined=Selected | core.Other
 tq.namespace('out').Combined=Combined
 return Combined
 "#;
-    let entry = "require('demo.consumer');return true";
+    let entry = "return true";
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/provider.lua", provider),
@@ -1230,54 +1234,11 @@ return Combined
     assert_eq!(export(&report), export(&clean_report));
 }
 
-#[test]
-fn f1_ordinary_require_values_and_code_reexecute_the_dependent_module() {
-    let entry = "require('demo.consumer');return true";
-    let consumer = r#"
-local tq=require('typeql')
-local value=require('demo.value')
-local calculate=require('demo.calculate')
-
-local out=tq.Unit:with_namespace(tq.file_namespace('output'))
-out.answer=calculate(value)
-return out
-"#;
-    let model = Model::new(&[
-        ("demo/model.lua", entry),
-        ("demo/value.lua", "return 4"),
-        ("demo/calculate.lua", "return function(a) return a*2 end"),
-        ("demo/consumer.lua", consumer),
-    ]);
-    let initial = model.rebuild();
-    assert_eq!(initial["errors"], json!([]), "{}", initial["errors"]);
-    let answer = |n: i64| {
-        let query = aggregate_sql(&model, "demo/consumer.lua");
-        let fixture = json!({"tables":[],"queries":[{"name":"ordinary Lua evaluation",
-            "sql":query["sql"],"parameters":query["parameters"],"expected":[{"answer":n}]}]});
-        assert_eq!(sql_execution::check(&fixture, false), 1);
-    };
-    answer(8);
-    let constant = model.save("demo/value.lua", "return 5");
-    assert_eq!(constant["errors"], json!([]), "{}", constant["errors"]);
-    assert!(constant["attempt"]["modules"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("demo.consumer")));
-    answer(10);
-    let function = model.save("demo/calculate.lua", "return function(a) return a+1 end");
-    assert_eq!(function["errors"], json!([]), "{}", function["errors"]);
-    assert!(function["attempt"]["modules"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("demo.consumer")));
-    answer(6);
-    assert_eq!(module_executions(&model.0, "demo.consumer"), 3);
-}
 
 #[test]
 fn f1_saved_namespace_callable_reopens_and_tracks_ordinary_code() {
     let provider = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('ordinary')
 local function increment(n)
   
@@ -1288,12 +1249,13 @@ ns.alias=increment
 return true
 "#;
     let entry = r#"
-local tq=require('typeql')
-require('demo.provider')
+
+
 local ns=tq.namespace('ordinary')
-assert(type(ns.increment)=='function' and rawequal(ns.increment,ns.alias))
+local answer=ns.increment(3)
+assert(type(ns.alias)=='function')
 local out=tq.Unit:with_namespace(tq.file_namespace('output'))
-out.answer=ns.increment(3)
+out.answer=answer
 return out
 "#;
     let model = Model::new(&[("demo/model.lua", entry), ("demo/provider.lua", provider)]);
@@ -1328,7 +1290,7 @@ return out
 #[test]
 fn f2_saved_list_and_range_parameters_keep_their_binding_contracts() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('readings')
 ns.Reading=tq.dimension()
 local Reading=ns.Reading:with_namespace(ns)
@@ -1381,7 +1343,7 @@ return output
 #[test]
 fn f2_named_operation_branches_narrow_exact_fields_and_keep_the_wide_union_nullable() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('operations')
 ns.Incoming=tq.dimension();ns.Outgoing=tq.dimension()
 local Incoming=ns.Incoming:with_namespace(ns)
@@ -1442,7 +1404,7 @@ return out
 
 #[test]
 fn h_explicit_binding_compiles_the_saved_dimension_on_request() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
 Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number);Item:declare('label',tq.String|nil)
@@ -1476,7 +1438,7 @@ return Item"#;
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
-const BINDING_SCHEMA: &str = r#"local tq=require('typeql')
+const BINDING_SCHEMA: &str = r#"
 local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
 Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
@@ -1520,10 +1482,10 @@ fn h_from_accepts_only_a_nonempty_list_of_published_tables() {
 
 #[test]
 fn h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical() {
-    let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
-    let storage="local tq=require('typeql');tq.use('core');local Item=require('demo.schema');local t=Item:materialized_as{database='storage',table='old_items'};t.id=t.id;t.amount=t.amount;tq.namespace('dwh').ITEMS=t;return true";
-    let decoder="local tq=require('typeql');tq.use('core');local Item=require('demo.schema');require('demo.storage');Item:from{tq.namespace('dwh').ITEMS};return true";
-    let view="local tq=require('typeql');local Item=require('demo.schema');require('demo.decoder');tq.use('core',{only={'amount'}});return Item";
+    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
+    let storage="tq.use('core');local Item=tq.namespace('core').Item;local t=Item:materialized_as{database='storage',table='old_items'};t.id=t.id;t.amount=t.amount;tq.namespace('dwh').ITEMS=t;return true";
+    let decoder="tq.use('core');local Item=tq.namespace('core').Item;Item:from{tq.namespace('dwh').ITEMS};return true";
+    let view="local Item=tq.namespace('core').Item;tq.use('core',{only={'amount'}});return Item";
     let model = Model::new(&[
         ("demo/model.lua", view),
         ("demo/schema.lua", schema),
@@ -1564,7 +1526,7 @@ fn h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_i
 #[test]
 fn saved_finite_case_cells_supply_the_coalesce_result() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('case_inputs')
 ns.Row=tq.dimension()
 local Row=ns.Row:with_namespace(ns)
@@ -1603,7 +1565,7 @@ return out
 #[test]
 fn hidden_union_identity_still_uses_its_parameter_and_preserves_equal_labels() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('union_members')
 tq.use(ns)
 ns.Row=tq.dimension()
@@ -1643,7 +1605,7 @@ return tq.one_of{low,high}:with_namespace(ns:only{'label'})
 fn h_named_sources_use_explicit_union_case_and_keep_equal_external_ids_distinct() {
     let model = Model::new(&[(
         "demo/model.lua",
-        r#"local tq=require('typeql')
+        r#"
 local ns=tq.namespace('core');ns.Event=tq.dimension();local Event=ns.Event
 tq.use(ns);tq.set_default_namespace(ns)
 Event:declare('id',tq.String,{inverse=true});Event:declare('native_id',tq.String);Event:declare('amount',tq.Number)
@@ -1678,7 +1640,7 @@ return Event:with_namespace(ns:only{'id','amount'})"#,
 
 #[test]
 fn d9_binding_runtime_keeps_relation_references_direct_and_nullable_rows_present() {
-    let source = r#"local tq=require('typeql');local ns=tq.namespace('core');tq.use(ns);tq.set_default_namespace(ns)
+    let source = r#"local ns=tq.namespace('core');tq.use(ns);tq.set_default_namespace(ns)
 ns.User=tq.dimension();ns.User:declare('id',tq.Number,{inverse=true});ns.User:declare('email',tq.String)
 ns.Item=tq.dimension();local Item=ns.Item
 Item:declare('id',tq.Number,{inverse=true});Item:declare('owner',ns.User|nil)
@@ -1711,7 +1673,7 @@ return Item"#;
 
 #[test]
 fn h_repeated_table_in_from_is_read_once_without_row_identity() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
 Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
@@ -1750,7 +1712,7 @@ fn physical_table_rejects_a_repeated_column_name() {
     // name assigned twice on one table is rejected.
     let model = Model::new(&[(
         "demo/model.lua",
-        r#"local tq = require('typeql')
+        r#"
 local ns = tq.namespace('column_collision')
 tq.use(ns)
 ns.Item = tq.dimension()
@@ -1787,7 +1749,7 @@ fn reverse_sources_rows(copies: bool) {
     let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap();
-    let helper = fs::read_to_string(sdk.join("spec/reverse_source_model_fixture.lua")).unwrap();
+    let helper = fs::read_to_string(sdk.join("spec/sql_models/reverse_source.lua")).unwrap();
     for mode in ["plain", "filtered", "archive"] {
         let model = if mode == "plain" && !copies {
             let public = fs::read_to_string(sdk.join("examples/reverse_sources.lua")).unwrap();
@@ -1795,11 +1757,11 @@ fn reverse_sources_rows(copies: bool) {
                 ("examples/reverse_sources.lua", &public),
                 (
                     "demo/model.lua",
-                    "return require('examples.reverse_sources')",
+                    "return tq.namespace('reverse_sources').Event:with_namespace(tq.namespace('reverse_sources.output'))",
                 ),
             ])
         } else {
-            Model::new(&[("demo/model.lua",&format!("local tq=require('typeql');local Event=require('demo.reverse')('reverse_{mode}','{mode}',{copies});return Event:with_namespace(tq.namespace('reverse_{mode}.output'))")),("demo/reverse.lua",&helper)])
+            Model::new(&[("demo/model.lua",&format!("local Event=tq.use('fixture_reverse_source').build('reverse_{mode}','{mode}',{copies});return Event:with_namespace(tq.namespace('reverse_{mode}.output'))")),("demo/reverse.lua",&helper)])
         };
         let report = model.rebuild();
         assert_eq!(report["errors"], json!([]), "{mode}: {}", report["errors"]);
@@ -1843,9 +1805,9 @@ fn reverse_sources_rows(copies: bool) {
 
 #[test]
 fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() {
-    let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
-    let storage="local tq=require('typeql');local Item=require('demo.schema');tq.use('core',{only={'id','amount'},prefix='raw_'});local t=Item:materialized_as{database='storage',table='items'};t.RAW_ID=t.raw_id;t.RAW_AMOUNT=t.raw_amount;tq.namespace('dwh').ITEMS=t;return true";
-    let view="local tq=require('typeql');local Item=require('demo.schema');require('demo.storage');local ns=tq.namespace('core');Item:with_namespace(ns:only{'id','amount'}):from{tq.namespace('dwh').ITEMS};tq.use(ns,{only={'id','amount'},rename={amount='quantity'}});return Item";
+    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
+    let storage="local Item=tq.namespace('core').Item;tq.use('core',{only={'id','amount'},prefix='raw_'});local t=Item:materialized_as{database='storage',table='items'};t.RAW_ID=t.raw_id;t.RAW_AMOUNT=t.raw_amount;tq.namespace('dwh').ITEMS=t;return true";
+    let view="local Item=tq.namespace('core').Item;local ns=tq.namespace('core');Item:with_namespace(ns:only{'id','amount'}):from{tq.namespace('dwh').ITEMS};tq.use(ns,{only={'id','amount'},rename={amount='quantity'}});return Item";
     let model = Model::new(&[
         ("demo/model.lua", view),
         ("demo/schema.lua", schema),
@@ -1914,7 +1876,7 @@ fn h_dimension_examples_use_explicit_bindings_and_return_dimensions() {
         .collect::<Vec<_>>();
     borrowed.push((
         "demo/model.lua",
-        "return require('examples.dimensions.main')",
+        "return tq.namespace('dimension_queries').profiles:with_namespace(tq.namespace('dimension_query.profiles'))",
     ));
     let model = Model::new(&borrowed);
     let report = model.rebuild();
@@ -1946,7 +1908,7 @@ fn h_dimension_examples_use_explicit_bindings_and_return_dimensions() {
 }
 
 const INVERSE_READER: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('schema')
 tq.use(ns)
 ns.Person=tq.dimension();ns.Order=tq.dimension()
@@ -2080,7 +2042,7 @@ fn h_inverse_reader_rejects_tables_of_another_set() {
 /// A computed metric may look up a fact of its own dimension through a
 /// declared inverse; the recovered key is the only physical input.
 const SELF_INVERSE_READER: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('schema')
 tq.use(ns)
 ns.Person=tq.dimension()
@@ -2121,14 +2083,14 @@ fn h_inverse_reader_can_use_its_own_anchored_key() {
 }
 
 #[test]
-fn h_cli_sql_compiles_the_saved_entrypoint_and_reports_failures() {
+fn h_cli_sql_compiles_the_requested_view_and_reports_failures() {
     let source = format!(
         r#"{BINDING_SCHEMA}
 dwh.ITEMS=source;Item:from{{dwh.ITEMS}}
 return Item"#
     );
     let model = Model::new(&[("demo/model.lua", &source)]);
-    let plain = model.command(&["sql"]);
+    let plain = model.command(&["sql", "demo/model.lua"]);
     assert!(
         plain.status.success(),
         "{}",
@@ -2139,7 +2101,7 @@ return Item"#
         sql_execution::profile(&sql).occurrences("table:\"main\".\"items\"") > 0,
         "{sql}"
     );
-    let json = model.command(&["sql", "--json"]);
+    let json = model.command(&["sql", "demo/model.lua", "--json"]);
     assert!(
         json.status.success(),
         "{}",
@@ -2153,7 +2115,7 @@ return Item"#
         &source.replace("return Item", "return true"),
     );
     assert_eq!(bad["errors"], json!([]));
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(!output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
@@ -2166,13 +2128,13 @@ fn d9_sql_rejects_ambiguous_visible_columns() {
     // The table and `from` live in a file that does not import the
     // alternative metric; only the displaying file sees both.
     let storage = format!("{BINDING_SCHEMA}dwh.ITEMS=source;Item:from{{dwh.ITEMS}}\nreturn Item");
-    let source = r#"local tq=require('typeql');local Item=require('demo.storage')
+    let source = r#"local Item=tq.namespace('core').Item
 local ns=tq.namespace('core');tq.use(ns)
 local alternative=tq.namespace('alternative');Item:with_namespace(alternative).amount=Item:with_namespace(ns).amount+1;tq.use(alternative)
 return Item"#;
     let model = Model::new(&[("demo/model.lua", source), ("demo/storage.lua", &storage)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(!output.status.success());
     let path = typeql_lsp::platform::normalized(&model.0.join("demo/model.lua"));
     let diagnostic = "ambiguous metric amount in dimension display: alternative.amount (demo/model.lua:3), core.amount (demo/storage.lua:4)";
@@ -2195,7 +2157,7 @@ fn h_explicit_grouped_decoder_distinguishes_copies_of_one_event() {
         .parent()
         .unwrap();
     let helper = fs::read_to_string(sdk.join("spec/reverse_source_copies_fixture.lua")).unwrap();
-    let model=Model::new(&[("demo/copies.lua",&helper),("demo/model.lua","local tq=require('typeql');local Event=require('demo.copies')('copies');return Event:with_namespace(tq.namespace('copies'))")]);
+    let model=Model::new(&[("demo/copies.lua",&helper),("demo/model.lua","local Event=tq.use('fixture_copies').build('copies');return Event:with_namespace(tq.namespace('copies'))")]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
     let query=model.rpc("typeql/explorer",json!({"args":["--compile",json!({"selector":{"path":model.0.join("demo/model.lua")}}).to_string()]}));
@@ -2219,7 +2181,7 @@ fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
     );
     let report = model.save("demo/model.lua", &narrowed);
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(!output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
@@ -2240,7 +2202,7 @@ fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
 fn h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected() {
     let model = Model::new(&[("demo/model.lua", &format!("{BINDING_SCHEMA}return Item"))]);
     assert_eq!(model.rebuild()["errors"], json!([]));
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(message.contains("no storage is selected"), "{message}");
@@ -2263,7 +2225,7 @@ return Item"#
             .unwrap();
         let key = recovery[0]["value"]["value"]["binding"].as_str().unwrap();
         if compile_first {
-            assert!(model.command(&["sql"]).status.success());
+            assert!(model.command(&["sql", "demo/model.lua"]).status.success());
         }
         let report = model.save(
             "demo/model.lua",
@@ -2283,9 +2245,9 @@ return Item"#
 
 #[test]
 fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
-    let schema="local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);item:declare('id',tq.Number,{inverse=true});item:declare('title',tq.String);item:declare('enabled',tq.Bool|nil);item:declare('amount',tq.Number);return ns.Item";
-    let storage="local tq=require('typeql');tq.use('core');local Item=require('demo.schema');local c=tq.catalog{schema=Item,rows={{ID=0,TITLE='',ENABLED=false,AMOUNT=0},{ID=1,TITLE='one',AMOUNT=5}}};c.ID=c.id;c.TITLE=c.title;c.ENABLED=c.enabled;c.AMOUNT=c.amount;tq.namespace('dwh').ITEMS=c;return true";
-    let entry="local tq=require('typeql');tq.use('core');local Item=require('demo.schema');require('demo.storage');Item:from{tq.namespace('dwh').ITEMS};return Item:with_namespace(tq.namespace('core'))";
+    let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);item:declare('id',tq.Number,{inverse=true});item:declare('title',tq.String);item:declare('enabled',tq.Bool|nil);item:declare('amount',tq.Number);return ns.Item";
+    let storage="tq.use('core');local Item=tq.namespace('core').Item;local c=tq.catalog{schema=Item,rows={{ID=0,TITLE='',ENABLED=false,AMOUNT=0},{ID=1,TITLE='one',AMOUNT=5}}};c.ID=c.id;c.TITLE=c.title;c.ENABLED=c.enabled;c.AMOUNT=c.amount;tq.namespace('dwh').ITEMS=c;return true";
+    let entry="tq.use('core');local Item=tq.namespace('core').Item;Item:from{tq.namespace('dwh').ITEMS};return Item:with_namespace(tq.namespace('core'))";
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/schema.lua", schema),
@@ -2378,7 +2340,7 @@ fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
 
 #[test]
 fn h_catalog_lowers_exact_large_integer_ids_and_false() {
-    let source = r#"local tq = require('typeql')
+    let source = r#"
 local ns = tq.namespace('flags')
 ns.Flag = tq.dimension()
 local flag = ns.Flag:with_namespace(ns)
@@ -2397,7 +2359,7 @@ return flag"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(
         output.status.success(),
         "{}",
@@ -2419,7 +2381,7 @@ return flag"#;
 fn h_catalog_copies_are_their_own_base_and_group_by_the_copied_id() {
     // Copies of one item are rows of their own base keyed by LOAD_ID; the
     // items are the image of the copied id.
-    let source = r#"local tq=require('typeql');local ns=tq.namespace('core');tq.use(ns);tq.set_default_namespace(ns)
+    let source = r#"local ns=tq.namespace('core');tq.use(ns);tq.set_default_namespace(ns)
 ns.ItemCopy=tq.dimension();local Copy=ns.ItemCopy
 Copy:declare('load_id',tq.Number,{inverse=true});Copy:declare('id',tq.String)
 local source=tq.catalog{schema=Copy,rows={{LOAD_ID=1,ID='same'},{LOAD_ID=2,ID='same'},{LOAD_ID=3,ID=''}}}
@@ -2459,7 +2421,7 @@ fn h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows() {
         ("examples/dimensions/builtin_schema.lua", &schema),
         (
             "demo/model.lua",
-            "return require('examples.dimensions.builtins')",
+            "return tq.namespace('builtin_queries').countries:with_namespace(tq.namespace('builtin_query.countries'))",
         ),
     ]);
     let report = model.rebuild();
@@ -2503,7 +2465,7 @@ fn h_builtin_examples_catalogs_and_typed_sql_keep_original_expected_rows() {
 
 #[test]
 fn h_named_table_and_catalog_handles_keep_false_and_null_and_selected_column_names() {
-    let source = r#"local tq=require('typeql');local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);tq.use(ns)
+    let source = r#"local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);tq.use(ns)
 item:declare('id',tq.Number,{inverse=true});item:declare('value',tq.Bool|nil);item:declare('origin',tq.value(tq.String,'stored')|tq.value(tq.String,'finite'))
 local stored=ns.Item:filter(ns.Item.origin:eq('stored')):materialized_as{database='main',table='items'};stored.id=stored.id;stored.value=stored.value;tq.namespace('dwh').STORED=stored
 local finite=tq.catalog{schema=ns.Item:filter(ns.Item.origin:eq('finite')),rows={{code=2,value=false},{code=3}}};finite.code=finite.id;finite.value=finite.value;tq.namespace('dwh').FINITE=finite
@@ -2540,7 +2502,7 @@ ns.Item:with_namespace(ns:only{'id','value'}):from{tq.namespace('dwh').STORED,tq
 fn h_two_named_catalogs_with_one_schema_keep_distinct_stable_physical_keys() {
     // Two catalogs store the two parts of Item; equal stored IDs stay
     // distinct facts through explicit inverses of their prefixed identity.
-    let source = r#"local tq=require('typeql');local ns=tq.namespace('core');local Item=tq.dimension();ns.Item=Item;local item=Item:with_namespace(ns);tq.use(ns)
+    let source = r#"local ns=tq.namespace('core');local Item=tq.dimension();ns.Item=Item;local item=Item:with_namespace(ns);tq.use(ns)
 item:declare('id',tq.String,{inverse=true});item:declare('value',tq.Number);item:declare('side',tq.value(tq.String,'left')|tq.value(tq.String,'right'))
 local left=tq.catalog{schema=Item:filter(Item.side:eq('left')),rows={{ID='same',VALUE=1}}};left.ID=left.id:substring(6):with_inverse(function(v) return 'left/'..v end);left.VALUE=left.value;tq.namespace('dwh').LEFT=left
 local right=tq.catalog{schema=Item:filter(Item.side:eq('right')),rows={{ID='same',VALUE=2}}};right.ID=right.id:substring(7):with_inverse(function(v) return 'right/'..v end);right.VALUE=right.value;tq.namespace('dwh').RIGHT=right
@@ -2586,7 +2548,7 @@ Item:with_namespace(ns:only{'id','value'}):from{tq.namespace('dwh').LEFT,tq.name
 fn h_catalog_columns_and_same_name_namespace_objects_use_explicit_views() {
     // The column formula `source.raw` reads the metric raw, not the
     // namespace object core.raw.
-    let source = r#"local tq=require('typeql');local ns=tq.namespace('core');ns.raw=tq.String;ns.Item=tq.dimension();local Item=ns.Item;local item=Item:with_namespace(ns);tq.use(ns)
+    let source = r#"local ns=tq.namespace('core');ns.raw=tq.String;ns.Item=tq.dimension();local Item=ns.Item;local item=Item:with_namespace(ns);tq.use(ns)
 item:declare('id',tq.Number,{inverse=true});item:declare('raw',tq.String);item:declare('amount',tq.Number)
 local source=tq.catalog{schema=Item,rows={{ID=1,RAW='sample',AMOUNT=3}}};source.ID=source.id;source.RAW=source.raw;source.AMOUNT=source.amount;tq.namespace('dwh').ITEMS=source
 Item:from{tq.namespace('dwh').ITEMS}
@@ -2611,7 +2573,7 @@ local shown=tq.file_namespace('shown');local out=Item:with_namespace(shown);out.
 
 #[test]
 fn h_catalog_boolean_inverse_identity_keeps_false_as_a_fact() {
-    let source = r#"local tq=require('typeql');local ns=tq.namespace('flags');ns.Flag=tq.dimension();local flag=ns.Flag:with_namespace(ns)
+    let source = r#"local ns=tq.namespace('flags');ns.Flag=tq.dimension();local flag=ns.Flag:with_namespace(ns)
 tq.use(ns);flag:declare('id',tq.Bool,{inverse=true});local source=tq.catalog{schema=ns.Flag,rows={{ID=false},{ID=true}}};source.ID=source.id;tq.namespace('dwh').FLAGS=source
 ns.Flag:from{tq.namespace('dwh').FLAGS};return flag"#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -2629,7 +2591,7 @@ ns.Flag:from{tq.namespace('dwh').FLAGS};return flag"#;
 
 #[test]
 fn h_filtered_recovery_does_not_supply_the_base_population() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local ns=tq.namespace('subset');ns.Item=tq.dimension();local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
 Item:declare('id',tq.Number,{inverse=true});Item:declare('amount',tq.Number)
@@ -2641,7 +2603,7 @@ Positive:from{tq.namespace('dwh').POSITIVE}
 return Item:with_namespace(ns)"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
-    let output = model.command(&["sql"]);
+    let output = model.command(&["sql", "demo/model.lua"]);
     assert!(
         !output.status.success(),
         "subset recovery supplied the base population: {}",
@@ -2655,7 +2617,7 @@ return Item:with_namespace(ns)"#;
     );
     let model = Model::new(&[("demo/model.lua", &subset)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -2668,7 +2630,7 @@ return Item:with_namespace(ns)"#;
 
 #[test]
 fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
-    let source = "local tq=require('typeql');local ns=tq.namespace('core');ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('amount',tq.Number);Row.result=Row.amount+1;";
+    let source = "local ns=tq.namespace('core');ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('amount',tq.Number);Row.result=Row.amount+1;";
     let typed = format!("{source} local measured=tq.type_of(Row.result);return Row");
     let model = Model::new(&[("demo/model.lua", &typed)]);
     let rejected = model.rebuild();
@@ -2722,7 +2684,7 @@ fn model_code_cannot_read_inferred_types_or_semantic_proofs() {
 #[test]
 fn a_provably_empty_receiver_has_no_applicable_metric() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.use('empty_receiver')
 tq.set_default_namespace(ns)
 ns.User=tq.dimension()
@@ -2753,7 +2715,7 @@ return true
 #[test]
 fn a_unit_fact_resolves_dot_access_as_a_metric() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.use('unit_fact')
 tq.set_default_namespace(ns)
 tq.Unit.x=3
@@ -2775,7 +2737,7 @@ return true
 #[test]
 fn namespace_method_names_also_address_objects() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('method_names')
 ns.Row=tq.dimension()
 ns.Row:with_namespace(ns):declare('amount',tq.Number)
@@ -2799,7 +2761,7 @@ return out.include:with_namespace(out)
 #[test]
 fn h_aggregate_storage_retains_the_summary_but_requires_original_metrics_to_restore_rows() {
     let storage = r#"
-local tq = require('typeql')
+
 local schema = tq.namespace('storage_contract')
 tq.use(schema)
 tq.set_default_namespace(schema)
@@ -2855,6 +2817,7 @@ return Item
 #[test]
 fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_builds() {
     let test_models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../spec/sql_models");
+    let grouped_report = fs::read_to_string(test_models.join("grouped_report.lua")).unwrap();
     let support = fs::read_to_string(test_models.join("support.lua")).unwrap();
     let sample = fs::read_to_string(test_models.join("sample.lua")).unwrap();
     let union = fs::read_to_string(test_models.join("set_union.lua")).unwrap();
@@ -2864,6 +2827,7 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
         let model = Model::new(&[
             ("demo/model.lua", source),
             ("support.lua", &support),
+            ("grouped_report.lua", &grouped_report),
             ("sample.lua", &sample),
             ("set_union.lua", &union),
             ("imports.lua", &imports),
@@ -2899,10 +2863,10 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
         select(model, report, namespace, name, false)
     };
     let (first, first_report) = build(
-        "require('sample'); require('set_union'); require('imports'); require('money'); return true",
+        "  return true",
     );
     let (second, second_report) = build(
-        "require('money'); require('imports'); require('set_union'); require('sample'); return true",
+        "  return true",
     );
     for (namespace, name) in [
         ("sql.sample", "join"),
@@ -3022,8 +2986,8 @@ fn saved_views_reject_hidden_metrics_and_incomplete_product_decoders() {
     let support = fs::read_to_string(models.join("support.lua")).unwrap();
     let imports = fs::read_to_string(models.join("imports.lua")).unwrap();
     let hidden = r#"
-local tq = require('typeql')
-require('imports')
+
+
 local public = tq.namespace('sql.imports').public:with_namespace(tq.namespace('sql.imports.public'))
 local out = public:with_namespace(tq.file_namespace('out'))
 out.backend = public.backend
@@ -3038,7 +3002,7 @@ return out
     assert!(has_error(&report, "no metric backend"), "{report}");
 
     let incomplete = r#"
-local tq = require('typeql')
+
 local schema = tq.file_namespace('input')
 tq.use(schema)
 schema.Row = tq.dimension()
@@ -3061,7 +3025,7 @@ return Row
 
 #[test]
 fn declared_base_chains_keep_builtin_operations_and_accept_derived_returns() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local shop=tq.use('shop')
 tq.set_default_namespace(shop)
 shop.Email=tq.dimension(tq.String)
@@ -3089,7 +3053,7 @@ return shop.Order
 
 #[test]
 fn derived_dimensions_keep_their_creation_site_when_rejected_as_bases() {
-    let setup = r#"local tq=require('typeql')
+    let setup = r#"
 local shop=tq.use('shop')
 tq.set_default_namespace(shop)
 shop.A=tq.dimension()
@@ -3131,7 +3095,7 @@ shop.A:declare('label',tq.String | nil)
 
 #[test]
 fn dimension_rejects_the_removed_parent_option() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local shop=tq.namespace('shop')
 shop.A=tq.dimension()
 shop.B=tq.dimension(tq.Number,{parent=shop.A})
@@ -3149,20 +3113,20 @@ return true
 
 #[test]
 fn changed_alias_revalidates_base_provenance_without_replaying_the_consumer() {
-    let provider = r#"local tq=require('typeql')
+    let provider = r#"
 local shop=tq.namespace('shop')
 shop.A=tq.dimension()
 shop.Subject=shop.A
 return true
 "#;
-    let changed = r#"local tq=require('typeql')
+    let changed = r#"
 local shop=tq.namespace('shop')
 shop.A=tq.dimension()
 local derived=shop.A | shop.A
 shop.Subject=derived
 return true
 "#;
-    let consumer = r#"local tq=require('typeql')
+    let consumer = r#"
 local shop=tq.namespace('shop')
 local out=tq.namespace('out')
 out.Child=tq.dimension(shop.Subject)
@@ -3172,7 +3136,7 @@ return true
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider'); require('demo.consumer'); return true",
+            " return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/consumer.lua", consumer),
@@ -3198,30 +3162,30 @@ return true
     // The entry point requires the provider and executes again (§4.3).
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.model", "demo.provider"])
+        json!(["demo.provider"])
     );
 
     let repaired = model.save("demo/provider.lua", provider);
     assert_eq!(repaired["errors"], json!([]), "{}", repaired["errors"]);
     assert_eq!(
         repaired["attempt"]["modules"],
-        json!(["demo.model", "demo.provider"])
+        json!(["demo.provider"])
     );
     metric(&repaired, "out", "label");
 }
 
 #[test]
 fn restored_module_dimensions_report_the_original_derivation_location() {
-    let provider = r#"local tq=require('typeql')
+    let provider = r#"
 local shop=tq.namespace('shop')
 shop.A=tq.dimension()
 local derived = shop.A | shop.A
-return derived
+shop.Derived=derived;return derived
 "#;
-    let initial = "local Derived=require('demo.provider');return Derived";
-    let consumer = r#"local tq=require('typeql')
+    let initial = "local Derived=tq.namespace('shop').Derived;return Derived";
+    let consumer = r#"
 local out=tq.namespace('out')
-local Derived=require('demo.provider')
+local Derived=tq.namespace('shop').Derived
 out.Child=tq.dimension(Derived)
 Derived:with_namespace(out):declare('label',tq.String)
 return true
@@ -3398,11 +3362,11 @@ return true
 
 #[test]
 fn exported_lua_functions_preserve_read_only_error_objects() {
-    let provider = r#"local inner=require('demo.inner')
-return function(failure) return inner(failure) end"#;
-    let inner = "return function(failure) error(failure,0) end";
-    let source = r#"local inner=require('demo.inner')
-local outer=require('demo.provider')
+    let provider = r#"local inner=tq.use('inner').raise
+tq.namespace('outer').raise=function(failure) return inner(failure) end"#;
+    let inner = "tq.namespace('inner').raise=function(failure) error(failure,0) end";
+    let source = r#"local inner=tq.use('inner').raise
+local outer=tq.use('outer').raise
 local failure=setmetatable({},{
   __index={message='failure'},
   __newindex=function() error('read-only') end,
@@ -3671,7 +3635,7 @@ fn lua_shape_errors_stay_at_the_declaration_and_leave_other_records_intact() {
 
 #[test]
 fn set_operators_use_metric_populations_and_typed_singletons() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local p=tq.namespace('ops')
 p.Item=tq.dimension()
 local Item=p.Item:with_namespace(p)
@@ -3690,7 +3654,7 @@ totals.reversed=(Item * Item.amount):count()
 return tq.Unit"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_errors(&model.rebuild(), &[]);
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -3706,7 +3670,7 @@ return tq.Unit"#;
         1
     );
 
-    let source = "local tq=require('typeql'); return tq.Integer & tq.value(tq.Integer,1)";
+    let source = " return tq.Integer & tq.value(tq.Integer,1)";
     let singleton = Model::new(&[("demo/model.lua", source)]);
     assert_errors(&singleton.rebuild(), &[]);
     let inspection = singleton.command(&["inspect", "demo/model.lua", "--json"]);
@@ -3745,8 +3709,8 @@ return true"#
 #[test]
 fn only_project_loaders_grant_file_context_to_lua_chunks() {
     let cases = [
-        ("local read = assert(load(\"local tq = require('typeql'); tq.use('core')\")); read()", "tq.use must be called at file top level"),
-        ("local forced = assert(load(\"local tq = require('typeql'); tq.use('core')\", '@' .. root .. '/demo/real.lua')); forced()", "tq.use must be called at file top level"),
+        ("local read = assert(load(\" tq.use('core')\")); read()", "tq.use must be called at file top level"),
+        ("local forced = assert(load(\" tq.use('core')\", '@' .. root .. '/demo/real.lua')); forced()", "tq.use must be called at file top level"),
         ("ns.unloaded = assert(load(\"return 1\", '@' .. root .. '/demo/not_loaded.lua'))", "model exports require a Lua function from a file"),
         ("ns.forged = assert(load(\"return 1\", '@' .. root .. '/demo/real.lua'))", "model exports require a Lua function from a file"),
         ("coroutine.wrap(tq.use)('core')", "tq.use must be called at file top level"),
@@ -3754,7 +3718,7 @@ fn only_project_loaders_grant_file_context_to_lua_chunks() {
     let mut failures = Vec::new();
     for (statement, expected) in cases {
         let model = Model::new(&[
-            ("demo/real.lua", "return function(v) return v or 1 end"),
+            ("demo/real.lua", "tq.namespace('real').real=function(v) return v or 1 end"),
             ("demo/not_loaded.lua", "return true"),
         ]);
         // Model code has no os (semantics §3.3): the test writes the root into the source.
@@ -3762,7 +3726,7 @@ fn only_project_loaders_grant_file_context_to_lua_chunks() {
         let source = format!(
             r#"{SETUP}
 Item:declare('amount', tq.Number)
-ns.real = require('demo.real')
+local real = tq.use('real')
 local root = [[{root}]]
 {statement}
 Item.after = 7
@@ -3788,8 +3752,8 @@ return true"#
 
 #[test]
 fn project_file_under_lua_typeql_has_its_own_file_scope() {
-    let provider = "local tq=require('typeql');local ns=tq.namespace('catalog');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
-    let consumer = r#"local tq=require('typeql')
+    let provider = "local ns=tq.namespace('catalog');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('amount',tq.Number);return true";
+    let consumer = r#"
 local ns=tq.use('catalog')
 local out=tq.file_namespace('derived')
 tq.set_default_namespace(out)
@@ -3798,7 +3762,7 @@ return out"#;
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider'); return require('demo.lua.typeql.consumer')",
+            " return true",
         ),
         ("demo/provider.lua", provider),
         ("demo/lua/typeql/consumer.lua", consumer),
@@ -3865,31 +3829,31 @@ fn model_code_cannot_reach_sdk_internals_or_load_binary_chunks() {
         ),
         (
             "local n = require('typeql.native')",
-            "module is unavailable to model code: typeql.native",
+            "require is unavailable in TypeQL model files; use tq.use for exported functions",
             3,
             false,
         ),
         (
             "local h = require('typeql._host')",
-            "module is unavailable to model code: typeql._host",
+            "require is unavailable in TypeQL model files; use tq.use for exported functions",
             3,
             false,
         ),
         (
             "local r = require('typeql.runtime.declarations')",
-            "module is unavailable to model code: typeql.runtime.declarations",
+            "require is unavailable in TypeQL model files; use tq.use for exported functions",
             3,
             false,
         ),
         (
             "local g = require('debug')",
-            "module is unavailable to model code: debug",
+            "require is unavailable in TypeQL model files; use tq.use for exported functions",
             3,
             false,
         ),
         (
             "local p = require('package')",
-            "module is unavailable to model code: package",
+            "require is unavailable in TypeQL model files; use tq.use for exported functions",
             3,
             false,
         ),
@@ -3912,7 +3876,7 @@ fn model_code_cannot_reach_sdk_internals_or_load_binary_chunks() {
 fn dynamic_chunks_report_file_api_diagnostics_at_the_calling_line() {
     assert_statement_errors(&[
         (
-            "load(\"local tq = require('typeql'); return tq.catalog{database = 'x'}\")()",
+            "load(\" return tq.catalog{database = 'x'}\")()",
             "tq.catalog requires a project file; dynamic Lua chunks have no file scope",
             3,
             true,

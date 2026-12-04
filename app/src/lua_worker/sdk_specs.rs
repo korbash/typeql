@@ -5,17 +5,7 @@ use std::{fs::File, process::Command};
 
 const TEST: &str = "lua_worker::sdk_specs::sdk_specs";
 const CASE: &str = "TYPEQL_RUST_SPEC_CASE";
-const MODELS: [&str; 9] = [
-    "examples.project",
-    "examples.metrics",
-    "examples.dimensions.builtin_schema",
-    "examples.dimensions.schema",
-    "examples.dimensions.storage",
-    "examples.dimensions.main",
-    "examples.dimensions.builtins",
-    "examples.reverse_sources",
-    "spec.readings_fixture",
-];
+const MODELS: [&str; 2] = ["examples.project", "spec.readings_fixture"];
 
 #[test]
 #[ignore = "SDK fixture runner (invoked by typeql-dev check)"]
@@ -24,7 +14,6 @@ fn sdk_specs() {
     let workspace = Workspace {
         root: sdk.into(),
         library: sdk.into(),
-        entrypoint: "project".into(),
     };
     if let Ok(case) = std::env::var(CASE) {
         run_fixture(workspace, &case);
@@ -55,6 +44,15 @@ fn sdk_specs() {
 }
 
 fn run_fixture(workspace: Workspace, case: &str) {
+    if case.starts_with("examples.") {
+        let project = crate::model_builder::ModelBuilder::owned_with_watcher(
+            Workspace::load(&workspace.root.join("examples")).unwrap(), false,
+        ).unwrap();
+        let report = project.rebuild(|| false).unwrap();
+        assert_eq!(report["errors"], json!([]), "{case}: {}", report["errors"]);
+        project.shutdown();
+        return;
+    }
     let host = Host::start_owned(workspace.clone()).unwrap();
     let endpoint = host.connect().unwrap();
     let session = endpoint.session;
@@ -80,10 +78,7 @@ fn run_fixture(workspace: Workspace, case: &str) {
         _ => args.extend(["spec/construct_model.lua".into(), case.into()]),
     }
     assert_eq!(vm.run_script(&args).unwrap(), 0);
-    if case.starts_with("examples.") {
-        let diagnostics = host.published().unwrap().diagnostics(None).unwrap();
-        assert!(diagnostics.is_empty(), "{case}: {diagnostics:?}");
-    }
+
 }
 
 fn install_assertions(

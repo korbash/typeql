@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::fs;
 use typeql_core::{
-    lua_boundary::{CallableKey, CodeFileMode, ModuleOutput},
+    lua_boundary::{CallableKey, ModuleOutput},
     Engine, EngineInputs,
 };
 struct Fixture(std::path::PathBuf);
@@ -95,108 +95,6 @@ fn repeated_loaded_source_validation_still_rejects_a_changed_payload() {
     engine.observe_file(path, Some(source)).unwrap();
     assert!(matches!(
         engine.observe_file(path, Some("return 'different'\n")),
-        Err(typeql_core::CoreError::InputConflict(_))
-    ));
-    engine.command(typeql_core::Transaction::Abort).unwrap();
-}
-
-#[test]
-fn byte_reads_of_lua_files_do_not_use_the_source_semantic_fingerprint() {
-    let root = Fixture::new();
-    let input = root.0.join("data.lua");
-    let reader = root.0.join("reader.lua");
-    fs::write(&input, "return 1\n").unwrap();
-    fs::write(&reader, "return true\n").unwrap();
-    let mut engine = Engine::open(root.0.join("graph.redb")).unwrap();
-    let inputs = EngineInputs {
-        root: root.0.clone(),
-        ..Default::default()
-    };
-    engine.configure(inputs.clone()).unwrap();
-    engine.command(typeql_core::Transaction::Begin).unwrap();
-    for (name, mode) in [
-        ("source", CodeFileMode::Source),
-        ("data", CodeFileMode::Bytes),
-    ] {
-        engine.module_get(name, reader.to_str().unwrap()).unwrap();
-        engine.saved_name_scope(name, false, false).unwrap();
-        engine
-            .observe_code_file(input.to_str().unwrap(), mode)
-            .unwrap();
-        engine
-            .save_module_return(
-                serde_json::from_value(json!({
-                    "name":name,"path":reader,"output":{"kind":"Literal","value":true},
-                    "callables":{},"conservative":[]
-                }))
-                .unwrap(),
-            )
-            .unwrap();
-        engine.saved_names_end();
-    }
-    engine.command(typeql_core::Transaction::Commit).unwrap();
-    fs::write(&input, "-- changed bytes, same code\nreturn 1\n").unwrap();
-    engine.configure(inputs).unwrap();
-    engine.command(typeql_core::Transaction::Begin).unwrap();
-    let root = |name: &str| typeql_core::ModulePath {
-        name: name.into(),
-        path: reader.to_str().unwrap().into(),
-    };
-    let mut plan = engine.plan_modules(Some(root("data"))).unwrap();
-    let typeql_core::ModuleStep::Execute(work) = engine.advance_modules(&mut plan, false).unwrap()
-    else {
-        panic!("byte reader must be scheduled");
-    };
-    assert_eq!(work.name, "data");
-    let mut plan = engine.plan_modules(Some(root("source"))).unwrap();
-    assert!(matches!(
-        engine.advance_modules(&mut plan, false).unwrap(),
-        typeql_core::ModuleStep::Project
-    ));
-    engine.command(typeql_core::Transaction::Abort).unwrap();
-}
-
-#[test]
-fn cached_module_returns_still_guard_their_original_file_inputs_at_commit() {
-    let root = Fixture::new();
-    let module = root.0.join("model.lua");
-    let input = root.0.join("input.txt");
-    fs::write(&module, "local f = assert(io.open('input.txt', 'rb'))\nlocal value = f:read('*a')\nf:close()\nreturn value\n").unwrap();
-    fs::write(&input, "String").unwrap();
-    let mut engine = Engine::open(root.0.join("graph.redb")).unwrap();
-    engine
-        .configure(EngineInputs {
-            root: root.0.clone(),
-            ..Default::default()
-        })
-        .unwrap();
-    engine.command(typeql_core::Transaction::Begin).unwrap();
-    let module_path = module.to_str().unwrap();
-    engine.module_get("demo", module_path).unwrap();
-    engine.saved_name_scope("demo", false, false).unwrap();
-    engine
-        .observe_code_file(input.to_str().unwrap(), CodeFileMode::Bytes)
-        .unwrap();
-    let saved = engine
-        .save_module_return(
-            serde_json::from_value(json!({
-                "name":"demo","path":module,
-                "output":{"kind":"Literal","value":fs::read_to_string(&input).unwrap()},
-                "callables":{},"conservative":[]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    assert_eq!(saved, ModuleOutput::Literal("String".into()));
-    engine.saved_names_end();
-    engine.command(typeql_core::Transaction::Commit).unwrap();
-
-    engine.command(typeql_core::Transaction::Begin).unwrap();
-    let cached = serde_json::to_value(engine.module_get("demo", module_path).unwrap()).unwrap();
-    assert_eq!(cached["output"], json!(saved));
-    fs::write(&input, "Number").unwrap();
-    assert!(matches!(
-        engine.command(typeql_core::Transaction::Commit),
         Err(typeql_core::CoreError::InputConflict(_))
     ));
     engine.command(typeql_core::Transaction::Abort).unwrap();

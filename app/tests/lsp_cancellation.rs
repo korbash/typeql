@@ -17,7 +17,7 @@ fn cancellation_and_shutdown_interrupt_busy_workers_and_queued_requests() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     fs::write(
         root.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     fs::write(

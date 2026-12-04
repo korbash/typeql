@@ -52,7 +52,7 @@ Key rules:
 - `tq.use(ns, {only, hide, rename, prefix, suffix})` is file-top-level only and
   returns the namespace for explicit access to non-metric objects. Options affect
   only metrics, not object names/access. Separate tq.import and Lua map are absent.
-  Export/default alone does not import metrics. Mutual imports do not execute files.
+  Export/default alone does not import metrics. Mutual imports do not create execution dependencies.
 - For same-name metrics in a namespace, proven inclusion in both directions means
   a duplicate key. Inclusion proved in exactly one direction permits both metrics
   without a witness of strictness. Proven disjointness also permits both.
@@ -75,8 +75,7 @@ Key rules:
   column, `t.NAME = tq.unused` marks a column nobody reads, and `ns.NAME = t` publishes
   the table with all columns atomically. Columns are not metrics and live in no
   namespace; every readable column has a formula; `declare` on a table is an error.
-  Absent: namespace-driven columns, `source.columns`, passing tables through
-  `return`/`require`, and builders or options in `from`.
+  Absent: namespace-driven columns, `source.columns`, returning tables from a model file, and builders or options in `from`.
   `D:from{tables}` lists the published tables that store `D` or its parts; a set has
   one `from`. A reference to another set is recovered through that set's own `from`
   (its tables are not repeated; no cycle through keys). Several tables of one set
@@ -99,6 +98,10 @@ Key rules:
   literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
 - The only reverse structures are `cells.users` and `names.users`. No readiness
   flags, separate dependency graph, derived copy tables or JSON inside the core.
+- All saved Lua files under the project root are modules, excluding service
+  directories and the installed SDK. Model Lua has global `tq` and no
+  `require`. Publish shared functions as namespace objects. Reads and calls of
+  exported Lua functions create execution dependencies on their providers.
 - Lua executes user code and sends declarations and file-scope facts (executed
   top-level `tq.use`, access file through `debug.getinfo.source`); positions serve
   diagnostics and navigation, not visibility. It never reads locals. All semantics

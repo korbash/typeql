@@ -4,7 +4,7 @@
 use super::*;
 
 const DEALS: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('keys')
 ns.Deal=tq.dimension()
 local deal=ns.Deal:with_namespace(ns)
@@ -45,7 +45,7 @@ fn keyless_table_names_the_missing_fact_and_an_explicit_key_is_accepted() {
 }
 
 const DAILY: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('keys')
 ns.Deal=tq.dimension()
 local deal=ns.Deal:with_namespace(ns)
@@ -89,14 +89,14 @@ fn grouping_projections_form_a_composite_key_and_a_grand_total_has_the_empty_key
 }
 
 const CUBE: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('keys')
 ns.Deal=tq.dimension()
 local deal=ns.Deal:with_namespace(ns)
 deal:declare('id',tq.Integer,{inverse=true})
 deal:declare('amount',tq.Number)
 deal:declare('country',tq.String)
-local report=require('spec.grouped_report')
+local report=tq.use('probe_cube').build
 local cube=report(ns.Deal,ns,function(input) return {country=input.country} end,{'country'},
   {{},{'country'}},{total=function(input,key) return input.amount:sum{by=key} end})
 local cubes=tq.namespace('keys.cubes')
@@ -125,7 +125,7 @@ fn a_cube_is_keyed_by_its_roles_and_level() {
 }
 
 const ACTORS: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('actors')
 ns.User=tq.dimension(); ns.Bot=tq.dimension()
 local user=ns.User:with_namespace(ns);user:declare('id',tq.Number,{inverse=true})
@@ -165,7 +165,7 @@ fn a_union_of_bases_is_keyed_by_a_branch_discriminator_and_its_id() {
 }
 
 const ROWS: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('rows')
 ns.Deal=tq.dimension(); ns.Item=tq.dimension(); ns.Copy=tq.dimension()
 local deal=ns.Deal:with_namespace(ns)
@@ -203,24 +203,24 @@ fn compiled(model: &Model, file: &str) -> Value {
 #[test]
 fn null_scalar_keys_tuple_keys_with_a_null_component_and_copies_by_load_id() {
     let deals = r#"
-local tq=require('typeql')
-local ns=require('demo.rows')
+
+local ns=tq.use('rows')
 local deal=ns.Deal:with_namespace(ns)
 local out=ns.Deal:with_namespace(tq.file_namespace('out'))
 out.id=deal.id;out.amount=deal.amount
 return out
 "#;
     let items = r#"
-local tq=require('typeql')
-local ns=require('demo.rows')
+
+local ns=tq.use('rows')
 local item=ns.Item:with_namespace(ns)
 local out=ns.Item:with_namespace(tq.file_namespace('out'))
 out.source=item.key.source;out.native=item.key.native
 return out
 "#;
     let events = r#"
-local tq=require('typeql')
-local ns=require('demo.rows')
+
+local ns=tq.use('rows')
 local copy=ns.Copy:with_namespace(ns)
 local events=copy.native_id:image{'id'}
 events.copies=copy.load_id:count{by=copy.native_id}
@@ -229,7 +229,7 @@ return events
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.deals'); require('demo.items'); return require('demo.events')",
+            " return tq.Unit",
         ),
         ("demo/rows.lua", ROWS),
         ("demo/deals.lua", deals),

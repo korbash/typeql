@@ -104,7 +104,6 @@ struct Process {
     host: Host,
     session: u64,
     project: std::path::PathBuf,
-    entrypoint: String,
     resources: std::collections::BTreeMap<std::path::PathBuf, Option<crate::inputs::Stamp>>,
 }
 #[cfg(feature = "sql-check")]
@@ -194,7 +193,6 @@ impl Process {
             host,
             session,
             project: workspace.root.clone(),
-            entrypoint: workspace.entrypoint.clone(),
             resources,
         })
     }
@@ -430,17 +428,13 @@ impl Worker {
             eprintln!("typeql: cannot prepare saved model: {error}");
         }
     }
-    fn warm(&mut self, workspace: &Workspace, host: &Host) -> Result<bool, RequestFailure> {
+    fn warm(&mut self, workspace: &Workspace, host: &Host) -> Result<(), RequestFailure> {
         if let Some(process) = &self.process {
-            if process.project != workspace.root
-                || process.entrypoint != workspace.entrypoint
-                || resources(workspace)? != process.resources
-            {
+            if process.project != workspace.root || resources(workspace)? != process.resources {
                 self.process = None;
             }
         }
-        let fresh = self.process.is_none();
-        if fresh {
+        if self.process.is_none() {
             self.process = Some(Process::start(
                 workspace,
                 host.clone(),
@@ -449,26 +443,28 @@ impl Worker {
                 self.deadline,
             )?);
         }
-        Ok(fresh)
+        Ok(())
     }
     pub(crate) fn build_model(
         &mut self,
         workspace: &Workspace,
+        pending: &std::collections::BTreeMap<String, Option<String>>,
     ) -> Result<BuildStats, RequestFailure> {
         self.wave_begin(workspace);
         let previous = self.deadline;
         self.deadline = Some(previous.unwrap_or_else(|| Deadline::new(Budget::Rebuild)));
         let result: Result<BuildStats, RequestFailure> = (|| {
             let host = self.builder_host.as_ref().unwrap().clone();
-            let path = workspace.entrypoint_path().unwrap_or_else(|| {
-                workspace
-                    .root
-                    .join(workspace.entrypoint.replace('.', "/") + ".lua")
-            });
-            let root = ModulePath {
-                name: workspace.entrypoint.clone(),
-                path: crate::platform::normalized(&path),
-            };
+            self.warm(workspace, &host)?;
+            let candidates = pending.keys().map(std::path::PathBuf::from)
+                .filter_map(|path| {
+                    let name = workspace.module_name(&path)?;
+                    Some(ModulePath {
+                        name,
+                        path: crate::platform::normalized(&path),
+                    })
+                })
+                .collect();
             let cancellation = self.cancellation.clone();
             let deadline = self.deadline.unwrap();
             let check = || {
@@ -483,58 +479,43 @@ impl Worker {
                 }
                 Ok(())
             };
-            host.run_module_plan(root.clone(), check, |step| {
+            host.run_module_plan(candidates, check, |step| {
                 Ok(match step {
                     ModuleStep::Execute(module) => {
                         let result = self.raw(
                             workspace,
                             &host,
                             "module",
-                            json!({"name":module.name,"model":true}),
+                            json!({"name":module.name,"path":module.path}),
                             true,
                         )?;
                         #[cfg(test)]
                         if self.panic_in_module.swap(false, Ordering::AcqRel) {
                             panic!("injected panic after executing {}", module.name);
                         }
-                        match module_result(&result)? {
-                            None => ModuleCompletion::Executed,
-                            Some(message) => {
-                                log_module_failure(workspace, &module, &message);
-                                ModuleCompletion::Failed {
-                                    module,
-                                    message,
-                                    dependency: None,
-                                    project: false,
+                        if let Some(wait) = result.get("deferred") {
+                            ModuleCompletion::Deferred {
+                                module,
+                                call: serde_json::from_value(wait.clone())
+                                    .map_err(|error| error.to_string())?,
+                            }
+                        } else {
+                            match result["module_failure"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .or(module_result(&result)?)
+                            {
+                                None => ModuleCompletion::Executed,
+                                Some(message) => {
+                                    log_module_failure(workspace, &module, &message);
+                                    ModuleCompletion::Failed { module, message }
                                 }
                             }
                         }
                     }
-                    ModuleStep::Blocked {
-                        module,
-                        dependency,
-                        message,
-                    } => {
-                        log_module_failure(workspace, &module, &message);
-                        ModuleCompletion::Failed {
-                            module,
-                            message,
-                            dependency: Some(dependency),
-                            project: false,
-                        }
-                    }
-                    ModuleStep::Project => {
-                        let response = self.raw(workspace, &host, "model", json!({}), true)?;
-                        match module_result(&response)? {
-                            None => ModuleCompletion::ProjectLoaded,
-                            Some(message) => ModuleCompletion::Failed {
-                                module: root.clone(),
-                                message,
-                                dependency: None,
-                                project: true,
-                            },
-                        }
-                    }
+                    ModuleStep::Remove(module) => ModuleCompletion::Removed(module),
+                    ModuleStep::UnresolvedCall { module, call } =>
+                        ModuleCompletion::Unresolved { module, call },
                     ModuleStep::Complete => {
                         unreachable!("only runnable module steps are delivered")
                     }
@@ -601,13 +582,7 @@ impl Worker {
                     .map_err(core_error)?;
                 let items = errors
                     .into_iter()
-                    .map(|error| {
-                        DiagnosticItem::new(
-                            error.message,
-                            error.range,
-                            error.line.saturating_sub(1),
-                        )
-                    })
+                    .map(DiagnosticItem::from_saved)
                     .collect();
                 Ok(SavedReply::Diagnostic(DiagnosticReport {
                     source: Some(source),
@@ -714,7 +689,9 @@ impl Worker {
         if self.cancelled() {
             return Err(RequestFailure::cancelled());
         }
-        self.warm(workspace, host)?;
+        if !builder || self.process.is_none() {
+            self.warm(workspace, host)?;
+        }
         let mut process = self.process.take().unwrap();
         process.asynchronous_close = false;
         let session = process.session;
@@ -771,8 +748,9 @@ impl Worker {
         }
         let value = result?;
         for key in ["object_writes", "record_write_bytes"] {
-            *self.wave.entry(key.into()).or_default() +=
-                value["storage"][key].as_u64().unwrap_or(0);
+            if let Some(count) = value["storage"][key].as_u64() {
+                self.wave.insert(key.into(), count);
+            }
         }
         *self.wave.entry("modules_executed".into()).or_default() += value["module_events"]
             .as_array()

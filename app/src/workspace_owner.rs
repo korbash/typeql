@@ -82,7 +82,6 @@ fn compatibility(workspace: &Workspace) -> Value {
         env!("TYPEQL_APP_HASH"),
         crate::platform::normalized(&workspace.root),
         crate::platform::normalized(&workspace.library),
-        workspace.entrypoint,
         crate::platform::normalized(&workspace.store_path())
     ])
 }

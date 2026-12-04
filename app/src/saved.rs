@@ -368,6 +368,20 @@ pub(crate) struct DiagnosticItem {
     severity: u8,
     source: String,
     message: String,
+    #[serde(rename = "relatedInformation", default, skip_serializing_if = "Vec::is_empty")]
+    related: Vec<DiagnosticRelated>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DiagnosticRelated {
+    location: DiagnosticLocation,
+    message: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct DiagnosticLocation {
+    uri: String,
+    range: SyntaxRange,
 }
 
 impl DiagnosticItem {
@@ -380,6 +394,25 @@ impl DiagnosticItem {
             severity: 1,
             source: "TypeQL".into(),
             message,
+            related: Vec::new(),
         }
+    }
+
+    pub(crate) fn from_saved(diagnostic: typeql_core::read_model::SavedDiagnostic) -> Self {
+        let mut item = Self::new(diagnostic.message, diagnostic.range, diagnostic.line.saturating_sub(1));
+        item.related = diagnostic.related.into_iter().map(|(location, message)| {
+            let line = (location.line as usize).saturating_sub(1);
+            DiagnosticRelated {
+                location: DiagnosticLocation {
+                    uri: crate::platform::file_uri(std::path::Path::new(&location.path)),
+                    range: SyntaxRange {
+                        start: SyntaxPosition { line, character: 0 },
+                        end: SyntaxPosition { line, character: 1 },
+                    },
+                },
+                message: message.unwrap_or_else(|| "Related location".into()),
+            }
+        }).collect();
+        item
     }
 }

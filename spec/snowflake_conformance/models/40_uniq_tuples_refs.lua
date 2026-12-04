@@ -1,8 +1,8 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local User, user = base("User", tq.Integer, {email = tq.String}, {{ID = 42, EMAIL = "u"}})
 local Bot, bot = base("Bot", tq.Integer, {kind_name = tq.String}, {{ID = 42, KIND_NAME = "b"}})

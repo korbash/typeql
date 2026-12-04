@@ -13,7 +13,7 @@ use typeql_lsp::{
     protocol::{read_message, write_message},
 };
 pub(super) const SOURCE: &str =
-    "require('demo.model');local tq=require('typeql');tq.use('demo')\nlocal value=tq.namespace('demo').Item.field\nlocal result=value\n";
+    "tq.use('demo')\nlocal value=tq.namespace('demo').Item.field\nlocal result=value\n";
 pub(super) struct Lsp {
     pub(super) root: PathBuf,
     pub(super) target: Option<(PathBuf, usize, usize)>,
@@ -38,18 +38,18 @@ impl Lsp {
             .unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         let source = model(delay, "String");
         let source = if dependency {
             fs::write(
                 root.join("demo/types.lua"),
-                "return require('typeql').String",
+                "tq.namespace('type_fixture').field = function() return tq.String end",
             )
             .unwrap();
             format!(
-                "local field_type=require('demo.types');{}",
+                "local field_type=tq.use('type_fixture').field();{}",
                 source.replace("tq.String", "field_type")
             )
         } else {
@@ -150,8 +150,7 @@ impl Lsp {
     pub(super) fn change(&mut self, version: i64, source: &str) {
         self.send(json!({"method":"textDocument/didChange","params":{"textDocument":{"uri":self.uri(),"version":version},"contentChanges":[{"text":source}]}}));
     }
-    /// Hover reads only the model (architecture §7). view.lua is a consumer
-    /// outside it, so these scenarios hover the saved `Item.field` reference.
+    /// Hover the declaration file's saved `Item.field` reference by default.
     pub(super) fn hover(&mut self, id: i64) {
         let (path, line, character) = self.target.clone().unwrap_or_else(|| {
             let path = self.root.join("demo/model.lua");
@@ -231,7 +230,7 @@ pub(super) fn model(delay: f64, dtype: &str) -> String {
         let rounds = (delay * 300.0).ceil();
         format!("for i=1,{rounds} do local s=string.rep('x',1048576) end;")
     };
-    format!("local tq=require('typeql');\ntq.use('demo')\n{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
+    format!("\ntq.use('demo')\n{delay}\nlocal ns=tq.namespace('demo');ns.Item=tq.dimension()\nns.Item:with_namespace(ns):declare('field',tq.{dtype})\nlocal field=ns.Item.field\nreturn true\n")
 }
 
 pub(super) fn string_hover(reply: &Value) {
@@ -273,7 +272,7 @@ impl Lsp {
     }
     pub(super) fn cli(&self, command: &str) -> std::process::Output {
         Command::new(lsp_test_binary())
-            .arg(command)
+            .args(std::iter::once(command).chain((command == "sql").then_some("demo/model.lua")))
             .current_dir(&self.root)
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env_remove("TYPEQL_ROOT")

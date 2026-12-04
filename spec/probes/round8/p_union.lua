@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local s = tq.namespace("clock")
 tq.use(s)
 tq.set_default_namespace(s)

@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local seed = require("probe_rows")
+
+local seed = tq.use("probe_rows").seed()
 local n = tq.namespace('n')
 tq.use(n)
 tq.set_default_namespace(n)

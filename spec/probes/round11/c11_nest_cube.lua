@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local P, p = base("P", tq.Integer, {k = tq.Integer | nil, b = tq.Bool | nil, t = tq.Bool, v = tq.Integer, d1 = tq.String | nil, d2 = tq.String | nil}, {
   {ID = 1, K = 1, B = true, T = true, V = 10, D1 = "2026-01-01", D2 = "2026-01-01"},
   {ID = 2, K = 1, B = true, T = true, V = 20, D1 = "2026-01-01", D2 = "2026-01-02"},
@@ -212,7 +212,7 @@ local P, p = base("P", tq.Integer, {k = tq.Integer | nil, b = tq.Bool | nil, t =
 local Cal, cal = base("Cal", tq.Day, {name = tq.String, n = tq.String | nil}, {{ID = tq.value(tq.Day, "2026-01-01"), NAME = "jan1", N = "1"}, {ID = tq.value(tq.Day, "2026-01-02"), NAME = "jan2", N = "2"}, {ID = tq.value(tq.Day, "2026-01-03"), NAME = "jan3", N = "3"}, {ID = tq.value(tq.Day, "2026-01-04"), NAME = "jan4"}})
 local O = tq.file_namespace("output")
 local function cn(k) return cal.id:inverse(k):with_namespace(s) end
-local report = require("cube")
+local report = tq.use("probe_cube").build
 local function roles(input) return {kk = input:case{{input.b, cn(input.d1:to_date()).name}}, bb = input:case{{input.b, input:case{{input.k:eq(1), cn(input.d1:to_date()).n}}}}} end
 local cube = report(P, s, roles, {"kk", "bb"}, {{}, {"kk"}, {"bb"}, {"kk", "bb"}}, {cnt = function(input, key) return input:count{by = key} end, sm = function(input, key) return input.v:sum{by = key} end})
 return cube

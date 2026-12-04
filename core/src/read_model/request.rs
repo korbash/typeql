@@ -50,7 +50,6 @@ pub enum Namespace {
     Sdk,
     Global(String),
     File(Option<String>),
-    Module(String),
 }
 
 #[derive(Clone)]

@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local s = tq.namespace("schema_only")
 s.Thing = tq.dimension()
 local t = s.Thing:with_namespace(s)

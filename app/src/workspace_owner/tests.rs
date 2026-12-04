@@ -141,7 +141,7 @@ fn panicking_owner_handler_does_not_stop_later_requests_or_rebuilds() {
     let path = fixture.root.join("project.lua");
     fs::write(
         &path,
-        "local tq=require('typeql');tq.namespace('fixture').edited=tq.Number;return true",
+        "tq.namespace('fixture').edited=tq.Number;return true",
     )
     .unwrap();
     fixture.model.did_save(&path).unwrap();

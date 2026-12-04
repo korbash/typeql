@@ -1,6 +1,6 @@
-local tq = require("typeql")
+
 local S, I = tq.String, tq.Integer
-local f = require("k17")({
+local f = tq.use("probe_k17").build({
   {tag = "a", ty = tq.product{batch = S, detail = tq.product{line = S, code = I}},
    cols = {BATCH = function(x) return x.batch end, LINE = function(x) return x.detail.line end, CODE = function(x) return x.detail.code end},
    rows = {{BATCH = "A", LINE = "L", CODE = 1, VALUE = 110}}},

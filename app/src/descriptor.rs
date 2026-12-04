@@ -30,7 +30,7 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
     for (key, value) in object {
         if !matches!(
             key.as_str(),
-            "project" | "library" | "entrypoint" | "sdk" | "execution"
+            "project" | "library" | "sdk" | "execution"
         ) {
             return Err(format!("unknown descriptor field: {key}"));
         }
@@ -62,14 +62,6 @@ pub fn parse(source: &str) -> Result<serde_json::Value, String> {
             }
         } else if !value.is_null() && !value.is_string() {
             return Err(format!("descriptor {key} must be a string"));
-        }
-    }
-    if let Some(entrypoint) = value["entrypoint"].as_str() {
-        if entrypoint
-            .split('.')
-            .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-        {
-            return Err("entrypoint must be a Lua module name".into());
         }
     }
     Ok(value)
@@ -160,7 +152,7 @@ mod tests {
     #[test]
     fn descriptor_contract_and_sdk_precedence() {
         for source in [
-            r#"{"library":"/work/my sdk","entrypoint":"acme.model"}"#,
+            r#"{"library":"/work/my sdk"}"#,
             r#"{"project":"../consumer"}"#,
             "{}",
         ] {
@@ -196,8 +188,8 @@ mod tests {
             assert!(parse(source).is_ok(), "{source}");
         }
         assert_eq!(
-            parse(r#"{"entrypoint":"a","entrypoint":"b"}"#).unwrap_err(),
-            "duplicate descriptor field: entrypoint"
+            parse(r#"{"library":"a","library":"b"}"#).unwrap_err(),
+            "duplicate descriptor field: library"
         );
         assert_eq!(
             first_duplicate_key(r#"{"execution":{"max_rows":1,"max_rows":2}}"#),

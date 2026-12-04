@@ -163,7 +163,7 @@ return view
 }
 
 const FILTERED_CHAIN: &str = r#"
-local tq = require('typeql')
+
 local data = tq.namespace('data')
 tq.use(data)
 tq.set_default_namespace(data)
@@ -403,7 +403,7 @@ fn compile(model: &Model) -> String {
 
 /// Deals and users in one file; `FROM` is replaced by the `from` calls.
 const DEALS: &str = r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.User=tq.dimension()
@@ -509,7 +509,7 @@ fn mutual_references_with_directly_stored_keys_build() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.User=tq.dimension()
@@ -559,7 +559,7 @@ fn a_cycle_of_keys_through_references_is_an_error_listing_its_links() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.A=tq.dimension()
@@ -595,7 +595,7 @@ fn a_reference_to_a_set_assembled_from_parts_uses_its_from() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Purchase=tq.dimension()
@@ -643,7 +643,7 @@ return Refund:with_namespace(shown)
 /// Users stored in USERS, PROFILES (both of every user) and EMAILS (only
 /// users with an email). `TABLES` adds columns, `FROM` is the list.
 const USERS: &str = r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.User=tq.dimension()
@@ -759,7 +759,7 @@ fn a_property_of_a_part_must_follow_from_its_filter_outside_the_part() {
 #[test]
 fn a_chain_of_filters_is_one_conjunctive_row_condition() {
     const P: &str = r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 tq.set_default_namespace(s)
@@ -817,7 +817,7 @@ fn a_table_inverse_creates_no_logical_cell_and_names_its_misuse() {
             "demo/model.lua",
             &format!(
                 r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.P=tq.dimension()
@@ -872,7 +872,7 @@ fn a_part_of_a_subset_does_not_partition_the_target() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local ev=tq.namespace('ev')
 tq.use(ev)
 ev.Event=tq.dimension()
@@ -901,7 +901,7 @@ return true
 }
 
 const BUYERS: &str = r#"
-local tq=require('typeql')
+
 local d=tq.namespace('d')
 tq.use(d)
 d.User=tq.dimension(); d.Bot=tq.dimension(); d.Admin=tq.dimension(); d.Deal=tq.dimension()
@@ -987,7 +987,7 @@ fn rule_seven_compares_part_literals_by_value() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.P=tq.dimension()
@@ -1034,7 +1034,7 @@ fn a_single_filtered_table_reads_its_literal_from_the_filter() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.W=tq.dimension()
@@ -1065,7 +1065,7 @@ fn a_column_never_shadows_the_metric_read_through_the_table() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Deal=tq.dimension()
@@ -1100,7 +1100,7 @@ fn a_catalog_repeating_an_inverse_value_is_an_error() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local kinds=tq.namespace('kinds')
 tq.use(kinds)
 kinds.Kind=tq.dimension()
@@ -1128,7 +1128,7 @@ return true
 #[test]
 fn the_identity_does_not_depend_on_the_declaration_order() {
     const USERS: &str = r#"
-local tq=require('typeql')
+
 local deals=tq.namespace('deals')
 tq.use(deals)
 deals.User=tq.dimension()
@@ -1171,7 +1171,7 @@ fn the_bound_on_unfolded_values_is_named() {
         "demo/model.lua",
         &format!(
             r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Deal=tq.dimension()
@@ -1203,7 +1203,7 @@ fn a_column_shifted_by_a_parameter_needs_an_explicit_inverse() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Sensor=tq.dimension()
@@ -1236,7 +1236,7 @@ fn a_misused_formula_inverse_names_its_cause() {
             "demo/model.lua",
             &format!(
                 r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Deal=tq.dimension()
@@ -1297,7 +1297,7 @@ fn a_cube_table_recovers_the_cube() {
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
-const CUBE_PROJECT: &str = r#"local tq = require('typeql')
+const CUBE_PROJECT: &str = r#"
 local s = tq.namespace('s')
 tq.use(s)
 s.Deal = tq.dimension()
@@ -1313,7 +1313,7 @@ t.COUNTRY = t.country
 t.AMOUNT = t.amount
 dwh.DEALS = t
 Deal:from{dwh.DEALS}
-local report = require('demo.report')
+local report = tq.use('fixture_report').build
 local r = tq.namespace('r')
 tq.set_default_namespace(r)
 local cube = report(Deal, s, function(x) return {country=x.country} end, {'country'}, {{}, {'country'}},
@@ -1330,9 +1330,9 @@ return r.Cube
 "#;
 
 const CUBE_REPORT: &str = r#"-- The fixtures choose their own axes and levels using ordinary Lua data.
-local tq = require('typeql')
 
-return function(source, namespace, keys, roles, levels, measures)
+
+tq.namespace('fixture_report').build=function(source, namespace, keys, roles, levels, measures)
   local function view(rows)
     if namespace then return rows:with_namespace(namespace) end
     return rows
@@ -1396,7 +1396,7 @@ fn a_table_of_a_union_of_bases_recovers_its_facts_through_the_branch_keys() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql')
+
 local deals=tq.namespace('deals')
 tq.use(deals)
 deals.User=tq.dimension()
@@ -1450,7 +1450,7 @@ return Actor:with_namespace(shown)
 #[test]
 fn tagged_product_branches_recover_keys_from_leaf_columns() {
     let source = r#"
-local tq = require('typeql')
+
 local s = tq.namespace('entries')
 tq.use(s)
 s.Entry = tq.dimension()
@@ -1523,7 +1523,7 @@ return out
 }
 
 const GUARDED_LOOKUP: &str = r#"
-local tq = require('typeql')
+
 local n = tq.namespace('guarded_lookup')
 tq.use(n)
 n.Entry = tq.dimension()
@@ -1715,7 +1715,7 @@ groups.label = groups.detail.label
 #[test]
 fn projected_integer_keys_keep_bits_in_filters_joins_and_groups() {
     const NATIVES: &str = r#"
-local tq = require('typeql')
+
 local n = tq.namespace('integer_keys')
 tq.use(n)
 n.Entry = tq.dimension()
@@ -1781,7 +1781,7 @@ RESULT
 #[test]
 fn lookup_keys_in_later_case_conditions_keep_their_sql_guard() {
     let source = r#"
-local tq = require('typeql')
+
 local n = tq.namespace('late_guard')
 tq.use(n)
 n.Entry = tq.dimension()
@@ -2010,7 +2010,7 @@ fn one_stored_product_column_recovers_the_reference_to_its_tagged_part() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq = require('typeql')
+
 local n = tq.namespace('n')
 tq.use(n)
 tq.set_default_namespace(n)
@@ -2073,7 +2073,7 @@ return v
 #[test]
 fn text_number_lookup_keeps_adjacent_big_integers_and_rejects_invalid_text_without_throwing() {
     let source = r#"
-local tq = require('typeql')
+
 local n = tq.namespace('exact_text_number')
 tq.use(n)
 n.Entry = tq.dimension()
@@ -2133,7 +2133,7 @@ return out
 #[test]
 fn catalogs_accept_typed_days_and_timestamps_and_totals_on_rows_are_null() {
     let source = r#"
-local tq = require('typeql')
+
 local n = tq.namespace('typed_catalog')
 tq.use(n)
 n.Entry = tq.dimension()
@@ -2202,7 +2202,7 @@ fn stored_reference_uses_the_discriminator_with_a_text_key_column() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq = require('typeql')
+
 local s = tq.namespace('s')
 tq.use(s)
 tq.set_default_namespace(s)
@@ -2271,7 +2271,7 @@ fn fully_bound_vertical_table_joins_inside_and_part_outside() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq = require('typeql')
+
 local s = tq.namespace('s')
 tq.use(s)
 s.User = tq.dimension()
@@ -2320,7 +2320,7 @@ fn total_time_bounds_stay_outside_join_presence_guard() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq = require('typeql')
+
 local s = tq.namespace('s')
 tq.use(s)
 s.User = tq.dimension(); s.Deal = tq.dimension()
@@ -2366,7 +2366,7 @@ return report
 #[test]
 fn a_filter_on_the_whole_key_reads_only_the_part_it_selects() {
     let source = r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('route'),tq.namespace('route_tables')
 tq.use(schema)
 local kind
@@ -2430,7 +2430,7 @@ return rows
 fn routed_parts(query: &str) -> String {
     format!(
         r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('route'),tq.namespace('route_tables')
 tq.use(schema)
 local kind
@@ -2550,7 +2550,7 @@ return rows
 #[test]
 fn a_case_keeps_only_reachable_branches_outside_parts() {
     let source = r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('shop'),tq.namespace('shop_tables')
 tq.use(schema)
 schema.Item=tq.dimension()
@@ -2593,7 +2593,7 @@ return rows
 #[test]
 fn a_total_inside_a_tuple_on_unit_counts_its_input() {
     let source = r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('items'),tq.namespace('items_tables')
 tq.use(schema)
 schema.Item=tq.dimension()
@@ -2628,7 +2628,7 @@ return output
 #[test]
 fn facts_of_different_bases_with_one_key_stay_distinct() {
     let source = r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('actors'),tq.namespace('actors_tables')
 tq.use(schema)
 schema.User=tq.dimension()
@@ -2681,7 +2681,7 @@ return output
 #[test]
 fn a_stored_group_metric_read_through_a_reference_is_the_referenced_facts() {
     let source = r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('stored_totals'),tq.namespace('stored_totals_tables')
 tq.use(schema)
 schema.User=tq.dimension()
@@ -2774,7 +2774,7 @@ fn groups_by_a_reference_to_identities_of_different_kinds_are_not_merged() {
 fn actor_groups(bot_id: &str, bot_row: &str, bot_key: &str) -> String {
     format!(
         r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('actors'),tq.namespace('actors_tables')
 schema.User=tq.dimension()
 schema.Bot=tq.dimension()
@@ -2813,7 +2813,7 @@ fn an_image_of_found_facts_has_no_group_for_a_dangling_reference() {
     // `id⁻¹(uid)` of a uid without a user is null, and an image enumerates
     // only non-null facts: the dangling deal forms no group (semantics §6).
     let source = r#"
-local tq=require('typeql')
+
 local schema,tables=tq.namespace('dangling'),tq.namespace('dangling_tables')
 tq.use(schema)
 schema.User=tq.dimension()

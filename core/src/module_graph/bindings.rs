@@ -135,11 +135,10 @@ impl Graph {
             "materialized_as expects a dimension"
         };
         let domain = self.syntax_cell(table.domain.ok_or(message)?)?;
-        self.require_binding_dimension(&domain, message)?;
-        let stored = match crate::context::with(|c| c.store.require_result(&domain))?.r#type {
-            crate::semantic_plan::values::StaticType::Set(dtype) => dtype,
-            _ => return Err(message.into()),
-        };
+        let domain_ready = self.error_message(&domain)?.is_none();
+        if domain_ready {
+            self.require_binding_dimension(&domain, message)?;
+        }
         let mut names = Vec::new();
         let mut cells = Vec::new();
         let mut unused = Vec::new();
@@ -151,24 +150,6 @@ impl Graph {
             }
             let cell =
                 self.scalar_argument(column.value.as_ref().ok_or("table column has no formula")?)?;
-            // A failed column keeps its own diagnostic; the table built
-            // over it fails with that cause and follows its repair.
-            let failed = self.error_message(&cell)?.is_some();
-            // A column is a formula over the fact of a row.
-            let over_rows = failed
-                || match crate::context::with(|c| c.store.require_result(&cell))?.r#type {
-                    crate::semantic_plan::values::StaticType::Metric(dtype) => {
-                        stored.subtype(&dtype.domain)?
-                    }
-                    _ => false,
-                };
-            if !over_rows {
-                return Err(format!(
-                    "колонка {} должна быть формулой над фактом хранимого множества",
-                    column.name
-                )
-                .into());
-            }
             names.push(column.name.clone());
             cells.push(cell);
             columns_at.push((column.name.clone(), cell, column.location.clone()));
@@ -350,8 +331,11 @@ impl Graph {
         target_scope: &DisplayScope,
         tables: Vec<Option<DimensionInput>>,
     ) -> Result<()> {
+        let target_reference = self.returned_reference(target.clone())?;
         let target = self.syntax_cell(target)?;
-        self.require_binding_dimension(&target, "from target must be a dimension")?;
+        if self.error_message(&target)?.is_none() {
+            self.require_binding_dimension(&target, "from target must be a dimension")?;
+        }
         if tables.is_empty() {
             return Err("from ожидает непустой список опубликованных таблиц".into());
         }
@@ -383,7 +367,7 @@ impl Graph {
         let key = binding_key(&(
             "recovery",
             &origin.declared_by,
-            &target,
+            &target_reference,
             &target_view,
             &bindings,
         ))?;
@@ -942,6 +926,10 @@ impl Graph {
         let Some(visible) = store.cell_get_name(&BindingCell::named(key, "visible").0)? else {
             return Ok(Refresh::Ready(root, recovery));
         };
+        self.require_binding_dimension(
+            &recovery.target.cell(store)?,
+            "from target must be a dimension",
+        )?;
         // The named tables, as they are published now.
         let bindings = match self.table_bindings(&recovery.tables)? {
             Ok(bindings) => bindings,

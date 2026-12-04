@@ -77,26 +77,26 @@ pub(super) fn run_actor(
                         state.rebuilds.push_back(answer);
                     }
                 }
-                Some(Message::PlanModules(root, answer)) => {
-                    let result = state.plan_modules(root);
+                Some(Message::PlanModules(candidates, answer)) => {
+                    let result = state.plan_modules(candidates);
                     let _ = answer.send(result.map_err(RequestFailure::from));
                 }
                 Some(Message::ModuleFinished(mut plan, completion, answer)) => {
                     let result = state.rebuild_step(|engine| {
-                        let project = match completion {
-                            ModuleCompletion::Executed => false,
-                            ModuleCompletion::ProjectLoaded => true,
-                            ModuleCompletion::Failed {
-                                module,
-                                message,
-                                dependency,
-                                project,
-                            } => {
-                                engine.record_module_failure(module, message, dependency)?;
-                                project
+                        match completion {
+                            ModuleCompletion::Executed => {}
+                            ModuleCompletion::Removed(module) => engine.delete_module(&module)?,
+                            ModuleCompletion::Deferred { module, call } => {
+                                engine.defer_module(module, call)?;
                             }
-                        };
-                        let step = engine.advance_modules(&mut plan, project)?;
+                            ModuleCompletion::Unresolved { module, call } => {
+                                engine.record_unresolved_call(module, call)?;
+                            }
+                            ModuleCompletion::Failed { module, message } => {
+                                engine.record_module_failure(module, message, None)?;
+                            }
+                        }
+                        let step = engine.advance_modules(&mut plan)?;
                         Ok((plan, step))
                     });
                     let _ = answer.send(result.map_err(RequestFailure::from));
@@ -231,7 +231,7 @@ impl State {
     ) -> Result<(Self, typeql_core::SavedFiles), CoreError> {
         let mut state = Self::new(workspace)?;
         let engine = &state.engines[&1].engine;
-        let files = engine.saved_files()?;
+        let files = engine.saved_files()?.with_project_root(state.workspace.root.clone());
         *published.write().unwrap() = Some(PublishedRevision {
             model: engine.published()?,
             sdk: SdkIndex::initial(&state.workspace.library),
@@ -511,14 +511,14 @@ impl State {
         Ok(())
     }
 
-    fn plan_modules(&mut self, root: ModulePath) -> Result<(ModulePlan, ModuleStep), CoreError> {
+    fn plan_modules(&mut self, candidates: Vec<ModulePath>) -> Result<(ModulePlan, ModuleStep), CoreError> {
         #[cfg(all(test, unix))]
         let path = self.workspace.root.clone();
         self.rebuild_step(|engine| {
             #[cfg(all(test, unix))]
             tests::inject(&path, tests::PanicPoint::Plan);
-            let mut plan = engine.plan_modules(Some(root))?;
-            let step = engine.advance_modules(&mut plan, false)?;
+            let mut plan = engine.plan_modules(candidates)?;
+            let step = engine.advance_modules(&mut plan)?;
             Ok((plan, step))
         })
     }
@@ -663,13 +663,13 @@ impl State {
         if self.rebuilding {
             self.engines[&1]
                 .engine
-                .saved_names_begin(&self.workspace.entrypoint)?;
+                .saved_names_begin("<project>")?;
             self.engines
                 .get_mut(&1)
                 .unwrap()
                 .engine
                 .configure_command(inputs, snapshot)?;
-            self.name_scopes = vec![(self.workspace.entrypoint.clone(), true)];
+            self.name_scopes = vec![("<project>".into(), true)];
         } else {
             self.engines
                 .get_mut(&1)
@@ -908,7 +908,7 @@ impl State {
             let builder = entry.builder;
             return self.declaration_scope(builder, request);
         }
-        // A nested require must not start another Lua module in the failed wave.
+        // A failed wave must stop processing Lua.
         if measured
             && matches!(
                 incoming,
@@ -986,11 +986,7 @@ impl State {
                         engine.owner = None;
                     }
                 }
-                return if command == Transaction::Begin {
-                    wire_value(engine.engine.namespace_callables()?)
-                } else {
-                    Ok(Value::Bool(true))
-                };
+                return Ok(json!([]));
             }
             // The initial bind already started the first disk script command.
             if command == Transaction::Begin && entry.script && engine.owner == Some(session) {
@@ -1125,7 +1121,6 @@ impl State {
                         None,
                     )?;
                 }
-                self.engines[&1].engine.module_execution_finished(&name);
             }
             TransportRequest::Handshake { .. } => unreachable!("handshake handled before binding"),
         }

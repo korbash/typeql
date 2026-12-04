@@ -39,7 +39,6 @@ bin/typeql --run examples/dimensions/builtins.lua
 идентичность фактов.
 
 ```lua
-local tq = require('typeql')
 local Grid = tq.product { country = tq.String, channel = tq.String }
 return Grid
 ```

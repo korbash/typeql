@@ -76,7 +76,7 @@ impl Store {
     pub(super) fn cell_remove_user(&self, input: &Input, user: &User) -> Result<()> {
         self.cell_transition_user(input, user, false)
     }
-    pub(super) fn cell_transition_user(
+    pub(in crate::storage) fn cell_transition_user(
         &self,
         input: &Input,
         user: &User,

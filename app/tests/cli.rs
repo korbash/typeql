@@ -7,13 +7,13 @@ fn ready_explorer_reopens_without_replaying_model_and_preserves_its_description(
     fs::create_dir_all(dir.join("lua/demo")).unwrap();
     fs::write(
         dir.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     fs::write(
         dir.join("lua/demo/model.lua"),
         r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('core')
 ns.Rows=tq.dimension()
 local Rows=ns.Rows:with_namespace(ns)
@@ -62,10 +62,10 @@ return Rows
     let workspace = typeql_lsp::workspace::Workspace::load(&dir).unwrap();
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
     assert_eq!(first, read(&["preview", "core.Rows", "--inspect"]));
-    assert_eq!(crate::executions::module_executions(&dir, "demo.model"), 1);
+    assert_eq!(crate::executions::module_executions(&dir, "lua.demo.model"), 1);
     typeql_lsp::workspace_owner::stop(&workspace).unwrap();
 }
-// Removed separate query-list entity: saved entrypoint SQL and owner failures
+// Removed separate query-list entity: saved view SQL and owner failures
 // execute in declarations_api::h_cli_sql and target_acceptance::C4.
 
 #[test]
@@ -120,13 +120,13 @@ fn deep_formula_check(depth: usize) -> (std::path::PathBuf, serde_json::Value) {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"model"}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     fs::write(
         dir.join("model.lua"),
         format!(
-            "local tq=require('typeql')\nlocal ns=tq.namespace('deep')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number);Item:declare('id',tq.Integer,{{inverse=true}});local t=Item:materialized_as{{database='fixture',table='ITEMS'}};t.ID=Item.id;t.AMOUNT=Item.amount;ns.ITEMS=t;Item:from{{ns.ITEMS}}\nlocal e=Item.amount for i=1,{depth} do e=e+1 end Item.big=e\nreturn Item\n"
+            "\nlocal ns=tq.namespace('deep')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number);Item:declare('id',tq.Integer,{{inverse=true}});local t=Item:materialized_as{{database='fixture',table='ITEMS'}};t.ID=Item.id;t.AMOUNT=Item.amount;ns.ITEMS=t;Item:from{{ns.ITEMS}}\nlocal e=Item.amount for i=1,{depth} do e=e+1 end Item.big=e\nreturn Item\n"
         ),
     )
     .unwrap();
@@ -194,13 +194,13 @@ fn preview_compile_rejects_declaration_errors_like_sql_and_check() {
     let dir = crate::temp_project::TempProject::new("typeql compile declaration failure");
     fs::write(
         dir.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"project"}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     fs::write(
         dir.join("project.lua"),
         r#"
-local tq=require('typeql')
+
 local out=tq.Unit:with_namespace(tq.namespace('output'))
 out.bad=out:literal(1,tq.Integer)+'invalid'
 return out

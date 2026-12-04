@@ -1,15 +1,14 @@
 //! Execution records keyed by module name. Semantic exports remain live Names.
+use super::cells::User;
 use super::*;
 mod plan;
-pub(super) use plan::Wave;
-#[cfg(test)]
-use crate::lua_boundary::ModuleInput;
 use crate::lua_boundary::{
-    CallableCode, CallableKey, DimensionInput, LogicalShape, ModuleInfo, ModuleOutput, ModuleSave,
+    CallableCode, CallableKey, DeferredCall, DimensionInput, LogicalShape, ModuleInfo, ModuleOutput, ModuleSave,
     OutputKey, OutputTables,
 };
 use crate::CoreError;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub(super) use plan::Wave;
+use std::collections::{BTreeMap, BTreeSet};
 pub(super) const MODULES: TableDefinition<&str, &[u8]> = TableDefinition::new("modules");
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -18,71 +17,32 @@ pub(super) struct ModuleRecord {
     pub path: String,
     pub code: String,
     pub source_hash: Option<String>,
+    pub executed: bool,
     pub output: Option<ModuleOutput>,
     pub callables: BTreeMap<String, CallableCode>,
-    /// Modules the last execution required, in call order. `None` before an
-    /// execution finished.
-    pub required: Option<Vec<String>>,
+    pub(super) unavailable_export: Option<(String, String)>,
     pub conservative: Vec<String>,
     pub exports: Vec<CellNameKey>,
-    pub(super) syntax_origin: Option<String>,
     pub(super) inputs: CodeInputs,
-}
-
-#[derive(Default)]
-pub(super) struct ExecutedRequires {
-    ordered: Vec<String>,
-    seen: HashSet<String>,
-}
-
-impl ExecutedRequires {
-    fn insert(&mut self, module: &str) {
-        if self.seen.insert(module.into()) {
-            self.ordered.push(module.into());
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct CodeInputs {
-    byte_files: BTreeMap<String, Option<String>>,
-    source_files: BTreeMap<String, Option<String>>,
     callables: BTreeMap<String, Option<String>>,
+    calls: BTreeMap<(String, String), Option<CallableKey>>,
 }
 
 impl CodeInputs {
-    pub(super) fn insert(&mut self, input: &CodeInput, hash: Option<String>) {
-        match input {
-            CodeInput::Bytes(path) => self.byte_files.insert(path.clone(), hash),
-            CodeInput::Source(path) => self.source_files.insert(path.clone(), hash),
-            CodeInput::CallableModule(name) => self.callables.insert(name.clone(), hash),
-        };
-    }
-
     pub(super) fn current(&self, db: &Store) -> Result<Self> {
-        fn digests(
-            files: &BTreeMap<String, Option<String>>,
-            db: &Store,
-            bytes: bool,
-        ) -> Result<BTreeMap<String, Option<String>>> {
-            files
-                .keys()
-                .map(|path| {
-                    let file = db.source_record(path)?;
-                    let hash = file.and_then(|file| {
-                        if bytes {
-                            file.disk_hash
-                        } else {
-                            file.semantic_hash
-                        }
-                    });
-                    Ok((path.clone(), hash))
-                })
-                .collect()
-        }
         Ok(Self {
-            byte_files: digests(&self.byte_files, db, true)?,
-            source_files: digests(&self.source_files, db, false)?,
+            calls: self
+                .calls
+                .keys()
+                .map(|(ns, name)| {
+                    let key = db.callable_selected(ns, name)?;
+                    Ok(((ns.clone(), name.clone()), key))
+                })
+                .collect::<Result<_>>()?,
             callables: self
                 .callables
                 .keys()
@@ -91,45 +51,21 @@ impl CodeInputs {
         })
     }
 
-    pub(super) fn record_in_caller(&self, db: &Store) {
-        for (path, hash) in &self.source_files {
-            db.record_code_input(CodeInput::Source(path.clone()), hash.clone());
-        }
-        for (path, hash) in &self.byte_files {
-            db.record_code_input(CodeInput::Bytes(path.clone()), hash.clone());
+    pub(super) fn record_in_caller(&self, db: &Store) -> Result<()> {
+        for ((ns, name), key) in &self.calls {
+            db.observe_namespace_call(ns, name, key.clone())?;
         }
         for (name, version) in &self.callables {
-            db.record_code_input(CodeInput::CallableModule(name.clone()), version.clone());
-        }
-    }
-
-    pub(super) fn observe(&self, db: &Store) -> Result<()> {
-        if !db.read_only {
-            for path in self.source_files.keys().chain(self.byte_files.keys()) {
-                db.file(path)?;
-            }
-            for (path, expected) in &self.byte_files {
-                db.command_bytes
-                    .borrow_mut()
-                    .entry(path.clone())
-                    .or_insert_with(|| expected.clone());
-            }
+            db.record_callable_version(name, version.clone());
         }
         Ok(())
     }
-}
-
-pub(super) enum CodeInput {
-    Bytes(String),
-    Source(String),
-    CallableModule(String),
 }
 
 #[derive(Serialize)]
 pub(crate) struct ModuleInventory {
     pub(crate) name: String,
     pub(crate) path: String,
-    pub(crate) requires: Vec<String>,
     pub(crate) conservative: Vec<String>,
 }
 
@@ -143,45 +79,42 @@ pub struct ModulePath {
 #[derive(Debug)]
 pub enum ModuleStep {
     Execute(ModulePath),
-    Blocked {
-        module: ModulePath,
-        dependency: String,
-        message: String,
-    },
-    Project,
+    Remove(ModulePath),
+    UnresolvedCall { module: ModulePath, call: DeferredCall },
     Complete,
 }
 
-/// Cursor for the builder's execute/project steps. The Store owns the wave
-/// so nested Lua requests and the cursor share the same execution graph.
-pub struct ModulePlan {
-    run_project: bool,
-}
+pub struct ModulePlan;
 
 impl ModulePlan {
-    pub(crate) fn new(db: &Store, root: Option<ModulePath>) -> Result<Self> {
-        let wave = root.map(|root| Wave::prepare(db, root)).transpose()?;
-        db.module_wave.replace(wave);
-        Ok(Self { run_project: true })
+    pub(crate) fn new(db: &Store, candidates: Vec<ModulePath>) -> Result<Self> {
+        db.module_wave
+            .replace(Some(Wave::prepare(db, candidates)?));
+        Ok(Self)
     }
 
     pub(crate) fn next(&mut self, db: &Store) -> Result<ModuleStep> {
-        if let Some(step) = db.module_wave.borrow_mut().as_mut().and_then(Wave::next) {
-            return Ok(step);
-        }
-        if std::mem::take(&mut self.run_project) {
-            return Ok(ModuleStep::Project);
-        }
-        // All execution is complete, so dormant Names can now be removed.
-        let wave = db.module_wave.borrow_mut().take();
-        if let Some(wave) = wave {
-            let retired = wave.retired().collect::<BTreeSet<_>>();
-            for name in retired {
-                crate::interrupt::check()?;
-                db.delete_module(name)?;
+        let Some(mut wave) = db.module_wave.borrow_mut().take() else {
+            return Ok(ModuleStep::Complete);
+        };
+        wave.refresh_publications(db)?;
+        let step = wave.next();
+        let step = match step {
+            Some(ModuleStep::Execute(module))
+                if db
+                    .source_record(&module.path)?
+                    .is_none_or(|file| file.active_hash.is_none()) =>
+            {
+                Some(ModuleStep::Remove(module))
             }
+            step => step,
+        };
+        if let Some(step) = step {
+            db.module_wave.replace(Some(wave));
+            Ok(step)
+        } else {
+            Ok(ModuleStep::Complete)
         }
-        Ok(ModuleStep::Complete)
     }
 }
 
@@ -211,101 +144,75 @@ impl ModuleCapture {
     }
 }
 
-impl ModuleRecord {
-    /// A module whose result is only symbolic values and namespaces: its
-    /// consumers depend on its names, not on its code.
-    pub(super) fn symbolic_output(&self) -> bool {
-        fn symbolic(output: &ModuleOutput) -> bool {
-            match output {
-                ModuleOutput::Symbolic { .. }
-                | ModuleOutput::Namespace(_)
-                | ModuleOutput::Alias(_) => true,
-                ModuleOutput::Container { entries, .. } => {
-                    entries.iter().all(|(_, value)| symbolic(value))
-                }
-                _ => false,
-            }
-        }
-        self.output.as_ref().is_some_and(symbolic)
-    }
-}
-
-/// Dependency versions are already available when Lua finishes this module.
-/// A closing require cycle is rejected before recording its edge. Symbolic
-/// imports retain Names, so their cells are deliberately absent from the hash.
-fn code_version(db: &Store, row: &ModuleRecord) -> Result<String> {
-    crate::interrupt::count_work(crate::interrupt::WorkKind::ModuleVersions);
-    let mut imports = BTreeMap::new();
-    for name in row.required.iter().flatten() {
-        match db.module_definition(name)? {
-            Some(child) if child.symbolic_output() => {}
-            child => {
-                imports.insert(name, child.map(|child| child.code));
-            }
-        }
-    }
-    Ok(format!("{:x}", Sha256::digest(canonical_key(&(&row.source_hash, &row.inputs, imports))?)))
-}
-
 fn syntax_cause(module: &str, message: &str) -> String {
     format!("{message} in module {module}")
 }
 
 impl Store {
-    pub(super) fn record_code_input(&self, input: CodeInput, hash: Option<String>) {
+    pub(super) fn record_callable_version(&self, module: &str, hash: Option<String>) {
         if let Some((owner, _)) = self.saved_name_context() {
             self.module_inputs
                 .borrow_mut()
                 .entry(owner)
                 .or_default()
-                .insert(&input, hash.clone());
+                .callables.insert(module.into(), hash.clone());
         }
         for frame in self.call_frames.borrow_mut().iter_mut() {
-            frame.inputs.insert(&input, hash.clone());
+            frame.inputs.callables.insert(module.into(), hash.clone());
         }
     }
 
-    fn callable_version(&self, name: &str) -> Result<Option<String>> {
-        let mut pending = BTreeSet::from([name.to_owned()]);
-        let mut records = BTreeMap::new();
-        while let Some(name) = pending.pop_first() {
-            if records.contains_key(&name) {
-                continue;
-            }
-            let fingerprint = self.module_definition(&name)?.map(|module| {
-                pending.extend(module.inputs.callables.into_keys());
-                (
-                    module.code,
-                    module.inputs.byte_files,
-                    module.inputs.source_files,
-                )
-            });
-            records.insert(name, fingerprint);
-        }
-        if records.get(name).is_none_or(Option::is_none) {
-            return Ok(None);
-        }
-        Ok(Some(format!(
-            "{:x}",
-            Sha256::digest(canonical_key(&records)?)
-        )))
+    pub(super) fn callable_version(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.module_definition(name)?.map(|module| module.code))
     }
 
-    pub(crate) fn observe_namespace_callable(&self, key: &CallableKey) -> Result<()> {
-        if key.module.is_empty()
-            || self
-                .saved_name_context()
-                .is_some_and(|(owner, _)| owner == key.module)
-        {
-            return Ok(());
+    pub(crate) fn observe_namespace_call(
+        &self,
+        namespace: &str,
+        name: &str,
+        key: Option<CallableKey>,
+    ) -> Result<()> {
+        let address = (namespace.to_owned(), name.to_owned());
+        for frame in self.call_frames.borrow_mut().iter_mut() {
+            frame.inputs.calls.insert(address.clone(), key.clone());
         }
-        if self.saved_rebuild.get() {
-            if let Some((caller, _)) = self.saved_name_context() {
-                self.link_module(&caller, &key.module, true)?;
+        if let Some((caller, _)) = self.saved_name_context() {
+            self.module_inputs
+                .borrow_mut()
+                .entry(caller.clone())
+                .or_default()
+                .calls
+                .insert(address, key.clone());
+            if let Some(key) = key.filter(|key| !key.module.is_empty() && key.module != caller) {
+                let version = self.callable_version(&key.module)?;
+                self.record_callable_version(&key.module, version);
             }
         }
-        let version = self.callable_version(&key.module)?;
-        self.record_code_input(CodeInput::CallableModule(key.module.clone()), version);
+        Ok(())
+    }
+
+    pub(super) fn callable_selected(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Option<CallableKey>> {
+        Ok(self
+            .read_namespace_callable(namespace.into(), name.into())?
+            .map(|f| f.key))
+    }
+
+    pub(crate) fn defer_module(
+        &self,
+        module: ModulePath,
+        call: DeferredCall,
+    ) -> Result<()> {
+        self.saved_name_failure(&module.name, false)?;
+        self.clear_module_diagnostics(&module.name)?;
+        let mut active = self.module_wave.borrow_mut().take();
+        if let Some(wave) = active.as_mut() {
+            wave.defer(self, module, call)?;
+        }
+        self.module_wave.replace(active);
         Ok(())
     }
 
@@ -316,64 +223,27 @@ impl Store {
             .unwrap_or_default()
     }
 
-    fn take_module_required(&self, name: &str) -> Vec<String> {
-        self.module_required
-            .borrow_mut()
-            .remove(name)
-            .unwrap_or_default()
-            .ordered
-    }
-
-    /// A module blocked by a failed dependency stops at that `require`: it
-    /// keeps the modules its previous execution required before it.
-    fn blocked_module_required(&self, name: &str, dependency: &str) -> Result<Vec<String>> {
-        self.take_module_required(name);
-        let previous = self
-            .module_definition(name)?
-            .and_then(|row| row.required)
-            .unwrap_or_default();
-        Ok(
-            match previous.iter().position(|module| module == dependency) {
-                Some(index) => previous[..=index].to_vec(),
-                None => vec![dependency.into()],
-            },
-        )
-    }
-
     fn save_executed_module(&self, mut row: ModuleRecord) -> Result<()> {
-        row.source_hash = self.source_record(&row.path)?.and_then(|file| file.semantic_hash);
-        row.code = code_version(self, &row)?;
+        row.source_hash = self
+            .source_record(&row.path)?
+            .and_then(|file| file.semantic_hash);
+        row.code = format!(
+            "{:x}",
+            Sha256::digest(canonical_key(&(
+                &row.source_hash,
+                &row.inputs.calls,
+                &row.inputs.callables
+            ))?)
+        );
+        row.executed = true;
         self.save_module(&row)?;
+        self.cell_sync_draft_roots()?;
+        self.finish_module_wave(&row.name)
+    }
+
+    pub(super) fn finish_module_wave(&self, name: &str) -> Result<()> {
         if let Some(wave) = self.module_wave.borrow_mut().as_mut() {
-            wave.finish(&row)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn module_names_unconfirmed(&self, name: &str) -> bool {
-        self.module_wave.borrow().as_ref().is_some_and(|wave| wave.unconfirmed_names(name))
-    }
-
-    pub(crate) fn awaiting_module_names(&self) -> bool {
-        self.module_wave
-            .borrow()
-            .as_ref()
-            .is_some_and(Wave::awaiting_names)
-    }
-
-    fn link_module(&self, caller: &str, required: &str, callable: bool) -> Result<()> {
-        let activated = match self.module_wave.borrow_mut().as_mut() {
-            Some(wave) => wave.link(caller, required, callable)?.into_iter()
-                .map(|name| (!wave.dirty(&name), name)).collect::<Vec<_>>(),
-            None => return Ok(()),
-        };
-        for (memo, name) in activated {
-            if let Some(row) = self.module_definition(&name)? {
-                self.file(&row.path)?;
-                if memo {
-                    self.cell_activate_module(&name)?;
-                }
-            }
+            wave.published(name);
         }
         Ok(())
     }
@@ -397,16 +267,8 @@ impl Store {
             .collect())
     }
 
-    pub(crate) fn module_attempt_error(&self, name: &str) -> Result<Option<String>> {
-        self.module_failure_text(name, true)
-    }
-
     /// The cause of the module's failed execution, without its position.
     pub(crate) fn module_failure_cause(&self, name: &str) -> Result<Option<String>> {
-        self.module_failure_text(name, false)
-    }
-
-    fn module_failure_text(&self, name: &str, located: bool) -> Result<Option<String>> {
         let Some((_, candidate)) = self.module_attempt_errors(name)?.into_iter().next() else {
             return Ok(None);
         };
@@ -419,20 +281,11 @@ impl Store {
                 return Ok(Some(syntax_cause(name, &error.message)));
             }
         }
-        // Located like the failure of a fresh execution, so a requiring module
-        // reports the same single cause at its origin, warm or cold.
-        let message = self.cell_error_message(&candidate)?;
-        Ok(Some(
-            if located && site.code == Some(DiagnosticCode::ModuleFailure) {
-                format!("{}:{}: {message}", site.location.path, site.location.line)
-            } else {
-                message
-            },
-        ))
+        self.cell_error_message(&candidate).map(Some)
     }
 
-    pub(crate) fn clear_module_attempt_errors(&self, name: &str) -> Result<()> {
-        for (key, _) in self.module_attempt_errors(name)? {
+    pub(crate) fn clear_module_diagnostics(&self, name: &str) -> Result<()> {
+        for (key, _) in self.cell_diagnostic_names(Some(name))? {
             self.cell_delete_name(&key)?;
         }
         Ok(())
@@ -442,30 +295,29 @@ impl Store {
         &self,
         name: &str,
         path: &str,
-        error: &CellId,
-        dependency: Option<&str>,
+        unavailable: Option<(String, String)>,
     ) -> Result<()> {
-        let blocked = dependency.is_some();
         if self.source_record(path)?.is_none() {
             return Ok(());
         }
         let mut row = self.module_definition(name)?.unwrap_or_default();
-        self.cell_invalidate_failed_names(name, path, error, true)?;
+        self.saved_name_failure(name, false)?;
         row.name = name.into();
         row.path = path.into();
         row.output = None;
         row.callables.clear();
-        row.syntax_origin = None;
-        let required = match dependency {
-            Some(dependency) => self.blocked_module_required(name, dependency)?,
-            None => self.take_module_required(name),
-        };
-        row.required = Some(required);
-        row.inputs = if blocked {
-            row.inputs.current(self)?
-        } else {
-            self.take_module_inputs(name)
-        };
+        row.inputs = self.take_module_inputs(name);
+        row.unavailable_export = unavailable.clone();
+        if let Some(address) = unavailable {
+            // A wait can originate from a cached callable whose body could
+            // not be restored. Subscribe to the unavailable address, even
+            // when the attempt last read a concrete key there.
+            if let Some(Some(previous)) = row.inputs.calls.insert(address, None) {
+                if !row.inputs.calls.values().flatten().any(|key| key.module == previous.module) {
+                    row.inputs.callables.remove(&previous.module);
+                }
+            }
+        }
         self.save_executed_module(row)
     }
 
@@ -491,156 +343,45 @@ impl Store {
         Ok(false)
     }
 
-    pub(crate) fn observe_required_module(&self, module: &str, failed: bool) -> Result<()> {
-        if !self.saved_rebuild.get() {
-            return Ok(());
-        }
-        let Some((caller, factory)) = self.saved_name_context() else {
-            return Ok(());
-        };
-        // The builder's outer factory scope also surrounds direct planner
-        // steps; only a real module or callable invocation executes require.
-        if caller == module || (factory && self.call_frames.borrow().is_empty()) {
-            return Ok(());
-        }
-        self.link_module(&caller, module, failed && !factory)?;
-        self.module_required.borrow_mut().entry(caller).or_default().insert(module);
-        if failed && !factory {
-            self.record_code_input(
-                CodeInput::CallableModule(module.into()),
-                self.callable_version(module)?,
-            );
-        }
-        Ok(())
-    }
-
-    /// Lua catches cycles on its active stack. A memo can hide part of that
-    /// stack, so check an edge that could close a path through cached requires.
-    pub(crate) fn required_cycle(
-        &self,
-        required: &str,
-        may_execute: bool,
-    ) -> Result<Option<Vec<String>>> {
-        let Some((caller, false)) = self.saved_name_context() else {
-            return Ok(None);
-        };
-        let state = self.module_wave.borrow();
-        let Some(wave) = state
-            .as_ref()
-            .filter(|wave| wave.may_close_cached_cycle(&caller, required))
-        else {
-            return Ok(None);
-        };
-        let mut previous = HashMap::<String, Option<String>>::from([(required.to_owned(), None)]);
-        let mut pending = vec![required.to_owned()];
-        while let Some(name) = pending.pop() {
-            crate::interrupt::check()?;
-            crate::interrupt::count_work(crate::interrupt::WorkKind::ModuleVisits);
-            if name == caller {
-                let mut path = vec![caller.clone()];
-                while let Some(parent) = previous[path.last().expect("cycle path")].as_ref() {
-                    path.push(parent.clone());
-                }
-                path.reverse();
-                path.push(required.into());
-                if may_execute && wave.running_root() {
-                    // This is a new path from an executing entrypoint. Let
-                    // Lua follow it so the diagnostic gets the closing site.
-                    drop(state);
-                    return self.rerun_cycle_memo(required);
-                }
-                return Ok(Some(path));
-            }
-            if wave.dirty(&name) {
-                continue;
-            }
-            if let Some(record) = self.module_definition(&name)? {
-                for child in record.required.into_iter().flatten().rev() {
-                    if let std::collections::hash_map::Entry::Vacant(slot) = previous.entry(child.clone()) {
-                        slot.insert(Some(name.clone()));
-                        pending.push(child);
-                    }
-                }
-            }
-        }
-        Ok(None)
-    }
-
-    fn rerun_cycle_memo(&self, name: &str) -> Result<Option<Vec<String>>> {
-        if let Some(wave) = self.module_wave.borrow_mut().as_mut() {
-            wave.rerun(name)?;
-        }
-        Ok(None)
-    }
-
     pub(crate) fn module_get(&self, name: &str, path: &str) -> Result<ModuleInfo> {
         self.file(path)?;
-        let planned = self.module_wave.borrow().is_some();
-        if !self.read_only && !planned {
-            for path in self.module_sources(vec![name.into()])? {
-                self.file(&path)?;
-            }
-        }
-        if let Some(cycle) = self.required_cycle(name, true)? {
-            return Ok(ModuleInfo { cycle: Some(cycle), ..Default::default() });
-        }
-        self.observe_required_module(name, false)?;
         let mut file = self.source_record(path)?.ok_or("missing module source")?;
-        let cached = self.module_definition(name)?;
-        let dirty = self.module_wave.borrow().as_ref().is_some_and(|wave| wave.dirty(name));
         if let Some(error) = file.syntax.first() {
-            if self.saved_rebuild.get() {
-                let saved = cached.as_ref().is_some_and(|row| {
-                    row.source_hash == file.semantic_hash && row.syntax_origin.as_deref() == Some(name)
-                });
-                if dirty || !saved {
-                    self.record_syntax_failure(name, path, None, None)?;
-                }
-                self.observe_required_module(name, true)?;
-            }
             return Ok(ModuleInfo {
                 error: Some(syntax_cause(name, &error.message)),
                 ..Default::default()
             });
         }
         let mut policy = self.code_policy(&mut file)?;
-        policy.conservative = policy.module_conservative.take().unwrap_or(policy.conservative);
-        if let Some(row) = cached.as_ref().filter(|row| {
-            !dirty && row.path == path && row.source_hash == file.semantic_hash && row.required.is_some()
+        policy.conservative = policy
+            .module_conservative
+            .take()
+            .unwrap_or(policy.conservative);
+        let saved = self.module_definition(name)?;
+        if let Some(row) = saved.as_ref().filter(|row| {
+            !self.saved_rebuild.get() && row.path == path && row.source_hash == file.semantic_hash
         }) {
-            if planned || row.inputs == row.inputs.current(self)? {
-                row.inputs.observe(self)?;
-                let error = if row.output.is_none() { self.module_attempt_error(name)? } else { None };
-                if error.is_some() {
-                    self.observe_required_module(name, true)?;
-                }
-                return Ok(ModuleInfo { output: row.output.clone(), policy: Some(policy), error, ..Default::default() });
+            if row.inputs == row.inputs.current(self)? {
+                return Ok(ModuleInfo {
+                    output: row.output.clone(),
+                    policy: Some(policy),
+                    ..Default::default()
+                });
             }
         }
-        if !self.read_only {
-            // Keep the old exact keys for the declaration scope to replace.
+        if !self.read_only && saved.is_none() {
             self.save_module(&ModuleRecord {
                 name: name.into(),
                 path: path.into(),
-                exports: self.module_export_names(name)?,
                 conservative: policy.conservative.clone(),
                 ..Default::default()
             })?;
         }
-        Ok(ModuleInfo { policy: Some(policy), ..Default::default() })
-    }
-
-    fn syntax_failure_cause(&self, origin: &str) -> Result<Option<String>> {
-        let Some(module) = self.module_definition(origin)? else {
-            return Ok(None);
-        };
-        let Some(file) = self.source_record(&module.path)? else {
-            return Ok(None);
-        };
-        Ok(file
-            .syntax
-            .first()
-            .map(|error| syntax_cause(origin, &error.message)))
+        self.take_module_inputs(name);
+        Ok(ModuleInfo {
+            policy: Some(policy),
+            ..Default::default()
+        })
     }
 
     /// Replace a failed module's executable result and names in the saved writer.
@@ -649,71 +390,29 @@ impl Store {
         &self,
         name: &str,
         path: &str,
-        dependency: Option<&str>,
-        message: Option<&str>,
+        _dependency: Option<&str>,
+        _message: Option<&str>,
     ) -> Result<bool> {
         let Some(file) = self.source_record(path)? else {
             return Ok(false);
         };
         let mut row = self.module_definition(name)?.unwrap_or_default();
-        let observed = self.module_inputs.borrow().get(name).cloned();
-        let (origin, cause, diagnostics) = if let Some(first) = file.syntax.first() {
-            let diagnostics = file
-                .syntax
-                .iter()
-                .map(|error| {
-                    let mut site = DiagnosticSite::from(DeclarationLocation {
-                        path: path.into(),
-                        line: error.line as u64,
-                    });
-                    site.range = Some(error.range.clone());
-                    site.code = Some(DiagnosticCode::LuaSyntax);
-                    (syntax_cause(name, &error.message), site)
-                })
-                .collect::<Vec<_>>();
-            (
-                name.to_owned(),
-                syntax_cause(name, &first.message),
-                diagnostics,
-            )
-        } else {
-            let executed = self.module_required.borrow();
-            let imports = dependency
-                .into_iter()
-                .chain(executed.get(name).into_iter().flat_map(|required| &required.ordered).map(String::as_str))
-                .chain(row.required.iter().flatten().map(String::as_str))
-                .chain(
-                    observed
-                        .iter()
-                        .flat_map(|inputs| inputs.callables.keys().map(String::as_str)),
-                )
-                .chain(row.inputs.callables.keys().map(String::as_str));
-            let mut blocked = None;
-            for dependency in imports {
-                let Some(origin) = self
-                    .module_definition(dependency)?
-                    .and_then(|row| row.syntax_origin)
-                else {
-                    continue;
-                };
-                if let Some(cause) = self.syntax_failure_cause(&origin)? {
-                    if message != Some(cause.as_str()) {
-                        continue;
-                    }
-                    blocked = Some((origin, cause));
-                    break;
-                }
-            }
-            let Some((origin, cause)) = blocked else {
-                return Ok(false);
-            };
-            let mut diagnostic = DiagnosticSite::from(DeclarationLocation {
-                path: path.into(),
-                line: 1,
-            });
-            diagnostic.code = Some(DiagnosticCode::LuaSyntaxDependency);
-            (origin, cause.clone(), vec![(cause, diagnostic)])
-        };
+        if file.syntax.is_empty() {
+            return Ok(false);
+        }
+        let diagnostics = file
+            .syntax
+            .iter()
+            .map(|error| {
+                let mut site = DiagnosticSite::from(DeclarationLocation {
+                    path: path.into(),
+                    line: error.line as u64,
+                });
+                site.range = Some(error.range.clone());
+                site.code = Some(DiagnosticCode::LuaSyntax);
+                (syntax_cause(name, &error.message), site)
+            })
+            .collect::<Vec<_>>();
         for (key, _) in self.cell_diagnostic_names(Some(name))? {
             self.cell_delete_name(&key)?;
         }
@@ -727,22 +426,13 @@ impl Store {
                 "syntax",
             )?;
         }
-        let root = self.syntax_error_cell(&cause)?;
-        self.cell_invalidate_failed_names(name, path, &root, false)?;
+        self.saved_name_failure(name, false)?;
         row.name = name.into();
         row.path = path.into();
         row.output = None;
         row.callables.clear();
-        if let Some(inputs) = observed {
-            row.inputs.callables.extend(inputs.callables);
-        }
-        row.inputs = row.inputs.current(self)?;
-        row.syntax_origin = Some(origin);
-        let required = match dependency {
-            Some(dependency) => self.blocked_module_required(name, dependency)?,
-            None => self.take_module_required(name),
-        };
-        row.required = Some(required);
+        row.unavailable_export = None;
+        row.inputs = self.take_module_inputs(name);
         self.save_executed_module(row)?;
         Ok(true)
     }
@@ -790,7 +480,6 @@ impl Store {
                 },
             )?;
         }
-        let required = self.take_module_required(&result.name);
         let mut callables = result.callables;
         for callable in callables.values_mut() {
             self.position_callable(callable, true)?;
@@ -813,7 +502,6 @@ impl Store {
                         }),
                 )
                 .collect(),
-            required: Some(required),
             conservative: result.conservative,
             ..Default::default()
         })?;
@@ -915,10 +603,13 @@ impl Store {
             return Ok(None);
         };
         let callable = self.namespace_callable(namespace, name, binding)?;
-        if let Some(callable) = &callable {
-            self.observe_namespace_callable(&callable.key)?;
-        }
-        Ok(callable)
+        Ok(callable.filter(|callable| {
+            !self
+                .module_wave
+                .borrow()
+                .as_ref()
+                .is_some_and(|wave| wave.pending(&callable.key.module))
+        }))
     }
 
     pub(crate) fn module_callable(&self, key: &CallableKey) -> Result<Option<CallableCode>> {
@@ -931,27 +622,6 @@ impl Store {
         Ok(code)
     }
 
-    /// An actually executed current return grants an address; source alone does not.
-    pub(crate) fn saved_namespace_return(&self, name: &str) -> Result<Option<String>> {
-        let Some(ModuleRecord {
-            path,
-            output: Some(ModuleOutput::Namespace(view)),
-            ..
-        }) = self.module_definition(name)?
-        else {
-            return Ok(None);
-        };
-        let Some(file) = self.source_record(&path)? else {
-            return Ok(None);
-        };
-        if file.disk_hash.is_none() || !file.syntax.is_empty() {
-            return Ok(None);
-        }
-        if !self.cell_errors(Some(&path))?.is_empty() {
-            return Ok(None);
-        }
-        Ok(view.namespace.public().map(str::to_owned))
-    }
     pub(crate) fn module_return(
         &self,
         path: &str,
@@ -969,14 +639,6 @@ impl Store {
             }
             if let Some(error) = file.syntax.first() {
                 return Err(syntax_cause(&module.name, &error.message).into());
-            }
-            if let Some(origin) = self
-                .module_definition(&module.name)?
-                .and_then(|module| module.syntax_origin)
-            {
-                if let Some(cause) = self.syntax_failure_cause(&origin)? {
-                    return Err(cause.into());
-                }
             }
             if let Some(ModuleRecord {
                 output:
@@ -1031,18 +693,9 @@ impl Store {
     }
 
     pub(crate) fn module_executing(&self, module: &str, path: &str) {
-        if let Some(wave) = self.module_wave.borrow_mut().as_mut() {
-            wave.start(module, path);
-        }
         self.module_files
             .borrow_mut()
             .insert(module.into(), self.canonical_file_path(path));
-    }
-
-    pub(crate) fn module_execution_finished(&self, name: &str) {
-        if let Some(wave) = self.module_wave.borrow_mut().as_mut() {
-            wave.leave(name);
-        }
     }
 
     /// A file-scope fact recorded while the builder executes a module names that
@@ -1079,6 +732,8 @@ impl Store {
         if self.module_definition(&module.name)?.as_ref() == Some(module) {
             return Ok(());
         }
+        let previous = self.module_definition(&module.name)?.unwrap_or_default();
+        self.update_call_users(&module.name, &previous.inputs, &module.inputs)?;
         let data = encode(module)?;
         self.write(|tx| {
             tx.open_table(MODULES)
@@ -1099,10 +754,40 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn delete_module(&self, name: &str) -> Result<()> {
-        if self.module_definition(name)?.is_none() {
-            return Ok(());
+    fn update_call_users(
+        &self,
+        caller: &str,
+        before: &CodeInputs,
+        after: &CodeInputs,
+    ) -> Result<()> {
+        let edges =
+            |inputs: &CodeInputs| -> BTreeSet<CellNameKey> {
+                inputs
+                    .calls
+                    .keys()
+                    .map(|(ns, name)| CellNameKey::object(ns, name))
+                    .chain(inputs.callables.keys().map(|module| {
+                        CellNameKey::Project(ProjectName::ModuleReturn(module.clone()))
+                    }))
+                    .collect()
+            };
+        let before = edges(before);
+        let after = edges(after);
+        let user = User::Module(caller.into());
+        for key in before.difference(&after) {
+            self.cell_transition_user(&CellInput::Name(key.clone()), &user, false)?;
         }
+        for key in after.difference(&before) {
+            self.cell_transition_user(&CellInput::Name(key.clone()), &user, true)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn delete_module(&self, name: &str) -> Result<()> {
+        let Some(previous) = self.module_definition(name)? else {
+            return self.finish_module_wave(name);
+        };
+        self.update_call_users(name, &previous.inputs, &CodeInputs::default())?;
         self.ensure_project()?;
         self.saved_name_failure(name, false)?;
         for (key, _) in self.cell_diagnostic_names(Some(name))? {
@@ -1113,7 +798,7 @@ impl Store {
                 .map_err(|error| CoreError::Storage(error.to_string()))?
                 .remove(name)
                 .map_err(|error| CoreError::Storage(error.to_string()))?;
-            Ok(())
+            self.finish_module_wave(name)
         })?;
         self.project
             .borrow_mut()
@@ -1124,40 +809,58 @@ impl Store {
         Ok(())
     }
 
+    fn module_callable_addresses(&self, module: &str) -> Result<BTreeSet<(String, String)>> {
+        use crate::storage::NameNamespace;
+        let mut addresses = BTreeSet::new();
+        for key in self.cell_module_exports(module)? {
+            let Some(binding) = self.cell_stored_name(&key)? else {
+                continue;
+            };
+            if !binding.metadata.is_function() {
+                continue;
+            }
+            let key = match &key {
+                CellNameKey::Project(ProjectName::Parked { key, .. }) => key.as_ref(),
+                key => key,
+            };
+            if let CellNameKey::Object {
+                namespace: NameNamespace::Public(ns),
+                name,
+            } = key
+            {
+                addresses.insert((ns.clone(), name.clone()));
+            }
+        }
+        Ok(addresses)
+    }
+
     pub(crate) fn module_inventory(&self) -> Result<Vec<ModuleInventory>> {
-        Ok(self.module_records()?.into_iter().map(|module| ModuleInventory {
-            name: module.name,
-            path: module.path,
-            requires: module.required.unwrap_or_default(),
-            conservative: module.conservative,
-        }).collect())
+        Ok(self
+            .module_records()?
+            .into_iter()
+            .map(|module| ModuleInventory {
+                name: module.name,
+                path: module.path,
+                conservative: module.conservative,
+            })
+            .collect())
     }
 
     fn module_records(&self) -> Result<Vec<ModuleRecord>> {
         read!(self, tx, {
-            let table = tx.open_table(MODULES).map_err(|error| CoreError::Storage(error.to_string()))?;
+            let table = tx
+                .open_table(MODULES)
+                .map_err(|error| CoreError::Storage(error.to_string()))?;
             let mut rows = Vec::new();
-            for row in table.iter().map_err(|error| CoreError::Storage(error.to_string()))? {
+            for row in table
+                .iter()
+                .map_err(|error| CoreError::Storage(error.to_string()))?
+            {
                 let (_, data) = row.map_err(|error| CoreError::Storage(error.to_string()))?;
                 rows.push(decode(data.value())?);
             }
             Ok(rows)
         })
-    }
-
-    fn module_sources(&self, mut todo: Vec<String>) -> Result<BTreeSet<String>> {
-        let mut seen = HashSet::new();
-        let mut paths = BTreeSet::new();
-        while let Some(name) = todo.pop() {
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            if let Some(module) = self.module_definition(&name)? {
-                paths.insert(module.path);
-                todo.extend(module.required.into_iter().flatten());
-            }
-        }
-        Ok(paths)
     }
 
     /// Public declaration sources are indexed by their mutable Name owner,
@@ -1181,259 +884,5 @@ impl Store {
             }
         }
         Ok(names.into_iter().collect())
-    }
-}
-
-#[cfg(test)]
-mod code_observation_tests {
-    use super::*;
-    struct Fixture {
-        root: std::path::PathBuf,
-        db: std::rc::Rc<Store>,
-        child: std::path::PathBuf,
-        parent: std::path::PathBuf,
-    }
-    impl Fixture {
-        fn new(output: ModuleOutput) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "typeql-module-code-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            let child = root.join("child.lua");
-            let parent = root.join("parent.lua");
-            std::fs::write(&child, "return 1\n").unwrap();
-            std::fs::write(&parent, "local child=require('child');return child\n").unwrap();
-            let db = Store::memory().unwrap();
-            db.prepare(root.to_str().unwrap(), "engine").unwrap();
-            db.file(child.to_str().unwrap()).unwrap();
-            db.file(parent.to_str().unwrap()).unwrap();
-            db.save_executed_module(ModuleRecord {
-                required: Some(vec![]),
-                name: "child".into(),
-                path: child.to_string_lossy().into(),
-                output: Some(output),
-                ..Default::default()
-            })
-            .unwrap();
-            db.save_executed_module(ModuleRecord {
-                name: "parent".into(),
-                path: parent.to_string_lossy().into(),
-                required: Some(vec!["child".into()]),
-                ..Default::default()
-            }).unwrap();
-            Self {
-                root,
-                db,
-                child,
-                parent,
-            }
-        }
-        fn parent_dirty(&self) -> bool {
-            Wave::prepare(&self.db, ModulePath {
-                name: "parent".into(),
-                path: self.parent.to_string_lossy().into(),
-            }).unwrap().dirty("parent")
-        }
-        fn edit(&self) {
-            self.db.commit().unwrap();
-            std::fs::write(&self.child, "return 2\n").unwrap();
-            self.db.start_command().unwrap();
-            self.db
-                .prepare(self.root.to_str().unwrap(), "engine")
-                .unwrap();
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-    fn namespace() -> ModuleOutput {
-        ModuleOutput::Namespace(crate::scope::Import {
-            namespace: "demo".into(),
-            views: vec![],
-        })
-    }
-    #[test]
-    fn repeated_module_get_is_noop() {
-        let fixture = Fixture::new(namespace());
-        let db = &fixture.db;
-        let path = fixture.root.join("fresh.lua");
-        std::fs::write(&path, "return true").unwrap();
-        let path = path.to_str().unwrap();
-        db.module_get("fresh", path).unwrap();
-        let writes = db.row_writes.get();
-        db.module_get("fresh", path).unwrap();
-        assert_eq!(
-            db.row_writes.get(),
-            writes,
-            "existing module registration is read-only"
-        );
-    }
-    #[test]
-    fn cell_exports_do_not_change_consumer_executable_version() {
-        let fixture = Fixture::new(namespace());
-        assert!(!fixture.parent_dirty());
-        fixture.edit();
-        assert!(!fixture.parent_dirty());
-    }
-    #[test]
-    fn scalar_import_changes_consumer_executable_version() {
-        let fixture = Fixture::new(ModuleOutput::Literal(crate::datum::Datum::Integer(1)));
-        assert!(!fixture.parent_dirty());
-        fixture.edit();
-        assert!(fixture.parent_dirty());
-    }
-    #[test]
-    fn callable_import_changes_consumer_executable_version() {
-        let fixture = Fixture::new(ModuleOutput::Callable(CallableKey {
-            module: "child".into(),
-            selector: "helper".into(),
-        }));
-        assert!(!fixture.parent_dirty());
-        fixture.edit();
-        assert!(fixture.parent_dirty());
-    }
-    #[test]
-    fn canonical_modules_keep_identity_ownership_and_deletion_without_directory_copies(
-    ) -> Result<()> {
-        let db = Store::memory()?;
-        let export = CellNameKey::object("fixture", "side_effect");
-        db.save_module(&ModuleRecord {
-            name: "fixture".into(),
-            path: "/fixture.lua".into(),
-            code: "v1".into(),
-            exports: vec![export.clone()],
-            ..Default::default()
-        })?;
-        db.commit()?;
-        db.begin()?;
-        assert!(db.module_definition("fixture")?.is_some());
-        read!(db, tx, {
-            assert!(tx
-                .open_table(MODULES)
-                .unwrap()
-                .get("fixture")
-                .unwrap()
-                .is_some());
-            Ok(())
-        })?;
-        db.delete_module("fixture")?;
-        assert!(db.module_definition("fixture")?.is_none());
-        assert!(db.module_inventory()?.is_empty());
-        assert!(db.module_export_names("fixture")?.is_empty());
-        db.abort()?;
-        db.begin()?;
-        assert!(db.module_definition("fixture")?.is_some());
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod returned_dimension_tests {
-    use super::*;
-    use crate::semantic_plan::{
-        identity::{BaseIdentity, BuiltinKind},
-        values::{Completed, SetPlan, StaticType, Value as OwnedValue},
-        Type,
-    };
-    #[test]
-    fn anonymous_module_return_uses_export_users_and_retires_with_its_module() {
-        let root = std::env::temp_dir().join(format!(
-            "typeql-return-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("model.lua");
-        std::fs::write(&path, "return true\n").unwrap();
-        let db = Store::memory().unwrap();
-        db.prepare(root.to_str().unwrap(), "engine").unwrap();
-        db.file(path.to_str().unwrap()).unwrap();
-        let dtype = Type::Base(BaseIdentity::Builtin(BuiltinKind::Number));
-        let cell = db
-            .cell_put(&CellFormula {
-                operation: crate::storage::cell_operation::Operation::fixture(
-                    "anonymous-return-fixture".into(),
-                    crate::storage::cell_operation::Datum::Integer(1),
-                ),
-                inputs: vec![],
-            })
-            .unwrap();
-        db.cell_complete(
-            &cell,
-            &Completed::new(
-                OwnedValue::Set {
-                    plan: SetPlan::Static(dtype.clone()),
-                    source: None,
-                },
-                StaticType::Set(dtype),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        db.saved_names_begin("model").unwrap();
-        db.saved_name_scope("model", false, true).unwrap();
-        db.save_module_return(
-            ModuleSave {
-                name: "model".into(),
-                path: path.to_string_lossy().into(),
-                output: ModuleInput::Symbolic {
-                    input: DimensionInput::Cell { cell: cell.clone() },
-                    shape: LogicalShape::Dimension,
-                    view: None,
-                    construction: None,
-                },
-                callables: Default::default(),
-                conservative: vec![],
-            },
-            |input| match input {
-                DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
-                _ => unreachable!(),
-            },
-        )
-        .unwrap();
-        db.cell_names_finish().unwrap();
-        db.saved_names_end();
-        db.cell_collect_garbage().unwrap();
-        assert_eq!(db.cell_refcount(&cell).unwrap(), 1);
-        let (CellInput::Name(key), _) = db.module_return(path.to_str().unwrap()).unwrap().unwrap()
-        else {
-            panic!("return must retain a live Name")
-        };
-        assert!(db.cell_module_exports("model").unwrap().contains(&key));
-        assert_eq!(db.cell_get_name(&key).unwrap().unwrap().cell, cell);
-        let cached = db.module_get("model", path.to_str().unwrap()).unwrap();
-        assert!(
-            matches!(cached.output,Some(ModuleOutput::Symbolic{input:CellInput::Name(name),..}) if name==key)
-        );
-        db.saved_names_begin("model").unwrap();
-        db.saved_name_scope("model", false, true).unwrap();
-        db.save_module_return(
-            ModuleSave {
-                name: "model".into(),
-                path: path.to_string_lossy().into(),
-                output: ModuleInput::Literal(crate::datum::Datum::Boolean(true)),
-                callables: Default::default(),
-                conservative: vec![],
-            },
-            |_| unreachable!(),
-        )
-        .unwrap();
-        db.cell_names_finish().unwrap();
-        db.saved_names_end();
-        db.cell_collect_garbage().unwrap();
-        assert!(db.cell_get_name(&key).unwrap().is_none());
-        assert!(db.formula(&cell).unwrap().is_none());
-        assert!(db.module_return(path.to_str().unwrap()).unwrap().is_none());
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

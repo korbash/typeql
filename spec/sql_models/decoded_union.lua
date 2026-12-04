@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local registry = tq.namespace('sql.decoded_union')
 local function query(name, dimension, fields, prepared)
   local namespace = tq.namespace('sql.decoded_union.' .. name)
@@ -82,7 +82,7 @@ local mixed_tenth = Order:case{{Order.id:eq(1), 0.1}, default='other'}
 query('canonical_amount', Order, {amount=mixed_number})
 query('canonical_ratio', Order, {ratio=mixed_ratio, tenth=mixed_tenth})
 
-local report = require('spec.grouped_report')
+local report = tq.use('fixture_grouped_report').build
 local axis_reads = 0
 local cube = report(Order, schema, function(input)
   axis_reads = axis_reads + 1

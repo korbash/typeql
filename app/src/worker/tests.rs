@@ -112,17 +112,17 @@ impl Fixture {
         )
         .unwrap();
         fs::create_dir_all(root.join("lua/sample")).unwrap();
+        fs::write(root.join("typeql.json"), r#"{}"#).unwrap();
         fs::write(
-            root.join("typeql.json"),
-            r#"{"entrypoint":"sample.project"}"#,
+            root.join("external.lua"),
+            "tq.namespace('fixture_types').name=function() return 'String' end",
         )
         .unwrap();
-        fs::write(root.join("external.lua"), "return 'String'").unwrap();
         fs::write(
             root.join("lua/sample/project.lua"),
             r#"
-local tq = require("typeql")
-local field_type = require("external")
+
+local field_type = tq.use("fixture_types").name()
 
 print("builder diagnostic")
 local ns=tq.namespace('fixture')
@@ -138,7 +138,7 @@ return true
     }
 
     fn builds(&self) -> usize {
-        executions::module_executions(&self.root, "sample.project")
+        executions::module_executions(&self.root, "lua.sample.project")
     }
 
     fn hover(&self, worker: &mut Worker, source: &str, saved_inputs: Value) -> Value {
@@ -153,7 +153,8 @@ return true
         }
         // An unchanged consumer is not saved again: saving registers a new
         // input revision even though no query reads it.
-        let path = self.root.join("consumer.lua");
+        let path = self.root.join(".typeql/consumer.lua");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         if fs::read_to_string(&path).ok().as_deref() != Some(source) {
             fs::write(&path, source).unwrap();
             if let Some(runtime) = &worker.runtime {
@@ -170,8 +171,7 @@ return true
             .unwrap()
     }
 
-    /// Queries read only the model (architecture §7); consumer.lua lies
-    /// outside it. Hover the dimension `model` returned by the saved builder;
+    /// The consumer in the service directory is outside the saved model. Hover the dimension `model` returned by the saved builder;
     /// its metric list shows the current `field` type.
     fn model_hover(&self) -> EditorFixture {
         let file = if self.root.join("lua/sample/project.lua").is_file() {
@@ -221,9 +221,10 @@ fn saved_name_documentation_keeps_explorer_links_after_metadata_edits() {
 
 fn saved_name_documentation(editor_links: bool) {
     let fixture = Fixture::new();
+    fs::remove_file(fixture.root.join("external.lua")).unwrap();
     let file = "lua/sample/project.lua";
     let path = fixture.root.join(file);
-    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model:with_namespace(ns);Row:declare('raw',tq.String);local metric=Row.raw\n--- First export\nRow.first=metric\n--- Second export\nRow.second=metric\n--- Source fallback\nRow:declare('explicit',tq.Bool,{doc='Explicit parameter'})\nRow:declare('base',tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nRow.calculated=calculated\n--- Calculation alias\nRow.calculated_alias=calculated\n--- Multiline export\nRow:declare('multiline',\n tq.Number\n)\nfor i=1,2 do Row:declare(\"dynamic_\"..i,tq.String,{doc=\"Dynamic \"..i}) end\nRow.applied=ns.Model.first\nlocal explicit_doc=ns.Model.explicit\nreturn true\n";
+    let source = "\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model:with_namespace(ns);Row:declare('raw',tq.String);local metric=Row.raw\n--- First export\nRow.first=metric\n--- Second export\nRow.second=metric\n--- Source fallback\nRow:declare('explicit',tq.Bool,{doc='Explicit parameter'})\nRow:declare('base',tq.Number)\ntq.use(ns)\nlocal calculated=ns.Model.base+1\n--- Calculated export\nRow.calculated=calculated\n--- Calculation alias\nRow.calculated_alias=calculated\n--- Multiline export\nRow:declare('multiline',\n tq.Number\n)\nfor i=1,2 do Row:declare(\"dynamic_\"..i,tq.String,{doc=\"Dynamic \"..i}) end\nRow.applied=ns.Model.first\nlocal explicit_doc=ns.Model.explicit\nreturn true\n";
     fs::write(&path, source).unwrap();
     let mut worker = fixture.worker();
     let explorer = Explorer {
@@ -449,7 +450,7 @@ fn saved_name_documentation(editor_links: bool) {
 fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
     let fixture = Fixture::new();
     let file = "lua/sample/project.lua";
-    let source="local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nns.Model:with_namespace(ns):declare('raw',tq.String)\nlocal metric=ns.Model:with_namespace(ns).raw\n--- First export\nns.Model:with_namespace(ns).first=metric\n--- Second export\nns.Model:with_namespace(ns).second=metric\ntq.use(ns)\nns.applied=ns.Model.first\nreturn true\n";
+    let source="\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nns.Model:with_namespace(ns):declare('raw',tq.String)\nlocal metric=ns.Model:with_namespace(ns).raw\n--- First export\nns.Model:with_namespace(ns).first=metric\n--- Second export\nns.Model:with_namespace(ns).second=metric\ntq.use(ns)\nns.applied=ns.Model.first\nreturn true\n";
     fs::write(fixture.root.join(file), source).unwrap();
     let explorer = Explorer {
         url: "http://localhost:4311".into(),
@@ -551,9 +552,9 @@ fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
             .message,
         "dimension display requires the request file scope"
     );
-    fs::write(fixture.root.join("consumer.lua"), source).unwrap();
+    fs::write(fixture.root.join(".typeql/consumer.lua"), source).unwrap();
     assert!(fixture
-        .request_at("consumer.lua", "first=metric")
+        .request_at(".typeql/consumer.lua", "first=metric")
         .evaluate(
             &mut worker,
             &fixture.root,
@@ -578,7 +579,8 @@ fn saved_explorer_link_uses_selected_name_and_reads_without_lua_or_bindings() {
     );
 }
 
-const SOURCE: &str = "local p = require('sample.project')()\nlocal value = p.base.Model.field\nlocal result = value\n";
+const SOURCE: &str =
+    "local p = tq.use('fixture')\nlocal value = p.Model.field\nlocal result = value\n";
 
 fn publish_saved_change(worker: &Worker, path: &Path) -> Result<(), String> {
     let runtime = worker.runtime.as_ref().expect("initialized saved builder");
@@ -670,7 +672,9 @@ fn live_lua_worker_rebuilds_after_a_transient_cli_command() {
         files.record(&project, None).unwrap();
         host.rebuild_begin().unwrap();
         host.refresh(workspace.clone()).recv().unwrap().unwrap();
-        worker.build_model(&workspace).unwrap();
+        worker
+            .build_model(&workspace, &files.pending().unwrap())
+            .unwrap();
         assert!(
             host.rebuild_finish(true, files.pending().unwrap())
                 .unwrap()
@@ -715,6 +719,9 @@ fn restricted_background_model_times_out_and_the_queue_can_continue() {
     .unwrap();
     let workspace = Workspace::load(&fixture.root).unwrap();
     let host = Host::start_owned(workspace.clone()).unwrap();
+    let files = host.saved_files().unwrap();
+    let source = fixture.root.join("lua/sample/project.lua");
+    files.record(&source, None).unwrap();
     let mut worker = Worker::builder(host.clone());
     worker.restricted = true;
     host.rebuild_begin().unwrap();
@@ -724,19 +731,25 @@ fn restricted_background_model_times_out_and_the_queue_can_continue() {
         reason: "Lua worker timed out",
     });
     assert_eq!(
-        worker.build_model(&workspace).unwrap_err().message,
+        worker
+            .build_model(&workspace, &files.pending().unwrap())
+            .unwrap_err()
+            .message,
         "Lua worker timed out"
     );
     host.rebuild_finish(false, Default::default()).unwrap();
     fs::write(
         fixture.root.join("lua/sample/project.lua"),
-        "local tq=require('typeql');tq.namespace('fixture');return true",
+        "tq.namespace('fixture');return true",
     )
     .unwrap();
     host.rebuild_begin().unwrap();
     host.refresh(workspace.clone()).recv().unwrap().unwrap();
+    files.record(&source, None).unwrap();
     worker.deadline = None;
-    worker.build_model(&workspace).unwrap();
+    worker
+        .build_model(&workspace, &files.pending().unwrap())
+        .unwrap();
     host.rebuild_finish(true, Default::default()).unwrap();
 }
 
@@ -751,7 +764,7 @@ fn saved_failure_before_late_import_keeps_original_cause_and_repairs() {
     ] {
         let fixture = Fixture::new();
         let path = fixture.root.join("lua/sample/project.lua");
-        let valid = "\nlocal tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model:with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
+        let valid = "\n\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\nlocal Row=ns.Model:with_namespace(ns);Row:declare('field',tq.String)\nRow.applied=ns.Model.field\ntq.use(ns)\ntq.use(ns,{only={'field'}})\nreturn true\n";
         fs::write(&path, valid).unwrap();
         let mut worker = fixture.worker();
         let initial = fixture.hover_at(
@@ -817,8 +830,8 @@ fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
     assert_eq!(
         rebuilt["errors"],
         json!([
-            // One cause, reported once at its origin.
             {"code":"module_failure","line":1,"message":"broken module","path":crate::platform::normalized(&path)},
+            {"code":"module_failure","line":3,"message":"no exported Lua function fixture_types.name","path":crate::platform::normalized(&fixture.root.join("lua/sample/project.lua"))},
         ]),
         "{rebuilt}"
     );
@@ -828,7 +841,11 @@ fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
         diagnostic(&mut worker, &fixture.root, &independent)["items"],
         json!([])
     );
-    fs::write(&path, "return 'Number'").unwrap();
+    fs::write(
+        &path,
+        "tq.namespace('fixture_types').name=function() return 'Number' end",
+    )
+    .unwrap();
     publish_saved_change(&worker, &path).unwrap();
     let repaired = fixture.hover(&mut worker, SOURCE, json!([]));
     assert!(
@@ -841,87 +858,23 @@ fn repaired_disk_module_is_not_poisoned_by_previous_wave_failure() {
 }
 
 #[test]
-fn dynamic_require_failure_tracks_the_current_cause_while_other_modules_advance() {
-    let fixture = Fixture::new();
-    let consumer = fixture.root.join("lua/sample/consumer.lua");
-    let child = fixture.root.join("external.lua");
-    let independent = fixture.root.join("lua/sample/z_independent.lua");
-    let independent_source = |dtype: &str| {
-        format!(
-            "local tq=require('typeql'); local ns=tq.namespace('independent'); \
-             ns.Row=tq.dimension(); ns.Row:with_namespace(ns):declare('field',tq.{dtype}); \
-             tq.use(ns); local observed=ns.Row.field; return ns.Row"
-        )
-    };
-    fs::write(&consumer, "local name='external'; return require(name)").unwrap();
-    fs::write(&independent, independent_source("String")).unwrap();
-    fs::write(
-        fixture.root.join("lua/sample/project.lua"),
-        "require('sample.z_independent'); return require('sample.consumer')",
-    )
-    .unwrap();
-    let mut worker = fixture.worker();
-    let hover = fixture.hover_at(
-        &mut worker,
-        "lua/sample/z_independent.lua",
-        "observed=ns.Row.field",
-    );
-    assert!(hover.to_string().contains("String"), "{hover}");
-
-    for (cause, dtype) in [("first failure", "Number"), ("second failure", "Bool")] {
-        fs::write(&child, format!("error('{cause}')")).unwrap();
-        fs::write(&independent, independent_source(dtype)).unwrap();
-        for path in [&child, &independent] {
-            publish_saved_change(&worker, path).unwrap();
-        }
-        // The cause is reported once, at its origin in the required file.
-        let diagnostics = diagnostic(&mut worker, &fixture.root, &child);
-        assert_eq!(
-            diagnostics["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|item| item["message"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            [cause],
-            "{diagnostics}"
-        );
-        let hover = fixture.hover_at(
-            &mut worker,
-            "lua/sample/z_independent.lua",
-            "observed=ns.Row.field",
-        );
-        assert!(
-            hover
-                .to_string()
-                .contains(&format!("**metric:** [`{dtype}`]")),
-            "{hover}"
-        );
-    }
-
-    fs::write(&child, "return 'Number'").unwrap();
-    publish_saved_change(&worker, &child).unwrap();
-    assert_eq!(
-        diagnostic(&mut worker, &fixture.root, &consumer)["items"],
-        json!([])
-    );
-}
-
-#[test]
 fn saved_rethrown_lua_error_has_one_cell_after_shifting_both_files() {
     let run = |shift: usize| {
         let fixture = Fixture::new();
         fs::write(
             fixture.root.join("lua/sample/project.lua"),
             format!(
-                "{}local ok, cause = pcall(require, 'external')\nif not ok then error(cause) end\n",
+                "{}local ext=tq.use('external');local ok,cause=pcall(function() ext.fail() end)\nif not ok then error(cause,0) end\n",
                 "\n".repeat(shift)
             ),
         )
         .unwrap();
         fs::write(
             fixture.root.join("external.lua"),
-            format!("{}error('nested failure')\n", "\n".repeat(shift * 2)),
+            format!(
+                "{}tq.namespace('external').fail=function()\nerror('nested failure')\nend\n",
+                "\n".repeat(shift)
+            ),
         )
         .unwrap();
         let worker = fixture.worker();
@@ -929,7 +882,7 @@ fn saved_rethrown_lua_error_has_one_cell_after_shifting_both_files() {
         let published = worker.read_handle().unwrap().published().unwrap();
         let Inspection::Names(names) = published
             .inspect(InspectTarget::Diagnostics {
-                module: "sample.project".into(),
+                module: "lua.sample.project".into(),
             })
             .unwrap()
         else {
@@ -958,7 +911,7 @@ fn user_object_cannot_be_published_into_sdk_namespace() {
     let path = fixture.root.join("lua/sample/project.lua");
     fs::write(
         &path,
-        "local tq=require('typeql')\nlocal ns=tq.namespace('@sdk')\nns.User=tq.dimension()\nreturn true\n",
+        "\nlocal ns=tq.namespace('@sdk')\nns.User=tq.dimension()\nreturn true\n",
     )
     .unwrap();
     let mut worker = fixture.worker();
@@ -975,11 +928,7 @@ fn user_object_cannot_be_published_into_sdk_namespace() {
 fn unit_literal_rejects_the_string_unit() {
     let fixture = Fixture::new();
     let path = fixture.root.join("lua/sample/project.lua");
-    fs::write(
-        &path,
-        "local tq=require('typeql')\nreturn tq.unit:literal('unit',tq.Unit)\n",
-    )
-    .unwrap();
+    fs::write(&path, "\nreturn tq.unit:literal('unit',tq.Unit)\n").unwrap();
     let mut worker = fixture.worker();
     let errors = diagnostic(&mut worker, &fixture.root, &path);
     let items = errors["items"].as_array().unwrap();
@@ -994,7 +943,7 @@ fn unit_literal_rejects_the_string_unit() {
 fn declare_completion_follows_the_receiver_declaration() {
     let fixture = Fixture::new();
     let path = fixture.root.join("lua/sample/project.lua");
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local ns=tq.namespace('fixture')
 ns.User=tq.dimension()
 ns.Subset=tq.dimension(ns.User)
@@ -1054,7 +1003,7 @@ return base
 fn saved_editor_roles_and_derived_provenance_use_declarations() {
     let fixture = Fixture::new();
     let path = fixture.root.join("lua/sample/project.lua");
-    let source = "local tq=require('typeql')\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\ntq.use(ns)\nlocal model=ns.Model:with_namespace(ns)\nmodel:declare('field',tq.String)\nns.View=model:filter(model.field:eq('x'))\nlocal value=ns.View.field\nreturn ns.View\n";
+    let source = "\nlocal ns=tq.namespace('fixture')\nns.Model=tq.dimension()\ntq.use(ns)\nlocal model=ns.Model:with_namespace(ns)\nmodel:declare('field',tq.String)\nns.View=model:filter(model.field:eq('x'))\nlocal value=ns.View.field\nreturn ns.View\n";
     fs::write(&path, source).unwrap();
     let mut worker = fixture.worker();
     for (needle, expected) in [
@@ -1121,7 +1070,11 @@ fn ready_declarations_and_dependency_edits_invalidate_presentations() {
         .contains("String"));
     let repeated = fixture.hover(&mut worker, SOURCE, json!([]));
     assert_eq!(first, repeated);
-    fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+    fs::write(
+        fixture.root.join("external.lua"),
+        "tq.namespace('fixture_types').name=function() return 'Number' end",
+    )
+    .unwrap();
     publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
     assert!(
         fixture.hover(&mut worker, SOURCE, json!([]))["contents"]["value"]
@@ -1217,14 +1170,18 @@ fn consumer_edits_and_unrelated_lua_changes_do_not_rebuild_the_saved_model() {
 fn modules_loaded_before_the_model_keep_their_dependency_in_the_registry() {
     let fixture = Fixture::new();
     let mut worker = fixture.worker();
-    let source = format!("local preload=require('external');{SOURCE}");
+    let source = format!("local preload=tq.use('fixture_types').name();{SOURCE}");
     assert!(
         fixture.hover(&mut worker, &source, json!([]))["contents"]["value"]
             .as_str()
             .unwrap()
             .contains("String")
     );
-    fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+    fs::write(
+        fixture.root.join("external.lua"),
+        "tq.namespace('fixture_types').name=function() return 'Number' end",
+    )
+    .unwrap();
     publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
     assert!(
         fixture.hover(&mut worker, &source, json!([]))["contents"]["value"]
@@ -1246,7 +1203,7 @@ fn cached_hover_rejects_a_lock_changed_without_the_manifest() {
     fs::write(
         fixture.root.join("typeql.json"),
         json!({
-            "entrypoint":"sample.project", "sdk": {
+            "sdk": {
                 "source":"https://example.test/typeql", "version":"0.3.0",
                 "revision":revision
             }
@@ -1294,7 +1251,11 @@ fn reuses_project_and_invalidates_disk_dependencies_even_at_the_same_length() {
     assert_eq!(fixture.builds(), 1);
     // external.lua lies outside lua/, and both file versions have the same
     // length: invalidation must follow dependencies and file contents.
-    fs::write(fixture.root.join("external.lua"), "return 'Number'").unwrap();
+    fs::write(
+        fixture.root.join("external.lua"),
+        "tq.namespace('fixture_types').name=function() return 'Number' end",
+    )
+    .unwrap();
     publish_saved_change(&worker, &fixture.root.join("external.lua")).unwrap();
     let result = fixture.hover(&mut worker, SOURCE, json!([]));
     assert!(result["contents"]["value"]
@@ -1314,7 +1275,13 @@ fn opening_and_closing_saved_builders_preserves_the_graph() {
         }
         let mut worker = fixture.worker();
         fixture.hover(&mut worker, SOURCE, json!([]));
-        assert_eq!(fixture.builds(), 1);
+        let module = if directory == "sample" {
+            "sample.project"
+        } else {
+            "lua.sample.project"
+        };
+        let builds = || executions::module_executions(&fixture.root, module);
+        assert_eq!(builds(), 1);
 
         let path = fixture.root.join(directory).join("project.lua");
         let source = fs::read_to_string(&path).unwrap();
@@ -1335,10 +1302,10 @@ fn opening_and_closing_saved_builders_preserves_the_graph() {
             .as_str()
             .unwrap()
             .contains("String"));
-        assert_eq!(fixture.builds(), 1);
+        assert_eq!(builds(), 1);
 
         fixture.hover(&mut worker, SOURCE, json!([]));
-        assert_eq!(fixture.builds(), 1);
+        assert_eq!(builds(), 1);
     }
 }
 
@@ -1373,13 +1340,8 @@ fn generated_change_propagation(
     current_response_limit: Option<Duration>,
 ) -> (Duration, Value) {
     let fixture = Fixture::new();
-    let mut factory = String::from("local tq=require('typeql')\nlocal modules={\n");
     for module in 0..modules {
-        factory.push_str(&format!("require('sample.m{module}'),\n"));
-    }
-    factory.push_str("}\nreturn true\n");
-    for module in 0..modules {
-        let mut source=format!("local tq=require('typeql')\nlocal helper=tq.String\nlocal ns=tq.namespace('m{module}');ns.Model=tq.dimension();tq.use(ns)\n");
+        let mut source=format!("\nlocal helper=tq.String\nlocal ns=tq.namespace('m{module}');ns.Model=tq.dimension();tq.use(ns)\n");
         for field in 0..100 {
             let kind = if field < 2 { "helper" } else { "tq.String" };
             source.push_str(&format!(
@@ -1393,7 +1355,7 @@ fn generated_change_propagation(
         )
         .unwrap();
     }
-    fs::write(fixture.root.join("lua/sample/project.lua"), factory).unwrap();
+    fs::write(fixture.root.join("lua/sample/project.lua"), "return true").unwrap();
     let module = format!("lua/sample/m{}.lua", modules - 1);
     let mut worker = fixture.worker();
     let initial = fixture.hover_at(&mut worker, &module, "field99 -- hover99");
@@ -1438,16 +1400,13 @@ fn change_propagation_full_twenty_thousand_declarations() {
 }
 
 #[test]
-fn editing_a_required_module_refreshes_declarations() {
+fn editing_a_saved_module_refreshes_declarations() {
     let fixture = Fixture::new();
-    let model = "local tq=require('typeql')\nlocal ns=tq.namespace('first');ns.Model=tq.dimension()\nns.Model:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal field=ns.Model.field\nreturn ns.Model\n";
+    fs::remove_file(fixture.root.join("external.lua")).unwrap();
+    let model = "\nlocal ns=tq.namespace('first');ns.Model=tq.dimension()\nns.Model:with_namespace(ns):declare('field',tq.String)\ntq.use(ns)\nlocal field=ns.Model.field\nreturn ns.Model\n";
     let path = fixture.root.join("lua/sample/first.lua");
     fs::write(&path, model).unwrap();
-    fs::write(
-        fixture.root.join("lua/sample/project.lua"),
-        "require('sample.first');return true\n",
-    )
-    .unwrap();
+    fs::write(fixture.root.join("lua/sample/project.lua"), "return true\n").unwrap();
     let mut worker = fixture.worker();
     let first = fixture.hover_at(&mut worker, "lua/sample/first.lua", "field\nreturn");
     assert!(
@@ -1504,10 +1463,10 @@ fn editing_a_required_module_refreshes_declarations() {
 fn changed_constructor_outputs() -> (Fixture, Worker) {
     let fixture = Fixture::new();
     let first_path = fixture.root.join("lua/sample/first.lua");
-    let first = "local tq=require('typeql')\nreturn function() local ns=tq.namespace('first');ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n";
+    let first = "\ntq.namespace('fixture_constructors').first=function() local ns=tq.namespace('first');ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n";
     fs::write(&first_path, first).unwrap();
-    fs::write(fixture.root.join("lua/sample/second.lua"), "local tq=require('typeql')\nreturn function() local ns=tq.namespace('second');ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n").unwrap();
-    fs::write(fixture.root.join("lua/sample/project.lua"), "local first=require('sample.first');local second=require('sample.second');first();second();return true\n").unwrap();
+    fs::write(fixture.root.join("lua/sample/second.lua"), "\ntq.namespace('fixture_constructors').second=function() local ns=tq.namespace('second');ns.Row=tq.dimension();local Row=ns.Row:with_namespace(ns);Row:declare('raw',tq.String);Row.field=Row.raw;return Row.field end\n").unwrap();
+    fs::write(fixture.root.join("lua/sample/project.lua"), "local constructors=tq.use('fixture_constructors');constructors.first();constructors.second();return true\n").unwrap();
     let mut worker = fixture.worker();
     let initial = fixture.hover_at(&mut worker, "lua/sample/first.lua", ".field=Row.raw");
     assert!(
@@ -1556,7 +1515,11 @@ fn a_failed_generation_is_not_retained_after_the_dependency_is_repaired() {
             .unwrap()
             .is_empty()
     );
-    fs::write(&external, "return 'Number'").unwrap();
+    fs::write(
+        &external,
+        "tq.namespace('fixture_types').name=function() return 'Number' end",
+    )
+    .unwrap();
     publish_saved_change(&worker, &external).unwrap();
     let repaired = fixture.hover(&mut worker, SOURCE, json!([]));
     assert!(

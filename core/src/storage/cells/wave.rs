@@ -329,6 +329,7 @@ impl Store {
         let mut users = BTreeSet::new();
         for user in self.cell_users(id)? {
             match user {
+                User::Module(_) => {}
                 User::Cell(child) => {
                     users.insert(child);
                 }

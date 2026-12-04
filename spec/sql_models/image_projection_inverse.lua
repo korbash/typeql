@@ -1,4 +1,4 @@
-local tq = require('typeql')
+
 local names = tq.namespace('sql.image_projection_inverse')
 tq.use(names)
 names.Event = tq.dimension()

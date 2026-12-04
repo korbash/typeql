@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local n = tq.namespace("inverse_shapes")
 local physical = tq.file_namespace("physical")
 tq.use(n)
 
-return function(third_part, deep)
+tq.namespace("probe_inverse_shapes").build = function(third_part, deep)
     local scalar_key = tq.product{source = tq.value(tq.String, "scalar"), native = tq.Integer}
     local nested_native = tq.product{batch = tq.String, line = tq.String}
     if deep then

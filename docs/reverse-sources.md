@@ -29,7 +29,6 @@
 
 ```lua
 -- storage/dwh_deals.lua
-local tq = require("typeql")
 local deals = tq.use("deals")         -- импорт метрик deals; возвращает namespace
 tq.use("users")                       -- нужен для t.buyer.id
 local dwh = tq.namespace("dwh")
@@ -74,7 +73,6 @@ dwh.DEALS = t                         -- публикация таблицы и 
 
 ```lua
 -- storage/back_withdrawals.lua
-local tq = require("typeql")
 local raw = tq.namespace("raw")
 local dwh = tq.namespace("dwh")
 tq.set_default_namespace(raw)
@@ -116,7 +114,6 @@ dwh.WITHDRAWALS = t
 
 ```lua
 -- storage/dwh_daily.lua: одна строка на (day, country), без искусственного ID.
-local tq = require("typeql")
 local deals = tq.use("deals")
 local reports = tq.namespace("reports")
 local dwh = tq.namespace("dwh")
@@ -166,7 +163,6 @@ SQL идентифицирует строку только колонками к
 
 ```lua
 -- decode/deals.lua
-local tq = require("typeql")
 local deals = tq.use("deals")
 local users = tq.use("users")
 local dwh = tq.namespace("dwh")

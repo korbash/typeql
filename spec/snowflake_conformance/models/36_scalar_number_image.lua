@@ -1,8 +1,8 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local D, d = base("D", tq.Integer, {x = tq.Number}, {
   {ID = 1, X = 9007199254740993}, {ID = 2, X = 9007199254740992}, {ID = 3, X = 0.1}})

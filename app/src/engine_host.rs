@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{mpsc, Arc, Mutex, RwLock},
+    sync::{mpsc, Arc, Mutex, RwLock, RwLockReadGuard},
     thread::JoinHandle,
     time::Instant,
 };
@@ -51,7 +51,7 @@ enum Message {
     Disconnect(u64),
     Quiesce(u64, Answer<()>),
     RebuildBegin(oneshot::Sender<Result<(), String>>),
-    PlanModules(ModulePath, Answer<(ModulePlan, ModuleStep), RequestFailure>),
+    PlanModules(Vec<ModulePath>, Answer<(ModulePlan, ModuleStep), RequestFailure>),
     ModuleFinished(
         ModulePlan,
         ModuleCompletion,
@@ -75,13 +75,16 @@ enum Message {
 
 pub(crate) enum ModuleCompletion {
     Executed,
-    Failed {
+    Removed(ModulePath),
+    Deferred {
         module: ModulePath,
-        message: String,
-        dependency: Option<String>,
-        project: bool,
+        call: typeql_core::lua_boundary::DeferredCall,
     },
-    ProjectLoaded,
+    Unresolved {
+        module: ModulePath,
+        call: typeql_core::lua_boundary::DeferredCall,
+    },
+    Failed { module: ModulePath, message: String },
 }
 
 /// Only the child endpoint crosses a process boundary. No listening TCP port.
@@ -96,9 +99,8 @@ pub struct Endpoint {
 pub struct Host {
     published: Published,
     sender: channel::UnboundedSender<Message>,
-    _lifetime: Option<Arc<Lifetime>>,
+    lifetime: Option<Arc<Lifetime>>,
     remote: Option<crate::workspace_owner::Client>,
-    saved_files: Option<typeql_core::SavedFiles>,
     /// Parses caused by this model, on the engine thread and its helpers.
     parse_work: typeql_protocol::lua::ParseWork,
     /// Set to interrupt the semantic work of the running rebuild in Rust.
@@ -108,19 +110,56 @@ struct Lifetime {
     sender: channel::UnboundedSender<Message>,
     thread: Mutex<Option<JoinHandle<()>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    journal: Arc<SavedFileJournal>,
 }
-impl Drop for Lifetime {
-    fn drop(&mut self) {
-        self.stop.store(true, std::sync::atomic::Ordering::Release);
-        let _ = self.sender.send(Message::Stop);
-        if let Some(thread) = self.thread.get_mut().unwrap().take() {
+impl Lifetime {
+    fn shutdown(&self) {
+        let mut thread = self.thread.lock().unwrap();
+        if let Some(thread) = thread.take() {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            let _ = self.sender.send(Message::Stop);
             let _ = thread.join();
+            // The engine has released its writer. Wait for in-flight journal
+            // access, then close the handle shared with the filesystem watcher.
+            self.journal.0.write().unwrap().take();
         }
     }
 }
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+pub(crate) struct SavedFileJournal(RwLock<Option<typeql_core::SavedFiles>>);
+
+pub(crate) struct SavedFilesRead<'a>(RwLockReadGuard<'a, Option<typeql_core::SavedFiles>>);
+impl std::ops::Deref for SavedFilesRead<'_> {
+    type Target = typeql_core::SavedFiles;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl SavedFileJournal {
+    pub(crate) fn read(&self) -> Option<SavedFilesRead<'_>> {
+        let files = self.0.read().unwrap();
+        files.as_ref()?;
+        Some(SavedFilesRead(files))
+    }
+}
 impl Host {
-    pub(crate) fn saved_files(&self) -> Option<typeql_core::SavedFiles> {
-        self.saved_files.clone()
+    pub(crate) fn saved_file_journal(&self) -> Option<&Arc<SavedFileJournal>> {
+        self.lifetime.as_ref().map(|lifetime| &lifetime.journal)
+    }
+    pub(crate) fn saved_files(&self) -> Option<SavedFilesRead<'_>> {
+        self.saved_file_journal()?.read()
+    }
+    pub(crate) fn shutdown(&self) {
+        if let Some(lifetime) = &self.lifetime {
+            lifetime.shutdown();
+        }
     }
     pub(crate) fn parse_work(&self) -> &typeql_protocol::lua::ParseWork {
         &self.parse_work
@@ -139,9 +178,8 @@ impl Host {
         Self {
             published: Default::default(),
             sender,
-            _lifetime: None,
+            lifetime: None,
             remote: Some(client),
-            saved_files: None,
             parse_work: Default::default(),
             interrupt: Default::default(),
         }
@@ -199,13 +237,13 @@ impl Host {
         Ok(Self {
             published,
             sender: sender.clone(),
-            _lifetime: Some(Arc::new(Lifetime {
+            lifetime: Some(Arc::new(Lifetime {
                 sender,
                 thread: Mutex::new(Some(thread)),
                 stop,
+                journal: Arc::new(SavedFileJournal(RwLock::new(Some(saved_files)))),
             })),
             remote: None,
-            saved_files: Some(saved_files),
             parse_work,
             interrupt,
         })
@@ -255,7 +293,7 @@ impl Host {
     }
     pub(crate) fn run_module_plan(
         &self,
-        root: ModulePath,
+        candidates: Vec<ModulePath>,
         check: impl Fn() -> Result<(), crate::saved::RequestFailure>,
         mut execute: impl FnMut(ModuleStep) -> Result<ModuleCompletion, crate::saved::RequestFailure>,
     ) -> Result<(), crate::saved::RequestFailure> {
@@ -269,7 +307,7 @@ impl Host {
         };
         let (send, receive) = mpsc::channel();
         self.sender
-            .send(Message::PlanModules(root, send))
+            .send(Message::PlanModules(candidates, send))
             .map_err(|e| e.to_string())?;
         let (mut plan, mut step) = wait(receive)?;
         while !matches!(step, ModuleStep::Complete) {

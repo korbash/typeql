@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 17;
+pub const ABI: u64 = 19;
 type Channel = Rc<RefCell<Transport>>;
 mod sdk_syntax;
 mod source_files;
@@ -537,15 +537,15 @@ impl Vm {
         )?;
         install_execution_budget(&lua, &module, sources.clone(), memory_limit)?;
         sdk_syntax::install(&lua, &module, sources.clone())?;
-        let construction = Rc::new(Cell::new(false));
-        let building = construction.clone();
         module.set(
-            "model_factory",
-            lua.create_function(move |_, factory: Function| {
-                let _construction = ConstructionScope::enter(&building);
-                factory.call::<MultiValue>(())
+            "clone_callable",
+            lua.create_function(|lua, function: Function| {
+                lua.load(function.dump(false))
+                    .set_mode(mlua::ChunkMode::Binary)
+                    .into_function()
             })?,
         )?;
+        let construction = Rc::new(Cell::new(false));
         let building = construction.clone();
         module.set(
             "construction_scope",
@@ -580,8 +580,6 @@ impl Vm {
                         Some("module_executing" | "module_finished")
                     ))
                     && request["operation"] != "module_graph"
-                    && !(request["operation"] == "storage"
-                        && request["method"] == "namespace_callable_used")
                 {
                     return failure(
                         lua,
@@ -773,7 +771,7 @@ impl Vm {
             .get(1)
             .ok_or("usage: typeql --run SCRIPT [ARGS]")?;
         let script = std::path::absolute(script_argument).map_err(|e| e.to_string())?;
-        // Invocation context comes from Rust's explicit entrypoint, never from
+        // Invocation context comes from Rust's explicit script path, never from
         // a failing expression's source location or Lua debug inspection.
         self.transport
             .borrow_mut()
@@ -910,7 +908,6 @@ mod fixture_manifest_tests {
                 .unwrap()
                 .into(),
             root: root.clone(),
-            entrypoint: "project".into(),
         };
         std::fs::write(root.join("manifest.lua"), "return require('rows')").unwrap();
         let rows = root.join("rows.lua");

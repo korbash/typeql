@@ -5,12 +5,13 @@ local D=require('typeql.dimensions.core')
 local S=D.sets
 local NS=require('typeql.namespaces')
 local M={}
-local module_loader
-function M.set_module_loader(loader) module_loader=loader end
 local functions=setmetatable({}, {__mode='k'})
 local module_wrappers={}
+local targets={}
+local staged={}
 local named_functions=setmetatable({}, {__mode="k"})
 local executing_module
+local active_calls={}
 local loaded_sources={}
 function M.executing_module() return executing_module and executing_module.name end
 
@@ -24,7 +25,7 @@ local function encode_optional(encode,...)
   error(failure,0)
 end
 function M.begin_request()
-  module_wrappers={};loaded_sources={}
+  module_wrappers={};loaded_sources={};staged={};M.deferred=nil;M.forbidden=nil
   -- Per-request counts: the worker sums them over a rebuild wave.
   M.executed_constructors=0;M.constructor_memo_hits=0
   NS.begin_request();require('typeql.runtime.declarations').begin_request();D.scope.begin_request()
@@ -32,7 +33,7 @@ end
 -- Weak facade metadata belongs to its live object (including CLI transport
 -- handles); command environments and registries must not retain those objects.
 function M.end_request()
-  module_wrappers={};loaded_sources={};module_loader=nil
+  module_wrappers={};loaded_sources={};staged={}
   D.scope.end_request()
 end
 local function execute_code(fn,...)
@@ -41,11 +42,12 @@ local function execute_code(fn,...)
   return table.unpack(result,2,result.n)
 end
 M.execute_code=execute_code
+local instantiate=require("typeql.lsp.callable_environment").instantiate
 function M.execute_module(chunk,name,path,source,on_error)
   local previous=executing_module
   executing_module={name=name,source=source};loaded_sources[path]=source
   local function run()
-    return N.execute_code(xpcall,chunk,N.capture_failure,name,path)
+    return N.execute_code(xpcall,chunk,N.capture_failure)
   end
   local values=table.pack(pcall(run))
   executing_module=previous
@@ -82,11 +84,7 @@ local function callable_record(value)
   return spec
 end
 function M.callable_key(value) return named_functions[value] or functions[value] and functions[value].code end
-function M.load(module,loader)
-  return N.model_factory(function() return (loader or require)(module) end)
-end
-
-local function module_function(key,code,target,source)
+local function module_function(key,code,target,source,address)
   local wrappers=module_wrappers[key.module]
   if not wrappers then wrappers={};module_wrappers[key.module]=wrappers end
   local wrapper=wrappers[key.selector]
@@ -100,6 +98,7 @@ local function module_function(key,code,target,source)
     local spec={};for name,value in pairs(descriptor) do spec[name]=value end
     spec.kind='Function';spec.code=key;spec.module_callable=true;spec.module_name=key.module
     spec.bound=target;spec.compiled_source=source
+    spec.address=address
     functions[wrapper]=spec
   end
   return wrapper
@@ -112,22 +111,40 @@ function M.declare_namespace_function(namespace,name,fn)
   local code=callable_record(fn)
   if not code then return nil end
   named_functions[fn]=key
-  if executing_module then module_function(key,code,fn,executing_module.source) end
+  if executing_module then
+    staged[key.selector]={fn=fn,source=executing_module.source}
+  end
   return {key=key,code=code}
 end
-local function observe_callable(key)
-  N.emit{operation='storage',method='namespace_callable_used',key=key}
+function M.finish_module(name,success)
+  targets[name]=success and staged or nil
+  staged={}
 end
-function M.namespace_function(target,saved)
-  if not target then
-    local wrappers=module_wrappers[saved.key.module]
-    local bound=wrappers and wrappers[saved.key.selector]
-    return bound or module_function(saved.key,saved.code)
+function M.namespace_reference(saved,dispatch)
+  local fn=function(...) return dispatch(nil,...) end
+  named_functions[fn]=saved.key
+  return fn
+end
+local function wait_for(namespace,name,location,restore)
+  if executing_module and not M.deferred then
+    local chain=J.array()
+    for _,frame in ipairs(active_calls) do
+      if frame.location then chain[#chain+1]=frame.location end
+    end
+    M.deferred={namespace=namespace,name=name,location=location,restore=restore,chain=chain}
   end
-  local key=assert(M.callable_key(target),'missing namespace callable key')
-  if key.module=="" or key.module==M.executing_module() then return target end
-  observe_callable(key)
-  return module_function(key)
+end
+function M.call_namespace(namespace,name,saved,lookup_site,...)
+  local key=saved and saved.key
+  N.request{operation='storage',method='namespace_call',namespace=namespace,name=name,key=key}
+  local where=D.scope.location()
+  if where.path=='<runtime>' then where=lookup_site end
+  if not saved then
+    wait_for(namespace,name,where)
+    local message=where.path..':'..where.line..': no exported Lua function '..namespace..'.'..name
+    error(message,0)
+  end
+  return module_function(key,saved.code,nil,nil,{namespace=namespace,name=name,location=where})(...)
 end
 
 local function module_key(name)
@@ -297,6 +314,13 @@ end
 function M.invoke(fn,...)
   local spec=assert(functions[fn],'missing exported callable definition')
   if not spec.module_callable then return fn(...) end
+  for _,frame in ipairs(active_calls) do
+    local key=frame.key
+    if key.module==spec.code.module and key.selector==spec.code.selector then
+      local where=D.scope.location()
+      error(where.path..':'..where.line..': cyclic exported Lua call',0)
+    end
+  end
   local args=table.pack(...)
   local arguments=J.array()
   local argument=encoder('argument')
@@ -305,7 +329,6 @@ function M.invoke(fn,...)
     return arguments
   end)
   local name=assert(clean(spec.module_name),'missing callable module')
-  assert(module_loader,'module loader is unavailable')(name);spec=assert(functions[fn])
   local memo=N.request{operation='storage',method='exported_call_start',code=assert(spec.code),arguments=arguments,
     reason=reason}
   if memo.hit then
@@ -315,16 +338,20 @@ function M.invoke(fn,...)
     for i,spec in ipairs(memo.outputs) do values[i]=output(spec) end
     return table.unpack(values,1,#memo.outputs)
   end
+  active_calls[#active_calls+1]={key=spec.code,location=spec.address and spec.address.location}
   local outcome=table.pack(xpcall(function()
-    local target=spec.bound
+    local entry=targets[name] and targets[name][spec.code.selector]
+    local target=spec.bound or entry and entry.fn
     if not target then
-      module_loader(name,true)
-      spec=assert(functions[fn],'module callable is unavailable')
-      target=assert(spec.bound,'module implementation is unavailable')
+      local address=spec.address
+      if address then wait_for(address.namespace,address.name,address.location,name) end
+      error('exported Lua implementation is unavailable',0)
     end
-    if spec.compiled_source then
-      N.request{operation='storage',method='runtime_source',path=spec.path,source=spec.compiled_source}
+    local source=spec.compiled_source or entry and entry.source
+    if source then
+      N.request{operation='storage',method='runtime_source',path=spec.path,source=source}
     end
+    target=instantiate(target)
     local values=table.pack(execute_code(function(...)
       M.executed_constructors=(M.executed_constructors or 0)+1
       return D.scope.with_origin(spec.path,spec.line,target,...)
@@ -339,6 +366,7 @@ function M.invoke(fn,...)
     end
     return table.unpack(values,1,values.n)
   end,function(failure) return failure end))
+  active_calls[#active_calls]=nil
   if not outcome[1] then
     if memo.key then
       pcall(N.request,{operation='storage',method='exported_call_cancel',key=memo.key})

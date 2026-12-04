@@ -66,9 +66,7 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
         .as_str()
         .ok_or("fixture module requires a project path")?;
     let workspace = Workspace::load(&w.library.join(fixture_project))?;
-    let path = workspace
-        .entrypoint_path()
-        .ok_or("fixture project entrypoint does not exist")?;
+    let path = workspace.root.join(manifest["view"].as_str().unwrap_or("project.lua"));
     let path = crate::platform::normalized(&path);
     let model = crate::model_builder::ModelBuilder::shared(workspace)?;
     let report = model.rebuild(|| false)?;
@@ -257,14 +255,14 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
     if command == "sql" {
-        let as_json = match args {
-            [] => false,
-            [option] if option == "--json" => true,
-            _ => return Err("usage: typeql sql [--json]".into()),
+        let (file, as_json) = match args {
+            [] => ("project.lua", false),
+            [option] if option == "--json" => ("project.lua", true),
+            [file] if file.ends_with(".lua") => (file.as_str(), false),
+            [file, option] if file.ends_with(".lua") && option == "--json" => (file.as_str(), true),
+            _ => return Err("usage: typeql sql [FILE.lua] [--json]".into()),
         };
-        let path = w
-            .entrypoint_path()
-            .ok_or("saved entrypoint does not exist")?;
+        let path = w.root.join(file);
         let request = DisplayRequest {
             selector: DisplayTarget::File {
                 path: crate::platform::normalized(&path),
@@ -322,7 +320,7 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         };
         println!(
             "{}",
-            json!({"project":w.root,"sdk":w.library,"entrypoint":w.entrypoint,"version":env!("CARGO_PKG_VERSION"),"manifest":read_json(w.library.join("sdk.json")),"pin":read_json(w.root.join("typeql.lock")),"local_override":read_json(w.root.join("typeql.local.json")),"execution":execution})
+            json!({"project":w.root,"sdk":w.library,"version":env!("CARGO_PKG_VERSION"),"manifest":read_json(w.library.join("sdk.json")),"pin":read_json(w.root.join("typeql.lock")),"local_override":read_json(w.root.join("typeql.local.json")),"execution":execution})
         );
         return Ok(code);
     }
@@ -356,11 +354,11 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
 #[cfg(feature = "sql-check")]
 pub fn probe_project(
     w: Workspace,
+    path: &std::path::Path,
     check_all_views: bool,
     rebuild: &mut std::time::Duration,
     plan: &mut std::time::Duration,
 ) -> Result<(Value, Option<typeql_core::read_model::CompiledQuery>)> {
-    let path = w.entrypoint_path().ok_or("missing probe entrypoint")?;
     let request = DisplayRequest {
         selector: DisplayTarget::File {
             path: crate::platform::normalized(&path),

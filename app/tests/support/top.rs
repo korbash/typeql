@@ -1,6 +1,6 @@
 const TOP_KEYS: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.readings')
+
+local Reading=tq.namespace('readings').Reading:with_namespace(tq.namespace('readings'))
 local out=Reading:with_namespace(tq.namespace('reading_buckets'))
 out.bucket=Reading.sensor:top{by=Reading.value,limit=1,other='Other'}
 out.leading_only=Reading.sensor:top{by=Reading.value,limit=1}
@@ -8,8 +8,8 @@ return tq.namespace('readings').Reading
 "#;
 
 const TOP_GROUPS: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.buckets')
+
+local Reading=tq.namespace('readings').Reading
 tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
@@ -18,17 +18,17 @@ local out=total:defined()
 local key=Reading.bucket:image{'bucket'}
 out.bucket=key.bucket
 out.value=total
-require('demo.row_keys')
-require('demo.cube')
-require('demo.no_bucket')
-require('demo.filtered_input')
-require('demo.grouped_input')
+
+
+
+
+
 return out
 "#;
 
 const TOP_ROW_KEYS: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.buckets')
+
+local Reading=tq.namespace('readings').Reading
 tq.use('readings',{only={'key'}})
 tq.use('reading_buckets',{only={'bucket'}})
 local out=Reading:with_namespace(tq.file_namespace('output'))
@@ -38,8 +38,8 @@ return out
 "#;
 
 const TOP_FILTERED_INPUT: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.readings')
+
+local Reading=tq.namespace('readings').Reading:with_namespace(tq.namespace('readings'))
 local out=Reading:filter(Reading.key:gte(13))
 local Selected=out:with_namespace(tq.namespace('readings'))
 out.key=Selected.key
@@ -48,8 +48,8 @@ return out
 "#;
 
 const TOP_GROUPED_INPUT: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.readings')
+
+local Reading=tq.namespace('readings').Reading:with_namespace(tq.namespace('readings'))
 local ns=tq.file_namespace('output');tq.set_default_namespace(ns)
 local score=Reading.value:sum{by=Reading.sensor}
 local out=score:defined()
@@ -61,13 +61,13 @@ return out
 "#;
 
 const TOP_CUBE: &str = r#"
-local tq=require('typeql')
+
 tq.set_default_namespace(tq.file_namespace('group_keys'))
-local Reading=require('demo.buckets')
+local Reading=tq.use('readings_fixture').schema().Reading
 tq.use('readings',{only={'value'}})
 tq.use('reading_buckets')
 local ns=tq.file_namespace('output')
-local factory=require('spec.grouped_report')
+local factory=tq.use('probe_cube').build
 return factory(Reading,nil,function(input) return {bucket=input.bucket} end,
   {'bucket'}, {{},{'bucket'}},
   {value=function(input,key) return input.value:sum{by=key} end})
@@ -89,7 +89,7 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let grouped = aggregate_sql(&model, "demo/model.lua");
-    let output = model.command(&["sql", "--json"]);
+    let output = model.command(&["sql", "demo/model.lua", "--json"]);
     assert!(
         output.status.success(),
         "{}",
@@ -171,7 +171,7 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
 }
 
 const NOMINAL_TOP: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('rank_fixture')
 ns.Sensor=tq.dimension()
 ns.Reading=tq.dimension()

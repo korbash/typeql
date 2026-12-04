@@ -629,8 +629,6 @@ pub(crate) struct CallableDeclaration {
 #[derive(Debug, Default, Serialize)]
 pub struct ModuleInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cycle: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) output: Option<ModuleOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
@@ -989,13 +987,6 @@ mod declaration_tests {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CodeFileMode {
-    Bytes,
-    Source,
-}
-
 #[derive(Clone, Debug, Serialize)]
 pub struct NamespaceCallable {
     pub namespace: String,
@@ -1003,6 +994,16 @@ pub struct NamespaceCallable {
     pub owner: String,
     pub key: CallableKey,
     pub code: CallableCode,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeferredCall {
+    pub namespace: String,
+    pub name: String,
+    pub location: DeclarationLocation,
+    pub restore: Option<String>,
+    #[serde(default)]
+    pub chain: Vec<DeclarationLocation>,
 }
 
 /// Operations on the Lua executor wire. The app consumes these at ingress
@@ -1027,20 +1028,11 @@ pub enum StorageRequest {
         path: String,
         loaded_source: Option<String>,
     },
-    FileBytes {
-        path: String,
-    },
-    LuaCodeFile {
-        path: String,
-    },
     RuntimeSource {
         path: String,
         source: String,
     },
     InputVersions {},
-    ModuleRequire {
-        name: String,
-    },
     ModuleGet {
         name: String,
         path: String,
@@ -1049,8 +1041,10 @@ pub enum StorageRequest {
     ModuleCallable {
         key: CallableKey,
     },
-    NamespaceCallableUsed {
-        key: CallableKey,
+    NamespaceCall {
+        namespace: String,
+        name: String,
+        key: Option<CallableKey>,
     },
     ReadNamespaceCallable {
         namespace: String,
@@ -1096,20 +1090,11 @@ impl crate::Engine {
                 } => self
                     .observe_file(&path, loaded_source.as_deref())
                     .map(acknowledge),
-                StorageRequest::FileBytes { path } => self
-                    .observe_code_file(&path, CodeFileMode::Bytes)
-                    .map(acknowledge),
-                StorageRequest::LuaCodeFile { path } => self
-                    .observe_code_file(&path, CodeFileMode::Source)
-                    .map(acknowledge),
                 StorageRequest::RuntimeSource { path, source } => {
                     self.runtime_source(path, source).map(acknowledge)
                 }
                 StorageRequest::InputVersions {} => {
                     self.input_versions().map(LuaResponse::InputVersions)
-                }
-                StorageRequest::ModuleRequire { name } => {
-                    self.observe_require(&name).map(LuaResponse::ModuleInfo)
                 }
                 StorageRequest::ModuleGet { name, path } => {
                     self.module_get(&name, &path).map(LuaResponse::ModuleInfo)
@@ -1120,9 +1105,8 @@ impl crate::Engine {
                 StorageRequest::ModuleCallable { key } => {
                     self.module_callable(&key).map(LuaResponse::Callable)
                 }
-                StorageRequest::NamespaceCallableUsed { key } => {
-                    self.observe_namespace_callable(&key).map(acknowledge)
-                }
+                StorageRequest::NamespaceCall { namespace, name, key } => self
+                    .observe_namespace_call(&namespace, &name, key).map(acknowledge),
                 StorageRequest::ReadNamespaceCallable { namespace, name } => self
                     .read_namespace_callable(namespace, name)
                     .map(LuaResponse::NamespaceCallable),

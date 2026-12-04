@@ -54,16 +54,14 @@ impl Graph {
         }
         let names = names.as_ref().map(image_names).transpose()?;
         let key = self.syntax_cell(value)?;
-        if self.error_message(&key)?.is_some() {
-            // The key reports its own cause; the image carries it unchanged.
-            self.values
-                .insert(site.reference.clone(), AddressValue::Cell(key));
-            return Ok(());
-        }
         let image = complete(CellFormula {
             operation: Operation::Image,
-            inputs: vec![CellInput::Cell(key.clone())],
+            inputs: vec![CellInput::Cell(key)],
         })?;
+        if self.error_message(&key)?.is_some() {
+            let paths = unresolved_image_paths(&key, names)?;
+            return self.project_local_dimension(site, image, paths, "image");
+        }
         let result = crate::context::with(|c| c.store.require_result(&image))?;
         let StaticType::Set(dtype) = result.r#type else {
             if let crate::semantic_plan::values::Value::Error(cause) = result.value {
@@ -123,10 +121,17 @@ impl Graph {
         let domain = complete(CellFormula {
             operation: Operation::SetExpression {
                 operator: SetOperator::NamedProduct,
-                fields: names,
+                fields: names.clone(),
             },
             inputs,
         })?;
+        if self.error_message(&domain)?.is_some() {
+            let paths = names
+                .into_iter()
+                .map(|name| (name.clone(), vec![name]))
+                .collect();
+            return self.project_local_dimension(site, domain, paths, "named product");
+        }
         let dtype = self.set_type_at(&domain)?;
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let paths = dtype
@@ -307,6 +312,47 @@ fn image_names(argument: &LuaArgument) -> Result<Vec<String>> {
             Ok(name.to_owned())
         })
         .collect()
+}
+
+/// Preserve projections whose shape is present in the syntax even while
+/// a named input has no declared type. Projection cells check their paths
+/// once that input becomes available.
+fn unresolved_image_paths(
+    key: &CellId,
+    names: Option<Vec<String>>,
+) -> Result<Vec<(String, Vec<String>)>> {
+    let formula =
+        crate::context::with(|c| c.store.formula(key))?.ok_or("missing image key formula")?;
+    if matches!(formula.operation, Operation::Error(_))
+        || matches!(&formula.operation, Operation::Product { fields, .. } if fields.len() < 2)
+    {
+        return Ok(Vec::new());
+    }
+    if let Operation::Product {
+        named: true,
+        fields,
+    } = formula.operation
+    {
+        let mut roles = fields
+            .into_iter()
+            .filter_map(|field| field.name)
+            .collect::<Vec<_>>();
+        roles.sort();
+        return Ok(names
+            .unwrap_or_else(|| roles.clone())
+            .into_iter()
+            .zip(roles.into_iter().map(|role| vec![role]))
+            .collect());
+    }
+    let Some(names) = names else {
+        return Ok(Vec::new());
+    };
+    let paths = if names.len() == 1 {
+        vec![Vec::new()]
+    } else {
+        positional_paths(key)?
+    };
+    Ok(names.into_iter().zip(paths).collect())
 }
 
 fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {

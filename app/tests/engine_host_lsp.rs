@@ -56,11 +56,14 @@ fn shutdown_of_one_client_preserves_the_owner_and_other_client() {
 }
 
 #[test]
-fn a_dependency_discovered_during_build_keeps_its_prebuild_input_version() {
+fn a_saved_dependency_uses_the_new_snapshot() {
     let mut lsp = Lsp::configured(0.0, false, true);
     lsp.open(SOURCE);
     string_hover(&lsp.hover_ready(2));
-    lsp.saved("demo/types.lua", "return require('typeql').Bool");
+    lsp.saved(
+        "demo/types.lua",
+        "tq.namespace('type_fixture').field = function() return tq.Bool end",
+    );
     let reply = lsp.hover_ready(3);
     assert!(
         reply["result"]["contents"]["value"]
@@ -116,11 +119,12 @@ fn pull_diagnostics_are_scoped_to_connection_and_all_inputs() {
         !broken["result"]["items"].as_array().unwrap().is_empty(),
         "{broken}"
     );
-    // view.lua is outside the model: a query never executes it, so it has
-    // only syntax diagnostics (runtime failures return with migration step 4).
+    // The saved view belongs to the project and reports runtime failures.
     first.saved("view.lua", "error('semantic saved failure')");
     let semantic = diagnostic(&mut first, 6, broken["result"]["resultId"].clone());
-    assert_eq!(semantic["result"]["items"], json!([]), "{semantic}");
+    let items = semantic["result"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{semantic}");
+    assert_eq!(items[0]["message"], "semantic saved failure", "{semantic}");
     first.stop();
     second.stop();
 }
@@ -229,7 +233,11 @@ fn a_closed_dependency_changed_on_disk_recalculates_without_reopening() {
     let uri = file_uri(&path);
     lsp.send(json!({"method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"version":1,"text":fs::read_to_string(&path).unwrap()}}}));
     lsp.send(json!({"method":"textDocument/didClose","params":{"textDocument":{"uri":uri}}}));
-    fs::write(&path, "return require('typeql').Number").unwrap();
+    fs::write(
+        &path,
+        "tq.namespace('type_fixture').field = function() return tq.Number end",
+    )
+    .unwrap();
     lsp.send(json!({"method":"workspace/didChangeWatchedFiles","params":{"changes":[{"uri":uri,"type":2}]}}));
     // Watched-file notifications start asynchronous work. Wait for its new
     // result, rather than treating the preceding publication as completion.
@@ -291,14 +299,14 @@ fn saved_diagnostics_move_after_a_comment_edit() {
 }
 
 #[test]
-fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
+fn independent_modules_progress_and_cyclic_calls_finish_with_diagnostics() {
     let mut lsp = Lsp::new(0.0);
     lsp.open(SOURCE);
     string_hover(&lsp.hover_ready(2));
-    let independent = "local tq=require('typeql')\nlocal value=tq.String\nlocal result=value\n";
+    let independent = "\nlocal value=tq.String\nlocal result=value\n";
     lsp.saved("demo/model.lua", "error('broken project')");
     lsp.saved("view.lua", independent);
-    // A broken project does not block saved SDK facts in a file outside the model.
+    // A broken module does not block saved SDK facts in another file.
     lsp.target = Some((lsp.root.join("view.lua"), 2, 16));
     let hover = lsp.hover_ready(3);
     assert_eq!(
@@ -313,11 +321,10 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
         "{hover}"
     );
     lsp.target = None;
-    fs::write(lsp.root.join("cycle_a.lua"), "return require('cycle_b')").unwrap();
-    fs::write(lsp.root.join("cycle_b.lua"), "return require('cycle_a')").unwrap();
-    lsp.saved("demo/model.lua", "return require('cycle_a')\n");
-    // The cycle is reported once, in the module whose require closes it; a
-    // tail call leaves no frame, so it is located at the file's first line.
+    fs::write(lsp.root.join("cycle_a.lua"), "local b=tq.use('cycle_b');tq.namespace('cycle_a').build=function() return b.build() end").unwrap();
+    fs::write(lsp.root.join("cycle_b.lua"), "local a=tq.use('cycle_a');tq.namespace('cycle_b').build=function() return a.build() end").unwrap();
+    lsp.saved("demo/model.lua", "local a=tq.use('cycle_a');return a.build()\n");
+    // The closing exported function call owns the cycle diagnostic.
     let model = file_uri(&lsp.root.join("cycle_b.lua"));
     let started = Instant::now();
     let mut report = Value::Null;
@@ -336,7 +343,7 @@ fn independent_modules_progress_and_cyclic_imports_finish_with_diagnostics() {
             .is_some_and(|items| items
                 .iter()
                 .any(|item| item["message"]
-                    == "cyclic module dependency: cycle_a -> cycle_b -> cycle_a")),
+                    == "cyclic exported Lua call")),
         "{report}"
     );
     lsp.stop();

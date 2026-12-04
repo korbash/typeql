@@ -1,14 +1,9 @@
 //! Saved recomputation and inspection requests.
 use super::*;
+use crate::storage::DiagnosticSubject;
 
 pub(crate) fn advance_saved_wave(finalize: bool) -> Result<()> {
     crate::context::with(|c| {
-        // Lua has emitted these Names. Bind them now so subsequent
-        // declarations can use them, and propagate to the saved graph when
-        // the remaining cached branches have been confirmed or retired.
-        if !finalize && c.store.awaiting_module_names() {
-            return c.store.cell_sync_draft_roots();
-        }
         let mut graph = c.module_graph.borrow_mut();
         if finalize {
             c.store.cell_names_prepare()?;
@@ -32,6 +27,26 @@ pub(crate) fn finish_names(c: &crate::context::CoreContext) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn unresolved_call(
+    c: &crate::context::CoreContext,
+    module: crate::ModulePath,
+    call: crate::lua_boundary::DeferredCall,
+) -> Result<()> {
+    let message = format!("no exported Lua function {}.{}", call.namespace, call.name);
+    c.store.clear_module_diagnostics(&module.name)?;
+    let cell = complete(CellFormula { operation: Operation::Error(message), inputs: vec![] })?;
+    let mut site = DiagnosticSite::from(call.location);
+    site.code = Some(crate::storage::DiagnosticCode::ModuleFailure);
+    site.related = call.chain.into_iter().map(Into::into).collect();
+    c.store.cell_publish_error_subject_at(
+        &cell,
+        site,
+        Some(NameOwner::from_module(&module.name)),
+        DiagnosticSubject::ExportWait { namespace: call.namespace.clone(), name: call.name.clone() },
+    )?;
+    c.store.record_failed_execution(&module.name, &module.path, Some((call.namespace, call.name)))
+}
+
 pub(crate) fn module_failure(
     c: &crate::context::CoreContext,
     name: Option<&str>,
@@ -47,9 +62,11 @@ pub(crate) fn module_failure(
             graph.saved_cell_wave()?;
             return Ok(());
         }
-        c.store.clear_module_attempt_errors(name)?;
+        // This execution is discarded. Keep only the failure that caused
+        // the rollback, including when its unfinished formulas lose names.
+        c.store.clear_module_diagnostics(name)?;
     }
-    let cell = graph.reject_module(
+    graph.reject_module(
         None,
         crate::lua_boundary::DeclarationLocation {
             path: path.into(),
@@ -61,7 +78,7 @@ pub(crate) fn module_failure(
     )?;
     if let Some(name) = name {
         c.store
-            .record_failed_execution(name, path, &cell, dependency)?;
+            .record_failed_execution(name, path, None)?;
     }
     Ok(())
 }

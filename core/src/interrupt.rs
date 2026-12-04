@@ -77,12 +77,11 @@ pub enum WorkKind {
     Conjuncts,
     MatchingTests,
     EngineSteps,
-    ModuleVersions,
-    ModuleVisits,
+    ModuleSchedule,
 }
 
 #[derive(Clone, Default)]
-pub struct WorkCounters(Arc<[AtomicU64; WorkKind::ModuleVisits as usize + 1]>);
+pub struct WorkCounters(Arc<[AtomicU64; WorkKind::ModuleSchedule as usize + 1]>);
 
 impl WorkCounters {
     pub fn current() -> Option<Self> {

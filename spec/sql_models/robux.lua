@@ -6,7 +6,7 @@
 -- the part filter, and a stored native id; it is the inferred row key of the
 -- superpass and gift card parts. SQL size and VARIANT joins are measured by
 -- the sql_suite group `robux`.
-local tq = require('typeql')
+
 local schema = tq.namespace('sql.robux.schema')
 local function literal(value) return tq.value(tq.String, value) end
 local Source = literal('gamepass') | literal('fastpass') | literal('superpass') | literal('giftcard')

@@ -1,4 +1,3 @@
 {
-  "library": "../..",
-  "entrypoint": "project"
+  "library": "../.."
 }

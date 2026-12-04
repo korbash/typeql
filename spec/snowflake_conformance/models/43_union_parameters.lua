@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local model = tq.namespace("model")
 local tables = tq.namespace("tables")
 local branch = tq.value(tq.String, "text") | tq.value(tq.String, "number")

@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local schema = tq.namespace('sql.nominal_identity.schema')
 tq.use(schema, {only={'bot_type','comment'}})
 tq.use('sql.nominal_identity.grouped', {only={'total'}})
@@ -52,7 +52,7 @@ local alias_count = AliasDeal:count{by=alias_reference}
 local alias_groups = alias_reference:image{'id'}
 query('alias_group', alias_groups, {id=alias_groups.id,total=alias_count}, true)
 
-local report = require('spec.grouped_report')
+local report = tq.use('fixture_grouped_report').build
 local function roles(input)
   local actor = input:case{
     {input.variant:eq('user'), user.id:inverse(input.actor_id)},

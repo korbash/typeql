@@ -5,7 +5,7 @@
 -- (day, country) image is keyed by its stored projections. ENTRIES has an
 -- explicit composite key with a null component. SQL identifies a read row only
 -- by its key columns: no ROW_NUMBER() over all columns, unused columns unread.
-local tq = require('typeql')
+
 local schema = tq.namespace('sql.row_keys.schema')
 schema.User = tq.dimension()
 schema.Deal = tq.dimension()

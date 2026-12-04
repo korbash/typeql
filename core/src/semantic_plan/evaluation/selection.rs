@@ -466,7 +466,39 @@ impl Evaluator {
             .ok_or("member has no receiver")?;
         let (receiver_formula, value) = fetch.read(receiver)?;
         if matches!(value.value, Value::Error(_)) {
-            return Ok(Selection::empty(formula.clone()));
+            let Some(access) = access else {
+                return Ok(Selection::empty(formula.clone()));
+            };
+            // A failed receiver selects no metrics. Keep only the receiver
+            // and its scope so warm invalidation gives the cold-build recipe.
+            let mut failed = formula.clone();
+            if let Operation::Interface(interface) = &mut failed.operation {
+                interface.members.clear();
+                interface.paths.clear();
+            }
+            failed.inputs = vec![CellInput::Cell(*receiver)];
+            let mut scope = None;
+            if !access.qualified {
+                scope = name(&access.key)?
+                    .into_iter()
+                    .next()
+                    .map(|binding| binding.cell);
+            }
+            if scope.is_none() {
+                for input in formula.inputs.iter().skip(1) {
+                    if let CellInput::Cell(cell) = input {
+                        if Self::scope_context(&fetch.read(cell)?.0).is_some() {
+                            scope = Some(*cell);
+                            break;
+                        }
+                    }
+                }
+            }
+            failed.inputs.extend(scope.into_iter().map(CellInput::Cell));
+            if !access.qualified {
+                failed.inputs.push(CellInput::Name(access.key.clone()));
+            }
+            return Ok(Selection::empty(failed));
         }
         let dtype = match &value.r#type {
             StaticType::Set(dtype) => dtype,

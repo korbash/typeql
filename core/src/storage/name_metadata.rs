@@ -105,6 +105,7 @@ pub(crate) enum DiagnosticSubject {
         name: String,
     },
     Name(CellNameKey),
+    ExportWait { namespace: String, name: String },
 }
 impl DiagnosticSubject {
     pub(crate) fn member(&self) -> Option<(&str, &str)> {
@@ -113,7 +114,7 @@ impl DiagnosticSubject {
             Self::Name(key) => key
                 .member()
                 .and_then(|(namespace, name)| Some((namespace.public()?, name))),
-            Self::Unnamed => None,
+            Self::Unnamed | Self::ExportWait { .. } => None,
         }
     }
     pub(crate) fn matches(&self, key: &CellNameKey) -> bool {
@@ -321,10 +322,12 @@ impl NameMetadata {
             scope: self
                 .diagnostic_subject()
                 .and_then(DiagnosticSubject::member)
+                .filter(|(scope, _)| !scope.is_empty())
                 .map(|(scope, _)| scope),
             name: self
                 .diagnostic_subject()
                 .and_then(DiagnosticSubject::member)
+                .filter(|(scope, _)| !scope.is_empty())
                 .map(|(_, name)| name),
             import_locations: self.imports(),
             export_definition: export,

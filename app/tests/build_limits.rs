@@ -18,7 +18,7 @@ impl Model {
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         let model = Self {
@@ -124,7 +124,7 @@ fn sites(root: &Path, report: &Value) -> Vec<String> {
 }
 
 const ITEM: &str =
-    "local tq=require('typeql')\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\n";
+    "\nlocal ns=tq.namespace('probe')\nns.Item=tq.dimension()\n";
 
 fn single(source: &str, environment: &[(&'static str, &str)]) -> Vec<String> {
     Model::new(
@@ -468,7 +468,7 @@ fn check_and_sql_use_the_same_owner_translation_budget() {
     let model = Model::new(
         &[(
             "demo/model.lua",
-            r#"local tq=require('typeql')
+            r#"
 local ns=tq.namespace('budget');tq.set_default_namespace(ns);tq.use(ns)
 ns.Rows=tq.dimension();local D=ns.Rows
 D:declare('id',tq.Integer,{inverse=true})
@@ -492,7 +492,7 @@ return D
             .as_str()
             .unwrap()
             .ends_with("demo/model.lua"));
-        let output = model.command(&model.root, &["sql"]);
+        let output = model.command(&model.root, &["sql", "demo/model.lua"]);
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr)
             .contains(&format!("{message} (demo/model.lua:8)")));
@@ -501,7 +501,7 @@ return D
 
 #[test]
 fn wide_lookup_plan_reports_the_work_budget_at_the_return() {
-    let source = r#"local tq=require('typeql')
+    let source = r#"
 local ns=tq.namespace('budget');tq.set_default_namespace(ns);tq.use(ns)
 ns.Rows=tq.dimension();local D=ns.Rows
 D:declare('id',tq.Integer,{inverse=true})
@@ -524,7 +524,7 @@ return output
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["errors"][0]["message"], message);
     assert_eq!(report["errors"][0]["line"], 11);
-    let output = model.command(&model.root, &["sql"]);
+    let output = model.command(&model.root, &["sql", "demo/model.lua"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains(&format!("{message} (demo/model.lua:11)")));

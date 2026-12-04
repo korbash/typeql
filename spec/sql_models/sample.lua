@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local query = fixture.queries('sample')
 local schema = tq.namespace('sql.sample.schema')
 tq.use(schema)
@@ -82,7 +82,7 @@ query('previous_calendar_day', Reading, {
   id=Reading.id, previous=total:at(tq.tuple{day=day-tq.days(1),sensor=key}),
 })
 
-local report = require('spec.grouped_report')
+local report = tq.use('fixture_grouped_report').build
 local site_rows = report(Reading, nil,
   function(input) return {site=input.sensor.site.id} end,
   {'site'}, {{},{'site'}},

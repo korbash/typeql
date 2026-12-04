@@ -1,5 +1,5 @@
 const WINDOW_READINGS: &str = r#"
-local tq=require('typeql')
+
 local schema=tq.namespace('readings')
 schema.Reading=tq.dimension()
 local Reading=schema.Reading:with_namespace(schema)
@@ -17,6 +17,7 @@ end
 local tables=tq.namespace('reading_tables')
 tables.READINGS=source
 Reading:from{tables.READINGS}
+tq.namespace('readings_fixture').schema=function() return schema end
 return Reading
 "#;
 
@@ -49,8 +50,8 @@ fn window_tables() -> Value {
 }
 
 const WINDOW_ROW_MODEL: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.readings')
+
+local Reading=tq.namespace('readings').Reading:with_namespace(tq.namespace('readings'))
 local ns=tq.file_namespace('output')
 local ranked=Reading:with_namespace(ns)
 local order={Reading.day,Reading.id,Reading.key}
@@ -61,8 +62,8 @@ ranked.two_back=Reading.optional_value:lag{partition_by=Reading.sensor,order_by=
 return ranked
 "#;
 const WINDOW_PLAIN_GROUP: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.readings')
+
+local Reading=tq.namespace('readings').Reading:with_namespace(tq.namespace('readings'))
 local all=Reading.value:sum{by=Reading.day}
 local out=all:defined()
 local day=Reading.day:image{'day'}
@@ -73,8 +74,8 @@ return out
 "#;
 
 const WINDOW_GROUP_MODEL: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.readings')
+
+local Reading=tq.namespace('readings').Reading:with_namespace(tq.namespace('readings'))
 local total=Reading.value:sum{by=Reading.day}
 local out=total:defined()
 local day=Reading.day:image{'day'}
@@ -87,9 +88,10 @@ keys.position=total:row_number{order_by=Reading.day}
 return out
 "#;
 const WINDOW_CUBE_MODEL: &str = r#"
-local tq=require('typeql')
-local Reading=require('demo.readings')
-local factory=require('spec.grouped_report')
+
+local schema=tq.use('readings_fixture').schema()
+local Reading=schema.Reading:with_namespace(schema)
+local factory=tq.use('probe_cube').build
 local out=factory(Reading,tq.namespace('readings'),
   function(input) return {day=input.day,site=input.site} end,
   {'day','site'}, {{'day'},{'day','site'}},
@@ -116,7 +118,7 @@ return count
     );
     let entry = WINDOW_ROW_MODEL.replace(
         "return ranked",
-        "require('demo.filtered')\nrequire('demo.count')\nreturn ranked",
+        "\n\nreturn ranked",
     );
     let model = Model::new(&[
         ("demo/model.lua", &entry),
@@ -190,7 +192,7 @@ fn grouped_cte_count(sql: &str) -> usize {
 fn saved_group_and_cube_windows_order_population_keys() {
     let group_entry = WINDOW_GROUP_MODEL.replace(
         "return out",
-        "require('demo.cube')\nrequire('demo.plain')\nreturn out",
+        "\n\nreturn out",
     );
     let model = Model::new(&[
         ("demo/model.lua", &group_entry),

@@ -69,47 +69,6 @@ fn argument(
         _ => return Err("invalid memo argument value".into()),
     })
 }
-fn standard(name: &str) -> bool {
-    name == "typeql"
-        || name.starts_with("typeql.")
-        || matches!(
-            name,
-            "math" | "string" | "table" | "os" | "io" | "utf8" | "coroutine" | "debug" | "package"
-        )
-}
-fn module(db: &Store, name: &str, versions: &mut BTreeMap<String, String>) -> Result<()> {
-    if standard(name) {
-        return Ok(());
-    }
-    let module = db
-        .module_definition(name)?
-        .ok_or_else(|| unavailable(format!("module code unavailable: {name}")))?;
-    if module.symbolic_output() {
-        return Ok(());
-    }
-    source(db, &module.path, versions)
-}
-fn source(db: &Store, path: &str, versions: &mut BTreeMap<String, String>) -> Result<()> {
-    if versions.contains_key(path) {
-        return Ok(());
-    }
-    let mut file = db
-        .source_record(path)?
-        .ok_or_else(|| unavailable("source unavailable"))?;
-    if !file.syntax.is_empty() {
-        return Err(unavailable("syntax recovery is active"));
-    }
-    let policy = db.code_policy(&mut file)?;
-    versions.insert(
-        path.into(),
-        file.semantic_hash
-            .ok_or_else(|| unavailable("semantic source hash unavailable"))?,
-    );
-    for child in policy.imports {
-        module(db, &child, versions)?;
-    }
-    Ok(())
-}
 pub(super) fn signature(
     db: &Store,
     key: &CallableKey,
@@ -122,8 +81,8 @@ pub(super) fn signature(
     if code.opaque {
         return Err(unavailable("opaque closure state"));
     }
-    let mut versions = BTreeMap::new();
-    source(db, &code.path, &mut versions)?;
+    let version = db.callable_version(&key.module)?
+        .ok_or_else(|| unavailable("semantic source hash unavailable"))?;
     let mut handles = Vec::new();
     let arguments = arguments
         .into_iter()
@@ -150,8 +109,7 @@ pub(super) fn signature(
         db.saved_name_context().map(|v| v.0),
         sdk,
         key,
-        code.path,
-        versions,
+        version,
         arguments,
     ))?;
     Ok((format!("{:x}", Sha256::digest(bytes)), handles))

@@ -565,31 +565,27 @@ impl Graph {
             .value
             .ok_or("namespace object has no logical declaration")?;
         let input = self.returned_reference(value.clone())?;
-        let local = self.local_dimension(self.syntax_cell(value)?, false)?;
+        let value_cell = self.syntax_cell(value)?;
+        let local = self.local_dimension(value_cell, false)?;
         if declaration.qualified && local {
             return Err("cannot export a qualified local dimension".into());
         }
-        let (mut cell, mut source) = match input {
+        let (mut cell, mut source, unresolved) = match input {
             CellInput::Name(source) => {
-                let binding = crate::context::with(|c| c.store.cell_get_name(&source))?
-                    .ok_or("alias source is absent")?;
-                // A nominal declaration may already bind its own key before the
-                // export site is attached. Only true aliases follow another Name.
+                let binding = crate::context::with(|c| c.store.cell_get_name(&source))?;
+                // Keep the source Name even before its file has published it.
+                // The ordinary name wave reselects this binding when it appears.
+                let cell = binding.as_ref().map_or(value_cell, |binding| binding.cell);
                 let owner = (source != key).then_some(source);
-                (binding.cell, owner)
+                (cell, owner, binding.is_none())
             }
-            CellInput::Cell(cell) => (cell, None),
+            CellInput::Cell(cell) => (cell, None, false),
         };
         if matches!(
             crate::context::with(|c| c.store.require_result(&cell))?.r#type,
             crate::semantic_plan::values::StaticType::Metric(_)
         ) {
             return Err("publish metrics through Receiver.name".into());
-        }
-        if local && declaration.base_reference.is_none() {
-            if let Some(message) = self.error_message(&cell)? {
-                return Err(message.into());
-            }
         }
         let mut fields = Vec::new();
         if local {
@@ -663,9 +659,17 @@ impl Graph {
                 &CellName {
                     source,
                     cell,
-                    metadata,
+                    metadata: metadata.clone(),
                 },
-            )
+            )?;
+            if unresolved {
+                c.store.cell_publish_error(
+                    &cell,
+                    &metadata,
+                    crate::storage::DiagnosticSubject::Name(key.clone()),
+                )?;
+            }
+            Ok::<(), CoreError>(())
         })?;
         for (key, _) in fields {
             self.validate_family_at(location, &key.namespace, Some(&key.name))?;

@@ -3,7 +3,7 @@ use super::{json, sql_execution, Model, Value};
 /// The schema and its tables. ARCHIVE also stores the twin of a user, a
 /// reference to Unrelated, which needs FOREIGN to be recovered.
 const STORAGE: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('recovery_schema')
 ns.User=tq.dimension(); ns.Order=tq.dimension(); ns.Unrelated=tq.dimension()
 local user=ns.User:with_namespace(ns)
@@ -34,8 +34,8 @@ return true
 
 /// The single recovery of the user email.
 const RECOVERY: &str = r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local ns=tq.namespace('recovery_schema')
 local tables=tq.namespace('recovery_tables')
 ns.User:with_namespace(ns:only{'email'}):from{tables.PEOPLE}
@@ -44,8 +44,8 @@ return true
 
 /// A second `from` of User, over a table of another set.
 const REJECTED: &str = r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local ns=tq.namespace('recovery_schema')
 local tables=tq.namespace('recovery_tables')
 ns.User:with_namespace(ns:only{'email'}):from{tables.FOREIGN}
@@ -53,8 +53,8 @@ return true
 "#;
 
 const LOOKUP: &str = r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local ns=tq.namespace('recovery_schema')
 local tables=tq.namespace('recovery_tables')
 local order=ns.Order:with_namespace(ns)
@@ -62,7 +62,7 @@ order:from{tables.ORDERS}
 return order:with_namespace(ns:only{'id','buyer'})
 "#;
 
-const ENTRY: &str = "require('demo.c'); require('demo.r3'); return require('demo.a')";
+const ENTRY: &str = " local ns=tq.namespace('recovery_schema');return ns.Order:with_namespace(ns:only{'id','buyer'})";
 const NO_RECOVERY: &str = "return true";
 const OTHER_SET: &str =
     "User: from перечисляет только таблицы User и его частей; recovery_tables.ORDERS хранит Order";
@@ -132,7 +132,7 @@ fn inverse_recovery_retries_unchanged_consumer_after_provider_is_repaired() {
     assert!(!published_lookup(&initial));
     let repaired = model.save("demo/c.lua", RECOVERY);
     // The entry point requires the repaired module and executes again (§4.3).
-    assert_eq!(repaired["attempt"]["modules_executed"], 2, "{repaired}");
+    assert_eq!(repaired["attempt"]["modules_executed"], 1, "{repaired}");
     assert_eq!(errors(&repaired), Vec::<&str>::new());
     assert!(published_lookup(&repaired));
     query(&model);
@@ -150,7 +150,7 @@ fn inverse_recovery_reports_removed_provider_during_rebuild() {
     // storage modules keep their saved execution records (§4.3).
     assert_eq!(
         removed["attempt"]["modules"],
-        json!(["demo.model", "demo.c"]),
+        json!(["demo.c"]),
         "{removed}"
     );
     assert_eq!(errors(&removed), ["Order.buyer: у User нет from"]);
@@ -167,11 +167,11 @@ fn two_from_of_the_referenced_set_are_reported_regardless_of_rebuild_history() {
     let together = model(ENTRY, RECOVERY, REJECTED);
     assert_eq!(errors(&together.rebuild()), expected);
     let separate = model(
-        "require('demo.c'); require('demo.r3'); return true",
+        " return true",
         RECOVERY,
         REJECTED,
     );
-    assert_eq!(errors(&separate.rebuild()), [SECOND, expected[2]]);
+    assert_eq!(errors(&separate.rebuild()), expected);
     let staged = separate.save("demo/model.lua", ENTRY);
     assert_eq!(errors(&staged), expected);
 }
@@ -187,7 +187,7 @@ fn a_second_recovery_reports_both_the_second_from_and_its_own_cause() {
     );
     let together = model(ENTRY, RECOVERY, &invalid);
     let invalid_first = model(
-        "require('demo.r3'); require('demo.c'); return require('demo.a')",
+        " local ns=tq.namespace('recovery_schema');return ns.Order:with_namespace(ns:only{'id','buyer'})",
         RECOVERY,
         &invalid,
     );
@@ -233,7 +233,7 @@ fn unchanged_reexecution_keeps_selected_recovery_dependencies() {
 #[test]
 fn inverse_recovery_keeps_firm_ambiguity_after_a_second_lookup() {
     let storage = r#"
-local tq=require('typeql')
+
 local schema=tq.namespace('mutual')
 schema.A=tq.dimension(); schema.B=tq.dimension(); schema.Firm=tq.dimension()
 local a=schema.A:with_namespace(schema)
@@ -261,32 +261,32 @@ tables.FIRM=ft
 return true
 "#;
     let firm = r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local schema=tq.namespace('mutual')
 local tables=tq.namespace('mutual_tables')
 schema.Firm:with_namespace(schema):from{tables.FIRM}
 return true
 "#;
     let a_soft_and_firm = r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local schema=tq.namespace('mutual')
 local tables=tq.namespace('mutual_tables')
 schema.A:with_namespace(schema):from{tables.A}
 return true
 "#;
     let b_uses_a = r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local schema=tq.namespace('mutual')
 local tables=tq.namespace('mutual_tables')
 schema.B:with_namespace(schema):from{tables.B}
 return true
 "#;
     let entry = r#"
-require('demo.firm_one'); require('demo.firm_two')
-require('demo.a_both'); require('demo.b_uses_a')
+
+
 return true
 "#;
     let model = Model::new(&[

@@ -1,4 +1,4 @@
-local tq = require('typeql')
+
 local report = tq.namespace('example_report')
 tq.set_default_namespace(report)
 -- Imports belong to the definition file, including its helper functions.

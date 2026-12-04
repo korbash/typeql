@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local query = fixture.queries('set_union')
 local group_keys=tq.file_namespace('group_keys')
 tq.set_default_namespace(group_keys)
@@ -44,7 +44,7 @@ local grouped = A.optional:image{'key'}
 local groups = tq.one_of{grouped,grouped}
 query('groups', groups, {key=grouped.key, total=total})
 
-local report = require('spec.grouped_report')
+local report = tq.use('fixture_grouped_report').build
 local cube = report(A, tq.namespace('sql.union.first'), function(input) return {key=input.optional} end,
   {'key'}, {{},{'key'}},
   {value=function(input,key) return input.amount:sum{by=key} end})

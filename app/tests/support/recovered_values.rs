@@ -26,7 +26,7 @@ fn schema(model: &Model) -> Value {
 /// `Deal` with an Integer key, an Integer quantity and a Number amount;
 /// `COLUMNS` is replaced by the table columns of a test.
 const DEALS: &str = r#"
-local tq=require('typeql')
+
 local deals=tq.namespace('deals')
 deals.Deal=tq.dimension()
 local deal=deals.Deal:with_namespace(deals)

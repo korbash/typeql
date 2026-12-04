@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 
 -- Union-keyed Target stored in one table per tagged part.
 -- parts: list of {tag, kind, table[, filter]}; kind in int,str,pair,pairi,deep,deep3,ij
@@ -27,7 +27,7 @@ K.deep3 = {ty = function() return tq.product{a = tq.String, d = tq.product{b = t
   store = function(t) t.A = t.id.native.a; t.B = t.id.native.d.b; t.C = t.id.native.d.e.c; t.G = t.id.native.d.e.g end,
   key = function(p) return tq.tuple{a = p.a, d = tq.tuple{b = p.b, e = tq.tuple{c = p.c, g = p.s}}} end}
 
-return function(parts, opts)
+tq.namespace("probe_u16").build = function(parts, opts)
   opts = opts or {}
   local keys
   for _, part in ipairs(parts) do

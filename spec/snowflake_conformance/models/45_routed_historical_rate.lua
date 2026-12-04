@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local schema, tables = tq.namespace("route"), tq.namespace("route_tables")
 tq.use(schema)
 tq.set_default_namespace(schema)

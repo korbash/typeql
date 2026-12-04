@@ -82,7 +82,7 @@ impl zed::Extension for TypeQlExtension {
                         "Declare the SDK dependency in typeql.json, not typeql.local.json".into(),
                     );
                 }
-                for key in ["project", "library", "entrypoint"] {
+                for key in ["project", "library"] {
                     if let Some(value) = local.get(key).filter(|v| !v.is_null()) {
                         config[key] = value.clone();
                     }

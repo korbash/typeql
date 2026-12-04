@@ -1,8 +1,8 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local numeric_key = tq.product{source = tq.value(tq.String, "number"), native_id = tq.Integer}
 local text_key = tq.product{source = tq.value(tq.String, "text"), native_id = tq.String}

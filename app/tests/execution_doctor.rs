@@ -76,14 +76,14 @@ fn configuration_errors_name_key_and_source_and_affect_only_execution() {
     let root = TempProject::new("typeql-execution-shape");
     fs::write(
         root.join("model.lua"),
-        "local tq=require('typeql');tq.namespace('shape');return true",
+        "tq.namespace('shape');return true",
     )
     .unwrap();
     let library = serde_json::to_string(sdk).unwrap();
     let descriptor = |execution: &str| {
         fs::write(
             root.join("typeql.json"),
-            format!(r#"{{"library":{library},"entrypoint":"model","execution":{execution}}}"#),
+            format!(r#"{{"library":{library},"execution":{execution}}}"#),
         )
         .unwrap();
     };

@@ -138,7 +138,8 @@ Install Rust/Cargo, a C compiler, pkg-config and the platform OpenSSL developmen
 libraries. Lua 5.4.8 is built from vendored sources through the pinned mlua dependency;
 a system Lua installation or Lua headers are unnecessary, including on Windows.
 Node/npm are only needed to build and test Angular. LuaRocks and third-party Lua C
-modules are unsupported; pure Lua libraries still load through package.path.
+modules are unsupported. Scripts run by `typeql --run` can load pure Lua
+helpers from the SDK or the project's `.typeql/lua` directory.
 
 From this repository root, on every supported source platform:
 
@@ -188,11 +189,10 @@ as its own project. There is no required parent workspace or sibling checkout.
 
 ## Consumer configuration
 
-Commit `typeql.json` with an entrypoint and the SDK dependency, for example:
+Commit `typeql.json` with the SDK dependency, for example:
 
 ```json
 {
-  "entrypoint": "acme.model",
   "sdk": {
     "source": "https://tangled.org/korbash.tngl.sh/typeql",
     "revision": "0123456789abcdef0123456789abcdef01234567",
@@ -245,7 +245,6 @@ published in `sdk.json` under `configuration.execution`:
 
 ```json
 {
-  "entrypoint": "acme.model",
   "execution": {
     "statement_timeout_seconds": 120,
     "wait_timeout_seconds": 180,
@@ -286,14 +285,13 @@ content type and body size. The CLI compiles SQL but does not execute it.
 
 ```sh
 typeql sql
-typeql sql --json
+typeql sql dimensions/main.lua --json
 typeql inspect project.lua
 typeql inspect core.Item --json
 typeql preview core.Item --inspect
 typeql schema
 typeql test
 typeql-check spec.sql_suite
-typeql --run examples/dimensions/main.lua
 typeql --web
 ```
 
@@ -425,10 +423,13 @@ the active SDK.
 
 ### Model source layout
 
-A consumer may keep its namespace directly at the project root (for example,
-`domain/project.lua` with `entrypoint: "domain.project"`) or under `lua/`.
-CLI, saved LSP scopes and Explorer paths follow the selected project root.
-The SDK is installed separately; a consumer does not need an SDK subdirectory.
+Every saved Lua file under the resolved `typeql.json` directory is part of the
+model, including subdirectories. Service directories and the installed SDK are
+excluded. Model files have a global `tq`. Publish a Lua helper as
+`tq.namespace('acme.helpers').build = function(...) ... end`, then import its
+namespace at file scope with `local helpers = tq.use('acme.helpers')` and call
+`helpers.build(...)`. Use `typeql sql FILE.lua` to compile the returned view
+from a particular file. With the path omitted, SQL displays `project.lua`.
 
 Lua API: [values, constants and source dimensions](docs/lua-values.md).
 

@@ -1,11 +1,11 @@
-local tq = require("typeql")
+
 -- Union-keyed Target stored by tq.catalog per tagged part.
 -- parts: list of {tag, ty = type, cols = {COL = function(native) ... end}, rows = {{COL=..., VALUE=...}}}
 -- probe: {props = {name = type}, rows = {{SEQ=..., NAME=...}}}
 local n = tq.namespace("k17")
 local physical = tq.file_namespace("physical")
 tq.use(n)
-return function(parts, probe_spec)
+tq.namespace("probe_k17").build = function(parts, probe_spec)
   local keys
   for _, part in ipairs(parts) do
     local k = tq.product{source = tq.value(tq.String, part.tag), native = part.ty}

@@ -1,4 +1,4 @@
-local tq = require("typeql")
-local f = require("u16")({{tag = "i", kind = "int", table = "T_INT"}, {tag = "i", kind = "int", table = "T_INT2"}})
+
+local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"}, {tag = "i", kind = "int", table = "T_INT2"}})
 local p = f.probe
 return f.show{v = f.fact("i", p.n).value}

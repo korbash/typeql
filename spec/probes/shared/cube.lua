@@ -1,5 +1,5 @@
-local tq = require("typeql")
-return (function()
+
+tq.namespace("probe_cube").build = (function()
 return function(source, namespace, keys, roles, levels, measures)
   local function view(rows)
     if namespace then return rows:with_namespace(namespace) end

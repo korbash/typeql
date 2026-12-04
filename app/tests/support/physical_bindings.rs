@@ -34,7 +34,7 @@ fn schema(model: &Model) -> Value {
 }
 
 const HOT_SCHEMA: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('hot')
 ns.Row=tq.dimension()
 ns.Row:with_namespace(ns):declare('id',tq.Integer)
@@ -42,7 +42,7 @@ return true
 "#;
 
 const HOT_STORAGE: &str = r#"
-local tq=require('typeql')
+
 local schema=tq.namespace('hot')
 local stable=tq.namespace('stable')
 stable.Row=tq.dimension()
@@ -63,7 +63,7 @@ fn schema_reports_a_table_that_became_invalid_and_keeps_the_others() {
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.schema'); require('demo.storage'); return true",
+            " return true",
         ),
         ("demo/schema.lua", HOT_SCHEMA),
         ("demo/storage.lua", HOT_STORAGE),
@@ -87,7 +87,7 @@ fn schema_reports_a_table_that_became_invalid_and_keeps_the_others() {
     let edit = model.save("demo/schema.lua", &broken);
     assert_eq!(
         edit["attempt"]["modules"],
-        json!(["demo.model", "demo.schema"])
+        json!(["demo.schema"])
     );
     assert_eq!(
         sites(&model, &edit),
@@ -107,7 +107,7 @@ fn schema_reports_a_table_that_became_invalid_and_keeps_the_others() {
 }
 
 const P4_SCHEMA: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('rs')
 ns.User=tq.dimension(); ns.Bot=tq.dimension(); ns.Order=tq.dimension()
 local user=ns.User:with_namespace(ns)
@@ -122,7 +122,7 @@ return true
 /// Line 8 stores the email of the actor; it becomes invalid when the actor
 /// stops being a User.
 const P4_STORAGE: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('rs')
 local user=ns.User:with_namespace(ns)
 local order=ns.Order:with_namespace(ns)
@@ -144,8 +144,8 @@ return true
 fn p4_recovery(table: &str) -> String {
     format!(
         r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local ns=tq.namespace('rs')
 local tables=tq.namespace('rs_tables')
 ns.User:with_namespace(ns:only{{'email'}}):from{{tables.{table}}}
@@ -157,8 +157,8 @@ return true
 fn p4_lookup(sources: &str) -> String {
     format!(
         r#"
-local tq=require('typeql')
-require('demo.storage')
+
+
 local ns=tq.namespace('rs')
 local tables=tq.namespace('rs_tables')
 local order=ns.Order:with_namespace(ns)
@@ -182,7 +182,7 @@ fn broken_source_reports(archive: bool, sources: &str) -> (Vec<String>, Vec<Stri
         Model::new(&[
             (
                 "demo/model.lua",
-                "require('demo.schema'); require('demo.r_people'); require('demo.r_archive'); return require('demo.a')",
+                "  local ns=tq.namespace('rs');return ns.Order:with_namespace(ns:only{'id','buyer'})",
             ),
             ("demo/schema.lua", schema),
             ("demo/storage.lua", P4_STORAGE),
@@ -198,7 +198,7 @@ fn broken_source_reports(archive: bool, sources: &str) -> (Vec<String>, Vec<Stri
     // Only the schema and the entry point that requires it execute (§4.3).
     assert_eq!(
         edit["attempt"]["modules"],
-        json!(["demo.model", "demo.schema"])
+        json!(["demo.schema"])
     );
     let cold = files(&broken);
     let cold_report = cold.rebuild();
@@ -236,7 +236,7 @@ fn lookup_over_an_invalid_candidate_keeps_the_same_report_warm_and_cold() {
 /// The StarPets migration example: an order view reads the label of the party
 /// it finds by key. `party_label` is a computed metric over the recovered
 /// reference.
-const PARTY_ORDERS: &str = r#"local tq = require("typeql")
+const PARTY_ORDERS: &str = r#"
 local probe = tq.namespace("probe")
 probe.Party = tq.dimension()
 local Party = probe.Party:with_namespace(probe)

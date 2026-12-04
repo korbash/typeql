@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local m = tq.namespace("m")
 local s = tq.namespace("s")
 m.Ghost = tq.dimension()

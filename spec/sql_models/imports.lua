@@ -1,5 +1,5 @@
-local tq = require('typeql')
-local fixture = require('support')
+
+local fixture = tq.use('sql_fixtures')
 local query = fixture.queries('imports')
 local input = tq.file_namespace('input')
 local tables = 'sql.imports.tables'

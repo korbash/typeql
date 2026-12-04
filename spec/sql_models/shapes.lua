@@ -6,7 +6,7 @@
 -- table reads, a part whose literal contradicts the filter is not read, and
 -- a table is read once however many lookups and aggregates use it. The
 -- sql_suite group `shapes` holds the seeds and the exact counts.
-local tq = require('typeql')
+
 local schema = tq.namespace('sql.shapes.schema')
 schema.User = tq.dimension()
 schema.Bot = tq.dimension()

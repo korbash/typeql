@@ -44,7 +44,6 @@ pub(in crate::storage) struct Draft {
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
     selection_changes: BTreeSet<NameKey>,
-    suspended: BTreeMap<String, BTreeSet<NameKey>>,
 }
 
 impl Store {
@@ -197,15 +196,7 @@ impl Store {
     }
 
     pub(crate) fn cell_declaration_retiring(&self, module: &str, key: &NameKey) -> bool {
-        self.module_hides_name(module, key) || self.cell_name_in_replacement(module, key)
-    }
-
-    fn module_hides_name(&self, module: &str, key: &NameKey) -> bool {
-        // While publications wait, the graph can maintain this file's
-        // consumers using its lexical scope and current diagnostic roots.
-        // Both retire with the module before the revision is published.
-        !matches!(key, NameKey::Diagnostic { .. } | NameKey::FileScope(_))
-            && self.module_names_unconfirmed(module)
+        self.cell_name_in_replacement(module, key)
     }
 
     fn cell_name_in_replacement(&self, module: &str, key: &NameKey) -> bool {
@@ -283,6 +274,12 @@ impl Store {
             domain.declared_root().map(std::slice::from_ref),
             None,
         ) {
+            if !matches!(
+                self.require_result(&value.cell)?.r#type,
+                StaticType::Metric(_)
+            ) {
+                continue;
+            }
             let expected = self
                 .formula(&value.cell)?
                 .ok_or("missing display formula")?;
@@ -396,9 +393,7 @@ impl Store {
                 }
             }
             if replace_errors {
-                for (key, _) in self.cell_diagnostic_names(Some(module))? {
-                    self.cell_delete_name(&key)?;
-                }
+                self.clear_module_diagnostics(module)?;
             }
         }
         *self.saved_name_owner.borrow_mut() = Some((module.into(), factory));
@@ -427,7 +422,7 @@ impl Store {
     }
 
     fn remove_owned_name(&self, key: &NameKey, module: &str, phase: Option<bool>) -> Result<()> {
-        if self.cell_get_name(key)?.is_some_and(|value| {
+        if self.cell_stored_name(key)?.is_some_and(|value| {
             owner(&value) == module
                 && phase.is_none_or(|factory| value.metadata.is_factory() == factory)
         }) {
@@ -445,12 +440,8 @@ impl Store {
         Ok(())
     }
 
-    /// A module whose Lua failed during this execution. Its names other
-    /// than publications (physical contracts, memoized call outputs, scopes)
-    /// retire at once; the publications it already flushed stay for
-    /// `record_failed_execution`, which binds them to the failure, so their
-    /// readers inherit the cause instead of reporting missing names. A failed
-    /// factory call retires its publications.
+    /// Retire the private names of a failed execution before its root
+    /// diagnostic is published. A failed factory retires its own declarations.
     pub(crate) fn saved_execution_failure(&self, module: &str, factory: bool) -> Result<()> {
         if factory {
             return self.saved_name_failure(module, true);
@@ -458,59 +449,6 @@ impl Store {
         for key in self.cell_module_export_keys(module)? {
             if !key.public_export() && !matches!(key, NameKey::Diagnostic { .. }) {
                 self.remove_owned_name(&key, module, None)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Names of a module that did not complete. `executed`: its Lua ran
-    /// and failed, and its published declarations take the failure `root`
-    /// (a cold build runs it as well). Otherwise a syntax error kept it from
-    /// running: a cold build never executes it and has none of its names
-    /// (architecture §6.5).
-    pub(crate) fn cell_invalidate_failed_names(
-        &self,
-        module: &str,
-        path: &str,
-        root: &CellId,
-        executed: bool,
-    ) -> Result<()> {
-        let mut keys = self.cell_module_export_keys(module)?;
-        keys.extend(self.source_export_names(path)?);
-        for key in keys {
-            if matches!(key, NameKey::Diagnostic { .. }) {
-                continue;
-            }
-            // A syntax error skips Lua and its replacement scope. Retire
-            // the stored publications even while the module is unconfirmed.
-            let Some(mut candidate) = self.cell_stored_name(&key)? else {
-                continue;
-            };
-            let owned = owner(&candidate) == module;
-            if !owned && self.cell_declaration_retiring(owner(&candidate), &key) {
-                continue;
-            }
-            // Readers of a publication of an executed module inherit its
-            // failure; other names of the module retire with it.
-            if owned && !(executed && key.public_export()) {
-                self.cell_delete_name(&key)?;
-            } else if key.call_output()
-                || matches!(
-                    key,
-                    NameKey::Project(ProjectName::Binding(_) | ProjectName::Recovery { .. })
-                )
-            {
-                self.remove_owned_name(&key, module, None)?;
-            } else if owned
-                || candidate
-                    .metadata
-                    .definition()
-                    .is_some_and(|location| location.path == path)
-            {
-                candidate.cell = *root;
-                candidate.source = None;
-                candidate.metadata.blocked_metric_key = None;
-                self.set_name(&key, Some(candidate))?;
             }
         }
         Ok(())
@@ -552,7 +490,9 @@ impl Store {
         }
         // A module may expose its new bindings before the saved cell wave
         // runs. Retain the subscriptions without writing these rows again.
-        draft.selection_changes.extend(std::mem::take(&mut draft.changes));
+        draft
+            .selection_changes
+            .extend(std::mem::take(&mut draft.changes));
         Ok(())
     }
 
@@ -923,17 +863,9 @@ impl Store {
             self.remove_owned_name(key, owner(&value), Some(factory))?;
         }
         let previous = self.cell_stored_name(key)?;
-        if self.module_hides_name(owner(&value), key)
-            && previous.as_ref().is_some_and(|previous| owner(previous) != owner(&value))
+        if let Some(previous) =
+            previous.filter(|previous| !self.cell_declaration_retiring(owner(previous), key))
         {
-            return self.cell_suspend_candidate(key, &value);
-        }
-        if let Some(previous) = previous.as_ref().filter(|previous| {
-            owner(previous) != owner(&value) && self.module_hides_name(owner(previous), key)
-        }) {
-            self.cell_hold_dormant_name(key, previous)?;
-        }
-        if let Some(previous) = previous.filter(|previous| !self.cell_declaration_retiring(owner(previous), key)) {
             if key.public_export() {
                 if owner(&previous) != owner(&value)
                     && !self.cell_declaration_retiring(owner(&previous), key)
@@ -999,72 +931,6 @@ impl Store {
         })
     }
 
-    /// Keep a dormant holder's existing candidate alive if another module
-    /// uses its slot before the wave knows whether the holder is still reached.
-    fn cell_hold_dormant_name(&self, key: &NameKey, previous: &Name) -> Result<()> {
-        let module = owner(previous);
-        let parked = Self::parked_key(key, module);
-        let contract = match key {
-            NameKey::Project(ProjectName::Binding(binding)) => self.physical_binding(binding)?,
-            _ => None,
-        };
-        self.cell_suspend_candidate(key, previous)?;
-        if let Some(contract) = contract {
-            let address = parked_contract(&parked).expect("a parked binding");
-            self.stage_contract(&parked, &address, contract)?;
-        }
-        Ok(())
-    }
-
-    fn cell_suspend_candidate(&self, key: &NameKey, value: &Name) -> Result<()> {
-        self.cell_park(key, value, None, false)?;
-        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
-            let module = owner(value);
-            draft.suspended.entry(module.into()).or_default().insert(Self::parked_key(key, module));
-        }
-        Ok(())
-    }
-
-    /// A memo reached by an executed require has its publications again.
-    /// Restore candidates that had to yield a slot while it was dormant.
-    pub(in crate::storage) fn cell_activate_module(&self, module: &str) -> Result<()> {
-        let keys = self.cell_module_export_keys(module)?;
-        let suspended = {
-            let mut draft = self.name_draft.borrow_mut();
-            let Some(draft) = draft.as_mut() else { return Ok(()) };
-            draft.selection_changes.extend(keys.iter().cloned());
-            draft.suspended.remove(module).unwrap_or_default()
-        };
-        for parked in keys {
-            let NameKey::Project(ProjectName::Parked { key, .. }) = &parked else {
-                continue;
-            };
-            let Some(mut value) = self.cell_get_name(&parked)? else { continue };
-            if !suspended.contains(&parked) {
-                self.cell_promote_parked(&parked, &value)?;
-                continue;
-            }
-            let contract = self.parked_binding(&parked)?;
-            value.metadata.blocked_metric_key = None;
-            self.cell_remove_parked_diagnostics(&parked)?;
-            self.cell_delete_name(&parked)?;
-            if key.public_export() || binding_member(key) {
-                self.cell_put_name(key, &value)?;
-            } else {
-                self.cell_put_shared_name(key, &value)?;
-            }
-            if let (Some(contract), NameKey::Project(ProjectName::Binding(binding))) = (contract, key.as_ref()) {
-                if self.cell_get_name(key)?.is_some_and(|name| owner(&name) == module) {
-                    self.stage_contract(key, binding, contract)?;
-                } else {
-                    let address = parked_contract(&parked).expect("a parked binding");
-                    self.stage_contract(&parked, &address, contract)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// A Name that several modules declare, such as a namespace: the first
     /// module in name order holds the key and the others wait at their
     /// parked addresses without a diagnostic, so the holder does not depend
@@ -1100,8 +966,6 @@ impl Store {
             }))
     }
 
-    /// Keep `value` at its parked address, subscribed to `key`, and report
-    /// it as a duplicate of the holder's publication.
     fn cell_park_publication(&self, key: &NameKey, value: &Name, holder: &Name) -> Result<()> {
         self.cell_park(key, value, Some(holder), false)
     }
@@ -1277,7 +1141,11 @@ impl Store {
         self.store_name(key, value.as_ref())
     }
 
-    pub(super) fn cell_current_domain_key(&self, key: &NameKey, cell: &CellId) -> Result<NameKey> {
+    pub(in crate::storage) fn cell_current_domain_key(
+        &self,
+        key: &NameKey,
+        cell: &CellId,
+    ) -> Result<NameKey> {
         // A parked publication is addressed by the key its domain gives now.
         if let NameKey::Project(ProjectName::Parked { key: exact, .. }) = key {
             return self.cell_current_domain_key(exact, cell);
@@ -1313,6 +1181,19 @@ impl Store {
             ) => Ok(NameKey::metric(namespace.clone(), name, domain.key()?)),
             (NameKey::Project(ProjectName::DisplayValue(_)), Some(domain)) => {
                 Ok(NameKey::Project(ProjectName::DisplayValue(domain.key()?)))
+            }
+            (NameKey::Metric { .. }, None)
+            | (NameKey::Project(ProjectName::DisplayValue(_)), None) => {
+                let formula = self.formula(cell)?.ok_or("missing publication formula")?;
+                let Some(CellInput::Cell(domain)) = formula.inputs.first() else {
+                    return Ok(key.clone());
+                };
+                match key {
+                    NameKey::Metric {
+                        namespace, name, ..
+                    } => Ok(NameKey::metric(namespace.clone(), name, *domain)),
+                    _ => Ok(NameKey::Project(ProjectName::DisplayValue(*domain))),
+                }
             }
             _ => Ok(key.clone()),
         }
@@ -1784,6 +1665,20 @@ impl Store {
             cell.to_string(),
             Sha256::digest(canonical_key(&diagnostic)?)
         );
+        let address = NameKey::Diagnostic {
+            module: metadata.owner().to_owned(),
+            name: key.clone(),
+        };
+        if !matches!(subject, DiagnosticSubject::Name(_))
+            && self.cell_get_name(&address)?.is_some_and(|existing| {
+                matches!(
+                    existing.metadata.diagnostic_subject(),
+                    Some(DiagnosticSubject::Name(_))
+                )
+            })
+        {
+            return Ok(Some(address));
+        }
         let metadata = NameMetadata::diagnostic_name(metadata.owner_origin(), diagnostic, subject);
         self.cell_bind_error(&key, *cell, metadata).map(Some)
     }
@@ -1846,6 +1741,35 @@ impl Store {
 
     pub(crate) fn cell_errors(&self, path: Option<&str>) -> Result<Vec<CellDiagnostic>> {
         let names = self.cell_diagnostic_names(None)?;
+        let waits = names.iter().filter_map(|(_, binding)| {
+            let DiagnosticSubject::ExportWait { namespace, name } =
+                binding.metadata.diagnostic_subject()?
+            else {
+                return None;
+            };
+            Some((
+                owner(binding),
+                RelatedLocation {
+                    location: binding.metadata.diagnostic()?.location.clone(),
+                    name: Some(format!("{} is waiting for {namespace}.{name}", owner(binding))),
+                },
+            ))
+        }).collect::<Vec<_>>();
+        // Invalidating an aborted module can produce new errors while the
+        // graph withdraws its publications. Only report the abort itself
+        // for that module. Syntax recovery can keep independent declarations.
+        let failed_modules = names
+            .iter()
+            .filter_map(|(_, binding)| {
+                binding.metadata.diagnostic().and_then(|site| {
+                    (site.code == Some(DiagnosticCode::ModuleFailure)).then(|| owner(binding))
+                })
+            })
+            .collect::<BTreeSet<_>>();
+        let belongs_to_aborted_attempt = |binding: &Name, site: &DiagnosticSite| {
+            site.code != Some(DiagnosticCode::ModuleFailure)
+                && failed_modules.contains(owner(binding))
+        };
         // A file reports one cause once, at the diagnosed operation where it
         // originates. Dependent expression sites carry the same Error value.
         // A published name keeps its own diagnostic for an error of its own
@@ -1856,6 +1780,9 @@ impl Store {
         let mut failures = BTreeSet::new();
         for (_, binding) in &names {
             if let Some(site) = binding.metadata.diagnostic() {
+                if belongs_to_aborted_attempt(binding, site) {
+                    continue;
+                }
                 reported
                     .entry(site.location.path.clone())
                     .or_default()
@@ -1875,7 +1802,9 @@ impl Store {
             let Some(site) = binding.metadata.diagnostic().cloned() else {
                 continue;
             };
-            if path.is_some_and(|path| site.location.path != path) {
+            if belongs_to_aborted_attempt(binding, &site)
+                || path.is_some_and(|path| site.location.path != path)
+            {
                 continue;
             }
             // A table built over a failed column repeats that column's cause.
@@ -1904,7 +1833,8 @@ impl Store {
             shown.push((named, site, binding));
         }
         let mut diagnostics = BTreeSet::new();
-        for (named, site, binding) in shown {
+        let mut showed_waits = false;
+        for (named, mut site, binding) in shown {
             // A publication whose formula inherits the error of a lookup
             // shown in the same file repeats that cause. A labelled cycle
             // member keeps its own diagnostic.
@@ -1914,6 +1844,16 @@ impl Store {
                         continue;
                     }
                 }
+            }
+            // Present the shared list once per query. As waits change, an
+            // unchanged module's saved diagnostic keeps its own call site.
+            if !showed_waits && matches!(binding.metadata.diagnostic_subject(),
+                Some(DiagnosticSubject::ExportWait { .. }))
+            {
+                site.related.extend(waits.iter().filter_map(|(module, place)| {
+                    (*module != owner(binding)).then(|| place.clone())
+                }));
+                showed_waits = true;
             }
             diagnostics.insert(CellDiagnostic {
                 site,
@@ -2238,16 +2178,6 @@ impl Store {
         root: Option<&[NominalDeclKey]>,
         namespace: Option<&NameNamespace>,
     ) -> Vec<(NameKey, Name)> {
-        self.raw_names_with_pending(prefix, root, namespace, false)
-    }
-
-    fn raw_names_with_pending(
-        &self,
-        prefix: &[u8],
-        root: Option<&[NominalDeclKey]>,
-        namespace: Option<&NameNamespace>,
-        include_unconfirmed: bool,
-    ) -> Vec<(NameKey, Name)> {
         fn gather<'a>(
             rows: &'a NameIndex,
             prefix: &'a [u8],
@@ -2272,7 +2202,7 @@ impl Store {
             )
             .filter_map(|(key, name)| {
                 let name = name.as_ref()?;
-                let retiring = (!include_unconfirmed && self.module_hides_name(owner(name), key)) || draft.is_some_and(|draft| {
+                let retiring = draft.is_some_and(|draft| {
                     draft
                         .retiring
                         .iter()
@@ -2297,7 +2227,7 @@ impl Store {
 
     pub(in crate::storage) fn cell_namespace_functions(&self) -> Result<Vec<(NameKey, Name)>> {
         Ok(self
-            .raw_names_with_pending(&[1, 0], None, None, true)
+            .raw_names(&[1, 0], None, None)
             .into_iter()
             .filter(|(key, value)| {
                 matches!(key, NameKey::Object { .. }) && value.metadata.is_function()

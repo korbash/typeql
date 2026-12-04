@@ -1,5 +1,5 @@
-local tq = require("typeql")
-local f = require("inverse_shapes")()
+
+local f = tq.use("probe_inverse_shapes").build()
 local p = f.probe
 local key = p:case{
     {p.tag:eq("scalar"), tq.tuple{source = "scalar", native = p.native}},

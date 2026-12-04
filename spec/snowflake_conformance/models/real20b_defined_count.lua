@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local n = tq.namespace("s")
 tq.use(n)
 n.Entry = tq.dimension()

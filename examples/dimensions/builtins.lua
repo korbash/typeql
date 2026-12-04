@@ -1,8 +1,7 @@
 -- Literal catalogs are physical inputs. The logical schema stays independent
 -- of the tables; each table states its columns as formulas.
-local tq=require('typeql')
-local objects=require('examples.dimensions.builtin_schema')
-local ns=tq.namespace('builtin_schema')
+
+local ns=tq.namespace('builtin_schema');local objects=tq.namespace('builtin_objects')
 tq.use(ns)
 local dwh=tq.namespace('builtin_tables')
 local function catalog(name,values)

@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==17, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==19, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 -- A coroutine stack ends at its body. Rust records the resuming call site so a
 -- diagnostic raised inside the coroutine reports the line that resumed it.
@@ -65,9 +65,9 @@ M.budget_enter=native.budget_enter
 M.max_formula_depth=native.max_formula_depth
 M.budget_leave=native.budget_leave
 M.project_chunk=native.project_chunk
+M.clone_callable=native.clone_callable
 M.method_construction=native.method_construction
 M.node_reference=native.node_reference;M.reference_generation=native.reference_generation
-M.model_factory=native.model_factory
 M.file_use=native.file_use
 M.file_default=native.file_default
 M.file_context=native.file_context
@@ -92,15 +92,20 @@ function M.scalar(value)
   if type(value)=='number' and (value~=value or math.abs(value)==math.huge) then return {nonfinite=true} end
   return value
 end
+local function receive(request)
+  local response,message,code=native.request(request)
+  if response==nil then error(failure(message,code),2) end
+  return response
+end
+-- Looking at a namespace member does not cross a semantic barrier. A file's
+-- own Lua functions are already tracked by its namespace facade.
+function M.namespace_callable(namespace,name)
+  return receive{operation='storage',method='read_namespace_callable',namespace=namespace,name=name}
+end
 function M.request(request)
   local declarations=package.loaded['typeql.runtime.declarations']
   if declarations then declarations.flush() end
-  local response,message,code=native.request(request)
-  if response==nil then
-    local value=failure(message,code)
-    error(value, 2)
-  end
-  return response
+  return receive(request)
 end
 local observing=false
 function M.command(fn,...)

@@ -39,6 +39,13 @@ impl Evaluator {
                     _ => Err("table has no column formulas".into()),
                 };
             };
+            let (domain_cell, domain) = input(1, fetch)?;
+            let StaticType::Set(stored) = &domain.r#type else {
+                return match domain.value {
+                    Value::Error(cause) => Err(cause.into()),
+                    _ => Err("materialized_as expects a dimension".into()),
+                };
+            };
             let mut names = std::collections::BTreeSet::new();
             for (name, cell) in members {
                 if !names.insert(name) {
@@ -55,10 +62,15 @@ impl Evaluator {
                     )
                     .into());
                 };
+                if !stored.subtype(&dtype.domain)? {
+                    return Err(format!(
+                        "колонка {name} должна быть формулой над фактом хранимого множества"
+                    )
+                    .into());
+                }
                 crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
             }
             // Every table representation has a row key (semantics §5.4).
-            let (domain_cell, domain) = input(1, fetch)?;
             crate::storage::bindings::infer_row_key(
                 table.as_deref(),
                 &domain_cell,

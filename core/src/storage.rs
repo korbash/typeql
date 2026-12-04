@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashSet},
-    path::Path,
+    io::Read,
+    path::{Path, PathBuf},
     rc::Rc,
 };
 use typeql_protocol::lua::SyntaxRange;
@@ -107,9 +108,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 68; // Module execution versions and observed requires.
+const SCHEMA_VERSION: u32 = 72; // Unresolved call observations and diagnostic subjects.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 46; // Numeric text is the selected database native conversion.
+pub(crate) const SEMANTICS_VERSION: u32 = 48; // Cold-equivalent namespace observations and rollback.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -211,10 +212,7 @@ pub(crate) struct Store {
     row_write_bytes: std::cell::Cell<u64>,
     command_inputs: RefCell<HashSet<String>>,
     module_inputs: RefCell<std::collections::BTreeMap<String, modules::CodeInputs>>,
-    /// Modules each executing module required, in order of the first call.
-    module_required: RefCell<std::collections::BTreeMap<String, modules::ExecutedRequires>>,
     module_wave: RefCell<Option<modules::Wave>>,
-    command_bytes: RefCell<std::collections::BTreeMap<String, Option<String>>>,
     loaded_sources: RefCell<std::collections::HashMap<String, String>>,
     file_cache: RefCell<HashSet<String>>,
     source_analysis: RefCell<std::collections::HashMap<String, std::sync::Arc<source::Analysis>>>,
@@ -236,9 +234,7 @@ impl Store {
         self.call_frames.borrow_mut().clear();
         self.command_inputs.borrow_mut().clear();
         self.module_inputs.borrow_mut().clear();
-        self.module_required.borrow_mut().clear();
         self.module_wave.borrow_mut().take();
-        self.command_bytes.borrow_mut().clear();
         self.loaded_sources.borrow_mut().clear();
         self.file_cache.borrow_mut().clear();
         self.position_cache.borrow_mut().clear();
@@ -389,9 +385,7 @@ impl Store {
             row_write_bytes: Default::default(),
             command_inputs: Default::default(),
             module_inputs: Default::default(),
-            module_required: Default::default(),
             module_wave: Default::default(),
-            command_bytes: Default::default(),
             loaded_sources: Default::default(),
             file_cache: Default::default(),
             source_analysis: Default::default(),
@@ -620,12 +614,7 @@ impl Store {
             .unwrap_or_else(|| Path::new(&normalized));
         let relative = relative.to_string_lossy();
         let relative = relative.strip_prefix("./").unwrap_or(&relative);
-        let relative = relative.strip_prefix("lua/").unwrap_or(relative);
-        let relative = relative.strip_suffix(".lua").unwrap_or(relative);
-        relative
-            .strip_suffix("/init")
-            .unwrap_or(relative)
-            .replace('/', ".")
+        typeql_protocol::lua::saved_module_name(relative)
     }
     fn artifacts(&self) -> Vec<std::path::PathBuf> {
         if let Some(inputs) = self.explicit_inputs.borrow().as_ref() {
@@ -880,17 +869,18 @@ impl Store {
         .map_err(crate::CoreError::Storage)
     }
     fn current_input(&self, path: &Path) -> Result<crate::inputs::File> {
+        let root = self.input_snapshot.borrow().as_ref().map(|s| s.root.clone());
         let cached = self
             .input_snapshot
             .borrow()
             .as_ref()
             .and_then(|s| s.files.get(path))
-            .filter(|f| f.unchanged(path))
+            .filter(|f| f.unchanged_in(path, root.as_deref()))
             .cloned();
         if let Some(file) = cached {
             return Ok(file);
         }
-        let file = crate::inputs::File::read(path)?;
+        let file = crate::inputs::File::read(path, root.as_deref())?;
         if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
             snapshot.files.insert(path.to_owned(), file.clone());
         }
@@ -935,11 +925,6 @@ impl Store {
                 *self.conflict_reason.borrow_mut() = Some(input.path);
             }
         }
-        let mut bytes_changed = false;
-        for (path, expected) in self.command_bytes.borrow().iter() {
-            bytes_changed |=
-                self.current_input(Path::new(path))?.hash.as_ref() != expected.as_ref();
-        }
         let mut engine_changed = false;
         for path in self.artifacts() {
             let previous = self
@@ -952,7 +937,7 @@ impl Store {
                 engine_changed |= previous.hash != self.current_input(&path)?.hash;
             }
         }
-        if file_changed || bytes_changed || engine_changed {
+        if file_changed || engine_changed {
             if engine_changed {
                 *self.conflict_reason.borrow_mut() = Some("SDK engine changed".into());
             }
@@ -960,9 +945,6 @@ impl Store {
         }
         Ok(())
     }
-    /// A cache hit still reads its original inputs. Register them for the
-    /// command's commit guard without traversing a module's exported graph.
-
     pub(crate) fn prepare(&self, root: &str, engine_hash: &str) -> Result<()> {
         self.prepare_snapshot(root, engine_hash, None)
     }
@@ -1036,8 +1018,10 @@ impl Store {
                 (|| {
                     if file.active_hash == active_hash {
                         file.source.clone()
-                    } else {
+                    } else if active_hash.is_some() {
                         std::fs::read_to_string(&file.path).ok()
+                    } else {
+                        None
                     }
                 })()
             } else {
@@ -1169,20 +1153,6 @@ impl Store {
                 project.engine_hash = engine_hash.into();
             }
         }
-        if self.name_draft.borrow().is_some() {
-            let missing: HashSet<_> = current
-                .iter()
-                .filter(|file| file.active_hash.is_none() && file.path.ends_with(".lua"))
-                .map(|file| file.path.as_str())
-                .collect();
-            if !missing.is_empty() {
-                for module in self.module_inventory()? {
-                    if missing.contains(module.path.as_str()) {
-                        self.delete_module(&module.name)?;
-                    }
-                }
-            }
-        }
         // Descriptor changes affect module resolution even when Lua text did
         // not change. Missing optional descriptors are tracked as absent inputs.
         if !root.is_empty() {
@@ -1202,6 +1172,7 @@ impl Store {
             .unwrap_or_else(|_| Path::new(path).to_owned())
             .to_string_lossy()
             .into_owned();
+        let root = self.input_snapshot.borrow().as_ref().map(|s| s.root.clone());
         {
             let cached = self.file_cache.borrow().contains(&path);
             let unchanged = self
@@ -1209,7 +1180,7 @@ impl Store {
                 .borrow()
                 .as_ref()
                 .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
-                .is_some_and(|file| file.unchanged(Path::new(&path)));
+                .is_some_and(|file| file.unchanged_in(Path::new(&path), root.as_deref()));
             if cached && unchanged {
                 self.observe_file(&path);
                 return Ok(());
@@ -1226,11 +1197,11 @@ impl Store {
             .borrow()
             .as_ref()
             .and_then(|snapshot| snapshot.files.get(Path::new(&path)))
-            .filter(|file| file.unchanged(Path::new(&path)))
+            .filter(|file| file.unchanged_in(Path::new(&path), root.as_deref()))
             .cloned();
         let input = match cached {
             Some(input) => input,
-            None => crate::inputs::File::read(Path::new(&path))?,
+            None => crate::inputs::File::read(Path::new(&path), root.as_deref())?,
         };
         let disk_hash = input.hash.clone();
         if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
@@ -1252,8 +1223,10 @@ impl Store {
                     .is_some_and(|file| file.active_hash == active_hash)
                 {
                     old.as_ref().and_then(|file| file.source.clone())
-                } else {
+                } else if active_hash.is_some() {
                     std::fs::read_to_string(&path).ok()
+                } else {
+                    None
                 }
             })()
         } else {
@@ -1323,31 +1296,6 @@ impl Store {
             .collect())
     }
 
-    pub(crate) fn observe_code_file(
-        &self,
-        path: &str,
-        mode: crate::lua_boundary::CodeFileMode,
-    ) -> Result<()> {
-        use crate::lua_boundary::CodeFileMode;
-        self.file(path)?;
-        let file = self
-            .source_record(path)?
-            .ok_or("missing observed code input")?;
-        match mode {
-            CodeFileMode::Bytes => {
-                self.command_bytes
-                    .borrow_mut()
-                    .entry(file.path.clone())
-                    .or_insert_with(|| file.disk_hash.clone());
-                self.record_code_input(modules::CodeInput::Bytes(file.path), file.disk_hash);
-            }
-            CodeFileMode::Source => {
-                self.record_code_input(modules::CodeInput::Source(file.path), file.semantic_hash);
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn observe_loaded_file(&self, path: &str, source: Option<&str>) -> Result<()> {
         self.file(path)?;
         let Some(source) = source else { return Ok(()) };
@@ -1388,8 +1336,14 @@ mod tests;
 #[derive(Clone)]
 pub struct SavedFiles {
     database: std::sync::Arc<Database>,
+    project_root: Option<PathBuf>,
 }
 impl SavedFiles {
+    pub fn with_project_root(mut self, root: PathBuf) -> Self {
+        self.project_root = Some(root);
+        self
+    }
+
     pub fn is_tracked(&self, path: &Path) -> Result<bool> {
         let tx = self
             .database
@@ -1417,23 +1371,29 @@ impl SavedFiles {
             .begin_write()
             .map_err(|e| crate::CoreError::Storage(e.to_string()))?;
         for (path, active) in paths {
-            Self::record_in(&tx, path, active)?;
+            self.record_in(&tx, path, active)?;
         }
         tx.commit()
             .map_err(|e| crate::CoreError::Storage(e.to_string()))
     }
     fn record_in(
+        &self,
         tx: &redb::WriteTransaction,
         path: &Path,
         active: Option<&Option<String>>,
     ) -> Result<()> {
         use redb::ReadableTable;
-        let path = path.to_string_lossy();
-        let hash = match std::fs::read(path.as_ref()) {
-            Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(crate::CoreError::Storage(e.to_string())),
+        let hash = match crate::inputs::open_input(path, self.project_root.as_deref())
+            .map_err(storage_error)?
+        {
+            Some(mut input) => {
+                let mut bytes = Vec::new();
+                input.read_to_end(&mut bytes).map_err(storage_error)?;
+                Some(format!("{:x}", Sha256::digest(bytes)))
+            }
+            None => None,
         };
+        let path = path.to_string_lossy();
         let old = (|| -> Result<Option<String>> {
             let files = tx
                 .open_table(FILES)
@@ -1578,6 +1538,7 @@ impl Store {
                 .as_ref()
                 .ok_or("database closed")?
                 .clone(),
+            project_root: None,
         })
     }
     pub(crate) fn complete_saved(

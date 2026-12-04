@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
@@ -15,7 +15,7 @@ dates.CODE = calendar.id.code
 dates.NAME = calendar.name
 dwh.Calendar = dates
 calendar:from{dwh.Calendar}
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local Event, event = base("Events", tq.Integer, {k = tq.Integer, a = tq.String | nil, b = tq.String | nil, ca = tq.Integer | nil, cb = tq.Integer | nil}, {
   {ID = 1, K = 1, A = "2026-01-01", B = "2026-01-01", CB = 7},
   {ID = 2, K = 2, CB = 7},

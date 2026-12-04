@@ -7,7 +7,7 @@ use super::*;
 /// Users 42 and 7, bots 42 and 8, and deals whose actor is a user or a bot
 /// by the same key column.
 const ACTORS: &str = r#"
-local tq=require('typeql')
+
 local s,dwh=tq.namespace('s'),tq.namespace('dwh')
 tq.use(s)
 tq.set_default_namespace(s)

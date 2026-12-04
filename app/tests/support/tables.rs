@@ -33,10 +33,10 @@ fn compile(model: &Model) -> String {
 }
 
 const ENTRY: &str =
-    "require('demo.schema'); require('demo.storage'); return require('demo.recovery')";
+    " return tq.namespace('deals').Deal:with_namespace(tq.namespace('deals_shown'))";
 
 const DEALS_SCHEMA: &str = r#"
-local tq=require('typeql')
+
 local users=tq.namespace('users')
 users.User=tq.dimension()
 users.User:with_namespace(users):declare('id',tq.Number,{inverse=true})
@@ -51,7 +51,7 @@ return true
 
 /// The DEALS table of reverse-sources.md «Таблица».
 const DEALS_STORAGE: &str = r#"
-local tq=require('typeql')
+
 local users=tq.use('users')
 local deals=tq.use('deals')
 local dwh=tq.namespace('dwh')
@@ -70,13 +70,13 @@ return true
 "#;
 
 const DEALS_RECOVERY: &str = r#"
-local tq=require('typeql')
+
 local users=tq.use('users')
 local deals=tq.use('deals')
 local dwh=tq.namespace('dwh')
 users.User:from{dwh.USERS}
 deals.Deal:from{SOURCES}
-local shown=tq.file_namespace('shown')
+local shown=tq.namespace('deals_shown')
 local view=deals.Deal:with_namespace(shown)
 view.amount=deals.Deal.amount
 view.buyer_id=deals.Deal.buyer.id
@@ -279,7 +279,7 @@ fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.schema'); return require('demo.storage')",
+            " return true",
         ),
         ("demo/schema.lua", DEALS_SCHEMA),
         ("demo/storage.lua", &storage),
@@ -293,7 +293,7 @@ fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.schema'); return require('demo.storage')",
+            " return true",
         ),
         ("demo/schema.lua", DEALS_SCHEMA),
         (
@@ -327,7 +327,7 @@ fn two_from_for_one_set_are_an_error_at_each() {
 }
 
 const DAILY_SCHEMA: &str = r#"
-local tq=require('typeql')
+
 local deals=tq.namespace('deals')
 deals.Deal=tq.dimension()
 local deal=deals.Deal:with_namespace(deals)
@@ -348,7 +348,7 @@ return true
 
 /// The DAILY table of reverse-sources.md «Ключ строки».
 const DAILY_STORAGE: &str = r#"
-local tq=require('typeql')
+
 local reports=tq.use('reports')
 local dwh=tq.namespace('dwh')
 local t=reports.DailyRevenue:materialized_as{database='dwh',table='DAILY_REVENUE'}
@@ -360,7 +360,7 @@ return true
 "#;
 
 const DAILY_RECOVERY: &str = r#"
-local tq=require('typeql')
+
 local reports=tq.use('reports')
 local dwh=tq.namespace('dwh')
 reports.DailyRevenue:from{dwh.DAILY}
@@ -370,7 +370,7 @@ return reports.DailyRevenue:with_namespace(reports)
 #[test]
 fn daily_table_is_keyed_by_day_and_country_and_from_recovers_the_image_and_revenue() {
     let model = Model::new(&[
-        ("demo/model.lua", ENTRY),
+        ("demo/model.lua", "local reports=tq.namespace('reports');return reports.DailyRevenue:with_namespace(reports)"),
         ("demo/schema.lua", DAILY_SCHEMA),
         ("demo/storage.lua", DAILY_STORAGE),
         ("demo/recovery.lua", DAILY_RECOVERY),
@@ -408,7 +408,7 @@ fn daily_table_is_keyed_by_day_and_country_and_from_recovers_the_image_and_reven
 }
 
 const PARTIES: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('parties')
 tq.use(ns)
 ns.User=tq.dimension()
@@ -529,7 +529,7 @@ fn materialized_as_on_a_qualified_receiver_is_an_error() {
 }
 
 const KINDS: &str = r#"
-local tq=require('typeql')
+
 local kinds=tq.namespace('kinds')
 tq.use(kinds)
 kinds.Kind=tq.dimension()
@@ -603,7 +603,7 @@ fn deals_result(sql: &str) -> usize {
 /// build does not decide the result, and warm and cold builds agree.
 #[test]
 fn from_executed_before_the_table_module_derives_once_the_table_appears() {
-    let entry = "require('demo.schema'); local shown=require('demo.recovery'); require('demo.storage'); return shown";
+    let entry = "local shown=tq.namespace('deals').Deal:with_namespace(tq.namespace('deals_shown')); return shown";
     let files = |entry: &str| {
         Model::new(&[
             ("demo/model.lua", entry),
@@ -658,7 +658,7 @@ fn a_failed_column_is_reported_once() {
 }
 
 const PEOPLE: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('shop')
 tq.use(ns)
 ns.Person=tq.dimension()
@@ -768,7 +768,7 @@ fn a_tuple_key_stored_by_its_components_is_the_row_key() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql'); local ns=tq.namespace('k'); tq.use(ns)
+ local ns=tq.namespace('k'); tq.use(ns)
 ns.Item=tq.dimension(); local item=ns.Item:with_namespace(ns)
 item:declare('key',tq.product{source=tq.String,native=tq.String|nil},{inverse=true})
 local dwh=tq.namespace('dwh')
@@ -791,7 +791,7 @@ return true
 fn a_catalog_without_a_schema_is_reported_once() {
     let model = Model::new(&[(
         "demo/model.lua",
-        "local tq=require('typeql'); local dwh=tq.namespace('dwh')\nlocal c=tq.catalog{database='x'}\nc.ID=c.id\ndwh.C=c\nreturn true",
+        " local dwh=tq.namespace('dwh')\nlocal c=tq.catalog{database='x'}\nc.ID=c.id\ndwh.C=c\nreturn true",
     )]);
     assert_errors(&model.rebuild(), &["catalog requires a dimension schema"]);
 }
@@ -801,7 +801,7 @@ fn a_non_null_reference_inside_a_tuple_is_recovered_through_its_key() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
-local tq=require('typeql'); local ns=tq.namespace('m'); tq.use(ns)
+ local ns=tq.namespace('m'); tq.use(ns)
 ns.Currency=tq.dimension(); ns.Currency:with_namespace(ns):declare('id',tq.String,{inverse=true})
 ns.B=tq.dimension(); local b=ns.B:with_namespace(ns)
 b:declare('id',tq.String,{inverse=true})

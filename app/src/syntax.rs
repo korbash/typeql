@@ -518,6 +518,9 @@ pub(crate) fn saved_namespace_reference(
                     .rev()
                     .find(|(_, b)| b.name == name)
                 else {
+                    if name == "tq" {
+                        return Some(namespace_reference(Namespace::Sdk));
+                    }
                     // These Lua 5.4 base functions are SDK language facts. A
                     // local initializer or assignment always wins; no runtime
                     // global, local or upvalue is inspected.
@@ -540,7 +543,6 @@ pub(crate) fn saved_namespace_reference(
                         "setmetatable",
                         "getmetatable",
                         "print",
-                        "require",
                     ]
                     .contains(&name.as_str())
                     .then_some(Reference::LuaGlobal(name));
@@ -674,36 +676,19 @@ pub(crate) fn saved_namespace_reference(
                         arguments,
                     });
                 }
-                if text(&wrapped, call) == "require" {
-                    let args = expr.child_by_field_name("arguments")?;
-                    if args.named_child_count() == 1
-                        && !bindings.iter().any(|binding| binding.name == "require")
-                    {
-                        let module = clean_string(&text(&wrapped, args.named_child(0)?))?;
-                        return Some(namespace_reference(if module == "typeql" {
-                            Namespace::Sdk
-                        } else {
-                            Namespace::Module(module)
-                        }));
-                    }
-                }
                 if call.kind() != "dot_index_expression" {
                     return None;
                 }
                 let receiver = text(&wrapped, call.child_by_field_name("table")?);
                 let method = text(&wrapped, call.child_by_field_name("field")?);
-                if !matches!(method.as_str(), "namespace" | "file_namespace") {
+                if !matches!(method.as_str(), "namespace" | "use" | "file_namespace") {
                     return None;
                 }
                 if unsafe_name(source, tree.root_node(), &receiver) {
                     return None;
                 }
-                let tq = bindings.iter().rev().find(|b| b.name == receiver)?;
-                let compact = tq.expression.replace(' ', "");
-                if !matches!(
-                    compact.as_str(),
-                    "require('typeql')" | "require(\"typeql\")"
-                ) {
+                let reference = walk(source, tree, &receiver, bindings, depth + 1)?;
+                if !matches!(reference, Reference::Namespace { namespace: Namespace::Sdk, members, .. } if members.is_empty()) {
                     return None;
                 }
                 let args = expr.child_by_field_name("arguments")?;
@@ -715,10 +700,15 @@ pub(crate) fn saved_namespace_reference(
                     };
                     return Some(namespace_reference(Namespace::File(suffix)));
                 }
-                if args.named_child_count() != 1 {
+                let count = args.named_child_count();
+                if count != 1 && !(method == "use" && count == 2) {
                     return None;
                 }
-                let namespace = clean_string(&text(&wrapped, args.named_child(0)?))?;
+                let argument = text(&wrapped, args.named_child(0)?);
+                if method == "use" && clean_string(&argument).is_none() {
+                    return walk(source, tree, &argument, bindings, depth + 1);
+                }
+                let namespace = clean_string(&argument)?;
                 // A literal namespace is an address of an existing global Name.
                 Some(namespace_reference(Namespace::Global(namespace)))
             }

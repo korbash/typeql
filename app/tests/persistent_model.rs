@@ -14,6 +14,8 @@ use typeql_lsp::{
 
 use super::lsp_binary::lsp_test_binary;
 
+const MODEL: &str = "lua/demo/model.lua";
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -23,13 +25,13 @@ impl Fixture {
         let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
         fs::write(
             root.join("typeql.json"),
-            json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+            json!({"library":sdk}).to_string(),
         )
         .unwrap();
         fs::write(
             root.join("lua/demo/model.lua"),
             r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('core')
 tq.use(ns)
 ns.Item=tq.dimension()
@@ -87,7 +89,7 @@ return Item
         output
     }
     fn runs(&self) -> usize {
-        crate::executions::module_executions(&self.0, "demo.model")
+        crate::executions::module_executions(&self.0, &typeql_protocol::lua::saved_module_name(MODEL))
     }
 }
 impl Drop for Fixture {
@@ -183,7 +185,7 @@ impl Drop for Lsp {
 #[test]
 fn initialize_and_shutdown_remain_responsive_while_preparation_waits_for_database_lock() {
     let fixture = Fixture::new();
-    fs::write(fixture.0.join("lua/demo/model.lua"),"local tq=require('typeql');local ns=tq.namespace('owner');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);return true").unwrap();
+    fs::write(fixture.0.join("lua/demo/model.lua"),"local ns=tq.namespace('owner');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('field',tq.String);return true").unwrap();
     fs::create_dir_all(fixture.0.join(".typeql")).unwrap();
     let lock = fs::File::options()
         .read(true)
@@ -268,7 +270,7 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
         );
     assert!(source.contains("dwh.RAW,dwh.RAW"));
     fs::write(&model, source).unwrap();
-    let first = fixture.run(&["sql"]).stdout;
+    let first = fixture.run(&["sql", MODEL]).stdout;
     let sql = String::from_utf8_lossy(&first);
     let shape = crate::declarations_api::sql_execution::profile(&sql);
     assert!(
@@ -281,7 +283,7 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
     // numbered row identity.
     assert_eq!(shape.occurrences("window:service"), 0, "{sql}");
     fixture.run(&["owner", "stop"]);
-    assert_eq!(first, fixture.run(&["sql"]).stdout);
+    assert_eq!(first, fixture.run(&["sql", MODEL]).stdout);
     assert_eq!(fixture.runs(), 1);
 }
 
@@ -289,7 +291,7 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
 fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules() {
     let fixture = Fixture::new();
     fixture.run(&["inspect", "core.Item", "--json"]);
-    let sql = fixture.run(&["sql"]).stdout;
+    let sql = fixture.run(&["sql", MODEL]).stdout;
     assert!(String::from_utf8_lossy(&sql).contains("\"main\".\"items\""));
     assert!(fixture.0.join(".typeql/model.redb").is_file());
     assert_eq!(fixture.runs(), 1);
@@ -330,7 +332,7 @@ fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules()
             definition["range"]["start"]["line"], declaration_line,
             "{definition}"
         );
-        assert_eq!(sql, fixture.run(&["sql"]).stdout);
+        assert_eq!(sql, fixture.run(&["sql", MODEL]).stdout);
         assert_eq!(fixture.runs(), 1);
     }
 }
@@ -338,7 +340,7 @@ fn default_disk_model_serves_cli_and_restarted_lsp_without_reexecuting_modules()
 #[test]
 fn saved_source_changes_invalidate_the_persisted_model() {
     let fixture = Fixture::new();
-    let before = fixture.run(&["sql"]).stdout;
+    let before = fixture.run(&["sql", MODEL]).stdout;
     assert!(String::from_utf8_lossy(&before).contains("\"main\".\"items\""));
     let model = fixture.0.join("lua/demo/model.lua");
     let changed = fs::read_to_string(&model)
@@ -361,7 +363,7 @@ fn saved_source_changes_invalidate_the_persisted_model() {
         lsp.open(&model, &changed);
         assert!(lsp.hover(&model, line, column).contains("Number"));
     }
-    let output = fixture.run(&["sql"]);
+    let output = fixture.run(&["sql", MODEL]);
     let sql = String::from_utf8_lossy(&output.stdout);
     let shape = crate::declarations_api::sql_execution::profile(&sql);
     assert!(
@@ -377,14 +379,14 @@ fn concurrent_cli_processes_share_one_completed_default_model() {
     let fixture = Fixture::new();
     let mut first = fixture
         .command()
-        .arg("sql")
+        .args(["sql", MODEL])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut second = fixture
         .command()
-        .arg("sql")
+        .args(["sql", MODEL])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -441,7 +443,7 @@ fn compiled_engine_change_preserves_model_with_the_same_storage_and_semantics() 
     fs::copy(previous, &binary).unwrap();
     fs::write(
         fixture.0.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"demo.model"}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -460,21 +462,21 @@ fn compiled_engine_change_preserves_model_with_the_same_storage_and_semantics() 
         output
     };
     let old_hash = run(&["--engine-hash"]).stdout;
-    run(&["sql"]);
+    run(&["sql", MODEL]);
     assert_eq!(fixture.runs(), 1);
     run(&["owner", "stop"]);
     fs::copy(env!("CARGO_BIN_EXE_typeql-lsp"), &binary).unwrap();
     assert_ne!(old_hash, run(&["--engine-hash"]).stdout);
-    run(&["sql"]);
+    run(&["sql", MODEL]);
     assert_eq!(fixture.runs(), 1);
-    run(&["sql"]);
+    run(&["sql", MODEL]);
     assert_eq!(fixture.runs(), 1);
 }
 
 #[test]
 fn utf8_comment_and_type_change_are_visible_on_the_same_owner() {
     let fixture = Fixture::new();
-    let source = r#"local tq = require("typeql")
+    let source = r#"
 local p = tq.namespace("probe")
 p.Row = tq.dimension()
 local Row = p.Row:with_namespace(p)
@@ -534,8 +536,14 @@ return Row
 #[test]
 fn public_cli_uses_an_unrelated_project() {
     let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("project.lua"),
+        "tq.use('core')\nreturn tq.namespace('core').Item\n",
+    )
+    .unwrap();
     let read = |args: &[&str]| String::from_utf8(fixture.run(args).stdout).unwrap();
-    assert!(read(&["doctor"]).contains("demo.model"));
+    let doctor: Value = serde_json::from_str(&read(&["doctor"])).unwrap();
+    assert_eq!(doctor["project"], json!(fixture.0));
     let inspected: Value =
         serde_json::from_str(&read(&["inspect", "core.Item", "--json"])).unwrap();
     assert_eq!(inspected["kind"], "dimension");
@@ -560,6 +568,6 @@ fn public_cli_uses_an_unrelated_project() {
     assert!(!obsolete.status.success());
     assert_eq!(
         String::from_utf8_lossy(&obsolete.stderr),
-        "typeql-lsp: usage: typeql sql [--json]\n"
+        "typeql-lsp: usage: typeql sql [FILE.lua] [--json]\n"
     );
 }

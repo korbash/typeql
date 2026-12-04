@@ -95,6 +95,7 @@ pub enum Input {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum User {
     Cell(CellId),
+    Module(String),
     Name { key: NameKey, declared_by: String },
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]

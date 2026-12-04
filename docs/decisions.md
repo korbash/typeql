@@ -36,6 +36,5 @@ results through a mutable table shared by two modules). With independent files a
 module's version is its own code plus the exported functions it calls, a save
 re-executes the changed file, and files have no channel for shared mutable state.
 
-Not yet reflected in `semantics.md` and `architecture.md` (§4.3, §6.3) or in code.
 The migration covers the probe corpus, the examples and consumer models; its
 place among the stages of `sql-generation-plan.md` is to be agreed.

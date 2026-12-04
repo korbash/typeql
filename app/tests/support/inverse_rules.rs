@@ -25,7 +25,7 @@ fn schema(model: &Model) -> Value {
 /// `Deal` with a string key and an amount; `COLUMNS` and `RECOVERY` are
 /// replaced by the table columns and the `from` call of a test.
 const DEALS: &str = r#"
-local tq=require('typeql')
+
 local deals=tq.namespace('deals')
 deals.Deal=tq.dimension()
 local deal=deals.Deal:with_namespace(deals)
@@ -192,7 +192,7 @@ fn a_key_with_an_explicit_inverse_stays_a_row_key() {
 
 /// Orders of users and bots whose IDs overlap (reverse-sources.md, rule 6).
 const PARTIES: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('parties')
 ns.User=tq.dimension(); ns.Bot=tq.dimension(); ns.Order=tq.dimension()
 local user=ns.User:with_namespace(ns);user:declare('id',tq.Number,{inverse=true})
@@ -298,7 +298,7 @@ fn rule_six_case_column_discriminates_the_row_key_of_a_union_table() {
 /// Robux purchases stored in three part tables, split by the literal of
 /// `method` (reverse-sources.md «Части и посторонние строки»).
 const ROBUX: &str = r#"
-local tq=require('typeql')
+
 local payments=tq.namespace('payments')
 payments.Robux=tq.dimension()
 local robux=payments.Robux:with_namespace(payments)
@@ -507,7 +507,7 @@ fn rule_five_on_integers_keeps_the_type_and_rejects_zero() {
             "demo/model.lua",
             &format!(
                 r#"
-local tq=require('typeql')
+
 local s=tq.namespace('s')
 tq.use(s)
 s.Deal=tq.dimension()

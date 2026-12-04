@@ -1,5 +1,5 @@
-local tq = require("typeql")
-local f = require("k17")({
+
+local f = tq.use("probe_k17").build({
   {tag = "i", ty = tq.Integer, cols = {ID = function(x) return x end}, rows = {{ID = 1, VALUE = 3}}},
   {tag = "n", ty = tq.Number, cols = {ID = function(x) return x end}, rows = {{ID = 2.5, VALUE = 5}}},
 }, {props = {tag = tq.String, xi = tq.Integer}, rows = {{SEQ = 1, TAG = "i", XI = 1}, {SEQ = 2, TAG = "n", XI = 1}}})

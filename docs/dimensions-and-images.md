@@ -79,7 +79,6 @@ User._value = User.normalized_email
 ## Один файл
 
 ```lua
-local tq = require("typeql")
 local shop = tq.use("shop")
 tq.set_default_namespace(shop)
 local report = tq.file_namespace("sales")

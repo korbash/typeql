@@ -1,6 +1,6 @@
 -- Keys from data: a reference stored as the components of a tuple key, one of
 -- which may be null, and a keyed part whose key is null on one row.
-local tq = require('typeql')
+
 local schema = tq.namespace('sql.inverse_keys.schema')
 local Key = tq.product{src=tq.value(tq.String, 'p') | tq.value(tq.String, 'a'), nid=tq.String}
 

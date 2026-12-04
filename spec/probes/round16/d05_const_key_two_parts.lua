@@ -1,4 +1,4 @@
-local tq = require("typeql")
+
 local n = tq.namespace("ck")
 tq.use(n)
 tq.set_default_namespace(n)

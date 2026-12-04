@@ -1,19 +1,19 @@
 //! Temporal method construction and provider-only saved substitutions.
 use super::*;
 fn provider(offset: u64, unit: &str, value_type: &str) -> String {
-    format!("local tq=require('typeql')\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension()\ncore.Input:with_namespace(core):declare('base',{value_type})\ncore.Input:with_namespace(core):declare('start',tq.Time)\ncore.Input:with_namespace(core):declare('number',tq.Number)\ncore.Input:with_namespace(core):declare('text',tq.String |nil)\ncore.Input:with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input:with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input:with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
+    format!("\nlocal core=tq.namespace('core')\ncore.Input=tq.dimension()\ncore.Input:with_namespace(core):declare('base',{value_type})\ncore.Input:with_namespace(core):declare('start',tq.Time)\ncore.Input:with_namespace(core):declare('number',tq.Number)\ncore.Input:with_namespace(core):declare('text',tq.String |nil)\ncore.Input:with_namespace(core):declare('duration',tq.Hours)\ntq.use('core')\ncore.Input:with_namespace(core).value=core.Input.base+core.Input.duration*{offset}\ncore.Input:with_namespace(core).epoch=core.Input.number:to_datetime{{unit='{unit}'}}\nreturn true\n")
 }
-const CONSUMER:&str="local tq=require('typeql')\ntq.use('core')\nlocal Input=tq.namespace('core').Input\n\nlocal ns=tq.namespace('out');local out=Input:with_namespace(ns);local total=tq.Unit:with_namespace(ns)\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\ntotal.latest=Input.value:max():to_day()\nreturn true\n";
+const CONSUMER:&str="\ntq.use('core')\nlocal Input=tq.namespace('core').Input\n\nlocal ns=tq.namespace('out');local out=Input:with_namespace(ns);local total=tq.Unit:with_namespace(ns)\nout.day=Input.value:to_day()\nout.month=Input.value:to_month()\nout.diff=Input.value:diff(Input.start,{unit='month'})\nout.epoch_day=Input.epoch:to_day()\nout.parsed=Input.text:to_date{format='YYYY-MM-DD'}\nout.zone=Input.value:to_timezone('Europe/Moscow')\nout.seconds=Input.duration:in_seconds()\ntotal.latest=Input.value:max():to_day()\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     model.rpc("typeql/inspect", json!({"cell":named(report,"out",name)}))
 }
 fn provider_only(model: &Model, report: &Value) {
     assert_eq!(
         report["attempt"]["modules"],
-        json!(["demo.model", "demo.provider"]),
+        json!(["demo.provider"]),
         "{report}"
     );
-    assert_eq!(report["attempt"]["modules_executed"], 2);
+    assert_eq!(report["attempt"]["modules_executed"], 1);
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
 }
 fn counters(report: &Value, modules: u64, cells: u64, writes: u64, deleted: u64) {
@@ -39,7 +39,7 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", &first_provider),
         ("demo/consumer.lua", CONSUMER),
@@ -142,12 +142,13 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     );
     // The consumer also declares `core` (tq.namespace): its parked
     // namespace entry adds one Name, one names.users and one cells.users row.
+    // Reading the source member adds one callable observation in names.users.
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
             "cells.formulas": 89, "cells.refcount": 89, "cells.results": 89, "cells.users": 176,
-            "files": 35, "meta": 2, "modules": 3, "names": 68, "names.users": 58,
-            "regions": 16, "regions.by_file": 16, "scopes": 3
+            "files": 24, "meta": 2, "modules": 3, "names": 68, "names.users": 59,
+            "regions": 16, "regions.by_file": 23, "scopes": 3
         })
     );
     // A value/type edit replaces value plus day/month/diff/zone/latest (six);
@@ -156,10 +157,10 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     // The cold build no longer loads the separate dimensions/schema Lua module.
     // Parked `core` of the consumer: +3 rows; re-executed declarations no
     // longer rewrite Names for a new run-local node (review 8, H).
-    counters(&first, 3, 89, 644, 0);
-    counters(&body, 2, 21, 251, 21);
-    counters(&unit, 2, 7, 96, 7);
-    counters(&failed, 2, 7, 102, 7);
-    counters(&repaired, 2, 7, 102, 7);
-    counters(&typed, 2, 24, 306, 23);
+    counters(&first, 3, 120, 641, 0);
+    counters(&body, 1, 21, 250, 21);
+    counters(&unit, 1, 7, 95, 7);
+    counters(&failed, 1, 7, 101, 7);
+    counters(&repaired, 1, 7, 101, 7);
+    counters(&typed, 1, 24, 305, 23);
 }

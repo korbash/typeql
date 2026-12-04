@@ -17,42 +17,26 @@ function M.evaluate(message)
     return response.error and {ok=false,error=response.error,code=response.code} or {ok=true,result=response.result}
   end
   require('typeql.runtime.definitions').begin_request()
-  local session
-  local inputs,cacheable
+  local deferred,module_failure
   local ok,result=xpcall(function()
     local operation=message.operation
     local execute=function() return N.command(function()
-      local S=require('typeql.lsp.session')
-      session=S.new(not message.builder)
-      session.builder=message.builder
-      local request=message.request;request._session=session
-      local operation=message.operation
-      local result
-      if operation=='module' then
-        local run=function() return session.module(request.name) end
-        N.model_factory(run)
-        result=true
-      elseif operation=='model' then session.project();result=true
-      else error('unknown saved operation: '..tostring(operation)) end
-      inputs=N.request{operation='storage',method='input_versions'}
-      cacheable=true
-      return result
+      if operation~='module' or not message.builder then error('unknown saved operation: '..tostring(operation)) end
+      local request=message.request
+      deferred,module_failure=require('typeql.lsp.session').module(request.name,request.path)
+      return true
     end) end
-    if message.builder and (operation=='model' or operation=='module' and message.request.model) then
+    if message.builder and operation=='module' then
       return N.construction_scope(execute)
     end
     return execute()
   end,N.capture_failure)
   local stats=ok and N.request{operation='storage',method='stats'}
-  local response=ok and {ok=true,result=result,inputs=inputs,cacheable=cacheable,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,
+  local response=ok and {ok=true,result=result,constructors_executed=require('typeql.runtime.definitions').executed_constructors or 0,constructor_memo_hits=require('typeql.runtime.definitions').constructor_memo_hits or 0,
     storage=stats}
     or {ok=false,error=N.diagnostic_text(tostring(result)),cause=N.diagnostic_text(N.error_cause(result)),code=N.error_code(result)}
-  response.dependencies=require('typeql.json').array()
-  response.module_events=session and session.module_events
-  local dependencies=session and session.dependencies or {}
-  for name in pairs(package.loaded) do local path=package.searchpath(name,package.path);if path then dependencies[path]=true end end
-  dependencies[N.library]=true
-  for path in pairs(dependencies) do response.dependencies[#response.dependencies+1]=path end
+  response.deferred=deferred
+  response.module_failure=module_failure
   require('typeql.runtime.definitions').end_request()
   return response
 end

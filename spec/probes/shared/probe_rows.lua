@@ -1,5 +1,5 @@
-local tq = require('typeql')
-return {
+
+tq.namespace("probe_rows").seed = function() return {
   BOTS = {
     {["ID"] = "1", ["NAME"] = "b1", ["POWER"] = 2},
     {["ID"] = "z", ["NAME"] = "bz", ["POWER"] = 5},
@@ -101,4 +101,4 @@ return {
     {["USER_ID"] = 1, ["COUNTRY"] = "DE"},
     {["USER_ID"] = 2},
   },
-}
+} end

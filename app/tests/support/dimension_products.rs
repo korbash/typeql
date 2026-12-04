@@ -5,9 +5,9 @@ fn provider(reverse: bool, name: &str) -> String {
     } else {
         ("ns.A", "ns.B")
     };
-    format!("local tq=require('typeql')\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.B=tq.dimension()\nns:with_fields_in(ns).Product=tq.product{{{name}={a},seller={b}}}\nns.Same=ns.A*ns.A\nns.Nested=(ns.A*ns.B)*ns.A\nns.Static=tq.Number*tq.String\nns.A:with_namespace(ns):declare('score',tq.Number)\nreturn true\n")
+    format!("\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.B=tq.dimension()\nns:with_fields_in(ns).Product=tq.product{{{name}={a},seller={b}}}\nns.Same=ns.A*ns.A\nns.Nested=(ns.A*ns.B)*ns.A\nns.Static=tq.Number*tq.String\nns.A:with_namespace(ns):declare('score',tq.Number)\nreturn true\n")
 }
-const CONSUMER: &str="local tq=require('typeql')\ntq.use('core')\nlocal Product=tq.namespace('core').Product\nlocal Same=tq.namespace('core').Same\nlocal Nested=tq.namespace('core').Nested\nlocal Static=tq.namespace('core').Static\n\nlocal ns=tq.namespace('out');local out=Product:with_namespace(ns);local same=Same:with_namespace(ns);local nested=Nested:with_namespace(ns);local static=Static:with_namespace(ns)\nout.buyer=Product.buyer\nout.seller=Product.seller\nsame.left=Same.left\nsame.right=Same.right\nnested.nested=Nested.left.right\nstatic.rounded=Static.left:floor()\nout.score=Product.buyer.score\nout.reader=Product.buyer.score\nreturn true\n";
+const CONSUMER: &str="\ntq.use('core')\nlocal Product=tq.namespace('core').Product\nlocal Same=tq.namespace('core').Same\nlocal Nested=tq.namespace('core').Nested\nlocal Static=tq.namespace('core').Static\n\nlocal ns=tq.namespace('out');local out=Product:with_namespace(ns);local same=Same:with_namespace(ns);local nested=Nested:with_namespace(ns);local static=Static:with_namespace(ns)\nout.buyer=Product.buyer\nout.seller=Product.seller\nsame.left=Same.left\nsame.right=Same.right\nnested.nested=Nested.left.right\nstatic.rounded=Static.left:floor()\nout.score=Product.buyer.score\nout.reader=Product.buyer.score\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -47,7 +47,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", &first),
         ("demo/consumer.lua", CONSUMER),
@@ -93,7 +93,7 @@ fn public_dimension_product_sources_and_projections_rebind_without_consumer_lua(
     let reversed = model.save("demo/provider.lua", &provider(true, "buyer"));
     assert_eq!(
         reversed["attempt"]["modules"],
-        json!(["demo.model", "demo.provider"]),
+        json!(["demo.provider"]),
         "{reversed}"
     );
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
@@ -172,7 +172,7 @@ fn saved_local_structural_product_receiver_chain_has_hover() {
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.provider');require('demo.consumer');return true",
+            "return true",
         ),
         ("demo/provider.lua", &first),
         ("demo/consumer.lua", CONSUMER),

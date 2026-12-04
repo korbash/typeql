@@ -59,5 +59,5 @@ mod references;
 mod tests;
 pub(crate) use cell_build::cell_evaluator;
 use cell_build::*;
-pub(crate) use executor::{advance_saved_wave, finish_names, module_failure};
+pub(crate) use executor::{advance_saved_wave, finish_names, module_failure, unresolved_call};
 pub(crate) use references::check_references;

@@ -11,9 +11,8 @@ test('explicit namespace exports are visible and ordinary Lua metrics introduce 
  const library=fileURLToPath(new URL('../../',import.meta.url));
  let app:Awaited<ReturnType<typeof startServer>>|undefined;
  t.after(async()=>{await app?.close();await rm(root,{recursive:true,force:true});});
- await writeFile(join(root,'typeql.json'),JSON.stringify({entrypoint:'project',library}));
- await writeFile(join(root,'project.lua'),`local tq=require('typeql')
-local core=tq.namespace('core')
+ await writeFile(join(root,'typeql.json'),JSON.stringify({library}));
+ await writeFile(join(root,'project.lua'),`local core=tq.namespace('core')
 core.Row=tq.dimension(tq.Number)
 local Row=core.Row
 Row:with_namespace(core):declare('visible',tq.Number)

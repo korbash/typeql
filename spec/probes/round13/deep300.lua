@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local W = require("w9")(s, dwh)
+local W = tq.use("probe_w9").build(s, dwh)
 local P, p, cal, num = W.P, W.p, W.cal, W.num
 local O = tq.file_namespace("output")
 local D = P:with_namespace(O)

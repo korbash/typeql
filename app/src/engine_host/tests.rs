@@ -75,7 +75,7 @@ pub(super) fn fixture_workspace(root: PathBuf) -> Workspace {
     Workspace {
         root,
         library,
-        entrypoint: "project".into(),
+
     }
 }
 pub(super) fn fixture() -> (PathBuf, Host) {
@@ -286,10 +286,10 @@ fn engine_planning_panic_aborts_rebuild_and_keeps_owner_available() {
         .insert(root.clone(), PanicPoint::Plan);
     let failure = host
         .run_module_plan(
-            ModulePath {
+            vec![ModulePath {
                 name: "project".into(),
                 path: crate::platform::normalized(&path),
-            },
+            }],
             || Ok(()),
             |_| unreachable!("module executed after planning panic"),
         )
@@ -310,10 +310,11 @@ fn engine_planning_panic_aborts_rebuild_and_keeps_owner_available() {
     host.rebuild_begin().unwrap();
     host.refresh(workspace.clone()).recv().unwrap().unwrap();
     let mut worker = crate::worker::Worker::builder(host.clone());
-    worker.build_model(&workspace).unwrap();
+    worker.build_model(&workspace, &files.pending().unwrap()).unwrap();
     let rebuilt = host.rebuild_finish(true, pending).unwrap();
     assert!(rebuilt.committed, "{:?}", rebuilt.error);
     assert!(files.pending().unwrap().is_empty());
+    drop(files);
     drop((worker, host));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -358,14 +359,14 @@ fn a_failed_module_notification_aborts_the_saved_rebuild() {
     );
     let mut executed = 0;
     let planned = host.run_module_plan(
-        ModulePath {
+        vec![ModulePath {
             name: "project".into(),
             path: crate::platform::normalized(&root.join("project.lua")),
-        },
+        }],
         || Ok(()),
         |_| {
             executed += 1;
-            Ok(ModuleCompletion::ProjectLoaded)
+            Ok(ModuleCompletion::Executed)
         },
     );
     assert_eq!(
@@ -452,7 +453,7 @@ fn failed_write_is_reported_at_its_boundary_and_rolls_back_the_callback() {
         let workspace = Workspace {
             root: root.clone(),
             library,
-            entrypoint: "project".into(),
+
         };
         let script = root.join("fault.lua");
         std::fs::write(&script,r#"local N=require('typeql.native')
@@ -610,7 +611,7 @@ local marker=assert(io.open('probe-written','w'));marker:close();while true do e
     let workspace = Workspace {
         root: root.clone(),
         library,
-        entrypoint: "project".into(),
+
     };
     let mut command = std::process::Command::new(crate::platform::worker_binary().unwrap());
     workspace.configure(&mut command);
@@ -718,7 +719,7 @@ fn rebuild_finish_panic(success: bool, command: Transaction) {
     let path = root.join("project.lua");
     std::fs::write(
         &path,
-        "local tq=require('typeql');tq.namespace('probe').added=tq.String;return true",
+        "tq.namespace('probe').added=tq.String;return true",
     )
     .unwrap();
     let files = host.saved_files().unwrap();
@@ -731,7 +732,7 @@ fn rebuild_finish_panic(success: bool, command: Transaction) {
     let begin = |worker: &mut crate::worker::Worker| {
         host.rebuild_begin().unwrap();
         host.refresh(workspace.clone()).recv().unwrap().unwrap();
-        worker.build_model(&workspace).unwrap();
+        worker.build_model(&workspace, &files.pending().unwrap()).unwrap();
     };
     begin(&mut worker);
     PANICS
@@ -756,6 +757,7 @@ fn rebuild_finish_panic(success: bool, command: Transaction) {
         .unwrap()
         .iter()
         .any(|(_, name, _)| name == "added"));
+    drop(files);
     drop((worker, host));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -773,22 +775,22 @@ fn engine_rebuild_abort_panic_rolls_back_and_keeps_next_request_available() {
 #[test]
 fn engine_rebuild_waits_for_saved_script_without_resetting_its_inputs() {
     let (root, host) = fixture();
-    let path = root.join("input.txt");
-    std::fs::write(&path, "before").unwrap();
+    let path = root.join("input.lua");
+    std::fs::write(&path, "return 1").unwrap();
     let mut script = Client::from_endpoint(host.connect().unwrap());
     script.engine = host.bind_script(script.session).unwrap();
     assert_eq!(script.engine, 1);
     script.command("begin");
     assert!(
         script
-            .call(json!({"operation":"storage","method":"file_bytes","path":path}))
+            .call(json!({"operation":"storage","method":"file","path":path,"loaded_source":"return 1"}))
             .ok
     );
     let (answer, mut result) = oneshot::channel();
     host.sender.send(Message::RebuildBegin(answer)).unwrap();
     assert!(host.stats().is_ok());
     assert_eq!(result.try_recv(), Err(oneshot::error::TryRecvError::Empty));
-    std::fs::write(&path, "after, with a different size").unwrap();
+    std::fs::write(&path, "return 2").unwrap();
     let commit = script.call(json!({"operation":"storage","method":"commit"}));
     assert_eq!(
         commit.error.unwrap().message,
@@ -832,18 +834,18 @@ fn engine_saved_script_validates_inputs_after_rebuild() {
             .unwrap()
             .committed
     );
-    let path = root.join("input.txt");
-    std::fs::write(&path, "before").unwrap();
+    let path = root.join("input.lua");
+    std::fs::write(&path, "return 1").unwrap();
     let mut script = Client::from_endpoint(host.connect().unwrap());
     script.engine = host.bind_script(script.session).unwrap();
     assert_eq!(script.engine, 1);
     script.command("begin");
     assert!(
         script
-            .call(json!({"operation":"storage","method":"file_bytes","path":path}))
+            .call(json!({"operation":"storage","method":"file","path":path,"loaded_source":"return 1"}))
             .ok
     );
-    std::fs::write(&path, "after, with a different size").unwrap();
+    std::fs::write(&path, "return 2").unwrap();
     let commit = script.call(json!({"operation":"storage","method":"commit"}));
     assert_eq!(
         commit.error.unwrap().message,
@@ -861,18 +863,18 @@ fn engine_saved_script_validates_inputs_after_rebuild() {
 #[test]
 fn nested_semantic_begin_keeps_the_running_commands_input_observations() {
     let (root, host) = fixture();
-    let path = root.join("input.txt");
-    std::fs::write(&path, "before").unwrap();
+    let path = root.join("input.lua");
+    std::fs::write(&path, "return 1").unwrap();
     let mut client = Client::new(&host);
     client.command("begin");
     assert!(
         client
-            .call(json!({"operation":"storage","method":"file_bytes","path":path}))
+            .call(json!({"operation":"storage","method":"file","path":path,"loaded_source":"return 1"}))
             .ok
     );
     let nested = client.call(json!({"operation":"storage","method":"begin"}));
     assert_eq!(nested.error.unwrap().message, "nested semantic command");
-    std::fs::write(&path, "after, with a different size").unwrap();
+    std::fs::write(&path, "return 2").unwrap();
     let commit = client.call(json!({"operation":"storage","method":"commit"}));
     assert_eq!(
         commit.error.unwrap().message,
@@ -899,14 +901,14 @@ fn saved_script_commit_keeps_its_names_out_of_the_next_publication() {
         std::fs::write(
             &project,
             format!(
-                "local tq=require('typeql');tq.namespace('probe').{name}=tq.String;return true"
+                "tq.namespace('probe').{name}=tq.String;return true"
             ),
         )
         .unwrap();
         files.record(&project, None).unwrap();
         host.rebuild_begin().unwrap();
         host.refresh(workspace.clone()).recv().unwrap().unwrap();
-        worker.build_model(&workspace).unwrap();
+        worker.build_model(&workspace, &files.pending().unwrap()).unwrap();
         assert!(
             host.rebuild_finish(true, files.pending().unwrap())
                 .unwrap()
@@ -929,7 +931,7 @@ fn saved_script_commit_keeps_its_names_out_of_the_next_publication() {
     assert_eq!(names(&before), ["initial"]);
     std::fs::write(
         &script,
-        "local tq=require('typeql');tq.namespace('probe').script_only=tq.Number",
+        "tq.namespace('probe').script_only=tq.Number",
     )
     .unwrap();
     let mut command = std::process::Command::new(crate::platform::worker_binary().unwrap());
@@ -942,7 +944,8 @@ fn saved_script_commit_keeps_its_names_out_of_the_next_publication() {
     assert_eq!(names(&host.published().unwrap()), ["edited"]);
     assert_eq!(names(&before), ["initial"]);
     drop(rebuild);
-    drop((before, worker, host, files));
+    drop(files);
+    drop((before, worker, host));
 
     let reopened = Host::start_owned(workspace).unwrap();
     assert_eq!(names(&reopened.published().unwrap()), ["edited"]);
@@ -957,7 +960,7 @@ fn saved_rebuild_reloads_the_durable_revision_after_publication_panics() {
     let project = root.join("project.lua");
     std::fs::write(
         &project,
-        "local tq=require('typeql');tq.namespace('probe').new=tq.String;return true",
+        "tq.namespace('probe').new=tq.String;return true",
     )
     .unwrap();
     let files = host.saved_files().unwrap();
@@ -966,7 +969,7 @@ fn saved_rebuild_reloads_the_durable_revision_after_publication_panics() {
     host.rebuild_begin().unwrap();
     host.refresh(workspace.clone()).recv().unwrap().unwrap();
     let mut worker = crate::worker::Worker::builder(host.clone());
-    worker.build_model(&workspace).unwrap();
+    worker.build_model(&workspace, &files.pending().unwrap()).unwrap();
     PANICS
         .lock()
         .unwrap()
@@ -987,7 +990,8 @@ fn saved_rebuild_reloads_the_durable_revision_after_publication_panics() {
         .any(|(_, name, _)| name == "new"));
     host.rebuild_begin().unwrap();
     host.rebuild_finish(false, BTreeMap::new()).unwrap();
-    drop((published, worker, host, files));
+    drop(files);
+    drop((published, worker, host));
     std::fs::remove_dir_all(root).unwrap();
 }
 

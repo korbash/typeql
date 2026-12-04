@@ -1,6 +1,6 @@
-local tq = require("typeql")
+
 local S, I, N, B = tq.String, tq.Integer, tq.Number, tq.Bool
-local f = require("k17")({
+local f = tq.use("probe_k17").build({
   {tag = "i", ty = I, cols = {ID = function(x) return x end},
    rows = {{ID = 9007199254740992, VALUE = 1}, {ID = 9007199254740993, VALUE = 2}, {ID = 1, VALUE = 3}}},
   {tag = "n", ty = N, cols = {ID = function(x) return x end},

@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local Ev, e = base("Ev", tq.Integer, {d1 = tq.String, d2 = tq.String, k = tq.Integer}, {
   {ID = 1, K = 1, D1 = "2026-01-01", D2 = "2026-01-01"},
   {ID = 2, K = 1, D1 = "bad", D2 = "2026-01-02"},

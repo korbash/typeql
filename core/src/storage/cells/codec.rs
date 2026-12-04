@@ -42,6 +42,7 @@ enum StoredInput {
 }
 #[derive(Serialize, Deserialize)]
 enum StoredUser {
+    Module(String),
     Cell(Id),
     Name(NameKey, String),
 }
@@ -84,6 +85,7 @@ pub(super) fn read_candidate(bytes: &[u8]) -> Result<Name> {
 }
 pub(super) fn user(value: &User) -> Result<Vec<u8>> {
     encode(&match value {
+        User::Module(module) => StoredUser::Module(module.clone()),
         User::Cell(cell) => StoredUser::Cell(Id(cell.0)),
         User::Name {
             key: value,
@@ -93,6 +95,7 @@ pub(super) fn user(value: &User) -> Result<Vec<u8>> {
 }
 pub(super) fn read_user(bytes: &[u8]) -> Result<User> {
     Ok(match decode::<StoredUser>(bytes)? {
+        StoredUser::Module(module) => User::Module(module),
         StoredUser::Cell(cell) => User::Cell(cell.cell()),
         StoredUser::Name(key, declared_by) => User::Name { key, declared_by },
     })

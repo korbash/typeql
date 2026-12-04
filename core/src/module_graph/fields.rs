@@ -51,12 +51,8 @@ impl Graph {
             }
             Err(error) => return Err(error),
         };
-        if self.error_message(&result)?.is_some() {
-            // The invalid result expression already owns its diagnostic.
-            self.values
-                .insert(declaration.reference, AddressValue::Cell(result));
-            return Ok(());
-        }
+        // A declared result can refer to an object published by a later
+        // file. The field retains that input and the name wave retypes it.
         self.publish_metric(declaration, true, domain_location, doc, |_, key, domain| {
             Ok(CellFormula {
                 operation: Operation::SourceField {
@@ -81,22 +77,20 @@ impl Graph {
             reference: reference.clone(),
             location: Some(declaration.location.clone()),
         };
-        // A published receiver (or an explicit namespace) makes this a
-        // publication: it keeps its name, and its value carries the original
-        // cause of the domain. An invalid local receiver cannot tell a local
-        // field from a publication, and the domain already reports the cause.
+        // A local result can prepare fields before its symbolic inputs
+        // are available. Keep their formula recipes for the name wave.
+        if declaration.name != "_value" && self.local_dimension(domain, declaration.qualified)? {
+            return self.prepare_field(&site, next, domain, formula);
+        }
         let published = matches!(receiver, CellInput::Name(_)) || declaration.namespace.is_some();
         let preserve = match receiver {
             CellInput::Name(key) => AddressValue::Published { key, cell: domain },
             CellInput::Cell(cell) => AddressValue::Cell(cell),
         };
-        if self.error_message(&domain)?.is_some() && (declaration.name == "_value" || !published) {
+        if self.error_message(&domain)?.is_some() && declaration.name != "_value" && !published {
             self.values.insert(reference, preserve.clone());
             self.values.insert(next, preserve);
             return Ok(());
-        }
-        if declaration.name != "_value" && self.local_dimension(domain, declaration.qualified)? {
-            return self.prepare_field(&site, next, domain, formula);
         }
         if declaration.name == "_value" {
             if declaration.qualified {
@@ -135,8 +129,12 @@ impl Graph {
                 crate::storage::NameNamespace::check_publication(namespace)?;
             }
             let domain = self.syntax_cell(declaration.domain)?;
-            let bounds = crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
-                .ok_or("display setting requires a dimension")?;
+            let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(&domain))?
+            {
+                Some(domain) => domain.key()?,
+                None if self.error_message(&domain)?.is_some() => domain,
+                None => return Err("display setting requires a dimension".into()),
+            };
             let body = self.syntax_cell(publication.formula.reference)?;
             let cell = complete_at(
                 CellFormula {
@@ -148,18 +146,12 @@ impl Graph {
                 "_value",
             )?;
             crate::context::with(|c| {
-                use crate::semantic_plan::values::StaticType;
-                let result = c.store.require_result(&cell)?;
-                let StaticType::Metric(_) = result.r#type else {
-                    // The formula evaluator already recorded the error.
-                    return Ok(cell);
-                };
                 let owner = c.store.name_owner(Some(&location))?;
-                if c.store.cell_display_value(&bounds)?.is_some() {
+                let key =
+                    CellNameKey::Project(crate::storage::ProjectName::DisplayValue(domain_key));
+                if c.store.cell_get_name(&key)?.is_some() {
                     return Err("duplicate _value display setting for dimension".into());
                 }
-                let key =
-                    CellNameKey::Project(crate::storage::ProjectName::DisplayValue(bounds.key()?));
                 c.store.cell_put_name(
                     &key,
                     &CellName {
@@ -356,7 +348,6 @@ impl Graph {
         namespace: Option<&str>,
         location: &DeclarationLocation,
     ) -> Result<Vec<(MetricDeclKey, CellId)>> {
-        use crate::semantic_plan::values::Value;
         let mut fields = fields.peekable();
         if fields.peek().is_none() {
             return Ok(Vec::new());
@@ -366,20 +357,27 @@ impl Graph {
         } else {
             self.default_metric_namespace(&location.path)?
         };
-        let domain_key = crate::context::with(|c| c.store.cell_dimension_domain(domain))?
-            .ok_or("prepared fields require a dimension")?
-            .key()?;
+        let domain_ready = self.error_message(domain)?.is_none();
+        let domain_key = match crate::context::with(|c| c.store.cell_dimension_domain(domain))? {
+            Some(domain) => domain.key()?,
+            None if !domain_ready => *domain,
+            None => return Err("prepared fields require a dimension".into()),
+        };
         crate::context::with(|c| {
             fields
                 .map(|(name, cell)| {
+                    if domain_ready {
+                        if let crate::semantic_plan::values::Value::Error(cause) =
+                            c.store.require_result(cell)?.value
+                        {
+                            return Err(cause.into());
+                        }
+                    }
                     let key = MetricDeclKey {
                         namespace: namespace.clone(),
                         name: name.into(),
                         domain: domain_key.clone(),
                     };
-                    if let Value::Error(cause) = c.store.require_result(cell)?.value {
-                        return Err(cause.into());
-                    }
                     c.store.cell_check_metric_declaration(&key)?;
                     Ok((key, cell.clone()))
                 })

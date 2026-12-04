@@ -8,40 +8,6 @@
     [
       "examples/project.lua",
       "hover",
-      0,
-      6,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**namespace:** `typeql`"
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      0,
-      11,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 18,
-            "line": 0
-          },
-          "start": {
-            "character": 11,
-            "line": 0
-          }
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
       1,
       6,
       {
@@ -5841,28 +5807,6 @@
           "start": {
             "character": 16,
             "line": 12
-          }
-        }
-      }
-    ],
-    [
-      "examples/project.lua",
-      "hover",
-      13,
-      0,
-      {
-        "contents": {
-          "kind": "markdown",
-          "value": "**function:** `Lua function`\n\n```lua\nrequire(...)\n```"
-        },
-        "range": {
-          "end": {
-            "character": 7,
-            "line": 13
-          },
-          "start": {
-            "character": 0,
-            "line": 13
           }
         }
       }

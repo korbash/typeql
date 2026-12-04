@@ -6,23 +6,25 @@ impl Fixture {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("typeql-embedded-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("lua/third_party")).unwrap();
+        fs::create_dir_all(root.join(".typeql/lua/third_party")).unwrap();
         let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap();
         fs::write(root.join("typeql.json"), json!({"library":sdk}).to_string()).unwrap();
-        fs::write(root.join("lua/third_party/pure.lua"), "return {answer=42}").unwrap();
-        fs::write(root.join("lua/third_party/c_module.so"), b"unsupported").unwrap();
+        fs::write(root.join(".typeql/lua/third_party/pure.lua"), "return {answer=42}").unwrap();
+        fs::write(root.join(".typeql/lua/third_party/c_module.so"), b"unsupported").unwrap();
         Self(root)
     }
     fn run(&self, source: &str) -> std::process::Output {
         self.policy(source, false)
     }
     fn policy(&self, source: &str, restricted: bool) -> std::process::Output {
-        let script = self.0.join("script.lua");
+        fs::create_dir_all(self.0.join(".typeql")).unwrap();
+        let script = self.0.join(".typeql/script.lua");
         fs::write(&script, source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
             .current_dir(&self.0)
-            .args(["--run", "script.lua", "argument with spaces"])
+            .args(["--run", ".typeql/script.lua", "argument with spaces"])
             .env("TYPEQL_SELECTED_LAUNCHER", "test")
             .env("TYPEQL_LSP_RESTRICT", if restricted { "1" } else { "0" })
             .env("PATH", self.0.join("empty-path"))
@@ -44,8 +46,11 @@ impl Drop for Fixture {
 #[test]
 fn embedded_runtime_preserves_data_debug_and_pure_lua_without_external_tools() {
     let fixture = Fixture::new();
+    fs::write(fixture.0.join("lua/third_party/model.lua"), "return 42").unwrap();
     let output=fixture.run(r#"
 assert(require('third_party.pure').answer==42)
+local loaded,model=pcall(require,'third_party.model')
+assert(not loaded and tostring(model):find('not found',1,true))
 assert(type(debug.getupvalue)=='function' and package.cpath=='')
 local ok,err=pcall(require,'missing_c_module')
 assert(not ok and tostring(err):find('not found',1,true) and not tostring(err):find('C modules are not supported',1,true))
@@ -68,7 +73,7 @@ assert(J.encode(J.array())=='[]' and J.encode(J.object())=='{}')
 local cyclic={};cyclic.self=cyclic
 ok,err=pcall(N.request,{operation='storage',method='module_get',name='transport_probe',path=path,extra=cyclic})
 assert(not ok and N.error_code(err)=='invalid-request')
-assert(arg[0]=='script.lua' and arg[1]=='argument with spaces')
+assert(arg[0]=='.typeql/script.lua' and arg[1]=='argument with spaces')
 io.write('embedded-ready\n')
 "#);
     assert!(
@@ -91,7 +96,7 @@ fn explicit_scripts_keep_independent_namespaces_and_check_reports_semantic_error
     let fixture = Fixture::new();
     let output = fixture.run(
         r#"
-local tq=require('typeql')
+
 local first,second=tq.namespace('first'),tq.namespace('second')
 assert(first~=second,'independent namespace declarations must remain distinct')
 tq.use('first',{prefix='first_'});tq.use('second',{prefix='second_'})
@@ -110,7 +115,7 @@ io.write('script-errors-ready\n')
     assert_eq!(output.stdout, b"script-errors-ready\n");
     fs::write(
         fixture.0.join("project.lua"),
-        "local tq=require('typeql');local ns=tq.namespace('first');ns.Row=tq.dimension();ns.Row:with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;return true",
+        "local ns=tq.namespace('first');ns.Row=tq.dimension();ns.Row:with_namespace(ns):declare('text',tq.String);tq.use(ns);local value=ns.Row.text.missing;return true",
     )
     .unwrap();
     let failed = Command::new(env!("CARGO_BIN_EXE_typeql-lsp"))
@@ -337,7 +342,7 @@ fn restricted_protected_calls_preserve_tracebacks_and_coroutine_yields() {
         r#"
 local function original_failure() error('traceback-fixture') end
 local ok,err=xpcall(original_failure,debug.traceback)
-assert(not ok and err:find('in function <script.lua:2>',1,true),err)
+assert(not ok and err:find('in function <.typeql/script.lua:2>',1,true),err)
 local co=coroutine.create(function()
  local success,value=pcall(function() coroutine.yield('suspended');return 42 end)
  assert(success and value==42)
@@ -374,7 +379,7 @@ fn cli_spec_commands_isolate_modules_and_globals_and_reject_stale_indices() {
         .unwrap();
     fs::write(
         fixture.0.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"third_party.project"}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     fs::write(fixture.0.join("lua/third_party/project.lua"), "return true").unwrap();
@@ -477,7 +482,7 @@ fn sdk_file_facts_require_the_executing_frame_and_loaders_reject_bytecode() {
     let fixture = Fixture::new();
     let output = fixture.run(
         r#"
-local tq=require('typeql')
+
 local N=require('typeql.native')
 local declarations=require('typeql.runtime.declarations')
 local root=os.getenv('TYPEQL_ROOT')
@@ -498,11 +503,11 @@ for _,record in ipairs{
   local ok,err=pcall(function() record();declarations.flush() end)
   io.write(tostring(ok),' ',ok and '' or N.error_cause(err),'\n')
 end
-local file=assert(io.open(root..'/lua/third_party/compiled.lua','wb'))
+local file=assert(io.open(root..'/.typeql/lua/third_party/compiled.lua','wb'))
 file:write(string.dump(function() return 1 end));file:close()
 local ok,err=pcall(require,'third_party.compiled')
 io.write(tostring(ok),' ',relative(tostring(err)),'\n')
-local _,loadfile_error=loadfile(root..'/lua/third_party/compiled.lua','b')
+local _,loadfile_error=loadfile(root..'/.typeql/lua/third_party/compiled.lua','b')
 io.write(tostring(loadfile_error),'\n')
 local _,load_error=load(string.dump(function() end),'dump','b')
 io.write(tostring(load_error),'\n')
@@ -518,7 +523,7 @@ io.write(tostring(load_error),'\n')
         "false Lua file fact is not attested by the executing frame: default_namespace\n\
 false Lua file fact is not attested by the executing frame: file_scope\n\
 false Lua file fact is not attested by the executing frame: formula\n\
-false error loading module 'third_party.compiled' from file '<root>/lua/third_party/compiled.lua':\n\
+false error loading module 'third_party.compiled' from file '<root>/.typeql/lua/third_party/compiled.lua':\n\
 \tattempt to load a binary chunk (mode is 't')\n\
 attempt to load a binary chunk (mode is 't')\n\
 attempt to load a binary chunk (mode is 't')\n"

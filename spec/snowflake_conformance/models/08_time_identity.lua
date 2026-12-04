@@ -1,8 +1,8 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local A, a = base("A", tq.Integer, {ts = tq.String}, {
   {ID = 1, TS = "2024-04-01T00:30:00+03:00"},

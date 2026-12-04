@@ -5,7 +5,7 @@
 -- is explicit. The query filters the recovered facts by a date, like a
 -- preview over recent purchases. SQL size and VARIANT joins of this shape are
 -- measured by the sql_suite group `three_sources`.
-local tq = require('typeql')
+
 local schema = tq.namespace('sql.three_sources.schema')
 local function literal(value) return tq.value(tq.String, value) end
 local Identity = tq.product{

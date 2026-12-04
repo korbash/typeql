@@ -1,0 +1,1187 @@
+{
+  "f01_file_added_deleted": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "b.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mb\"))\nd.v = nb.B:with_namespace(nb).w * 4\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.a = nb.B:with_namespace(tq.namespace(\"ma\")).v\no.b = nb.B:with_namespace(tq.namespace(\"mb\")).v\nreturn o\n"
+    },
+    {
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n"
+    },
+    {
+      "a.lua": null
+    },
+    {
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 9\n"
+    }
+  ],
+  "f02_rename": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "b.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mb\"))\nd.v = nb.B:with_namespace(nb).w * 4\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.a = nb.B:with_namespace(tq.namespace(\"ma\")).v\no.b = nb.B:with_namespace(tq.namespace(\"mb\")).v\nreturn o\n"
+    },
+    {
+      "a.lua": {
+        "move": "a2.lua"
+      }
+    },
+    {
+      "a2.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 3\n"
+    },
+    {
+      "a2.lua": {
+        "move": "a.lua"
+      }
+    }
+  ],
+  "f03_move_subdir": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "b.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mb\"))\nd.v = nb.B:with_namespace(nb).w * 4\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.a = nb.B:with_namespace(tq.namespace(\"ma\")).v\no.b = nb.B:with_namespace(tq.namespace(\"mb\")).v\nreturn o\n"
+    },
+    {
+      "a.lua": {
+        "move": "sub/a.lua"
+      }
+    },
+    {
+      "sub/a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 5\n"
+    },
+    {
+      "sub/a.lua": {
+        "move": "sub/deep/a.lua"
+      }
+    },
+    {
+      "sub/deep/a.lua": {
+        "move": "a.lua"
+      }
+    }
+  ],
+  "f04_copy_duplicate_file": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "b.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mb\"))\nd.v = nb.B:with_namespace(nb).w * 4\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.a = nb.B:with_namespace(tq.namespace(\"ma\")).v\no.b = nb.B:with_namespace(tq.namespace(\"mb\")).v\nreturn o\n"
+    },
+    {
+      "a_copy.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n"
+    },
+    {
+      "a_copy.lua": null
+    }
+  ],
+  "f05_nonmodel_lua": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "b.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mb\"))\nd.v = nb.B:with_namespace(nb).w * 4\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.a = nb.B:with_namespace(tq.namespace(\"ma\")).v\no.b = nb.B:with_namespace(tq.namespace(\"mb\")).v\nreturn o\n"
+    },
+    {
+      "scripts/tool.lua": "local f = io.open(\"x\")\nprint(f)\n"
+    },
+    {
+      "scripts/tool.lua": "return {a = 1}\n"
+    },
+    {
+      "scripts/tool.lua": null
+    }
+  ],
+  "f06_service_dirs": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "b.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mb\"))\nd.v = nb.B:with_namespace(nb).w * 4\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.a = nb.B:with_namespace(tq.namespace(\"ma\")).v\no.b = nb.B:with_namespace(tq.namespace(\"mb\")).v\nreturn o\n"
+    },
+    {
+      "node_modules/x.lua": "error(\"svc\")\n",
+      "target/y.lua": "error(\"svc\")\n",
+      ".git/z.lua": "error(\"svc\")\n"
+    },
+    {
+      "node_modules/x.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 77\n"
+    },
+    {
+      "node_modules/x.lua": null
+    }
+  ],
+  "f07_two_saves_between_checks": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "b.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mb\"))\nd.v = nb.B:with_namespace(nb).w * 4\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.a = nb.B:with_namespace(tq.namespace(\"ma\")).v\no.b = nb.B:with_namespace(tq.namespace(\"mb\")).v\nreturn o\n"
+    },
+    {
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 99\n",
+      "__nocheck__": true
+    },
+    {
+      "a.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"ma\"))\nd.v = nb.B:with_namespace(nb).w * 2\n"
+    },
+    {
+      "a.lua": {
+        "move": "q.lua"
+      },
+      "__nocheck__": true
+    },
+    {
+      "q.lua": {
+        "move": "a.lua"
+      }
+    },
+    {
+      "base.lua": {
+        "touch": true
+      }
+    }
+  ],
+  "g01_function_appears_disappears": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "pf.lua": "-- nothing\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 3\nend\n"
+    },
+    {
+      "pf.lua": null
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 4\nend\n"
+    }
+  ],
+  "g02_body_change": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 5\nend\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 5\n  d.v2 = d.v + 1\nend\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    }
+  ],
+  "g03_upvalue_change": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local K = 2\nlocal fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * K\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local K = 7\nlocal fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * K\nend\n"
+    },
+    {
+      "pf.lua": "local cfg = {k = 3}\nlocal fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * cfg.k\nend\n"
+    },
+    {
+      "pf.lua": "local K = 2\nlocal fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * K\nend\n"
+    }
+  ],
+  "g04_two_providers": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf2.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 10\nend\n"
+    },
+    {
+      "pf1.lua": null
+    },
+    {
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "pf2.lua": null
+    },
+    {
+      "pf2.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 10\nend\n",
+      "pf1.lua": "-- gone\n"
+    }
+  ],
+  "g05_consumer_before_provider": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "zz/pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 5)\n"
+    },
+    {
+      "zz/pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 3\nend\n"
+    }
+  ],
+  "g06_provider_syntax_error": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n\nlocal = \n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n\nlocal = \n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n"
+    }
+  ],
+  "g07_provider_runtime_error": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\nerror(\"boom after\")\n"
+    },
+    {
+      "pf.lua": "error(\"boom before\")\nlocal fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 6\nend\n"
+    }
+  ],
+  "g08_function_raises_when_called": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\n  error(\"inside\")\nend\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n"
+    }
+  ],
+  "g09_chain_abc": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "c.lua": "tq.namespace(\"fc\").f = function(x) return x * 2 end\n",
+      "b.lua": "local fc = tq.use(\"fc\")\ntq.namespace(\"fb\").f = function(x) return fc.f(x) + 1 end\n",
+      "a.lua": "local fb = tq.use(\"fb\")\nlocal K = fb.f(3)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "c.lua": "tq.namespace(\"fc\").f = function(x) return x * 3 end\n"
+    },
+    {
+      "b.lua": "local fc = tq.use(\"fc\")\ntq.namespace(\"fb\").f = function(x) return fc.f(x) + 5 end\n"
+    },
+    {
+      "a.lua": "local fb = tq.use(\"fb\")\nlocal K = fb.f(4)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n"
+    },
+    {
+      "c.lua": null
+    },
+    {
+      "c.lua": "tq.namespace(\"fc\").f = function(x) return x * 2 end\n"
+    }
+  ],
+  "g10_chain_toplevel_calls": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local fb = tq.use(\"fb\")\nlocal K = fb.f(3)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "b.lua": "local fc = tq.use(\"fc\")\nlocal base = fc.f(1)\ntq.namespace(\"fb\").f = function(x) return x + base end\n",
+      "c.lua": "tq.namespace(\"fc\").f = function(x) return x * 2 end\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "c.lua": "tq.namespace(\"fc\").f = function(x) return x * 10 end\n"
+    },
+    {
+      "b.lua": "local fc = tq.use(\"fc\")\nlocal base = fc.f(2)\ntq.namespace(\"fb\").f = function(x) return x + base end\n"
+    },
+    {
+      "c.lua": "-- x\n"
+    },
+    {
+      "c.lua": "tq.namespace(\"fc\").f = function(x) return x * 2 end\n"
+    }
+  ],
+  "g11_active_call_cycle": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local fb = tq.use(\"fb\")\ntq.namespace(\"fa\").f = function(x) if x > 0 then return fb.g(x - 1) end return 1 end\n",
+      "b.lua": "tq.namespace(\"fb\").g = function(x) return 2 end\n",
+      "u.lua": "local fa = tq.use(\"fa\")\nlocal K = fa.f(3)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "b.lua": "local fa = tq.use(\"fa\")\ntq.namespace(\"fb\").g = function(x) return fa.f(x) end\n"
+    },
+    {
+      "b.lua": "tq.namespace(\"fb\").g = function(x) return 2 end\n"
+    }
+  ],
+  "g12_deferred_cycle": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local fb = tq.use(\"fb\")\nlocal x = fb.g()\ntq.namespace(\"fa\").f = function() return 1 end\n",
+      "b.lua": "tq.namespace(\"fb\").g = function() return 2 end\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "b.lua": "local fa = tq.use(\"fa\")\nlocal x = fa.f()\ntq.namespace(\"fb\").g = function() return 2 end\n"
+    },
+    {
+      "b.lua": "tq.namespace(\"fb\").g = function() return 2 end\n"
+    },
+    {
+      "a.lua": "local fa = tq.use(\"fa\")\nlocal x = fa.f()\ntq.namespace(\"fb\").g = function() return 2 end\n",
+      "b.lua": "local fb = tq.use(\"fb\")\nlocal x = fb.g()\ntq.namespace(\"fa\").f = function() return 1 end\n"
+    },
+    {
+      "b.lua": "tq.namespace(\"fb\").g = function() return 2 end\n"
+    }
+  ],
+  "g13_tq_use_inside_function": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "tq.namespace(\"fx\").mk = function(out, k)\n  local nbv = tq.use(\"nb\")\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "pf.lua": "tq.namespace(\"fx\").mk = function(out, k)\n  local nbv = tq.use(\"nb\")\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k\nend\n"
+    }
+  ],
+  "g14_factory_two_consumers": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u1.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"m1\", 2)\n",
+      "u2.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"m2\", 3)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u1 = nb.B:with_namespace(tq.namespace(\"m1\")).v\no.u2 = nb.B:with_namespace(tq.namespace(\"m2\")).v\nreturn o\n"
+    },
+    {
+      "u2.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"m1\", 3)\n"
+    },
+    {
+      "u2.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"m1\", 2)\n"
+    },
+    {
+      "u2.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"m2\", 3)\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n"
+    }
+  ],
+  "g15_same_args_twice_in_one_file": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\nfx.mk(\"mu\", 2)\n"
+    }
+  ],
+  "g16_consumer_stops_calling": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n"
+    },
+    {
+      "u.lua": null
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n"
+    }
+  ],
+  "h21_provider_flip": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "pf2.lua": "-- off\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf1.lua": "-- off\n",
+      "pf2.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 10\nend\n"
+    },
+    {
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "pf2.lua": "-- off\n"
+    },
+    {
+      "pf2.lua": "-- off 100\n"
+    },
+    {
+      "pf1.lua": "-- off\n",
+      "pf2.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 100\nend\n"
+    },
+    {
+      "pf2.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 100\nend\n\nlocal = \n"
+    },
+    {
+      "pf2.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 7\nend\n"
+    }
+  ],
+  "h28_provider_dropped": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf1.lua": "-- none\n"
+    },
+    {
+      "pf1.lua": "-- none 5\n"
+    },
+    {
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    }
+  ],
+  "h28b_absent_then_present": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf1.lua": "-- none\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "zz.lua": "-- unrelated\n"
+    },
+    {
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n\n"
+    }
+  ],
+  "h29_callable_added_to_existing_file": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf1.lua": "local x = 1\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n"
+    }
+  ],
+  "g17_move_function_between_files_one_save": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "pf2.lua": "-- x\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf1.lua": "-- x\n",
+      "pf2.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "pf1.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "pf2.lua": "-- x\n"
+    }
+  ],
+  "g18_rename_provider_file": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": {
+        "move": "zz/pf.lua"
+      }
+    },
+    {
+      "zz/pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n"
+    },
+    {
+      "zz/pf.lua": {
+        "move": "a0.lua"
+      }
+    }
+  ],
+  "g19_consumer_and_provider_same_save": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk2 = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk2(\"mu\", 2)\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk2(\"mu\", 2)\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n"
+    }
+  ],
+  "g20_function_and_metric_from_one_file": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mp\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "r.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mr\"))\nd.v = nb.B:with_namespace(nb).w + 1\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\no.p = nb.B:with_namespace(tq.namespace(\"mp\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mp\"))\nd.v = nb.B:with_namespace(nb).w * 3\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mp\"))\nd.v = nb.B:with_namespace(nb).w * 2\n"
+    }
+  ],
+  "s01_mutate_returned_table": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local shared = {k = 2}\ntq.namespace(\"fx\").cfg = function() return shared end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal c = fx.cfg()\nc.k = 100\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal c = fx.cfg()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * c.k\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal c = fx.cfg()\nc.k = 200\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal c = fx.cfg()\nc.k = 100\n"
+    },
+    {
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal c = fx.cfg()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * c.k\n\n-- touch\n"
+    }
+  ],
+  "s02_upvalue_counter": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local n = 0\ntq.namespace(\"fx\").next = function() n = n + 1; return n end\n",
+      "u1.lua": "local fx = tq.use(\"fx\")\nlocal a = fx.next()\nlocal b = fx.next()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"m1\"))\nd.v = nb.B:with_namespace(nb).w * (a * 10 + b)\n",
+      "u2.lua": "local fx = tq.use(\"fx\")\nlocal a = fx.next()\nlocal b = fx.next()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"m2\"))\nd.v = nb.B:with_namespace(nb).w * (a * 10 + b)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u1 = nb.B:with_namespace(tq.namespace(\"m1\")).v\no.u2 = nb.B:with_namespace(tq.namespace(\"m2\")).v\nreturn o\n"
+    },
+    {
+      "u1.lua": "local fx = tq.use(\"fx\")\nlocal a = fx.next()\nlocal b = fx.next()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"m1\"))\nd.v = nb.B:with_namespace(nb).w * (a * 10 + b)\n\n-- t\n"
+    },
+    {
+      "u2.lua": null
+    },
+    {
+      "u2.lua": "local fx = tq.use(\"fx\")\nlocal a = fx.next()\nlocal b = fx.next()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"m2\"))\nd.v = nb.B:with_namespace(nb).w * (a * 10 + b)\n"
+    }
+  ],
+  "g21_deep_chain_8": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "c001.lua": "local p = tq.use(\"ch2\")\ntq.namespace(\"ch1\").f = function(x) return p.f(x) + 1 end\n",
+      "c002.lua": "local p = tq.use(\"ch3\")\ntq.namespace(\"ch2\").f = function(x) return p.f(x) + 1 end\n",
+      "c003.lua": "local p = tq.use(\"ch4\")\ntq.namespace(\"ch3\").f = function(x) return p.f(x) + 1 end\n",
+      "c004.lua": "local p = tq.use(\"ch5\")\ntq.namespace(\"ch4\").f = function(x) return p.f(x) + 1 end\n",
+      "c005.lua": "local p = tq.use(\"ch6\")\ntq.namespace(\"ch5\").f = function(x) return p.f(x) + 1 end\n",
+      "c006.lua": "local p = tq.use(\"ch7\")\ntq.namespace(\"ch6\").f = function(x) return p.f(x) + 1 end\n",
+      "c007.lua": "local p = tq.use(\"ch8\")\ntq.namespace(\"ch7\").f = function(x) return p.f(x) + 1 end\n",
+      "c008.lua": "tq.namespace(\"ch8\").f = function(x) return x end\n",
+      "a.lua": "local c = tq.use(\"ch1\")\nlocal K = c.f(1)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "c008.lua": "tq.namespace(\"ch8\").f = function(x) return x * 2 end\n"
+    },
+    {
+      "c004.lua": null
+    },
+    {
+      "c004.lua": "local p = tq.use(\"ch5\")\ntq.namespace(\"ch4\").f = function(x) return p.f(x) + 1 end\n"
+    }
+  ],
+  "g22_provider_syntax_from_start": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n\nlocal = \n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n\nlocal = \n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n"
+    }
+  ],
+  "g23_missing_function_name_typo": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mkk(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n"
+    },
+    {
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mkk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mkk(\"mu\", 2)\n"
+    }
+  ],
+  "g24_provider_reads_metric_of_other_file": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "m.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mm\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "pf.lua": "tq.namespace(\"fx\").mk = function(out)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(tq.namespace(\"mm\")).v + 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\")\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "m.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mm\"))\nd.v = nb.B:with_namespace(nb).w * 5\n"
+    },
+    {
+      "m.lua": null
+    },
+    {
+      "m.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mm\"))\nd.v = nb.B:with_namespace(nb).w * 2\n"
+    }
+  ],
+  "g25_root_project_lua_absent": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nfx.mk(\"mu\", 2)\n"
+    },
+    {
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "project.lua": null
+    }
+  ],
+  "g26_function_returns_function": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local K = 3\ntq.namespace(\"fx\").mk = function() return function(x) return x * K end end\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nlocal g = fx.mk()\nlocal K = g(2)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "local K = 4\ntq.namespace(\"fx\").mk = function() return function(x) return x * K end end\n"
+    }
+  ],
+  "l03_closure_of_closure": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local t = {k = 2}\nlocal function get() return t end\ntq.namespace(\"fx\").get = function() return get() end\ntq.namespace(\"fx\").set = function(v) get().k = v end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.set(100)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.set(100)\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.set(100)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l04_metatable_proxy": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local shared = {k = 2}\nlocal proxy = setmetatable({}, {__index = shared, __newindex = shared})\ntq.namespace(\"fx\").p = function() return proxy end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.p().k = 100\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.p().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.p().k = 100\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.p().k = 100\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.p().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l05_setmetatable_on_returned": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local shared = {k = 2}\ntq.namespace(\"fx\").cfg = function() return shared end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nsetmetatable(fx.cfg(), {__index = function() return 100 end})\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = (fx.cfg().missing or 2)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nsetmetatable(fx.cfg(), {__index = function() return 100 end})\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nsetmetatable(fx.cfg(), {__index = function() return 100 end})\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = (fx.cfg().missing or 2)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l06_mutate_namespace_object": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "tq.namespace(\"fx\").cfg = function() return {k = 2} end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal ok = pcall(function() rawset(fx, \"cfg\", function() return {k = 100} end) end)\nlocal ok2 = pcall(function() fx.zz = 5 end)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.cfg().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal ok = pcall(function() rawset(fx, \"cfg\", function() return {k = 100} end) end)\nlocal ok2 = pcall(function() fx.zz = 5 end)\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal ok = pcall(function() rawset(fx, \"cfg\", function() return {k = 100} end) end)\nlocal ok2 = pcall(function() fx.zz = 5 end)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.cfg().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l07_store_in_tq": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local api = tq\ntq.namespace(\"fx\").put = function(v) api.shared_value = v end\ntq.namespace(\"fx\").get = function() return api.shared_value or 2 end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.put(100)\ntq.shared_value = 100\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.put(100)\ntq.shared_value = 100\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.put(100)\ntq.shared_value = 100\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l08_globals_G": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "tq.namespace(\"fx\").get = function() return rawget(_G, \"LEAK\") or 2 end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\n_G.LEAK = 100\nrawset(_G, \"LEAK\", 100)\nLEAK = 100\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get() + (rawget(_G, \"LEAK\") or 0)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\n_G.LEAK = 100\nrawset(_G, \"LEAK\", 100)\nLEAK = 100\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\n_G.LEAK = 100\nrawset(_G, \"LEAK\", 100)\nLEAK = 100\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get() + (rawget(_G, \"LEAK\") or 0)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l09_string_library": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "tq.namespace(\"fx\").get = function() return #string.rep(\"a\", 2) end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nstring.rep = function() return \"aaaaaaaaaa\" end\nlocal ok = pcall(function() (\"\").rep = nil end)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get() + #((\"a\"):rep(1)) - 1\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nstring.rep = function() return \"aaaaaaaaaa\" end\nlocal ok = pcall(function() (\"\").rep = nil end)\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nstring.rep = function() return \"aaaaaaaaaa\" end\nlocal ok = pcall(function() (\"\").rep = nil end)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get() + #((\"a\"):rep(1)) - 1\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l10_upvalue_via_load": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local t = {k = 2}\ntq.namespace(\"fx\").get = function() return t end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal f = load(\"local fx = ... ; fx.get().k = 100\")\nf(fx)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal f = load(\"local fx = ... ; fx.get().k = 100\")\nf(fx)\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal f = load(\"local fx = ... ; fx.get().k = 100\")\nf(fx)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l11_provider_env_customized": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local mt = {k = 2}\nmath.leak = mt\ntq.namespace(\"fx\").get = function() return math.leak end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.get().k = 100\nmath.leak = {k = 100}\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.get().k = 100\nmath.leak = {k = 100}\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nfx.get().k = 100\nmath.leak = {k = 100}\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get().k\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l12_returned_function_closure": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local n = {k = 2}\ntq.namespace(\"fx\").mk = function() return function(v) if v then n.k = v end return n.k end end\n",
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal g = fx.mk()\ng(100)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.mk()()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal g = fx.mk()\ng(100)\n\n-- edit\nlocal _ = 1\n"
+    },
+    {
+      "a_mut.lua": null
+    },
+    {
+      "a_mut.lua": "local fx = tq.use(\"fx\")\nlocal g = fx.mk()\ng(100)\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.mk()()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n\n"
+    },
+    {
+      "z_read.lua": {
+        "move": "a0_read.lua"
+      }
+    }
+  ],
+  "l13_coroutine_capture": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "pf.lua": "local co = coroutine.create(function() end)\ntq.namespace(\"fx\").get = function() return co and 2 end\n",
+      "z_read.lua": "local fx = tq.use(\"fx\")\nlocal K = fx.get()\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "pf.lua": "tq.namespace(\"fx\").get = function() return 2 end\n"
+    }
+  ],
+  "l14_tq_overwrite": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "tq = nil\n",
+      "b.lua": "tq.namespace = function() error(\"hijack\") end\n",
+      "z_read.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * 2\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "a.lua": "tq.dimension = 5\n_G.tq = {}\n"
+    }
+  ],
+  "r01_require_forms": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n",
+      "r00.lua": "require(\"typeql\")\n",
+      "r01.lua": "local ok = pcall(require, \"x\")\n",
+      "r02.lua": "local p = package.loaded\n",
+      "r03.lua": "local r = require\nr(\"x\")\n",
+      "r04.lua": "local r = rawget(_G, \"require\")\nif r then r(\"x\") end\n",
+      "r05.lua": "local r = _G.require\n",
+      "r06.lua": "local tq2 = require \"typeql\"\n",
+      "r07.lua": "local d = debug.getinfo(1)\n",
+      "r08.lua": "local f = loadstring(\"return 1\")\n",
+      "r09.lua": "dofile(\"x.lua\")\n",
+      "r10.lua": "local ok, e = pcall(function() return require(\"typeql\") end)\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mr\"))\nd.v = nb.B:with_namespace(nb).w * 2\n"
+    },
+    {
+      "r00.lua": "-- fixed\n"
+    },
+    {
+      "r10.lua": "local nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mr\"))\nd.v = nb.B:with_namespace(nb).w * 2\n"
+    }
+  ],
+  "order_type_of_member": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nlocal K = (type(fx.mk) == \"function\") and 2 or 3\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "zz_pf.lua": {
+        "move": "a_pf.lua"
+      }
+    },
+    {
+      "a_pf.lua": {
+        "move": "zz_pf.lua"
+      }
+    },
+    {
+      "zz_pf.lua": null
+    },
+    {
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    }
+  ],
+  "order_pcall_call": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nlocal ok = pcall(function() return fx.mk(\"mu\", 2) end)\nif not ok then\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * 3\nend\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "zz_pf.lua": {
+        "move": "a_pf.lua"
+      }
+    },
+    {
+      "a_pf.lua": {
+        "move": "zz_pf.lua"
+      }
+    },
+    {
+      "zz_pf.lua": null
+    },
+    {
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    }
+  ],
+  "order_pcall_direct": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nlocal ok = pcall(fx.mk, \"mu\", 2)\nif not ok then\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * 3\nend\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "zz_pf.lua": {
+        "move": "a_pf.lua"
+      }
+    },
+    {
+      "a_pf.lua": {
+        "move": "zz_pf.lua"
+      }
+    },
+    {
+      "zz_pf.lua": null
+    },
+    {
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    }
+  ],
+  "order_tostring_member": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nlocal K = tostring(fx.mk):find(\"function\") and 2 or 3\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "zz_pf.lua": {
+        "move": "a_pf.lua"
+      }
+    },
+    {
+      "a_pf.lua": {
+        "move": "zz_pf.lua"
+      }
+    },
+    {
+      "zz_pf.lua": null
+    },
+    {
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    }
+  ],
+  "order_rawequal_nil": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "u.lua": "local fx = tq.use(\"fx\")\nlocal K = rawequal(fx.mk, nil) and 3 or 2\nlocal nb = tq.namespace(\"nb\")\nlocal d = nb.B:with_namespace(tq.namespace(\"mu\"))\nd.v = nb.B:with_namespace(nb).w * K\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "zz_pf.lua": {
+        "move": "a_pf.lua"
+      }
+    },
+    {
+      "a_pf.lua": {
+        "move": "zz_pf.lua"
+      }
+    },
+    {
+      "zz_pf.lua": null
+    },
+    {
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    }
+  ],
+  "alias_reexport": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n",
+      "alias.lua": "local fx=tq.use(\"fx\")\ntq.namespace(\"fa\").make=fx.mk\n",
+      "u.lua": "local fa=tq.use(\"fa\")\nfa.make(\"mu\", 2)\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "zz_pf.lua": null
+    },
+    {
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 1\nend\n"
+    },
+    {
+      "zz_pf.lua": "local fx = tq.namespace(\"fx\")\nfx.mk = function(out, k)\n  local nb = tq.namespace(\"nb\")\n  local d = nb.B:with_namespace(tq.namespace(out))\n  d.v = nb.B:with_namespace(nb).w * k * 2\nend\n"
+    },
+    {
+      "zz_pf.lua": null
+    }
+  ],
+  "cycle_both_publish_after_wait": [
+    {
+      "base.lua": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "a.lua": "local fb = tq.use(\"fb\")\nlocal x = fb.g()\ntq.namespace(\"fa\").f = function() return 1 end\n",
+      "b.lua": "local fa = tq.use(\"fa\")\nlocal x = fa.f()\ntq.namespace(\"fb\").g = function() return 2 end\n",
+      "project.lua": "local nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.u = nb.B:with_namespace(tq.namespace(\"mu\")).v\nreturn o\n"
+    },
+    {
+      "b.lua": "tq.namespace(\"fb\").g = function() return 2 end\n"
+    },
+    {
+      "b.lua": "local fa = tq.use(\"fa\")\nlocal x = fa.f()\ntq.namespace(\"fb\").g = function() return 2 end\n"
+    },
+    {
+      "a.lua": {
+        "move": "z/a.lua"
+      }
+    },
+    {
+      "z/a.lua": null
+    },
+    {
+      "a.lua": "local fb = tq.use(\"fb\")\nlocal x = fb.g()\ntq.namespace(\"fa\").f = function() return 1 end\n"
+    },
+    {
+      "b.lua": "tq.namespace(\"fb\").g = function() return 2 end\n"
+    }
+  ]
+}

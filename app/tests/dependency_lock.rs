@@ -4,7 +4,7 @@ use std::{fs, process::Command};
 fn cli_generates_and_checks_lock_without_loading_a_model_or_sdk() {
     let root = std::env::temp_dir().join(format!("typeql-lock-cli-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
-    let mut config = serde_json::json!({"library":".","entrypoint":"absent.model","sdk":{
+    let mut config = serde_json::json!({"library":".","sdk":{
         "source":"https://example.test/typeql", "version":"0.3.0",
         "revision":"0123456789abcdef0123456789abcdef01234567"
     }});

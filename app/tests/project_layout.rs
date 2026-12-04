@@ -58,12 +58,12 @@ fn separate_project_runtime() {
     // No external language runtimes are available to the tested entry points.
     fs::write(
         project.join("typeql.json"),
-        json!({"library":sdk,"entrypoint":"acme.model"}).to_string(),
+        json!({"library":sdk}).to_string(),
     )
     .unwrap();
     fs::write(
         project.join("lua/acme/model.lua"),
-        r#"local tq = require('typeql')
+        r#"
 local inventory=tq.namespace('inventory')
 inventory.Item=tq.dimension()
 local Item=inventory.Item:with_namespace(inventory)
@@ -75,13 +75,13 @@ items.label=items.label
 local tables=tq.namespace('inventory_tables')
 tables.ITEMS=items
 Item:from{tables.ITEMS}
-require('consumer')
+
 return Item
 "#,
     )
     .unwrap();
     let source =
-        "local tq = require('typeql')\nlocal inventory = tq.use('inventory')\nlocal value = inventory.Item.label\nreturn tq.Unit\n";
+        "\nlocal inventory = tq.use('inventory')\nlocal value = inventory.Item.label\nreturn tq.Unit\n";
     fs::write(project.join("consumer.lua"), source).unwrap();
     let mut cli = Process(
         command(&binary, &project, &path)

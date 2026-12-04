@@ -3,7 +3,7 @@ use super::*;
 use crate::diagnostic_messages::assert_cli_model_error;
 
 const ROWS: &str = r#"
-local tq = require('typeql')
+
 local ns = tq.namespace('t')
 ns.Row = tq.dimension()
 local Row = ns.Row:with_namespace(ns)
@@ -32,7 +32,7 @@ fn typed(kind: &str, text: &str) -> Value {
 }
 
 fn execute(model: &Model, expected: Value) {
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -83,7 +83,7 @@ fn errors(model: &Model) -> Vec<String> {
 /// Both the model check and SQL compilation reject the model with exactly
 /// these diagnostics.
 fn rejected(model: &Model, expected: &[&str]) {
-    assert_cli_model_error(model.command(&["check"]), model.command(&["sql"]), expected);
+    assert_cli_model_error(model.command(&["check"]), model.command(&["sql", "demo/model.lua"]), expected);
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn date_conversions_accept_only_the_option_table() {
         "local v = Row:with_namespace(out)\nv.a = Row.name:to_date{format='DD.MM.YYYY'}\nreturn v",
     );
     assert_errors(&model.rebuild(), &[]);
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(String::from_utf8(query.stdout)
         .unwrap()
         .contains(r#"'DD.MM.YYYY') AS "a""#));
@@ -360,7 +360,7 @@ return v
 }
 
 fn execute_rows(model: &Model, rows: Value, expected: Value) {
-    let query = model.command(&["sql"]);
+    let query = model.command(&["sql", "demo/model.lua"]);
     assert!(
         query.status.success(),
         "{}",
@@ -442,7 +442,7 @@ return v
         "local v = Row:with_namespace(out)\nv.id = Row.id\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
     );
     assert_errors(&mixed.rebuild(), &[]);
-    let sql = String::from_utf8(mixed.command(&["sql"]).stdout).unwrap();
+    let sql = String::from_utf8(mixed.command(&["sql", "demo/model.lua"]).stdout).unwrap();
     let shape = sql_execution::profile(&sql);
     assert!(
         shape.occurrences("function:TYPEOF") == 0 && shape.occurrences("string:BOOLEAN") > 0,

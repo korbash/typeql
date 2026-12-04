@@ -1,10 +1,10 @@
-//! Saved entrypoint checks for Lua construction and physical binding behavior.
+//! Saved model checks for Lua construction and physical binding behavior.
 use super::*;
 
 #[test]
 fn symbolic_support_uses_unit_and_keeps_false_as_an_observation() {
     let source = r#"
-local tq=require('typeql')
+
 local raw=tq.use('witness_input')
 raw.Row=tq.dimension()
 local Row=raw.Row:with_namespace(raw)
@@ -72,7 +72,7 @@ return shown
 #[test]
 fn defined_direct_member_removes_null_but_a_self_relation_does_not() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.use('optional_rows')
 ns.Row=tq.dimension()
 local Row=ns.Row
@@ -126,7 +126,7 @@ return Row.optional:defined():with_namespace(ns:only{'id','optional'})
 #[test]
 fn inverse_key_recovers_catalog_facts_and_an_invalid_key_repairs() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('inverse_source')
 ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
@@ -189,7 +189,7 @@ return key:image{'key'}
 #[test]
 fn saved_constructor_errors_keep_independent_causes_and_repair() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.namespace('constructor_errors')
 ns.Row=tq.dimension()
 local Row=ns.Row:with_namespace(ns)
@@ -252,10 +252,10 @@ return Row
 }
 
 #[test]
-fn one_required_model_has_independent_names_and_rows_in_two_stores() {
+fn one_project_has_independent_names_and_rows_in_two_stores() {
     let provider = r#"
-local tq=require('typeql')
-local data=require('demo.data')
+
+local data=tq.use('fixture_data').load()
 local ns=tq.namespace('shared_model')
 ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
@@ -267,10 +267,10 @@ local tables=tq.namespace('shared_tables')
 tables.ITEMS=source
 Item:from{tables.ITEMS}
 if data.marker then ns.Marker=tq.String end
-ns.query=function() return Item:with_namespace(ns:only{'amount'}) end
+ns.query=function() return tq.namespace('shared_model').Item:with_namespace(tq.namespace('shared_model'):only{'amount'}) end
 return ns
 "#;
-    let entry = "return require('demo.provider').query()";
+    let entry = "return tq.use('shared_model').query()";
     let make = |data| {
         Model::new(&[
             ("demo/model.lua", entry),
@@ -278,8 +278,8 @@ return ns
             ("demo/data.lua", data),
         ])
     };
-    let left = make("return {amount=5,marker=true}");
-    let right = make("return {amount=2}");
+    let left = make("tq.namespace('fixture_data').load=function() return {amount=5,marker=true} end");
+    let right = make("tq.namespace('fixture_data').load=function() return {amount=2} end");
     for (model, marker, amount) in [(&left, true, 5), (&right, false, 2), (&left, true, 5)] {
         let report = model.rebuild();
         assert_eq!(report["errors"], json!([]), "{report}");
@@ -307,7 +307,7 @@ return ns
 
 fn assert_seven_bot_columns(population: &str) {
     let declarations = r#"
-local tq=require('typeql')
+
 local core=tq.use('core')
 local bots=tq.use('bots')
 core.User=tq.dimension()
@@ -378,7 +378,7 @@ fn membership_filter_keeps_five_inherited_and_two_specific_bindings() {
 #[test]
 fn saved_filters_with_published_or_conjoined_predicates_keep_the_broad_type() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.use('filter_types')
 ns.User=tq.dimension()
 ns.Bot=tq.dimension(ns.User)

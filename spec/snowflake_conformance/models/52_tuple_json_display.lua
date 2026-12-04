@@ -1,7 +1,7 @@
-local tq=require('typeql')
+
 local s,dwh=tq.namespace('s'),tq.namespace('dwh')
 tq.use(s)
-local base=require('support')(s,dwh)
+local base=tq.use('probe_support').build(s,dwh)
 local D,d=base('Rows',tq.Integer,{name=tq.String|nil},{{ID=1,NAME='a"\\b'},{ID=2}})
 local R,r=base('References',tq.Integer,{label=tq.String},{{ID=2,LABEL='r'}})
 R._value=r.label

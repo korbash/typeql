@@ -1,9 +1,9 @@
-local tq = require("typeql")
+
 local s = tq.namespace("s")
 local dwh = tq.namespace("dwh")
 tq.use(s)
 tq.set_default_namespace(s)
-local base = require("support")(s, dwh)
+local base = tq.use("probe_support").build(s, dwh)
 local O = tq.file_namespace("output")
 local U, u = base("U", tq.Integer, {name = tq.String}, {{ID = 1, NAME = "ann"}, {ID = 2, NAME = 'b"ob'}})
 U._value = u.name

@@ -1,7 +1,6 @@
 -- Explicit grouping distinguishes copies of one event from independent events
 -- with the same external ID in different sources (spec.sql_suite).
-local tq=require('typeql')
-return function(label)
+tq.namespace('fixture_copies').build=function(label)
   local schema=tq.namespace(label)
   -- The table keeps copies of one event: its rows are a base of their own
   -- keyed by the load number, and the events collapse the copies by the

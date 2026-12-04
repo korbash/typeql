@@ -1,5 +1,5 @@
 const DEALS: &str = r#"
-local tq=require('typeql')
+
 local ns=tq.use('metric_sql')
 ns.Deal=tq.dimension()
 local Deal=ns.Deal:with_namespace(ns)
@@ -27,8 +27,8 @@ fn deal_table(rows: Value) -> Value {
 #[test]
 fn catalog_keeps_country_without_deals_while_defined_revenue_drops_it() {
     let shared = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local ns=tq.namespace('countries')
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 ns.Country=tq.dimension()
@@ -42,22 +42,25 @@ Country:with_namespace(ns:only{'id'}):from{tables.COUNTRIES}
 local key=Country.id:inverse(Deal.country)
 local revenue=Deal.amount:sum{by=key}
 Country.revenue=revenue
-return {catalog=Country,populated=revenue:defined():with_namespace(ns)}
+local views=tq.namespace('country_fixture_views')
+views.catalog=ns.Country
+views.populated=revenue:defined()
+return Country
 "#;
     let model = Model::new(&[
         (
             "demo/model.lua",
-            "require('demo.catalog');require('demo.populated');return true",
+            "return true",
         ),
         ("demo/deals.lua", DEALS),
         ("demo/countries.lua", shared),
         (
             "demo/catalog.lua",
-            "return require('demo.countries').catalog",
+            "return tq.namespace('country_fixture_views').catalog:with_namespace(tq.namespace('countries'))",
         ),
         (
             "demo/populated.lua",
-            "return require('demo.countries').populated",
+            "return tq.namespace('country_fixture_views').populated:with_namespace(tq.namespace('countries'))",
         ),
     ]);
     let report = model.rebuild();
@@ -79,20 +82,20 @@ return {catalog=Country,populated=revenue:defined():with_namespace(ns)}
 #[test]
 fn named_projection_uses_the_computed_group_key() {
     let source = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local lower=tq.namespace('lower_sales');tq.set_default_namespace(lower)
 local key=Deal.buyer:lower()
 local sales=key:image{'email'}
 sales.revenue=Deal.amount:sum{by=key}
 sales.deals=Deal:count{by=key}
 lower.Sales=sales
-require('demo.alternate')
+
 return lower.Sales:with_namespace(lower)
 "#;
     let alternate = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local upper=tq.namespace('upper_sales');tq.set_default_namespace(upper)
 local sales=Deal.buyer:upper():image{'email'}
 upper.Sales=sales
@@ -143,8 +146,8 @@ return upper.Sales:with_namespace(upper)
 #[test]
 fn three_aggregate_stages_share_buyer_and_country_relations() {
     let source = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
 local observations=Deal:filter(Deal.buyer:is_not()):with_namespace(tq.namespace('metric_sql'))
 local key=tq.tuple{country=observations.country,buyer=observations.buyer}
@@ -207,8 +210,8 @@ return out
 #[test]
 fn grouped_branches_feed_country_means_from_the_same_buyer_population() {
     let source = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
 local ns=tq.namespace('metric_sql')
 local observations=Deal:filter(Deal.buyer:is_not()):with_namespace(ns)
@@ -221,18 +224,21 @@ buyers.deals=observations:count{by=key}
 local countries=buyers.country:image{'country'}
 countries.mean=(buyers.total+buyers.deals):avg{by=buyers.country}
 countries.mean_deals=buyers.deals:avg{by=buyers.country}
-local summary=tq.Unit:with_namespace(tq.file_namespace('summary'))
+local summary=tq.Unit:with_namespace(tq.namespace('metric_sql_summary'))
 summary.largest=(countries.mean+countries.mean_deals):max()
-return {countries=countries,summary=summary}
+local queries=tq.namespace('metric_sql_queries')
+queries:with_fields_in(queries).countries=countries
+queries.summary=tq.Unit
+return countries
 "#;
     let model = Model::new(&[
         ("demo/deals.lua", DEALS),
         ("demo/reports.lua", source),
         (
             "demo/model.lua",
-            "require('demo.summary'); return require('demo.reports').countries",
+            " local ns=tq.namespace('metric_sql_queries');return ns.countries:with_namespace(ns)",
         ),
-        ("demo/summary.lua", "return require('demo.reports').summary"),
+        ("demo/summary.lua", "return tq.namespace('metric_sql_queries').summary:with_namespace(tq.namespace('metric_sql_summary'))"),
     ]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]));
@@ -266,8 +272,8 @@ return {countries=countries,summary=summary}
 #[test]
 fn aggregates_on_one_filtered_population_share_a_grouped_cte() {
     let source = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local groups=tq.file_namespace('buyers');tq.set_default_namespace(groups)
 local big=Deal:filter(Deal.amount:gte(10)):with_namespace(tq.namespace('metric_sql'))
 local total=big.amount:sum{by=big.buyer}
@@ -289,7 +295,7 @@ return out
 #[test]
 fn fact_is_an_ordinary_metric_name_and_the_old_call_is_rejected() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.use('facts')
 ns.Row=tq.dimension()
 local row=ns.Row:with_namespace(ns)
@@ -316,8 +322,8 @@ return out
 #[test]
 fn totals_with_different_filters_keep_independent_populations() {
     let source = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local ns=tq.namespace('metric_sql')
 local low=Deal:filter(Deal.amount:lt(20)):with_namespace(ns)
 local high=Deal:filter(Deal.amount:gte(20)):with_namespace(ns)
@@ -326,13 +332,13 @@ local high_total=high.amount:sum()
 local out=tq.Unit:with_namespace(tq.file_namespace('out'))
 out.low_sales=low_total
 out.high_sales=high_total
-require('demo.empty')
-require('demo.filtered')
+
+
 return out
 "#;
     let separate = source
-        .replace("require('demo.empty')", "")
-        .replace("require('demo.filtered')", "");
+        .replace("", "")
+        .replace("", "");
     let empty = separate
         .replace("Deal.amount:lt(20)", "Deal.amount:lt(0)")
         .replace(
@@ -378,8 +384,8 @@ return out
 #[test]
 fn parameters_in_exact_source_predicates_are_collected() {
     let prefix = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local ns=tq.namespace('metric_sql')
 local min_amt=tq.Number:parameter('min_amt','Minimum deal amount')
 local Large=Deal:filter(Deal.amount:gt(min_amt))
@@ -433,8 +439,8 @@ local out=tq.file_namespace('output');tq.set_default_namespace(out)
 #[test]
 fn as_type_requires_containment_in_the_exact_target_set() {
     let source = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 tq.set_default_namespace(tq.file_namespace('group_keys'))
 local RuDeals=Deal:filter(Deal.country:eq('RU')):with_namespace(tq.namespace('metric_sql'))
 local RuKeys=RuDeals.country:image()
@@ -458,7 +464,7 @@ return out
 #[test]
 fn invalid_day_literal_names_the_day() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.file_namespace('typed_days')
 ns.Event=tq.dimension()
 local Event=ns.Event:with_namespace(ns)
@@ -478,7 +484,7 @@ return Event
 #[test]
 fn as_type_names_the_unproved_temporal_target() {
     let source = r#"
-local tq=require('typeql')
+
 local ns=tq.file_namespace('typed_casts')
 ns.Event=tq.dimension()
 local Event=ns.Event:with_namespace(ns)
@@ -501,8 +507,8 @@ return Event
 #[test]
 fn two_reports_share_a_key_name_on_disjoint_domains_in_one_namespace() {
     let source = r#"
-local tq=require('typeql')
-local Deal=require('demo.deals')
+
+local Deal=tq.namespace('metric_sql').Deal:with_namespace(tq.namespace('metric_sql'))
 local keys=tq.namespace('report_keys')
 tq.set_default_namespace(keys)
 tq.use(keys)
