@@ -71,7 +71,7 @@ thread_local! {
 /// Work that a structural regression probe can attribute to one saved model.
 #[derive(Clone, Copy)]
 pub enum WorkKind {
-    SqlPairs,
+    SqlNodes,
     RecoveryPairs,
     PopulationKeys,
     Conjuncts,

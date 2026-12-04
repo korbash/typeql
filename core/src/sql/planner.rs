@@ -114,8 +114,10 @@ pub(crate) fn compile(
     population_place: Option<&DisplayedPopulation>,
     diagnostic_path: Option<&str>,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
-    compile_view(store, root, columns, places, population_place, diagnostic_path)
-        .map_err(Failure::into_error)
+    super::relation::with_interning(|| {
+        compile_view(store, root, columns, places, population_place, diagnostic_path)
+            .map_err(Failure::into_error)
+    })
 }
 
 fn compile_view(
@@ -144,6 +146,7 @@ fn compile_view(
         },
         reads: rows::Reads::default(),
         ctes: Vec::new(),
+        named_ctes: HashMap::new(),
         names: 0,
         aliases: 0,
         evaluator: crate::module_graph::cell_evaluator()?,
@@ -197,6 +200,7 @@ pub(super) struct Planner<'a> {
     fetch: CellOverlay<'a>,
     reads: rows::Reads,
     ctes: Vec<(String, Query)>,
+    named_ctes: HashMap<Query, String>,
     /// Numbers the CTEs in creation order.
     names: usize,
     aliases: usize,
@@ -276,12 +280,17 @@ impl Planner<'_> {
 
     /// Relational operators create stages after joining their lookups.
     fn name_cte(&mut self, query: &Query, hint: &str) -> super::relation::RelationRef {
-        if let Some((name, _)) = self.ctes.iter().find(|(_, known)| known == query) {
+        if let Some(name) = self.named_ctes.get(query) {
             return super::relation::RelationRef::Cte(name.clone());
         }
         let name = self.cte_name(hint);
-        self.ctes.push((name.clone(), query.clone()));
+        self.record_cte(name.clone(), query.clone());
         super::relation::RelationRef::Cte(name)
+    }
+
+    fn record_cte(&mut self, name: String, query: Query) {
+        self.named_ctes.entry(query.clone()).or_insert_with(|| name.clone());
+        self.ctes.push((name, query));
     }
 
     /// A row subexpression that the relational pass may compute once.

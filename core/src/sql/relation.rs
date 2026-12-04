@@ -16,6 +16,7 @@ pub(super) use printer::indent;
 pub(in crate::sql) use share::{finish_select, share_row_expressions, temporal_lookup};
 
 use std::{
+    cell::RefCell,
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
@@ -26,7 +27,51 @@ use std::{
 /// printer runs. Each node carries the physical result contract of its
 /// operation so rewrites work on typed children.
 #[derive(Clone, Debug)]
-pub(super) struct Sql(pub(super) Arc<Expression>, u64, Properties);
+pub(super) struct Sql(pub(super) Arc<Expression>, SqlId, Properties);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SqlId {
+    // Keep the established deterministic expression order during interning.
+    fingerprint: u64,
+    ordinal: usize,
+}
+
+#[derive(Default)]
+struct Interned {
+    expressions: HashMap<u64, Vec<Sql>>,
+    queries: HashMap<Arc<Node>, usize>,
+    next_expression: usize,
+}
+
+thread_local! {
+    static INTERNED: RefCell<Option<Interned>> = const { RefCell::new(None) };
+}
+
+/// All builders and rewrites participating in one compile share the same
+/// node identities. On exit, including unwinding, the table is discarded.
+pub(super) fn with_interning<T>(compile: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Interned>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INTERNED.with_borrow_mut(|current| *current = self.0.take());
+        }
+    }
+
+    let _restore = Restore(INTERNED.replace(Some(Interned::default())));
+    compile()
+}
+
+fn intern<T>(f: impl FnOnce(&mut Interned) -> T) -> T {
+    INTERNED.with_borrow_mut(|current| {
+        // Unit tests can construct standalone SQL without a model compile.
+        #[cfg(test)]
+        let current = Some(current.get_or_insert_with(Interned::default));
+        #[cfg(not(test))]
+        let current = current.as_mut();
+        f(current.expect("SQL nodes belong to a compilation"))
+    })
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Properties {
@@ -40,7 +85,7 @@ struct Properties {
 
 impl PartialEq for Sql {
     fn eq(&self, other: &Self) -> bool {
-        self.dag_equal(other).0
+        self.1 == other.1
     }
 }
 
@@ -48,19 +93,13 @@ impl Eq for Sql {}
 
 impl Hash for Sql {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.1.hash(state);
+        self.1.fingerprint.hash(state);
     }
 }
 
 impl Ord for Sql {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.1.cmp(&other.1).then_with(|| {
-            if self == other {
-                Ordering::Equal
-            } else {
-                self.0.cmp(&other.0)
-            }
-        })
+        self.1.cmp(&other.1)
     }
 }
 
@@ -378,92 +417,44 @@ pub(super) enum SharedKey {
 }
 
 impl Sql {
-    /// Equality walks pairs of DAG nodes, not their expanded trees. The
-    /// traversal set is local; hashes reject differences but never prove equality.
-    fn dag_equal(&self, other: &Self) -> (bool, usize) {
-        if self.1 != other.1 {
-            return (false, 0);
-        }
-        if Arc::ptr_eq(&self.0, &other.0) {
-            return (true, 0);
-        }
-        Self::equal_pairs(vec![(self, other)])
-    }
-
-    fn equal_pairs<'a>(mut pending: Vec<(&'a Self, &'a Self)>) -> (bool, usize) {
-        let mut seen = HashSet::new();
-        while let Some((left, right)) = pending.pop() {
-            if left.1 != right.1 {
-                return (false, seen.len());
-            }
-            if Arc::ptr_eq(&left.0, &right.0)
-                || !seen.insert((Arc::as_ptr(&left.0), Arc::as_ptr(&right.0)))
-            {
-                continue;
-            }
-            crate::interrupt::count_work(crate::interrupt::WorkKind::SqlPairs);
-            let equal = match (left.0.as_ref(), right.0.as_ref()) {
-                (Expression::Native(a, xs), Expression::Native(b, ys)) => {
-                    pending.extend(xs.iter().zip(ys));
-                    a == b && xs.len() == ys.len()
-                }
-                (Expression::Value(a, xs), Expression::Value(b, ys)) => {
-                    pending.extend(xs.iter().zip(ys));
-                    a == b && xs.len() == ys.len()
-                }
-                (
-                    Expression::Alias { name: a, value: x },
-                    Expression::Alias { name: b, value: y },
-                ) => {
-                    pending.push((x, y));
-                    a == b
-                }
-                (Expression::Shared(a, x), Expression::Shared(b, y)) => {
-                    pending.push((x, y));
-                    // Constructed keys contain this very definition. Compare
-                    // its body once through the DAG worklist, rather than
-                    // recursively comparing it again as part of the key.
-                    match (a, b) {
-                        (SharedKey::Planned(a), SharedKey::Planned(b)) => a == b,
-                        (SharedKey::GuardedPlanned(a, x), SharedKey::GuardedPlanned(b, y))
-                        | (SharedKey::VersionedPlanned(a, x), SharedKey::VersionedPlanned(b, y)) => {
-                            pending.push((x, y));
-                            a == b
-                        }
-                        (SharedKey::Component(_), SharedKey::Component(_)) => true,
-                        _ => false,
-                    }
-                }
-                (Expression::GroupAggregate(x), Expression::GroupAggregate(y)) => {
-                    pending.push((x, y));
-                    true
-                }
-                (Expression::Found(a, x), Expression::Found(b, y)) => {
-                    x == y && a.compare_probes(b, &mut pending)
-                }
-                _ => left.0 == right.0,
-            };
-            if !equal {
-                return (false, seen.len());
-            }
-        }
-        (true, seen.len())
-    }
-
     fn new(expression: Expression) -> Self {
         let mut hash = DefaultHasher::new();
         expression.hash(&mut hash);
+        let fingerprint = hash.finish();
         let (physical, nullable) = expression.properties();
-        let row_dependent = expression.row_dependent();
-        let properties = Properties {
-            physical,
-            nullable,
-            may_raise: expression.may_raise(),
-            row_dependent,
-            local_failure: expression.local_failure(row_dependent),
-            fallible_lookup: expression.fallible_lookup(),
-        };
-        Self(Arc::new(expression), hash.finish(), properties)
+        intern(|table| {
+            let entries = table.expressions.entry(fingerprint).or_default();
+            if let Some(known) = entries.iter().find(|known| {
+                known.physical() == physical
+                    && known.nullable() == nullable
+                    && *known.0 == expression
+            }) {
+                // Before placement a fallible lookup has an evaluation site.
+                // Keep its use edges until the demand pass has resolved them.
+                if known.has_fallible_lookup() {
+                    return Self(Arc::new(expression), known.1, known.2);
+                }
+                return known.clone();
+            }
+            crate::interrupt::count_work(crate::interrupt::WorkKind::SqlNodes);
+            let row_dependent = expression.row_dependent();
+            let properties = Properties {
+                physical,
+                nullable,
+                may_raise: expression.may_raise(),
+                row_dependent,
+                local_failure: expression.local_failure(row_dependent),
+                fallible_lookup: expression.fallible_lookup(),
+            };
+            let id = SqlId {
+                fingerprint,
+                ordinal: table.next_expression,
+            };
+            table.next_expression += 1;
+            let sql = Self(Arc::new(expression), id, properties);
+            entries.push(sql.clone());
+            sql
+        })
     }
 
     pub(super) fn physical(&self) -> PhysicalType {
@@ -1267,12 +1258,12 @@ impl Guard {
     }
 }
 
-#[derive(Clone, Debug, PartialOrd, Ord)]
-pub(super) struct Query(Arc<Node>, u64);
+#[derive(Clone, Debug)]
+pub(super) struct Query(Arc<Node>, usize);
 
 impl PartialEq for Query {
     fn eq(&self, other: &Self) -> bool {
-        self.1 == other.1 && (Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0)
+        self.1 == other.1
     }
 }
 
@@ -1281,6 +1272,18 @@ impl Eq for Query {}
 impl Hash for Query {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.1.hash(state);
+    }
+}
+
+impl Ord for Query {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.1.cmp(&other.1)
+    }
+}
+
+impl PartialOrd for Query {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -1639,9 +1642,15 @@ impl Query {
     }
 
     fn new(node: Node) -> Self {
-        let mut hash = DefaultHasher::new();
-        node.hash(&mut hash);
-        Self(Arc::new(node), hash.finish())
+        intern(|table| {
+            if let Some((known, &id)) = table.queries.get_key_value(&node) {
+                return Self(known.clone(), id);
+            }
+            let node = Arc::new(node);
+            let id = table.queries.len();
+            table.queries.insert(node.clone(), id);
+            Self(node, id)
+        })
     }
 
     /// The query with every select rewritten by `map`.
@@ -2884,61 +2893,21 @@ mod equality_tests {
         value
     }
     #[test]
-    fn declared_component_keys_compare_the_definition_once() {
-        let build = || {
-            let mut value = Sql::column("r", "v", PhysicalType::Text, false);
-            for _ in 0..20 {
-                value = Sql::binary(Operator::Concat, value.clone(), value, false).component(None);
-            }
-            value
-        };
-        let (equal, visited) = build().dag_equal(&build());
-        assert!(equal);
-        assert!(visited <= 61, "visited {visited} pairs");
-    }
-    #[test]
-    fn shared_guards_and_lookup_probes_use_one_comparison() {
-        use crate::interrupt::{WorkCounters, WorkKind};
-
-        let build = |depth| {
-            let mut value = Sql::column("r", "v", PhysicalType::Int, false);
-            for key in 0..depth {
-                let lookup = Lookup::keys(
-                    RelationRef::Cte("items".into()),
-                    ["id", "other"]
-                        .map(|column| JoinKey {
-                            probe: value.clone(),
-                            column: column.into(),
-                            null_safe: false,
-                        })
-                        .into(),
-                    "item",
-                );
-                let guard = value.is_null(true);
-                let found = Sql::found(&lookup, "value", PhysicalType::Int);
-                value = found.marked(SharedKey::GuardedPlanned(key, guard));
-            }
-            value
-        };
-        for depth in [4, 8] {
-            let (left, right) = (build(depth), build(depth));
-            let counts = WorkCounters::default();
-            let _scope = counts.enter();
-            assert!(left == right);
-            let visited = counts.count(WorkKind::SqlPairs);
-            let maximum = 4 * depth as u64 + 1;
-            assert!(visited <= maximum, "depth {depth}: {visited} SQL pairs, limit {maximum}");
-        }
-    }
-    #[test]
-    fn independently_built_equal_dags_visit_each_pair_once() {
+    fn independently_built_equal_dags_share_their_node() {
         let left = dag(40);
         let right = dag(40);
-        let (equal, visited) = left.dag_equal(&right);
-        assert!(equal);
-        assert!(visited <= 41, "visited {visited} pairs");
-        assert!(left == right);
-        assert!(left.cmp(&right) == Ordering::Equal);
-        assert!(left != Sql::int(0));
+        assert!(Arc::ptr_eq(&left.0, &right.0));
+        assert_eq!(left, right);
+        assert_eq!(left.cmp(&right), Ordering::Equal);
+        assert_ne!(left, Sql::int(0));
+    }
+
+    #[test]
+    fn equal_queries_share_their_node() {
+        let build = || Select::new(vec![dag(5).aliased("value")]).query();
+        let left = build();
+        let right = build();
+        assert!(Arc::ptr_eq(&left.0, &right.0));
+        assert_eq!(left, right);
     }
 }

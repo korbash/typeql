@@ -353,8 +353,8 @@
       ]
     ]
   },
-  "guarded SQL equality": {
-    "metric": "sql_pairs",
+  "guarded SQL nodes": {
+    "metric": "sql_nodes",
     "models": [
       [
         8,
@@ -366,8 +366,8 @@
       ]
     ],
     "limit": {
-      "fixed": 48,
-      "per_step": 32
+      "fixed": 256,
+      "per_step": 128
     }
   },
   "branch population identity": {

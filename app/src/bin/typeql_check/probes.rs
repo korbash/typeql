@@ -17,7 +17,7 @@ use typeql_core::interrupt::{WorkCounters, WorkKind};
 use typeql_lsp::{cli::probe_project, workspace::Workspace};
 
 const WORK_METRICS: [(&str, WorkKind); 6] = [
-    ("sql_pairs", WorkKind::SqlPairs),
+    ("sql_nodes", WorkKind::SqlNodes),
     ("recovery_pairs", WorkKind::RecoveryPairs),
     ("population_keys", WorkKind::PopulationKeys),
     ("conjuncts", WorkKind::Conjuncts),

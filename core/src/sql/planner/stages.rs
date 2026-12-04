@@ -1032,10 +1032,7 @@ impl Planner<'_> {
                     }
                     selects.push(self.select(projection, part)?);
                 }
-                self.ctes.push((
-                    union.name,
-                    crate::sql::relation::Query::union(selects, true),
-                ));
+                self.record_cte(union.name, crate::sql::relation::Query::union(selects, true));
             }
             let group = stage.group.map(|group| match group.tagged() {
                 true => self.tag(&group),
@@ -1067,7 +1064,7 @@ impl Planner<'_> {
                 .into_iter()
                 .collect();
             let query = self.select_with(projection, scope, clauses)?;
-            self.ctes.push((stage.name, query));
+            self.record_cte(stage.name, query);
         }
         Ok(())
     }

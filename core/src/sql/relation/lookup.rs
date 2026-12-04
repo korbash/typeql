@@ -20,11 +20,7 @@ pub(in crate::sql) struct Lookup {
 // complete matching operation.
 impl PartialEq for Lookup {
     fn eq(&self, other: &Self) -> bool {
-        if std::ptr::eq(self, other) {
-            return true;
-        }
-        let mut probes = Vec::new();
-        self.compare_probes(other, &mut probes) && Sql::equal_pairs(probes).0
+        self.relation == other.relation && self.kind == other.kind
     }
 }
 impl Eq for Lookup {}
@@ -57,46 +53,6 @@ pub(in crate::sql) enum LookupKind {
 }
 
 impl Lookup {
-    /// Compare lookup metadata, leaving the probes in the SQL DAG comparison
-    /// that reached this lookup.
-    pub(super) fn compare_probes<'a>(
-        &'a self,
-        other: &'a Self,
-        pending: &mut Vec<(&'a Sql, &'a Sql)>,
-    ) -> bool {
-        if self.relation != other.relation {
-            return false;
-        }
-        match (&self.kind, &other.kind) {
-            (
-                LookupKind::Keys { keys, inner },
-                LookupKind::Keys {
-                    keys: other,
-                    inner: other_inner,
-                },
-            ) => {
-                inner == other_inner
-                    && keys.len() == other.len()
-                    && keys.iter().zip(other).all(|(key, other)| {
-                        pending.push((&key.probe, &other.probe));
-                        key.column == other.column && key.null_safe == other.null_safe
-                    })
-            }
-            (LookupKind::Single, LookupKind::Single) => true,
-            (
-                LookupKind::Temporal { probe, next },
-                LookupKind::Temporal {
-                    probe: other,
-                    next: other_next,
-                },
-            ) => {
-                pending.push((probe, other));
-                next == other_next
-            }
-            _ => false,
-        }
-    }
-
     /// The row whose `column` equals `probe` (a left join; an inner join
     /// with `inner`, where every fact has a row).
     pub(in crate::sql) fn equal(
