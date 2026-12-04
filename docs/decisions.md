@@ -14,3 +14,28 @@ The app `typeql-dev` binary remains a compatibility proxy until all external
 launchers use `cargo run --manifest-path tools/typeql-dev/Cargo.toml -- <command>`.
 The shared merge service reads its gate configuration at startup; changing
 `gates.json` takes effect after an explicitly authorized service restart.
+
+## Remove `require` from user Lua (2026-12-04)
+
+User model files stop using `require`. Its two remaining roles are replaced:
+
+- **Which files form the project.** Every Lua file under the project root is a
+  module of the project. Execution order between files carries no meaning.
+- **Sharing Lua code.** A factory or helper function is published in a namespace
+  like any other object and obtained with `tq.use`; a call of an exported function
+  is the only execution dependency between files.
+
+`tq` is a global name in user files; `require("typeql")` is not needed.
+
+Why: metric import already ignores `require` (semantics: it loads Lua code, it does
+not import metrics). What `require` still decided — reachability from the
+entrypoint, execution order, retiring publications of unreached modules — is the
+source of the rebuild defects found in step 8 (stale "duplicate export" after
+switching modules, exponential version hashing on shared dependencies, stale
+results through a mutable table shared by two modules). With independent files a
+module's version is its own code plus the exported functions it calls, a save
+re-executes the changed file, and files have no channel for shared mutable state.
+
+Not yet reflected in `semantics.md` and `architecture.md` (§4.3, §6.3) or in code.
+The migration covers the probe corpus, the examples and consumer models; its
+place among the stages of `sql-generation-plan.md` is to be agreed.
