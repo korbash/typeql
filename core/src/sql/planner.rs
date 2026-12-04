@@ -150,8 +150,6 @@ fn compile_view(
         names: 0,
         aliases: 0,
         evaluator: crate::module_graph::cell_evaluator()?,
-        shared: HashMap::new(),
-        overflowable: HashSet::new(),
         parameters: Vec::new(),
         shapes: HashMap::new(),
         stages: Vec::new(),
@@ -206,9 +204,6 @@ pub(super) struct Planner<'a> {
     aliases: usize,
     /// The narrowing engine: decisions about parts and branches.
     evaluator: crate::semantic_plan::evaluation::Evaluator,
-    /// Keys of repeated row subexpressions (`relation::share_row_expressions`).
-    shared: HashMap<Sql, usize>,
-    overflowable: HashSet<usize>,
     /// Parameters in the order the request lists them.
     parameters: Vec<super::Parameter>,
     /// Interned role lists of products: equal shapes compare equal.
@@ -291,19 +286,6 @@ impl Planner<'_> {
     fn record_cte(&mut self, name: String, query: Query) {
         self.named_ctes.entry(query.clone()).or_insert_with(|| name.clone());
         self.ctes.push((name, query));
-    }
-
-    /// A row subexpression that the relational pass may compute once.
-    fn shared(&mut self, value: Sql) -> Sql {
-        if !value.row_dependent() {
-            return value;
-        }
-        let next = self.shared.len() + 1;
-        let key = *self.shared.entry(value.clone()).or_insert(next);
-        if value.local_failure() {
-            self.overflowable.insert(key);
-        }
-        value.shared(key)
     }
 
     /// Lists a parameter once; conflicting declarations of one name are an
@@ -758,20 +740,9 @@ impl Planner<'_> {
             return defect("a select over found rows");
         };
         let read_guard = Self::read_condition(&scope).and_then(|guard| {
-            let super::relation::Expression::Shared(key, _) = guard.0.as_ref() else {
-                return None;
-            };
-            let mut used = false;
-            for value in select.projection.iter().chain(&scope.conditions).chain(
-                clauses
-                    .iter()
-                    .flat_map(super::relation::Clause::expressions),
-            ) {
-                value.visit_shared(&mut HashSet::new(), &mut |candidate, _| {
-                    used |= candidate == *key
-                });
-            }
-            used.then(|| key.clone())
+            select.projection.iter().chain(&scope.conditions).chain(
+                clauses.iter().flat_map(super::relation::Clause::expressions),
+            ).any(|value| value.contains_node(&guard)).then_some(guard)
         });
         let filtered = match rows.bindings.iter().find_map(|(_, binding)| match binding {
             scope::Binding::Read { binding } if !scope.read_conditions.is_empty() => {
@@ -808,10 +779,10 @@ impl Planner<'_> {
                 )));
         }
         select.clauses.extend(clauses);
-        if let (Some(key), Some(column)) = (&read_guard, guard_column) {
+        if let (Some(guard), Some(column)) = (&read_guard, guard_column) {
             select.expressions_mut(|value| {
-                *value = value.replace_shared(&|candidate| {
-                    (candidate == *key).then(|| {
+                *value = value.rewrite(&mut |candidate| {
+                    (candidate == guard).then(|| {
                         Sql::column(&alias, &column, super::scalar::PhysicalType::Bool, true)
                     })
                 });
@@ -821,11 +792,9 @@ impl Planner<'_> {
             let planner = std::cell::RefCell::new(&mut *self);
             super::relation::hoist_lookups(select, &mut |hint| planner.borrow_mut().alias(hint))?
         };
-        let overflowable = self.overflowable.clone();
         let planner = std::cell::RefCell::new(&mut *self);
         Ok(super::relation::finish_select(
             select,
-            &|key| overflowable.contains(&key),
             &mut |query, hint| planner.borrow_mut().name_cte(query, hint),
             &mut |input, target, key, fallback, carrier| {
                 Ok(super::relation::temporal_lookup(
@@ -859,9 +828,8 @@ impl Planner<'_> {
             }
         }
         let reachable = reads.into_inner();
-        let overflowable = |key| self.overflowable.contains(&key);
         let mut ctes =
-            std::mem::take(&mut self.reads).finish(&reachable, &overflowable)?;
+            std::mem::take(&mut self.reads).finish(&reachable)?;
         // A discarded lookup can leave behind a wildcard stage whose read
         // was also discarded. Lower only the stages of the live plan.
         ctes.extend(stages.into_iter().filter(|(name, _)| reachable.contains(name)));

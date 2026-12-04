@@ -37,11 +37,12 @@ fn projection_and_filter_share_equal_aggregate_output() {
     )]));
     let (ctes, output) = simplify_sources(vec![("totals".into(), totals.query())], select.query());
     let mut requests = HashMap::new();
+    let mut distinct_inputs = DistinctInputs::default();
     let output = output
-        .retain_outputs(&Columns::All, &mut requests)
+        .retain_outputs(&Columns::All, &mut requests, &mut distinct_inputs)
         .to_string();
     let needed = requests.remove("totals").unwrap();
-    let totals = ctes[0].1.retain_outputs(&needed, &mut requests);
+    let totals = ctes[0].1.retain_outputs(&needed, &mut requests, &mut distinct_inputs);
     assert!(output.contains(r#"WHERE "m"."value" > 0"#), "{output}");
     assert_eq!(totals.to_string().matches("SUM(").count(), 1, "{totals}");
 }

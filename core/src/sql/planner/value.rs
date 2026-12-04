@@ -57,14 +57,6 @@ impl Value {
         }
     }
 
-    /// The same value with its SQL rewritten (a guard, a sharing mark).
-    pub fn map(self, map: impl FnOnce(Sql) -> Sql) -> Self {
-        Self {
-            sql: map(self.sql),
-            shape: self.shape,
-        }
-    }
-
     /// The bases of the facts the value may be (empty for a value that is
     /// not a fact of a base).
     pub fn bases(&self) -> Vec<BaseIdentity> {
@@ -439,7 +431,7 @@ impl Planner<'_> {
 fn alike_tuples(left: Sql, right: Sql) -> (Sql, Sql) {
     fn product(value: &Sql) -> Option<(Layout, Vec<Sql>)> {
         use crate::sql::relation::Expression;
-        match super::values::unshared(value).0.as_ref() {
+        match value.0.as_ref() {
             Expression::Value(ValueOp::Product(shape @ Layout::Product { .. }), parts) => {
                 Some((*shape, parts.clone()))
             }
@@ -501,7 +493,6 @@ pub(super) fn bases_differ(left: &Value, right: &Value) -> bool {
 pub(super) fn always_null(value: &Sql) -> bool {
     use crate::sql::relation::Expression;
     match value.0.as_ref() {
-        Expression::Shared(_, inner) => always_null(inner),
         Expression::Value(ValueOp::Scalar { .. }, parts) => always_null(&parts[0]),
         // A choice all of whose results are null.
         Expression::Value(ValueOp::Case, arms) if !arms.is_empty() => arms
@@ -511,41 +502,6 @@ pub(super) fn always_null(value: &Sql) -> bool {
             .chain(arms.last())
             .all(always_null),
         _ => value.is_literal_null(),
-    }
-}
-
-/// Whether a value is a flat total test (architecture §3.10, «Охрана»): a
-/// comparison of one column with literals, possibly with a null default,
-/// which is cheaper to repeat than to compute once in a stage.
-pub(super) fn flat_test(value: &Sql) -> bool {
-    use crate::sql::relation::Expression;
-    fn leaf(value: &Sql) -> bool {
-        match value.0.as_ref() {
-            Expression::Value(ValueOp::Scalar { .. }, parts) => leaf(&parts[0]),
-            Expression::Column(_) | Expression::Literal(_) => true,
-            _ => false,
-        }
-    }
-    fn compare(value: &Sql) -> bool {
-        match value.0.as_ref() {
-            Expression::Value(ValueOp::Scalar { .. }, parts) => compare(&parts[0]),
-            // A boolean test compared with a literal is that test.
-            Expression::Value(ValueOp::Equal(_), parts) => {
-                parts.iter().all(|part| leaf(part) || compare(part))
-            }
-            Expression::Native(crate::sql::relation::NativeOp::Binary { .. }, parts) => {
-                parts.iter().all(leaf)
-            }
-            _ => false,
-        }
-    }
-    match value.0.as_ref() {
-        Expression::Value(ValueOp::Scalar { .. }, parts) => flat_test(&parts[0]),
-        Expression::Value(ValueOp::Coalesce, parts)
-        | Expression::Native(crate::sql::relation::NativeOp::Coalesce, parts) => {
-            matches!(parts.as_slice(), [test, default] if compare(test) && default.is_nonnull_literal())
-        }
-        _ => compare(value),
     }
 }
 

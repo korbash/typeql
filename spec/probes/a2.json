@@ -1,0 +1,3 @@
+{
+  "red08_orig": {"status":"diagnostic","oracle":"snapshot","diagnostics":[{"line":48,"message":"case condition must be a Bool expression; use x:is(...) to test membership","path":"project.lua"}],"gate":true}
+}

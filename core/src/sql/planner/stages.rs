@@ -94,7 +94,7 @@ impl Planner<'_> {
             parts.extend(local.iter().cloned());
         }
         let guard = Sql::predicates(true, false, parts);
-        Some(guard.component(None))
+        Some(guard)
     }
 
     pub(super) fn read_condition(scope: &Scope) -> Option<Sql> {
@@ -108,7 +108,6 @@ impl Planner<'_> {
                     .chain(&scope.local_read_conditions)
                     .cloned(),
             )
-            .component(None)
         })
     }
 
@@ -119,19 +118,7 @@ impl Planner<'_> {
         let Some(guard) = Self::population_condition(scope) else {
             return;
         };
-        let crate::sql::relation::Expression::Shared(key, _) = guard.0.as_ref() else {
-            return;
-        };
-        let mut used = false;
-        for value in projection {
-            value.visit_shared(
-                &mut std::collections::HashSet::new(),
-                &mut |candidate, _| {
-                    used |= candidate == *key;
-                },
-            );
-        }
-        if used {
+        if projection.iter().any(|value| value.contains_node(&guard)) {
             scope.conditions.retain(|condition| {
                 Some(condition) == scope.first_fallible_filter.as_ref()
                     || !condition.row_may_raise()
@@ -683,14 +670,7 @@ impl Planner<'_> {
         let mut missing = Vec::new();
         for key in partition_by {
             let value = operand(self, key)?;
-            // A tagged identity is read as both its base and payload. Declare
-            // that common input before either projection is constructed.
-            // Scalar keys already carry the ordinary cell sharing marker.
-            let key = if value.tagged() {
-                value.sql.component(None)
-            } else {
-                value.sql
-            };
+            let key = value.sql;
             if key.nullable() {
                 missing.push(key.clone().is_null(false));
             }
@@ -860,12 +840,7 @@ impl Planner<'_> {
             weights.push(self.candidate_operand(formula, by, scope)?.sql);
         }
         values.push(probe.clone());
-        let tagged = values.iter().any(Value::tagged);
-        let mut laid = self
-            .alike(&values)
-            .into_iter()
-            .map(|value| if tagged { value.component(None) } else { value })
-            .collect::<Vec<_>>();
+        let mut laid = self.alike(&values);
         let probe_sql = laid.pop().expect("probe");
         let weighed = weights
             .first()
@@ -1075,10 +1050,9 @@ impl Planner<'_> {
 /// found ones, so a key without a fact matches none of them.
 fn stored_key(group: Value, scope: &mut Scope) -> Value {
     use crate::sql::relation::Expression;
-    let unshared = super::values::unshared(&group.sql);
-    let found = match unshared.0.as_ref() {
+    let found = match group.sql.0.as_ref() {
         Expression::Value(ValueOp::Scalar { .. }, parts) => &parts[0],
-        _ => unshared,
+        _ => &group.sql,
     };
     let Expression::Found(lookup, column) = found.0.as_ref() else {
         return group;

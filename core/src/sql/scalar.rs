@@ -208,7 +208,11 @@ impl Cast {
     }
 
     pub(in crate::sql) fn may_raise(self) -> bool {
+        // Extracting the civil date or clock time of a valid timestamp
+        // loses information, but does not reject the input.
         !matches!(self.mode, CastMode::Try)
+            && !matches!((self.source, self.target),
+                (PhysicalType::Timestamp, PhysicalType::Date | PhysicalType::Time))
             && (may_reject(self.source, self.target)
                 || self.flavor == CastFlavor::Timestamp && self.source != PhysicalType::Timestamp)
     }

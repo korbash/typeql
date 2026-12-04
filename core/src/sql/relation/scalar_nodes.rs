@@ -213,9 +213,15 @@ pub(in crate::sql) enum NativeOp {
 }
 
 impl NativeOp {
-    pub(in crate::sql) fn may_raise(self) -> bool {
+    pub(in crate::sql) fn may_raise(self, args: &[Sql]) -> bool {
         match self {
-            Self::Cast(cast) => cast.may_raise(),
+            Self::Cast(cast) => cast.formatted_may_raise(args.len()),
+            // The built-in UTC normalization cannot reject a valid temporal
+            // carrier. Other zones or text values still require a guard.
+            Self::Call(Call::ConvertTimezone)
+                if matches!(args, [zone, time]
+                    if matches!(zone.constant(), Some(Literal::Text(zone)) if zone == "UTC")
+                        && matches!(time.physical(), P::Date | P::Timestamp)) => false,
             Self::Binary { may_raise, .. } => may_raise,
             Self::Call(call) => match call {
                 // Typed numeric ABS preserves the range of Snowflake NUMBER

@@ -108,65 +108,8 @@ return {
         {status='other',is_active=false,admin_name='Boris'},
         {status='active',is_active=true,admin_name=null},
       },{
-        structure={['table:"fixture"."case_users"']=1},
-        fields={['/sql']=[=[
-WITH
-"__typeql_1_read_78f159bd5402" AS (
-  SELECT
-    "read_18615d29e1b4"."ACTIVE" AS "ACTIVE",
-    "read_18615d29e1b4"."ID" AS "ID",
-    "read_18615d29e1b4"."MANAGER_ID" AS "MANAGER_ID",
-    "read_18615d29e1b4"."NAME" AS "NAME"
-  FROM "fixture"."case_users" AS "read_18615d29e1b4"
-  WHERE "read_18615d29e1b4"."ID" IS NOT NULL
-),
-
-"__typeql_2_read_78f159bd5402" AS (
-  SELECT
-    "scan"."ID" AS "ID"
-  FROM "__typeql_1_read_78f159bd5402" AS "scan"
-  WHERE (NOT COALESCE("scan"."ACTIVE", FALSE))
-),
-
-"__typeql_4_read_78f159bd5402" AS (
-  SELECT
-    "scan"."ID" AS "ID",
-    "scan"."MANAGER_ID" AS "MANAGER_ID"
-  FROM "__typeql_1_read_78f159bd5402" AS "scan"
-  WHERE "scan"."ACTIVE"
-),
-
-"__typeql_3_members" AS (
-  SELECT DISTINCT
-    "q1"."ID" AS "__value_1"
-  FROM "__typeql_2_read_78f159bd5402" AS "q1"
-  WHERE ("q1"."ID" IS NOT NULL)
-),
-
-"__typeql_5_members" AS (
-  SELECT DISTINCT
-    "q1"."ID" AS "__value_1"
-  FROM "__typeql_4_read_78f159bd5402" AS "q1"
-  WHERE ("q1"."ID" IS NOT NULL)
-),
-
-"__typeql_7_row" AS (
-  SELECT
-    "q2"."ID" AS "c1",
-    "member_3"."__value_1" AS "c3",
-    "q2"."NAME" AS "c4",
-    CASE WHEN COALESCE(CASE WHEN ("q2"."ID" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("member_4"."__value_1" IS NOT NULL) END, FALSE) THEN 'active' ELSE 'other' END AS "v1"
-  FROM "__typeql_4_read_78f159bd5402" AS "q1"
-  LEFT JOIN "__typeql_1_read_78f159bd5402" AS "q2" ON "q1"."MANAGER_ID" = "q2"."ID"
-  LEFT JOIN "__typeql_3_members" AS "member_3" ON "q2"."ID" = "member_3"."__value_1"
-  LEFT JOIN "__typeql_5_members" AS "member_4" ON "q2"."ID" = "member_4"."__value_1"
-)
-
-SELECT
-  CASE WHEN COALESCE(CASE WHEN ("r"."c1" IS NULL) THEN CAST(NULL AS BOOLEAN) ELSE ("r"."c3" IS NOT NULL) END, FALSE) THEN "r"."c4" ELSE CAST(NULL AS VARCHAR) END AS "admin_name",
-  COALESCE(("r"."v1" = 'active'), FALSE) AS "is_active",
-  "r"."v1" AS "status"
-FROM "__typeql_7_row" AS "r"]=]},
+        structure={['table:"fixture"."case_users"']=1, ["join:left"]=3,
+          ["column:MANAGER_ID"]={min=1}, ["expression:case"]={min=1}},
         column_types={status={type='"active" | "other"',nullable=false},is_active={type='Bool',nullable=false},
           admin_name={type='Null | String',nullable=true}},
       }),

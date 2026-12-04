@@ -3969,6 +3969,7 @@
     }
   },
   "s_choose_18": {
+    "plan_budget":{"path":"project.lua","line":8},
     "status": "ok",
     "oracle": "manual",
     "columns": [
@@ -4031,6 +4032,7 @@
     }
   },
   "s_choose_20": {
+    "plan_budget":{"path":"project.lua","line":8},
     "status": "ok",
     "oracle": "manual",
     "columns": [
@@ -4093,6 +4095,7 @@
     }
   },
   "s_choose_32": {
+    "plan_budget":{"path":"project.lua","line":8},
     "status": "ok",
     "oracle": "manual",
     "columns": [
@@ -4155,6 +4158,7 @@
     }
   },
   "s_choose_64": {
+    "plan_budget":{"path":"project.lua","line":8},
     "status": "ok",
     "oracle": "manual",
     "columns": [
@@ -6306,6 +6310,7 @@
     }
   },
   "s_sharedcase_16": {
+    "plan_budget":{"path":"project.lua","line":8},
     "status": "ok",
     "oracle": "manual",
     "columns": [
@@ -6368,6 +6373,7 @@
     }
   },
   "s_sharedcase_32": {
+    "plan_budget":{"path":"project.lua","line":8},
     "status": "ok",
     "oracle": "manual",
     "columns": [
@@ -6430,6 +6436,7 @@
     }
   },
   "s_sharedcase_64": {
+    "plan_budget":{"path":"project.lua","line":8},
     "status": "ok",
     "oracle": "manual",
     "columns": [

@@ -136,7 +136,7 @@ impl Planner<'_> {
                 receiver,
                 lookup,
             } => self.lookup(function, receiver, lookup, rows),
-            Expr::Node(node) => self.node(formula, node, rows),
+            Expr::Node(node) => self.node_value(formula, node, rows),
         }
     }
 
@@ -191,8 +191,7 @@ impl Planner<'_> {
         let holds = Sql::native(
             crate::sql::relation::NativeOp::Coalesce,
             [holds, Sql::bool(false)],
-        )
-        .component(None);
+        );
         let value = guard::guarded(value, &holds);
         Ok(self.choice(vec![(holds, value)], Value::null()))
     }
@@ -255,31 +254,6 @@ impl Planner<'_> {
             Some(super::scope::Binding::Read { .. }) => defect("the fact of a read row"),
             None => unsupported("a fact from a set unavailable in this view"),
         }
-    }
-
-    fn node(&mut self, formula: &CellFormula, node: &Node, rows: RowsId) -> Result<Value> {
-        let shared = matches!(
-            node.kind,
-            ExpressionKind::Case { .. }
-                | ExpressionKind::Coalesce { .. }
-                | ExpressionKind::Binary { .. }
-                | ExpressionKind::Boolean { .. }
-        );
-        let result = self.node_value(formula, node, rows)?;
-        // Placement keeps fallible values after filters and under their guards.
-        // Totality belongs to the typed SQL node, not to this expression kind.
-        // A flat test of a column against literals costs less than a stage.
-        Ok(
-            if shared
-                && (result.sql.physical() != PhysicalType::Variant
-                    || matches!(result.shape, Shape::Plain))
-                && !super::value::flat_test(&result.sql)
-            {
-                result.map(|sql| self.shared(sql))
-            } else {
-                result
-            },
-        )
     }
 
     fn node_value(&mut self, formula: &CellFormula, node: &Node, rows: RowsId) -> Result<Value> {
@@ -351,7 +325,6 @@ impl Planner<'_> {
                 if !right.row_may_raise() {
                     return Ok(Value::plain(Sql::value(op, [left, right])));
                 }
-                let left = left.component(None);
                 // An operand that may fail is evaluated only where the left
                 // operand does not already decide the result.
                 let (stop, decided) = if and {
@@ -497,26 +470,7 @@ impl Planner<'_> {
                 for argument in arguments {
                     values.push(self.sql(formula, argument, rows)?);
                 }
-                if !values.iter().skip(1).any(Sql::row_may_raise) {
-                    Value::plain(Sql::value(ValueOp::Coalesce, values))
-                } else {
-                    let mut values = values.into_iter();
-                    let mut result = values.next().unwrap_or_else(Sql::null);
-                    for value in values {
-                        // The preceding result is the one decision shared by
-                        // both the null check and the fallback. No prefix list.
-                        let previous = result.component(None);
-                        let value = if value.row_may_raise() {
-                            let missing = previous.clone().is_null(false).component(None);
-                            let value = guard::guard_sql(&value, &missing);
-                            Sql::case([(missing, value)], Sql::null())
-                        } else {
-                            value
-                        };
-                        result = Sql::value(ValueOp::Coalesce, [previous, value]);
-                    }
-                    Value::plain(result)
-                }
+                Value::plain(Sql::value(ValueOp::Coalesce, values))
             }
             ExpressionKind::Case { branches, default } => {
                 return self.case(formula, branches, default, rows)
@@ -649,14 +603,6 @@ impl Planner<'_> {
         if arms.is_empty() {
             return Ok(otherwise);
         }
-        let carriers = arms
-            .iter()
-            .map(|(_, value)| value)
-            .chain(std::iter::once(&otherwise))
-            .filter(|value| !value.always_null())
-            .map(|value| value.sql.physical())
-            .collect::<std::collections::BTreeSet<_>>();
-        let multi = carriers.len() > 1;
         // One selected-arm number names the whole decision if its guard
         // needs the preceding tests. A sole condition, or a total Boolean
         // preceded only by null tests of that same value, can guard its
@@ -683,8 +629,7 @@ impl Planner<'_> {
                 .enumerate()
                 .map(|(index, (when, _))| (when.clone(), Sql::int(index as i64 + 1))),
             Sql::int(0),
-        )
-        .component(None);
+        );
         let selects = |index| match (&direct, index) {
             (Some((arm, when)), index) if index == *arm => when.clone(),
             (Some((_, when)), 0) if sole_arm => Sql::unary(
@@ -697,20 +642,10 @@ impl Planner<'_> {
         for (index, (_, value)) in arms.iter_mut().enumerate() {
             let condition = selects(index as i64 + 1);
             *value = guard::guarded(value.clone(), &condition);
-            if multi && value.sql.physical() != PhysicalType::Variant {
-                let guard = value.sql.local_failure().then_some(&condition);
-                value.sql = value.sql.clone().component(guard);
-            }
         }
         let condition = selects(0);
         otherwise = guard::guarded(otherwise, &condition);
-        if multi && otherwise.sql.physical() != PhysicalType::Variant {
-            let guard = otherwise.sql.local_failure().then_some(&condition);
-            otherwise.sql = otherwise.sql.clone().component(guard);
-        }
-        // A nullable Boolean selects neither arm on NULL. Keep that test
-        // around the whole choice, so a value used by both arms has a
-        // single evaluation site under their common non-null guard.
+        // Keep nullable selection explicit before matching grouping populations.
         if let [(missing, absent), (when, yes)] = arms.as_slice() {
             if absent.always_null()
                 && matches!(yes.shape, Shape::Plain)
@@ -934,10 +869,3 @@ fn fact_tuple(projections: Vec<(Vec<String>, Sql)>) -> Result<Sql> {
     Ok(Sql::product([fact_tuple(left)?, fact_tuple(right)?]))
 }
 
-/// A value without the marks of shared subexpressions around it.
-pub(super) fn unshared(value: &Sql) -> &Sql {
-    match value.0.as_ref() {
-        crate::sql::relation::Expression::Shared(_, inner) => unshared(inner),
-        _ => value,
-    }
-}

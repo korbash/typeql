@@ -16,8 +16,14 @@ use std::{
 use typeql_core::interrupt::{WorkCounters, WorkKind};
 use typeql_lsp::{cli::probe_project, workspace::Workspace};
 
-const WORK_METRICS: [(&str, WorkKind); 6] = [
+const WORK_METRICS: [(&str, WorkKind); 12] = [
     ("sql_nodes", WorkKind::SqlNodes),
+    ("sql_intern_requests", WorkKind::SqlInternRequests),
+    ("sql_demand_nodes", WorkKind::SqlDemandNodes),
+    ("sql_region_steps", WorkKind::SqlRegionSteps),
+    ("sql_readiness_steps", WorkKind::SqlReadinessSteps),
+    ("sql_plan_steps", WorkKind::SqlPlanSteps),
+    ("sql_printed_nodes", WorkKind::SqlPrintedNodes),
     ("recovery_pairs", WorkKind::RecoveryPairs),
     ("population_keys", WorkKind::PopulationKeys),
     ("conjuncts", WorkKind::Conjuncts),
@@ -272,8 +278,8 @@ fn observe(
     )?;
     let workspace = Workspace::load(&project)?;
     timing.setup = setup.elapsed();
-    let work = count_growth_work.then(WorkCounters::default);
-    let _scope = work.as_ref().map(WorkCounters::enter);
+    let work = WorkCounters::default();
+    let _scope = work.enter();
     let (diagnostics, compiled) = probe_project(
         workspace,
         &entry,
@@ -281,7 +287,7 @@ fn observe(
         &mut timing.rebuild,
         &mut timing.plan,
     )?;
-    let measured = work.as_ref().map(|work| {
+    let measured = count_growth_work.then(|| {
         WORK_METRICS
             .into_iter()
             .map(|(name, kind)| (name.to_owned(), json!(work.count(kind))))
@@ -327,6 +333,8 @@ fn observe(
             .unwrap()
             .extend(measured);
     }
+    observed["metrics"]["words"] = json!(compiled.sql.split_whitespace().count());
+    observed["metrics"]["unread_cte_columns"] = json!(work.count(WorkKind::UnreadCteColumns));
     timing.inspect_sql = inspect_sql.elapsed();
     if case.expected["status"] == "plan_only" {
         observed["status"] = json!("plan_only");
@@ -746,15 +754,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 failures += 1;
                 eprintln!("{id}: {error}");
             }
-            if let Err(error) = compare_metrics(&case.expected, &actual["metrics"]) {
-                failures += 1;
-                eprintln!("{id}: {error}");
+            if case.expected.get("plan_budget").is_none() {
+                if let Err(error) = compare_metrics(&case.expected, &actual["metrics"]) {
+                    failures += 1;
+                    eprintln!("{id}: {error}");
+                }
             }
             if case.expected.get("structure_debt").is_some() {
                 structure_debts += 1;
             }
         }
-        measurements.insert(id, &actual["metrics"]);
+        measurements.insert(id, (actual, case.expected.get("plan_budget").is_some()));
     }
     if !observe_only {
         failures += check_growth(&growth, &measurements, &filter)?;
@@ -799,6 +809,24 @@ fn compare_debt(intended: &Value, debt: &Value, actual: &Value) -> Result<(), St
 }
 
 fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
+    if let Some(site) = expected.get("plan_budget") {
+        let valid = actual["status"] == "diagnostic"
+            && actual["diagnostics"].as_array().is_some_and(|diagnostics| {
+                matches!(diagnostics.as_slice(), [diagnostic]
+                    if diagnostic["path"] == site["path"]
+                        && diagnostic["line"] == site["line"]
+                        && diagnostic["message"].as_str().is_some_and(|message|
+                            (message.contains("TypeQL SQL plan work budget of ")
+                                && message.ends_with(" operations exhausted"))
+                            || (message.contains("TypeQL SQL output exceeds the ")
+                                && message.ends_with(" byte message limit"))))
+            });
+        return if valid {
+            Ok(())
+        } else {
+            Err(format!("expected SQL plan budget at {site}, got {}", actual["diagnostics"]))
+        };
+    }
     let want = expected["status"]
         .as_str()
         .ok_or("missing expected status")?;
@@ -943,6 +971,9 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
         };
     }
     let mut differences = Vec::new();
+    if actual["unread_cte_columns"].as_u64().is_some_and(|count| count != 0) {
+        differences.push(format!("{} unread CTE columns", actual["unread_cte_columns"]));
+    }
     let debt = &case["structure_debt"];
     for key in STRUCTURE_METRICS {
         if let Some(record) = debt["metrics"].get(key) {
@@ -1211,7 +1242,7 @@ mod tests {
 
 fn check_growth(
     rules: &Value,
-    observations: &std::collections::BTreeMap<String, &Value>,
+    observations: &std::collections::BTreeMap<String, (&Value, bool)>,
     filter: &str,
 ) -> Result<usize, String> {
     let mut failures = 0;
@@ -1225,6 +1256,27 @@ fn check_growth(
         {
             continue;
         }
+        if let Some(limit) = rule.get("per_output") {
+            let limit = limit.as_u64().filter(|&value| value > 0)
+                .ok_or("invalid work per printed node limit")?;
+            for model in models {
+                let id = model[1].as_str().ok_or("expected family case ID")?;
+                let Some(&(actual, budget)) = observations.get(id) else {
+                    return Err(format!("{name}: missing observation for {id}"));
+                };
+                if budget && actual["status"] == "diagnostic" {
+                    // The located budget outcome is checked by compare_result.
+                    continue;
+                }
+                let work = actual["metrics"][metric].as_u64();
+                let nodes = actual["metrics"]["sql_printed_nodes"].as_u64().filter(|&n| n > 0);
+                if !matches!((work, nodes), (Some(work), Some(nodes)) if work <= nodes.saturating_mul(limit)) {
+                    failures += 1;
+                    eprintln!("{name}: {id}: {metric} {work:?} for {nodes:?} printed nodes, limit {limit} per node");
+                }
+            }
+            continue;
+        }
         let samples = models
             .iter()
             .map(|sample| {
@@ -1232,7 +1284,7 @@ fn check_growth(
                 let id = sample[1].as_str().ok_or("expected family case ID")?;
                 let size = observations
                     .get(id)
-                    .and_then(|metrics| metrics[metric].as_i64());
+                    .and_then(|(actual, _)| actual["metrics"][metric].as_i64());
                 Ok((n, id, size))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1241,12 +1293,22 @@ fn check_growth(
             let per_step = limit["per_step"]
                 .as_i64()
                 .ok_or("missing work limit per step")?;
+            let power = match limit.get("power") {
+                None => 1,
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .filter(|&value| value > 0)
+                    .ok_or("invalid work limit power")?,
+            };
             if samples.is_empty() || fixed < 0 || per_step < 0 {
                 return Err(format!("{name}: invalid work limit"));
             }
             for (n, id, work) in samples {
-                let maximum = fixed
-                    .checked_add(per_step.checked_mul(n).ok_or("work limit overflow")?)
+                let maximum = n
+                    .checked_pow(power)
+                    .and_then(|size| per_step.checked_mul(size))
+                    .and_then(|variable| fixed.checked_add(variable))
                     .ok_or("work limit overflow")?;
                 match work {
                     Some(work) if work <= maximum => {}
@@ -1270,14 +1332,25 @@ fn check_growth(
                 "{name}: need at least three increasing family sizes"
             ));
         }
+        let debt = rule["nonlinear_debt"].as_str();
+        let mut nonlinear = false;
         for triple in samples.windows(3) {
             let [(a, x), (b, y), (c, z)] = triple else {
                 unreachable!()
             };
             if (z - y) * (b - a) != (y - x) * (c - b) {
-                failures += 1;
-                eprintln!("{name}: non-linear {metric}: {triple:?}");
+                nonlinear = true;
+                if let Some(reason) = debt {
+                    eprintln!("{name}: growth debt ({reason}): {metric} {triple:?}");
+                } else {
+                    failures += 1;
+                    eprintln!("{name}: non-linear {metric}: {triple:?}");
+                }
             }
+        }
+        if debt.is_some() && !nonlinear {
+            failures += 1;
+            eprintln!("{name}: {metric} is now linear; remove the growth debt");
         }
     }
     Ok(failures)

@@ -3,11 +3,11 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(super) struct Region(usize);
+pub(in crate::sql::relation) struct Region(usize);
 
 impl Region {
-    pub(super) const EMPTY: Self = Self(0);
-    pub(super) const ALL: Self = Self(1);
+    pub(in crate::sql::relation) const EMPTY: Self = Self(0);
+    pub(in crate::sql::relation) const ALL: Self = Self(1);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,9 +51,15 @@ pub(super) struct Coverage {
     literal_regions: HashMap<Region, Sql>,
     total: HashMap<Region, bool>,
     independent: HashMap<Region, Sql>,
+    next_guard: usize,
 }
 
 impl Coverage {
+    pub(super) fn next_guard(&mut self) -> usize {
+        let id = self.next_guard;
+        self.next_guard += 1;
+        id
+    }
     fn branch(&mut self, atom: usize, no: Region, yes: Region) -> Region {
         if no == yes {
             return no;
@@ -75,6 +81,7 @@ impl Coverage {
     }
 
     fn combine(&mut self, op: Combine, mut a: Region, mut b: Region) -> Result<Region> {
+        crate::interrupt::count_work(crate::interrupt::WorkKind::SqlRegionSteps);
         use Combine::*;
         if op != Except && a > b {
             std::mem::swap(&mut a, &mut b);
@@ -165,7 +172,8 @@ impl Coverage {
             return Ok(known);
         }
         crate::interrupt::planning_charge(1)?;
-        let total = !self.test(node.atom).local_failure()
+        let test = self.test(node.atom);
+        let total = !test.local_failure()
             && self.is_total(node.yes)?
             && self.is_total(node.no)?;
         self.total.insert(region, total);
@@ -234,8 +242,7 @@ impl Coverage {
                         Sql::case([(test, then)], otherwise)
                     }
                 }
-            }
-            .component(None);
+            };
             seen.insert(region, sql.clone());
             Ok(sql)
         }
@@ -296,7 +303,7 @@ impl Coverage {
         // These wrappers carry placement and typing, without changing the
         // Boolean expression or the presence of a scalar.
         let value = match value.0.as_ref() {
-            Expression::Alias { value, .. } | Expression::Shared(_, value) => {
+            Expression::Alias { value, .. } => {
                 return self.outcome(value, outcome)
             }
             Expression::Value(ValueOp::LookupDemand, parts)

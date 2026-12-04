@@ -52,13 +52,16 @@ fn budget_message(planning: bool) -> String {
     )
 }
 
-/// Whether the semantic work of a request stopped at the work budget, as
-/// opposed to a cancellation. Inside the engine both stop the request; at a
-/// declaration the exhausted budget fails the module where it stopped
-/// (semantics §3.3), like the Lua budget.
+pub(crate) fn sql_output_limit_message() -> String {
+    let limit = typeql_protocol::protocol::MAX_MESSAGE_BYTES;
+    format!("TypeQL SQL output exceeds the {limit} byte message limit")
+}
+
+/// Whether work stopped at a budget or at the SQL output limit.
 pub(crate) fn exhausted(error: &crate::CoreError) -> bool {
     matches!(error, crate::CoreError::Limit(message) | crate::CoreError::LocatedLimit { message, .. }
-        if *message == budget_message(false) || *message == budget_message(true))
+        if *message == budget_message(false) || *message == budget_message(true)
+            || *message == sql_output_limit_message())
 }
 
 thread_local! {
@@ -72,6 +75,13 @@ thread_local! {
 #[derive(Clone, Copy)]
 pub enum WorkKind {
     SqlNodes,
+    SqlInternRequests,
+    SqlDemandNodes,
+    SqlRegionSteps,
+    SqlReadinessSteps,
+    SqlPlanSteps,
+    SqlPrintedNodes,
+    UnreadCteColumns,
     RecoveryPairs,
     PopulationKeys,
     Conjuncts,
@@ -110,9 +120,13 @@ impl WorkCounters {
 }
 
 pub(crate) fn count_work(kind: WorkKind) {
+    count_work_units(kind, 1);
+}
+
+pub(crate) fn count_work_units(kind: WorkKind, units: u64) {
     WORK_COUNTERS.with(|current| {
         if let Some(counters) = current.borrow().as_ref() {
-            counters.0[kind as usize].fetch_add(1, Ordering::Relaxed);
+            counters.0[kind as usize].fetch_add(units, Ordering::Relaxed);
         }
     });
 }
@@ -144,7 +158,14 @@ pub fn with_work_budget<T>(request: impl FnOnce() -> T) -> T {
 /// One translation allowance covers SQL visits and the proof steps requested
 /// by translation. The declaration allowance and emitted byte count are separate.
 pub(crate) fn with_planning_budget<T>(request: impl FnOnce() -> T) -> T {
-    with_budget(&PLAN_REMAINING, planning_work_budget(), request)
+    let budget = planning_work_budget();
+    with_budget(&PLAN_REMAINING, budget, || {
+        let result = request();
+        if let Some(remaining) = PLAN_REMAINING.get() {
+            count_work_units(WorkKind::SqlPlanSteps, (budget - remaining) as u64);
+        }
+        result
+    })
 }
 
 fn with_budget<T>(
@@ -199,6 +220,15 @@ pub(crate) fn charge(work: usize) -> Result<(), crate::CoreError> {
 
 pub(crate) fn planning_charge(work: usize) -> Result<(), crate::CoreError> {
     spend(&PLAN_REMAINING, work, true)
+}
+
+/// Reject an expansion that cannot fit before allocating its SQL text.
+pub(crate) fn check_plan_capacity(work: usize) -> Result<(), crate::CoreError> {
+    planning_charge(0)?;
+    if PLAN_REMAINING.get().is_some_and(|remaining| work > remaining) {
+        return Err(crate::CoreError::Limit(budget_message(true)));
+    }
+    Ok(())
 }
 
 fn spend(

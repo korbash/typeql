@@ -2014,7 +2014,11 @@ impl Evaluator {
                 *default = null_value();
                 None
             }
-            [false, true] => Some(default.clone()),
+            [false, true] if ty.disjoint(&null)? => Some(default.clone()),
+            [false, true] => {
+                branches.pop();
+                None
+            }
             [false, false] => Some(null_value()),
         };
         if let Some(value) = value {

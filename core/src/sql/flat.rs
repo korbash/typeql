@@ -1150,6 +1150,39 @@ fn distinct(value: Value) -> Sql {
 struct Scope<'a> {
     relations: HashMap<&'a str, (&'a Schema, Option<String>)>,
     expressions: RefCell<HashMap<Sql, Value>>,
+    reads: HashMap<super::SqlId, u8>,
+}
+
+fn record_reads(value: &Sql, reads: &mut HashMap<super::SqlId, u8>) -> Result<()> {
+    let count = reads.entry(value.1).or_default();
+    *count = (*count + 1).min(2);
+    if *count == 1 {
+        let inputs = super::share::inputs(value);
+        crate::interrupt::planning_charge(1 + inputs.len())?;
+        for input in inputs {
+            record_reads(input, reads)?;
+        }
+    }
+    Ok(())
+}
+
+/// Preserve the left-to-right selection of a COALESCE over one carrier.
+/// A choice read elsewhere keeps its identity and its own physical layout.
+fn coalesce_operands<'a>(
+    value: &'a Sql,
+    carrier: PhysicalType,
+    reads: &HashMap<super::SqlId, u8>,
+    operands: &mut Vec<&'a Sql>,
+) {
+    if let Expression::Value(ValueOp::Coalesce, parts) = value.0.as_ref() {
+        if value.physical() == carrier && reads.get(&value.1) == Some(&1) {
+            for part in parts {
+                coalesce_operands(part, carrier, reads, operands);
+            }
+            return;
+        }
+    }
+    operands.push(value);
 }
 
 fn expression(value: &Sql, scope: &Scope<'_>) -> Result<Value> {
@@ -1184,7 +1217,7 @@ fn lower_expression(value: &Sql, scope: &Scope<'_>) -> Result<Value> {
                     layout.read(&column.relation, &column.name, may_be_absent)
                 },
             )),
-        Expression::Alias { value, .. } | Expression::Shared(_, value) => expression(value, scope),
+        Expression::Alias { value, .. } => expression(value, scope),
         Expression::GroupAggregate(value) => {
             let value = expression(value, scope)?.scalar()?;
             Ok(Value::Scalar(value.group_aggregate(), None))
@@ -1388,7 +1421,19 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             })
         }
         ValueOp::Coalesce => {
-            let values = all()?;
+            let carrier = args.iter().filter(|value| !value.is_literal_null()).map(Sql::physical)
+                .reduce(PhysicalType::common);
+            let values = if let Some(carrier) = carrier {
+                let mut operands = Vec::new();
+                for arg in args {
+                    coalesce_operands(arg, carrier, &scope.reads, &mut operands);
+                }
+                operands.into_iter()
+                    .map(|value| expression(value, scope))
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                all()?
+            };
             if values.iter().any(|value| matches!(value, Value::Flat(_))) {
                 let mut conditions = values
                     .iter()
@@ -1414,7 +1459,10 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                 (Some(constant), _) | (_, Some(constant)) if constant != and => Sql::bool(constant),
                 (Some(constant), _) if constant == and => right,
                 (_, Some(constant)) if constant == and => left,
-                _ => Sql::predicates(and, true, [left, right]),
+                _ if left == right => left,
+                // In a value each operand is still a node with its own readers.
+                // Flattening here would copy nested operands before placement.
+                _ => Sql::native(NativeOp::Predicates { and, wrapped: true }, [left, right]),
             };
             scalar(value, PhysicalType::Bool)
         }
@@ -1745,6 +1793,7 @@ fn scope<'a>(
     Scope {
         relations,
         expressions: RefCell::default(),
+        reads: HashMap::new(),
     }
 }
 
@@ -2124,7 +2173,7 @@ fn lower(
 ) -> Result<(Tree, Schema)> {
     match query.0.as_ref() {
         Node::Select(select) => {
-            let scopes = scope(
+            let mut scopes = scope(
                 select
                     .from
                     .iter()
@@ -2137,8 +2186,13 @@ fn lower(
                     })),
                 schemas,
             );
-            let mut values = select_values(select.clone(), &scopes)?;
             let mut output = select.clone();
+            let mut expressions = Vec::new();
+            output.expressions_mut(|value| expressions.push(value.clone()));
+            for value in &expressions {
+                record_reads(value, &mut scopes.reads)?;
+            }
+            let mut values = select_values(select.clone(), &scopes)?;
             output.joins = select
                 .joins
                 .iter()

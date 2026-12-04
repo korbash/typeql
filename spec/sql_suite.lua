@@ -270,7 +270,7 @@ local function robux()
       -- only moves into the branches of the displayed rows.
       {selector='sql.robux.queries.recent', view='sql.robux.ranked', expected=ranks, shape={
         metrics={variant_joins=0, windows=3, service_windows=0, unions=0},
-        structure={[filter]=5, ['ordering:asc_nulls_last']=4,
+        structure={[filter]=3, ['ordering:asc_nulls_last']=4,
           ['table:"fixture"."back_withdrawals"']=1,
           ['table:"fixture"."gift_cards"']=1,
           ['table:"fixture"."superpasses"']=1},

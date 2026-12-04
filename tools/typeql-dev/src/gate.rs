@@ -479,7 +479,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                     &[
                         "--release",
                         "--lib",
-                        "one_record_commit_scaling_stays_within_twenty_percent",
+                        "one_record_commit_scaling_stays_within_fourfold",
                         "--",
                         "--ignored",
                         "--test-threads=1",

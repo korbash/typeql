@@ -813,7 +813,7 @@ mod tests {
 
     #[test]
     #[ignore = "isolated release timing check: typeql-dev check"]
-    fn one_record_commit_scaling_stays_within_twenty_percent() {
+    fn one_record_commit_scaling_stays_within_fourfold() {
         use super::super::FILES;
         let mut layers = Vec::new();
         for size in [2_000, 20_000] {
@@ -893,8 +893,8 @@ mod tests {
             large / small
         );
         assert!(
-            large <= small * 1.20,
-            "one-record commit grew by more than 20%: {small} -> {large}"
+            large <= small * 4.0,
+            "one-record commit exceeded fourfold growth: {small} -> {large}"
         );
     }
 

@@ -40,7 +40,7 @@ fn json_text_value(value: Sql) -> Result<Sql> {
         scalar_kind(&value)
     };
     let text = crate::sql::scalar_display_text(&value, &[kind])?;
-    Ok(Sql::value(ValueOp::JsonScalar, [value, text]).component(None))
+    Ok(Sql::value(ValueOp::JsonScalar, [value, text]))
 }
 
 fn scalar_kind(value: &Sql) -> StorageKind {
@@ -57,23 +57,9 @@ fn scalar_kind(value: &Sql) -> StorageKind {
 /// The text of a value of one of `kinds`; a choice shows the text of each
 /// alternative, read in its own kind.
 fn text(value: Sql, kinds: &[StorageKind]) -> Result<Sql> {
-    use crate::sql::relation::{Expression, SharedKey};
-    fn component(value: &Sql) -> bool {
-        match value.0.as_ref() {
-            Expression::Shared(SharedKey::Component(_), _) => {
-                value.physical() != PhysicalType::Variant
-            }
-            Expression::Shared(_, value) | Expression::Alias { value, .. } => component(value),
-            Expression::Value(ValueOp::Scalar { .. }, parts) => component(&parts[0]),
-            _ => false,
-        }
-    }
-    // A total formatter of one physical kind reads the complete CASE once.
-    // Distribute only when alternatives need different scalar encodings.
-    // A component is an already declared evaluation site. Peeling its CASE
-    // would discard the selecting condition attached by the CASE owner.
-    if !component(&value) && (kinds.len() != 1 || value.physical() == PhysicalType::Variant) {
-        if let Expression::Value(ValueOp::Case, arms) = super::values::unshared(&value).0.as_ref() {
+    use crate::sql::relation::Expression;
+    if kinds.len() != 1 || value.physical() == PhysicalType::Variant {
+        if let Expression::Value(ValueOp::Case, arms) = value.0.as_ref() {
             let (fallback, pairs) = arms
                 .split_last()
                 .ok_or_else(|| crate::CoreError::Internal("case without a fallback".into()))?;
@@ -181,7 +167,7 @@ impl Planner<'_> {
             return self.choice(arms, Value::null());
         }
         let position = usize::from(side == "right");
-        let built = match super::values::unshared(&value.sql).0.as_ref() {
+        let built = match value.sql.0.as_ref() {
             Expression::Value(ValueOp::Product(_), parts) => {
                 parts.get(position).cloned().map(Value::plain)
             }
@@ -350,12 +336,12 @@ impl Planner<'_> {
         let tag_path = Self::discriminator(&products);
         let tag = tag_path
             .as_ref()
-            .map(|path| self.component(&value, path).sql.component(None));
+            .map(|path| self.component(&value, path).sql);
         let known_tag = tag
             .as_ref()
-            .and_then(|tag| super::values::unshared(tag).constant());
+            .and_then(|tag| tag.constant());
         let product = (products.len() < parts.len() && tag_path.is_some()).then(|| {
-            Sql::value(ValueOp::IsProduct, [value.sql.clone()]).component(None)
+            Sql::value(ValueOp::IsProduct, [value.sql.clone()])
         });
         let mut arms = Vec::new();
         for part in parts {

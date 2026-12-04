@@ -13,7 +13,7 @@ mod share;
 pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
 #[cfg(test)]
 pub(super) use printer::indent;
-pub(in crate::sql) use share::{finish_select, share_row_expressions, temporal_lookup};
+pub(in crate::sql) use share::{finish_select, temporal_lookup};
 
 use std::{
     cell::RefCell,
@@ -27,10 +27,10 @@ use std::{
 /// printer runs. Each node carries the physical result contract of its
 /// operation so rewrites work on typed children.
 #[derive(Clone, Debug)]
-pub(super) struct Sql(pub(super) Arc<Expression>, SqlId, Properties);
+pub(super) struct Sql(pub(super) Arc<Expression>, pub(super) SqlId, Properties);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct SqlId {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct SqlId {
     // Keep the established deterministic expression order during interning.
     fingerprint: u64,
     ordinal: usize,
@@ -126,7 +126,6 @@ pub(super) enum Expression {
     },
     AllColumns(String),
     GroupAggregate(Sql),
-    Shared(SharedKey, Sql),
     Value(ValueOp, Vec<Sql>),
     /// A column of the row a lookup finds (`relation/lookup.rs`); hoisted
     /// into a join before the select is finished.
@@ -247,7 +246,7 @@ impl Expression {
             | Self::GroupAggregate(_)
             | Self::Native(NativeOp::Window { .. }, _)
             | Self::Value(ValueOp::Window { .. }, _) => true,
-            Self::Alias { value, .. } | Self::Shared(_, value) => value.2.row_dependent,
+            Self::Alias { value, .. } => value.2.row_dependent,
             Self::Native(_, values) | Self::Value(_, values) => {
                 values.iter().any(Sql::row_dependent)
             }
@@ -258,10 +257,7 @@ impl Expression {
     fn may_raise(&self) -> bool {
         match self {
             Self::Native(op, children) => {
-                let own = match op {
-                    NativeOp::Cast(cast) => cast.formatted_may_raise(children.len()),
-                    _ => op.may_raise(),
-                };
+                let own = op.may_raise(children);
                 own || children.iter().any(Sql::may_raise)
             }
             Self::Value(op, children) => {
@@ -269,7 +265,7 @@ impl Expression {
                     || matches!(op, ValueOp::Cast(cast) if cast.may_raise())
                     || children.iter().any(Sql::may_raise)
             }
-            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => {
                 value.may_raise()
             }
             Self::Found(lookup, _) => lookup.may_raise(),
@@ -283,10 +279,7 @@ impl Expression {
 
     fn local_failure(&self, row_dependent: bool) -> bool {
         let (own, children) = match self {
-            Self::Native(NativeOp::Cast(cast), parts) => {
-                (cast.formatted_may_raise(parts.len()), parts)
-            }
-            Self::Native(op, parts) => (op.may_raise(), parts),
+            Self::Native(op, parts) => (op.may_raise(parts), parts),
             Self::Value(ValueOp::Cast(_), parts) if parts.len() == 2 => {
                 return parts[0].local_failure();
             }
@@ -294,7 +287,7 @@ impl Expression {
             Self::Value(ValueOp::Arithmetic(_), parts) => (true, parts),
             Self::Value(ValueOp::LookupDemand, parts) => return parts[0].local_failure(),
             Self::Value(_, parts) => (false, parts),
-            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => {
                 return value.local_failure();
             }
             // Reading a joined column cannot fail. Evaluate its key at the
@@ -307,7 +300,7 @@ impl Expression {
     fn fallible_lookup(&self) -> bool {
         match self {
             Self::Found(lookup, _) => lookup.has_fallible_probe(),
-            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => {
                 value.has_fallible_lookup()
             }
             Self::Native(_, parts) | Self::Value(_, parts) => {
@@ -328,7 +321,7 @@ impl Expression {
                 physical, nullable, ..
             } => (*physical, *nullable),
             Self::Native(op, args) => (op.physical(args), op.nullable(args)),
-            Self::Alias { value, .. } | Self::Shared(_, value) | Self::GroupAggregate(value) => {
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => {
                 (value.physical(), value.nullable())
             }
             Self::Value(op, operands) => op.properties(operands),
@@ -406,18 +399,13 @@ impl ValueOp {
     }
 }
 
-/// A shared value is declared by its builder. Constructed values carry their
-/// definition as a key; no pass searches arbitrary SQL for common subtrees.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) enum SharedKey {
-    Planned(usize),
-    GuardedPlanned(usize, Sql),
-    VersionedPlanned(usize, Sql),
-    Component(Sql),
-}
-
 impl Sql {
+    pub(super) fn contains_node(&self, node: &Self) -> bool {
+        self.contains(|expression| expression == node.0.as_ref())
+    }
+
     fn new(expression: Expression) -> Self {
+        crate::interrupt::count_work(crate::interrupt::WorkKind::SqlInternRequests);
         let mut hash = DefaultHasher::new();
         expression.hash(&mut hash);
         let fingerprint = hash.finish();
@@ -429,11 +417,6 @@ impl Sql {
                     && known.nullable() == nullable
                     && *known.0 == expression
             }) {
-                // Before placement a fallible lookup has an evaluation site.
-                // Keep its use edges until the demand pass has resolved them.
-                if known.has_fallible_lookup() {
-                    return Self(Arc::new(expression), known.1, known.2);
-                }
                 return known.clone();
             }
             crate::interrupt::count_work(crate::interrupt::WorkKind::SqlNodes);
@@ -488,13 +471,29 @@ impl Sql {
     }
 
     pub(super) fn native(operation: NativeOp, operands: impl IntoIterator<Item = Self>) -> Self {
-        if let NativeOp::Predicates { and, wrapped } = operation {
-            return Self::predicates(and, wrapped, operands);
+        let operands = operands.into_iter().collect::<Vec<_>>();
+        match operation {
+            NativeOp::IsNull { negated, .. } if operands[0].is_literal_null() => {
+                return Self::bool(!negated);
+            }
+            NativeOp::Unary { op: Unary::Not, .. } => {
+                if let Some(value) = operands[0].constant_bool() {
+                    return Self::bool(!value);
+                }
+            }
+            NativeOp::Case { simple, fallback } => {
+                let start = usize::from(simple);
+                let end = operands.len() - usize::from(fallback);
+                return Self::native_case(
+                    simple.then(|| operands[0].clone()),
+                    operands[start..end].chunks_exact(2)
+                        .map(|pair| (pair[0].clone(), pair[1].clone())),
+                    fallback.then(|| operands[end].clone()),
+                );
+            }
+            _ => {}
         }
-        Self::new(Expression::Native(
-            operation,
-            operands.into_iter().collect(),
-        ))
+        Self::new(Expression::Native(operation, operands))
     }
 
     pub(super) fn literal(literal: Literal) -> Self {
@@ -651,6 +650,22 @@ impl Sql {
         )
     }
 
+    /// A failed permission forbids the operation regardless of the other
+    /// test. Otherwise preserve CASE order and treat NULL as unselected.
+    pub(super) fn permission_and(test: Self, next: Self) -> Self {
+        if next.constant_bool() == Some(false) {
+            return next;
+        }
+        Self::native_case(None, [(test, next)], Some(Self::bool(false)))
+    }
+
+    pub(super) fn permission_or(test: Self, next: Self) -> Self {
+        if next.constant_bool() == Some(true) {
+            return next;
+        }
+        Self::native_case(None, [(test, Self::bool(true))], Some(next))
+    }
+
     pub(super) fn native_case(
         base: Option<Self>,
         arms: impl IntoIterator<Item = (Self, Self)>,
@@ -674,15 +689,38 @@ impl Sql {
         if kept.is_empty() {
             return fallback.unwrap_or_else(Self::null);
         }
-        Self::native(
-            NativeOp::Case {
-                simple: base.is_some(),
-                fallback: fallback.is_some(),
-            },
-            base.into_iter()
-                .chain(kept.into_iter().flat_map(|(when, then)| [when, then]))
-                .chain(fallback),
-        )
+        if base.is_none() {
+            if let [(when, then)] = kept.as_slice() {
+                if let (Some(yes), Some(no)) =
+                    (then.constant_bool(), fallback.as_ref().and_then(Self::constant_bool))
+                {
+                    if yes != no && when.physical() == PhysicalType::Bool {
+                        let selected = if when.nullable() {
+                            Self::native(NativeOp::Coalesce, [when.clone(), Self::bool(false)])
+                        } else {
+                            when.clone()
+                        };
+                        return if yes { selected } else { Self::unary(Unary::Not, selected, true) };
+                    }
+                }
+            }
+        }
+        if base.as_ref().is_none_or(|value| !value.may_raise())
+            && kept.iter().all(|(when, then)| {
+                !when.may_raise() && fallback.as_ref().map_or_else(
+                    || then.is_untyped_null(),
+                    |value| then == value,
+                )
+            })
+        {
+            return fallback.unwrap_or_else(Self::null);
+        }
+        let operation = NativeOp::Case { simple: base.is_some(), fallback: fallback.is_some() };
+        let operands = base.into_iter()
+            .chain(kept.into_iter().flat_map(|(when, then)| [when, then]))
+            .chain(fallback)
+            .collect();
+        Self::new(Expression::Native(operation, operands))
     }
 
     pub(super) fn window(
@@ -704,19 +742,7 @@ impl Sql {
     }
 
     pub(super) fn value(operation: ValueOp, operands: impl IntoIterator<Item = Self>) -> Self {
-        let mut operands = operands.into_iter().collect::<Vec<_>>();
-        if matches!(operation, ValueOp::JsonScalar | ValueOp::Display(_))
-            && matches!(
-                operands[0].physical(),
-                PhysicalType::Decimal
-                    | PhysicalType::Double
-                    | PhysicalType::Bool
-                    | PhysicalType::Variant
-            )
-        {
-            operands[0] = operands[0].clone().component(None);
-        }
-        Self::new(Expression::Value(operation, operands))
+        Self::new(Expression::Value(operation, operands.into_iter().collect()))
     }
 
     pub(super) fn null() -> Self {
@@ -741,7 +767,7 @@ impl Sql {
             return true;
         }
         match self.0.as_ref() {
-            Expression::Shared(_, value) | Expression::Alias { value, .. } => {
+            Expression::Alias { value, .. } => {
                 value.nulls_with(input)
             }
             Expression::Value(ValueOp::Scalar { .. } | ValueOp::Cast(_), parts)
@@ -753,7 +779,6 @@ impl Sql {
     pub(super) fn case(branches: impl IntoIterator<Item = (Self, Self)>, fallback: Self) -> Self {
         fn carrier(value: &Sql) -> &Sql {
             match value.0.as_ref() {
-                Expression::Shared(_, value) => carrier(value),
                 Expression::Value(ValueOp::Scalar { .. }, parts) => carrier(&parts[0]),
                 _ => value,
             }
@@ -829,204 +854,6 @@ impl Sql {
         })
     }
 
-    pub(super) fn shared(self, key: usize) -> Self {
-        self.marked(SharedKey::Planned(key))
-    }
-
-    pub(super) fn marked(self, key: SharedKey) -> Self {
-        let key = match key {
-            SharedKey::Component(_) => SharedKey::Component(self.clone()),
-            key => key,
-        };
-        Self::new(Expression::Shared(key, self))
-    }
-
-    pub(super) fn component(self, guard: Option<&Sql>) -> Self {
-        if guard.is_none()
-            && matches!(
-                self.0.as_ref(),
-                Expression::Shared(SharedKey::Component(_), _)
-            )
-        {
-            return self;
-        }
-        if self.as_column().is_some() || self.constant().is_some() || self.is_literal_null() {
-            return self;
-        }
-        if !self.row_dependent() {
-            return self;
-        }
-        let value = match guard {
-            Some(guard) => Self::case([(guard.clone(), self)], Self::null()),
-            None => self,
-        };
-        value.clone().marked(SharedKey::Component(value))
-    }
-
-    /// Repeated computations that are needed for every result of this
-    /// expression. A guarded arm alone does not establish that property.
-    pub(super) fn required_shared(
-        &self,
-        memo: &mut HashMap<Sql, HashSet<SharedKey>>,
-        assumed: Option<&Sql>,
-    ) -> HashSet<SharedKey> {
-        if let Some(required) = memo.get(self) {
-            return required.clone();
-        }
-        let required = match self.0.as_ref() {
-            Expression::Shared(key, value) => {
-                let mut required = value.required_shared(memo, assumed);
-                required.insert(key.clone());
-                required
-            }
-            Expression::Alias { value, .. } | Expression::GroupAggregate(value) => {
-                value.required_shared(memo, assumed)
-            }
-            Expression::Value(ValueOp::Scalar { .. }, parts) => parts[0].required_shared(memo, assumed),
-            // A scalar cast reads its scalar input. Composite casts may select
-            // only a shape, so they do not establish payload demand here.
-            Expression::Value(ValueOp::Cast(_), parts)
-                if parts[0].physical() != PhysicalType::Variant =>
-            {
-                parts[0].required_shared(memo, assumed)
-            }
-            // The caller already proved this selecting condition on the
-            // rows of this evaluation site. A nested choice with the same
-            // guard also needs its selected value there.
-            Expression::Value(ValueOp::Case, parts)
-                if parts.len() == 3 && Some(&parts[0]) == assumed && parts[2].is_literal_null() =>
-            {
-                parts[1].required_shared(memo, assumed)
-            }
-            Expression::Value(ValueOp::Case, parts) => {
-                let mut common = parts.last().unwrap().required_shared(memo, assumed);
-                for arm in parts.chunks_exact(2) {
-                    let in_arm = arm[1].required_shared(memo, assumed);
-                    common.retain(|key| in_arm.contains(key));
-                }
-                if parts.len() > 1 {
-                    common.extend(parts[0].required_shared(memo, assumed));
-                }
-                common
-            }
-            Expression::Value(ValueOp::Arithmetic(_), parts) => {
-                let fixed = |value: &Sql| {
-                    matches!(
-                        value.constant(),
-                        Some(Literal::Integer(_) | Literal::Decimal(_))
-                    )
-                };
-                let mut left = parts[0].required_shared(memo, assumed);
-                let right = parts[1].required_shared(memo, assumed);
-                if fixed(&parts[0]) || fixed(&parts[1]) {
-                    left.extend(right);
-                } else {
-                    left.retain(|key| right.contains(key));
-                }
-                left
-            }
-            Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
-                let offset = usize::from(*simple);
-                let mut common = if *fallback {
-                    parts.last().unwrap().required_shared(memo, assumed)
-                } else {
-                    HashSet::new()
-                };
-                for arm in parts[offset..].chunks_exact(2) {
-                    let keys = arm[1].required_shared(memo, assumed);
-                    common.retain(|key| keys.contains(key));
-                }
-                common.extend(parts[0].required_shared(memo, assumed));
-                common
-            }
-            // The first operand is always evaluated; later operands are guarded
-            // by preceding nulls and do not establish unconditional demand.
-            Expression::Native(NativeOp::Coalesce, parts)
-            | Expression::Value(ValueOp::Coalesce, parts) => parts[0].required_shared(memo, assumed),
-            Expression::Native(_, parts) => parts
-                .iter()
-                .flat_map(|part| part.required_shared(memo, assumed))
-                .collect(),
-            _ => HashSet::new(),
-        };
-        memo.insert(self.clone(), required.clone());
-        required
-    }
-
-    pub(super) fn visit_shared(
-        &self,
-        seen: &mut HashSet<*const Expression>,
-        visit: &mut impl FnMut(SharedKey, &Sql),
-    ) {
-        if !seen.insert(Arc::as_ptr(&self.0)) {
-            if let Expression::Shared(key, value) = self.0.as_ref() {
-                visit(key.clone(), value);
-            }
-            return;
-        }
-        match self.0.as_ref() {
-            Expression::Alias { value, .. } | Expression::GroupAggregate(value) => {
-                value.visit_shared(seen, visit);
-            }
-            Expression::Shared(key, value) => {
-                value.visit_shared(seen, visit);
-                visit(key.clone(), value);
-            }
-            Expression::Value(_, values) | Expression::Native(_, values) => {
-                for value in values {
-                    value.visit_shared(seen, visit);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// A single selected arm with a NULL fallback can be materialized under
-    /// its existing condition. Alias and carrier annotations keep that scope.
-    pub(super) fn guarded_arm(&self) -> Option<(&Sql, &Sql)> {
-        match self.0.as_ref() {
-            Expression::Alias { value, .. } | Expression::Shared(_, value) => value.guarded_arm(),
-            Expression::Value(ValueOp::Scalar { .. }, parts) => parts[0].guarded_arm(),
-            Expression::Value(ValueOp::Case, parts) => {
-                let [guard, value, fallback] = parts.as_slice() else {
-                    return None;
-                };
-                matches!(fallback.0.as_ref(), Expression::Value(ValueOp::Null, _))
-                    .then_some((guard, value))
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn replace_shared(&self, replace: &impl Fn(SharedKey) -> Option<Sql>) -> Self {
-        fn visit(
-            sql: &Sql,
-            replace: &impl Fn(SharedKey) -> Option<Sql>,
-            memo: &mut HashMap<*const Expression, Sql>,
-        ) -> Sql {
-            let node = Arc::as_ptr(&sql.0);
-            if let Some(known) = memo.get(&node) {
-                return known.clone();
-            }
-            let value = match sql.0.as_ref() {
-                Expression::Shared(key, value) => replace(key.clone())
-                    .unwrap_or_else(|| visit(value, replace, memo).marked(key.clone())),
-                Expression::Alias { name, value } => visit(value, replace, memo).aliased(name),
-                Expression::GroupAggregate(value) => visit(value, replace, memo).group_aggregate(),
-                Expression::Native(op, values) => {
-                    Sql::native(*op, values.iter().map(|value| visit(value, replace, memo)))
-                }
-                Expression::Value(op, values) => {
-                    Sql::value(*op, values.iter().map(|value| visit(value, replace, memo)))
-                }
-                _ => sql.clone(),
-            };
-            memo.insert(node, value.clone());
-            value
-        }
-        visit(self, replace, &mut HashMap::new())
-    }
-
     pub(super) fn all_columns(relation: &str) -> Self {
         Self::new(Expression::AllColumns(relation.into()))
     }
@@ -1054,19 +881,22 @@ impl Sql {
     }
 
     pub(super) fn contains(&self, predicate: impl Fn(&Expression) -> bool) -> bool {
+        self.any_node(|node| predicate(&node.0))
+    }
+
+    fn any_node(&self, predicate: impl Fn(&Self) -> bool) -> bool {
         let mut seen = HashSet::new();
         let mut pending = vec![self];
         while let Some(value) = pending.pop() {
-            if !seen.insert(Arc::as_ptr(&value.0)) {
+            if !seen.insert(value.1) {
                 continue;
             }
-            if predicate(&value.0) {
+            if predicate(value) {
                 return true;
             }
             match value.0.as_ref() {
                 Expression::Alias { value, .. }
-                | Expression::GroupAggregate(value)
-                | Expression::Shared(_, value) => pending.push(value),
+                | Expression::GroupAggregate(value) => pending.push(value),
                 Expression::Value(_, parts) | Expression::Native(_, parts) => pending.extend(parts),
                 _ => {}
             }
@@ -1111,9 +941,9 @@ impl Sql {
         fn walk(
             value: &Sql,
             visit: &mut impl FnMut(&ColumnRef),
-            seen: &mut HashSet<*const Expression>,
+            seen: &mut HashSet<SqlId>,
         ) {
-            if !seen.insert(Arc::as_ptr(&value.0)) {
+            if !seen.insert(value.1) {
                 return;
             }
             match value.0.as_ref() {
@@ -1127,8 +957,7 @@ impl Sql {
                     lookup.visit_probes(&mut |probe| walk(probe, visit, seen))
                 }
                 Expression::Alias { value, .. }
-                | Expression::GroupAggregate(value)
-                | Expression::Shared(_, value) => walk(value, visit, seen),
+                | Expression::GroupAggregate(value) => walk(value, visit, seen),
                 Expression::Value(_, parts) | Expression::Native(_, parts) => {
                     for part in parts {
                         walk(part, visit, seen);
@@ -1143,10 +972,10 @@ impl Sql {
         fn rewrite(
             value: &Sql,
             map: &impl Fn(&ColumnRef) -> Option<Sql>,
-            memo: &mut HashMap<*const Expression, Option<Sql>>,
+            memo: &mut HashMap<SqlId, Option<Sql>>,
         ) -> Option<Sql> {
-            let address = Arc::as_ptr(&value.0);
-            if let Some(replacement) = memo.get(&address) {
+            let identity = value.1;
+            if let Some(replacement) = memo.get(&identity) {
                 return replacement.clone();
             }
             let replacement = match value.0.as_ref() {
@@ -1156,9 +985,6 @@ impl Sql {
                 | Expression::Parameter { .. } => None,
                 Expression::Alias { name, value } => {
                     rewrite(value, map, memo).map(|value| value.aliased(name))
-                }
-                Expression::Shared(key, value) => {
-                    rewrite(value, map, memo).map(|value| value.marked(key.clone()))
                 }
                 Expression::GroupAggregate(value) => {
                     rewrite(value, map, memo).map(Sql::group_aggregate)
@@ -1195,7 +1021,7 @@ impl Sql {
                     }
                 }
             };
-            memo.insert(address, replacement.clone());
+            memo.insert(identity, replacement.clone());
             replacement
         }
         if let Some(replacement) = rewrite(self, map, &mut HashMap::new()) {
@@ -1251,7 +1077,7 @@ impl Guard {
                 [(outer.condition(), test)],
                 Sql::bool(false).typed(PhysicalType::Bool),
             )
-            .component(None)
+
         } else {
             test
         }
@@ -1568,19 +1394,14 @@ impl Select {
             let RelationRef::Cte(name) = &input.relation else {
                 continue;
             };
-            match input.alias.as_deref() {
-                Some(alias) if !whole.contains(alias) => {
-                    let names = used.remove(alias).unwrap_or_default();
-                    if let Columns::Named(existing) = requirements
-                        .entry(name.clone())
-                        .or_insert_with(|| Columns::Named(HashSet::new()))
-                    {
-                        existing.extend(names);
-                    }
-                }
-                _ => {
-                    requirements.insert(name.clone(), Columns::All);
-                }
+            let alias = input.alias.as_deref().unwrap_or(name);
+            if whole.contains(alias) {
+                requirements.insert(name.clone(), Columns::All);
+            } else if let Columns::Named(existing) = requirements
+                .entry(name.clone())
+                .or_insert_with(|| Columns::Named(HashSet::new()))
+            {
+                existing.extend(used.remove(alias).unwrap_or_default());
             }
         }
     }
@@ -1642,6 +1463,7 @@ impl Query {
     }
 
     fn new(node: Node) -> Self {
+        crate::interrupt::count_work(crate::interrupt::WorkKind::SqlInternRequests);
         intern(|table| {
             if let Some((known, &id)) = table.queries.get_key_value(&node) {
                 return Self(known.clone(), id);
@@ -1720,12 +1542,7 @@ impl Query {
 
     fn output_names(&self) -> Option<Vec<&str>> {
         match self.0.as_ref() {
-            Node::Select(select)
-                if !select.projection.iter().any(Sql::contains_group_aggregate) =>
-            {
-                select.projection.iter().map(Sql::output_name).collect()
-            }
-            Node::Select(_) => None,
+            Node::Select(select) => select.projection.iter().map(Sql::output_name).collect(),
             Node::Union { inputs, .. } => {
                 let names = inputs.first()?.output_names()?;
                 inputs
@@ -1737,10 +1554,64 @@ impl Query {
         }
     }
 
+    fn output_projection(&self) -> Option<&[Sql]> {
+        match self.0.as_ref() {
+            Node::Select(select) => Some(&select.projection),
+            Node::Union { inputs, .. } => inputs.first()?.output_projection(),
+        }
+    }
+
+    fn unread_columns(&self, needed: &Columns) -> u64 {
+        let Columns::Named(needed) = needed else { return 0 };
+        self.output_projection().into_iter().flatten().filter(|value| {
+            value.output_name().is_none_or(|name| name != "__row" && !needed.contains(name))
+        }).count() as u64
+    }
+
+    /// The keys of DISTINCT determine row identity inside the relation.
+    /// Only expose the named outputs that the enclosing query reads.
+    fn project_distinct(self, needed: &Columns, stages: &mut DistinctInputs) -> Self {
+        let (Columns::Named(needed), Some(fields)) = (needed, self.output_projection()) else {
+            return self;
+        };
+        let Some(keys) = fields.iter().map(|value| {
+            let name = value.output_name()?;
+            Some(Sql::column_like("distinct_rows", name, value))
+        }).collect::<Option<Vec<_>>>() else {
+            return self;
+        };
+        let mut projection = keys.iter()
+            .filter(|value| needed.contains(value.output_name().unwrap()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if projection.len() == keys.len() {
+            return self;
+        }
+        if projection.is_empty() {
+            projection.push(Sql::int(1).aliased("__row"));
+        }
+        let input = match self.0.as_ref() {
+            Node::Select(select) => {
+                let mut select = select.clone();
+                debug_assert!(select.clauses.iter().all(|clause| {
+                    !matches!(clause, Clause::Order(_) | Clause::Limit(_))
+                }));
+                select.distinct = false;
+                select.query()
+            }
+            Node::Union { inputs, .. } => Self::union(inputs.clone(), true),
+        };
+        let mut select = Select::new(projection);
+        select.from = Some(From::aliased(stages.place(input, &keys), "distinct_rows"));
+        select.clauses.push(Clause::Group(keys));
+        select.query()
+    }
+
     fn retain_outputs(
         &self,
         needed: &Columns,
         requirements: &mut HashMap<String, Columns>,
+        stages: &mut DistinctInputs,
     ) -> Self {
         match self.0.as_ref() {
             Node::Select(select) => {
@@ -1752,33 +1623,30 @@ impl Query {
                             .iter()
                             .all(|value| value.output_name().is_some())
                     {
-                        let used_aggregates = select
-                            .projection
-                            .iter()
-                            .filter_map(|projection| match projection.0.as_ref() {
-                                Expression::Alias { name, value }
-                                    if needed.contains(name)
-                                        && matches!(
-                                            value.0.as_ref(),
-                                            Expression::GroupAggregate(_)
-                                        ) =>
-                                {
-                                    Some(value.clone())
-                                }
-                                _ => None,
-                            })
-                            .collect::<HashSet<_>>();
-                        select.projection.retain(|value| {
-                            if needed.contains(value.output_name().unwrap()) {
-                                return true;
-                            }
-                            if let Expression::Alias { value, .. } = value.0.as_ref() {
-                                if used_aggregates.contains(value) {
-                                    return false;
-                                }
-                            }
-                            value.contains_group_aggregate()
+                        let has_group = select.clauses.iter().any(|clause| {
+                            matches!(clause, Clause::Group(_) | Clause::GroupingSets { .. })
                         });
+                        let single_group = !has_group
+                            && select.projection.iter().any(Sql::contains_group_aggregate);
+                        select.projection.retain(|value| needed.contains(value.output_name().unwrap()));
+                        if single_group && !select.projection.iter().any(Sql::contains_group_aggregate) {
+                            // Ungrouped aggregation has one row even for an empty input.
+                            // Keep that cardinality when all of the actual measures are dead.
+                            let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
+                            if let Some(first) = select.projection.first_mut() {
+                                let (name, value) = match first.0.as_ref() {
+                                    Expression::Alias { name, value } => (name.as_str(), value.clone()),
+                                    _ => (first.output_name().unwrap(), first.clone()),
+                                };
+                                let exists = Sql::compare(
+                                    Binary::Operator(Operator::GreaterEqual),
+                                    count, Sql::int(0), true,
+                                );
+                                *first = Sql::native_case(None, [(exists, value)], None).aliased(name);
+                            } else {
+                                select.projection.push(count.aliased("__row"));
+                            }
+                        }
                         if select.projection.is_empty() {
                             select.projection.push(Sql::int(1).aliased("__row"));
                         }
@@ -1786,22 +1654,23 @@ impl Query {
                 }
                 select.prune_lookups();
                 select.require_inputs(requirements);
-                select.query()
+                let distinct = select.distinct;
+                let query = select.query();
+                if distinct { query.project_distinct(needed, stages) } else { query }
             }
             Node::Union { inputs, all } => {
-                // UNION DISTINCT counts rows by their whole projection.
-                let needed = if *all && self.output_names().is_some() {
+                let branch_outputs = if *all && self.output_names().is_some() {
                     needed
                 } else {
                     &Columns::All
                 };
-                Self::union(
-                    inputs
-                        .iter()
-                        .map(|input| input.retain_outputs(needed, requirements))
+                let query = Self::union(
+                    inputs.iter()
+                        .map(|input| input.retain_outputs(branch_outputs, requirements, stages))
                         .collect(),
                     *all,
-                )
+                );
+                if *all { query } else { query.project_distinct(needed, stages) }
             }
         }
     }
@@ -1812,6 +1681,28 @@ impl Query {
         } else {
             Self::new(Node::Union { inputs, all })
         }
+    }
+}
+
+#[derive(Default)]
+struct DistinctInputs {
+    pending: Vec<(String, Query)>,
+    sequence: usize,
+}
+
+impl DistinctInputs {
+    fn place(&mut self, input: Query, keys: &[Sql]) -> RelationRef {
+        let needed = Columns::Named(keys.iter()
+            .map(|key| key.output_name().unwrap().to_owned())
+            .collect());
+        crate::interrupt::count_work_units(
+            crate::interrupt::WorkKind::UnreadCteColumns,
+            input.unread_columns(&needed),
+        );
+        self.sequence += 1;
+        let name = numbered_name("__typeql_distinct_input_", self.sequence);
+        self.pending.push((name.clone(), input));
+        RelationRef::Cte(name)
     }
 }
 
@@ -2855,16 +2746,25 @@ pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
     let (ctes, query) = remove_constant_join_keys(ctes, query);
     let (ctes, query) = reuse_input_lookup(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
+    let (ctes, query) = share::share_physical_expressions(ctes, query)?;
     let mut requirements = HashMap::new();
-    let query = query.retain_outputs(&Columns::All, &mut requirements);
+    let mut stages = DistinctInputs::default();
+    let query = query.retain_outputs(&Columns::All, &mut requirements, &mut stages);
     query.validate_joins()?;
-    let mut normalized = Vec::new();
+    let mut normalized = stages.pending.drain(..).rev().collect::<Vec<_>>();
     for (name, input) in ctes.iter().rev() {
         if let Some(needed) = requirements.remove(name) {
-            let input = input.retain_outputs(&needed, &mut requirements);
-            input.validate_joins()?;
-            normalized.push((name, input));
+            let input = input.retain_outputs(&needed, &mut requirements, &mut stages);
+            crate::interrupt::count_work_units(
+                crate::interrupt::WorkKind::UnreadCteColumns,
+                input.unread_columns(&needed),
+            );
+            normalized.push((name.clone(), input));
+            normalized.extend(stages.pending.drain(..).rev());
         }
+    }
+    for (_, input) in &normalized {
+        input.validate_joins()?;
     }
     printer::print_query(&normalized, &query)
 }

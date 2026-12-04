@@ -1,11 +1,14 @@
 //! The Snowflake printer for relational and scalar nodes.
 use super::Binary;
 use super::{
-    Call, Clause, Expression, From, JoinClause, Literal, NativeOp, Node, Query, RelationRef,
-    Result, Sql, Unary, ValueOp,
+    share, Call, Clause, Expression, From, JoinClause, Literal, NativeOp, Node, Query, RelationRef,
+    Result, Sql, SqlId, Unary, ValueOp,
 };
+use crate::interrupt::{check_plan_capacity, count_work_units, planning_charge, WorkKind};
 use crate::model::PhysicalType as P;
+use std::collections::HashMap;
 use std::fmt;
+use typeql_protocol::protocol::MAX_MESSAGE_BYTES;
 
 pub fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
@@ -52,7 +55,7 @@ impl fmt::Display for Sql {
             Expression::Native(op, parts) => op.print(parts, out),
             Expression::Alias { name, value } => write!(out, "{value} AS {}", quote(name)),
             Expression::AllColumns(relation) => write!(out, "{}.*", quote(relation)),
-            Expression::GroupAggregate(value) | Expression::Shared(_, value) => value.fmt(out),
+            Expression::GroupAggregate(value) => value.fmt(out),
             Expression::Value(operation, parts) => print_value(*operation, parts, out),
             Expression::Column(column) => {
                 write!(out, "{}.{}", quote(&column.relation), quote(&column.name))
@@ -201,14 +204,18 @@ impl fmt::Display for Query {
     }
 }
 
-fn render_query(query: &Query) -> Result<String> {
+fn output_limit() -> crate::CoreError {
+    crate::CoreError::Limit(crate::interrupt::sql_output_limit_message())
+}
+
+fn render_query(query: &Query, remaining: usize) -> Result<String> {
     use std::fmt::Write;
     // fmt cannot return CoreError. Keep cancellation in the local sink;
     // output byte count does not consume translation work.
-    #[derive(Default)]
     struct Output {
         text: String,
         failure: Option<crate::CoreError>,
+        remaining: usize,
     }
     impl Write for Output {
         fn write_str(&mut self, text: &str) -> fmt::Result {
@@ -216,11 +223,16 @@ fn render_query(query: &Query) -> Result<String> {
                 self.failure = Some(error);
                 return Err(fmt::Error);
             }
+            let Some(remaining) = self.remaining.checked_sub(text.len()) else {
+                self.failure = Some(output_limit());
+                return Err(fmt::Error);
+            };
+            self.remaining = remaining;
             self.text.push_str(text);
             Ok(())
         }
     }
-    let mut output = Output::default();
+    let mut output = Output { text: String::new(), failure: None, remaining };
     write!(&mut output, "{query}").map_err(|_| {
         output
             .failure
@@ -459,23 +471,128 @@ fn print_cast(
     }
 }
 
-pub(super) fn print_query(reversed_ctes: &[(&String, Query)], query: &Query) -> Result<String> {
-    if reversed_ctes.is_empty() {
-        return render_query(query);
+pub(super) fn print_query(reversed_ctes: &[(String, Query)], query: &Query) -> Result<String> {
+    let mut nodes = HashMap::new();
+    let mut queries = HashMap::new();
+    let mut size = Expanded::default();
+    for query in reversed_ctes.iter().map(|(_, query)| query).chain(std::iter::once(query)) {
+        size = size.add(expanded_query(query, &mut nodes, &mut queries)?);
+        size.check()?;
     }
-    let with = reversed_ctes
-        .iter()
-        .rev()
-        .map(|(name, input)| {
-            Ok(format!(
-                "{} AS (\n{}\n)",
-                quote(name),
-                indent(&render_query(input)?)
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?
-        .join(",\n\n");
-    Ok(format!("WITH\n{with}\n\n{}", render_query(query)?))
+    let mut sql = String::new();
+    if !reversed_ctes.is_empty() {
+        sql.push_str("WITH\n");
+        for (index, (name, input)) in reversed_ctes.iter().rev().enumerate() {
+            if index > 0 {
+                sql.push_str(",\n\n");
+            }
+            let prefix = format!("{} AS (\n", quote(name));
+            let remaining = MAX_MESSAGE_BYTES.checked_sub(sql.len() + prefix.len() + 2)
+                .ok_or_else(output_limit)?;
+            let body = indent(&render_query(input, remaining)?);
+            if body.len() > remaining {
+                return Err(output_limit());
+            }
+            sql.push_str(&prefix);
+            sql.push_str(&body);
+            sql.push_str("\n)");
+        }
+        sql.push_str("\n\n");
+    }
+    let remaining = MAX_MESSAGE_BYTES.checked_sub(sql.len()).ok_or_else(output_limit)?;
+    sql.push_str(&render_query(query, remaining)?);
+    count_work_units(WorkKind::SqlPrintedNodes, size.nodes as u64);
+    Ok(sql)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Expanded {
+    nodes: usize,
+    minimum_bytes: usize,
+}
+
+impl Expanded {
+    fn add(self, other: Self) -> Self {
+        Self {
+            nodes: self.nodes.saturating_add(other.nodes),
+            minimum_bytes: self.minimum_bytes.saturating_add(other.minimum_bytes),
+        }
+    }
+
+    fn check(self) -> Result<()> {
+        check_plan_capacity(self.nodes)?;
+        if self.minimum_bytes > MAX_MESSAGE_BYTES {
+            return Err(output_limit());
+        }
+        Ok(())
+    }
+}
+
+/// Count repeated visits using the interned DAG, in the same units as the
+/// printer's work budget. No expanded expression or text is built here.
+fn expanded_query(
+    query: &Query,
+    nodes: &mut HashMap<SqlId, Expanded>,
+    queries: &mut HashMap<usize, Expanded>,
+) -> Result<Expanded> {
+    fn expanded(value: &Sql, nodes: &mut HashMap<SqlId, Expanded>) -> Result<Expanded> {
+        if let Some(&size) = nodes.get(&value.1) {
+            return Ok(size);
+        }
+        planning_charge(1)?;
+        // Quoting can add bytes, and render_query checks the exact length.
+        let minimum_bytes = match value.0.as_ref() {
+            Expression::GroupAggregate(_) | Expression::Value(ValueOp::Scalar { .. } | ValueOp::WindowResult, _) => 0,
+            Expression::Column(column) => column.relation.len() + column.name.len() + 5,
+            Expression::Alias { name, .. } => name.len() + 6,
+            Expression::Literal(Literal::Text(value)) => value.len() + 2,
+            Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
+                let arms = (parts.len() - usize::from(*simple) - usize::from(*fallback)) / 2;
+                "CASE END".len() + arms * " WHEN  THEN ".len()
+            }
+            Expression::Native(NativeOp::Predicates { .. }, parts) if parts.len() <= 1 => 0,
+            _ => 1,
+        };
+        let mut size = Expanded { nodes: 1, minimum_bytes };
+        for input in share::inputs(value) {
+            size = size.add(expanded(input, nodes)?);
+        }
+        size.check()?;
+        nodes.insert(value.1, size);
+        Ok(size)
+    }
+
+    if let Some(&size) = queries.get(&query.1) {
+        return Ok(size);
+    }
+    planning_charge(1)?;
+    let mut size = Expanded::default();
+    match query.0.as_ref() {
+        Node::Select(select) => {
+            for value in select.projection.iter().chain(select.clauses.iter().flat_map(Clause::expressions)) {
+                size = size.add(expanded(value, nodes)?);
+            }
+            for source in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
+                if let RelationRef::Flatten(value) = &source.relation {
+                    size = size.add(expanded(value, nodes)?);
+                }
+            }
+            for join in &select.joins {
+                if let JoinClause::Equal { keys, .. } = join {
+                    for key in keys {
+                        size = size.add(expanded(&key.probe, nodes)?);
+                    }
+                }
+            }
+        }
+        Node::Union { inputs, .. } => {
+            for input in inputs {
+                size = size.add(expanded_query(input, nodes, queries)?);
+            }
+        }
+    }
+    queries.insert(query.1, size);
+    Ok(size)
 }
 
 fn function_name(function: Call) -> &'static str {

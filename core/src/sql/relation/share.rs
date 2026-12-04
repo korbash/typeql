@@ -1,175 +1,13 @@
-//! Repeated row subexpressions are computed once, in a stage under the
-//! select that reads them (architecture §3.10, «Нормализация»).
+//! Place repeated expressions that can be read unconditionally on their
+//! row population (architecture §3.10, «Нормализация»).
 use super::super::numbered_name;
-use super::SharedKey;
 use super::*;
-use std::collections::BTreeMap;
-
-#[derive(Default)]
-struct Declarations {
-    visits: HashMap<*const Expression, u8>,
-    reads: HashMap<SharedKey, usize>,
-    order: Vec<(SharedKey, Sql)>,
-}
-
-impl Declarations {
-    fn read(&mut self, value: &Sql) {
-        if let Expression::Shared(key, definition) = value.0.as_ref() {
-            let reads = self.reads.entry(key.clone()).or_default();
-            *reads += 1;
-            if *reads == 1 {
-                self.read(definition);
-                self.order.push((key.clone(), definition.clone()));
-            }
-            return;
-        }
-        let visits = self.visits.entry(Arc::as_ptr(&value.0)).or_default();
-        if *visits >= 2 {
-            return;
-        }
-        *visits += 1;
-        match value.0.as_ref() {
-            Expression::Alias { value, .. } | Expression::GroupAggregate(value) => self.read(value),
-            Expression::Native(_, inputs) | Expression::Value(_, inputs) => {
-                for input in inputs {
-                    self.read(input);
-                }
-                if matches!(value.0.as_ref(), Expression::Value(ValueOp::JsonScalar, _))
-                    && inputs[0].physical() == PhysicalType::Variant
-                {
-                    self.read(&inputs[1]);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn needs_column(reads: &HashMap<SharedKey, usize>, key: &SharedKey, value: &Sql) -> bool {
-    reads.get(key).copied().unwrap_or_default() > 1
-        && value.row_dependent()
-        && value.as_column().is_none()
-        && !value.contains_group_aggregate()
-}
-
-fn row_inputs(
-    value: &Sql,
-    bound: &HashSet<SharedKey>,
-    column: &mut impl FnMut(&ColumnRef),
-    shared: &mut impl FnMut(&SharedKey),
-) {
-    let mut pending = vec![value];
-    let mut seen = HashSet::new();
-    while let Some(value) = pending.pop() {
-        if !seen.insert(Arc::as_ptr(&value.0)) {
-            continue;
-        }
-        match value.0.as_ref() {
-            Expression::Column(input) => column(input),
-            Expression::Shared(key, _) if bound.contains(key) => shared(key),
-            Expression::Alias { value, .. }
-            | Expression::Shared(_, value)
-            | Expression::GroupAggregate(value) => pending.push(value),
-            Expression::Value(_, inputs) | Expression::Native(_, inputs) => {
-                pending.extend(inputs.iter().rev());
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Bind declared components as soon as all of their input rows are available.
-/// Later lookup probes and guards read these columns across the join boundary.
-fn share_available_components(
-    select: &mut Select,
-    before: usize,
-    overflowable: &dyn Fn(usize) -> bool,
-    cte: &mut dyn FnMut(&Query, &str) -> RelationRef,
-) -> bool {
-    let scope = select
-        .from
-        .iter()
-        .filter_map(|from| from.alias.as_deref())
-        .chain(select.joins[..before].iter().filter_map(JoinClause::alias))
-        .map(str::to_owned)
-        .collect::<HashSet<_>>();
-    let mut declared = Declarations::default();
-    select.expressions_mut(|value| declared.read(value));
-    let mut definitions = BTreeMap::<SharedKey, Sql>::new();
-    for join in &mut select.joins[before..] {
-        join.expressions_mut(&mut |expression| {
-            expression.visit_shared(&mut HashSet::new(), &mut |key, value| {
-                if !matches!(key, SharedKey::Component(_))
-                    || !needs_column(&declared.reads, &key, value)
-                    || value.contains_window()
-                {
-                    return;
-                }
-                let mut available = true;
-                value.visit_columns(&mut |column| available &= scope.contains(&column.relation));
-                if available {
-                    definitions.entry(key).or_insert_with(|| value.clone());
-                }
-            });
-        });
-    }
-    if definitions.is_empty() {
-        return false;
-    }
-    let following = select.joins.split_off(before);
-    let preceding = std::mem::replace(&mut select.joins, following);
-    let mut alias = "g".to_owned();
-    while scope.contains(&alias) || select.joins.iter().any(|join| join.alias() == Some(&alias)) {
-        alias.push('_');
-    }
-    let columns = definitions
-        .iter()
-        .enumerate()
-        .map(|(i, (key, value))| {
-            (
-                key.clone(),
-                Sql::column_like(&alias, &numbered_name("g", i + 1), value),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-    select
-        .expressions_mut(|value| *value = value.replace_shared(&|key| columns.get(&key).cloned()));
-    let mut carried = BTreeMap::<ColumnRef, String>::new();
-    select.expressions_mut(|value| {
-        value.visit_columns(&mut |column| {
-            if scope.contains(&column.relation) {
-                let next = carried.len() + 1;
-                carried
-                    .entry(column.clone())
-                    .or_insert_with(|| numbered_name("c", next));
-            }
-        })
-    });
-    let mut projection = carried
-        .iter()
-        .map(|(column, name)| column.at(&column.relation, &column.name).aliased(name))
-        .collect::<Vec<_>>();
-    for (key, value) in definitions {
-        let column = columns[&key].as_column().expect("declared guard column");
-        projection.push(value.aliased(&column.name));
-    }
-    select.expressions_mut(|value| {
-        value.map_columns(&|column| carried.get(column).map(|name| column.at(&alias, name)))
-    });
-    let mut input = Select::new(projection);
-    input.from = select.from.take();
-    input.joins = preceding;
-    let input = share_row_expressions(input, overflowable, cte);
-    select.from = Some(From::aliased(cte(&input, "guard_input"), &alias));
-    true
-}
 
 /// Project lookup operands before joining. If an operand reads a prior
 /// lookup, only the columns still used above that lookup cross the new
 /// relation boundary.
 pub(in crate::sql) fn finish_select(
     mut select: Select,
-    overflowable: &dyn Fn(usize) -> bool,
     cte: &mut dyn FnMut(&Query, &str) -> RelationRef,
     temporal_lookup: &mut dyn FnMut(
         RelationRef,
@@ -181,7 +19,7 @@ pub(in crate::sql) fn finish_select(
 ) -> Result<Query> {
     select.prune_lookups();
     if select.joins.is_empty() {
-        return Ok(share_row_expressions(select, overflowable, cte));
+        return Ok(select.query());
     }
 
     if select
@@ -196,17 +34,25 @@ pub(in crate::sql) fn finish_select(
     }
 
     let mut stage_index = 0;
-    while let Some(position) = select.joins.iter_mut().position(|join| {
-        matches!(join, JoinClause::Temporal { .. })
-            || join.equality_keys().iter().any(|key| {
-                key.probe.as_column().is_none() && key.probe.physical() != PhysicalType::Variant
-            })
-    }) {
-        let position = if share_available_components(&mut select, position, overflowable, cte) {
-            0
-        } else {
-            position
-        };
+    while let Some(position) = {
+        let mut joined = HashSet::new();
+        select.joins.iter_mut().position(|join| {
+            let new_stage = matches!(join, JoinClause::Temporal { .. })
+                || join.equality_keys().iter().any(|key| {
+                    let mut dependent = false;
+                    key.probe.visit_columns(&mut |column| {
+                        dependent |= joined.contains(&column.relation);
+                    });
+                    dependent
+                        || (key.probe.as_column().is_none()
+                            && key.probe.physical() != PhysicalType::Variant)
+                });
+            if let Some(alias) = join.alias() {
+                joined.insert(alias.to_owned());
+            }
+            new_stage
+        })
+    } {
         stage_index += 1;
         let mut stage_alias = numbered_name("p", stage_index);
         let mut following = select.joins.split_off(position);
@@ -302,7 +148,7 @@ pub(in crate::sql) fn finish_select(
         if !conditions.is_empty() {
             stage.clauses.push(Clause::Where(conditions));
         }
-        let stage = share_row_expressions(stage, overflowable, cte);
+        let stage = stage.query();
         let input = cte(&stage, "lookup_keys");
         if let Some((target, target_alias, fallback, key, carrier)) = temporal {
             let values = temporal_lookup(input.clone(), target, key, fallback, carrier)?;
@@ -316,268 +162,499 @@ pub(in crate::sql) fn finish_select(
         select.from = Some(From::aliased(input, &stage_alias));
     }
 
-    Ok(share_row_expressions(select, overflowable, cte))
+    Ok(select.query())
 }
 
-/// Each subexpression marked shared that the projection reads more than
-/// once becomes a column of a stage CTE. `overflowable` names the shared
-/// values that may fail (arithmetic): such a value is materialized only where
-/// every row requires it, or under the guard of all of its uses.
-pub(in crate::sql) fn share_row_expressions(
-    mut select: Select,
-    overflowable: &dyn Fn(usize) -> bool,
-    cte: &mut dyn FnMut(&Query, &str) -> RelationRef,
-) -> Query {
-    let mut declarations = Declarations::default();
-    for value in select
+fn grouped(select: &Select) -> bool {
+    select
+        .clauses
+        .iter()
+        .any(|clause| matches!(clause, Clause::Group(_) | Clause::GroupingSets { .. }))
+        || select.projection.iter().any(Sql::contains_group_aggregate)
+}
+
+/// Place common row expressions after physical layout, when a read of one
+/// component is distinct from a read of its whole logical value.
+pub(super) fn share_physical_expressions(
+    ctes: Vec<(String, Query)>,
+    output: Query,
+) -> Result<(Vec<(String, Query)>, Query)> {
+    let mut placed = Vec::new();
+    let mut sequence = 0;
+    let mut place = |query: Query, placed: &mut Vec<(String, Query)>| {
+        query.try_rewrite_selects(&mut |select| {
+            place_select(select, &mut |query| {
+                sequence += 1;
+                let name = numbered_name("__typeql_value_", sequence);
+                placed.push((name.clone(), query));
+                RelationRef::Cte(name)
+            })
+        })
+    };
+    for (name, query) in ctes {
+        let query = place(query, &mut placed)?;
+        placed.push((name, query));
+    }
+    let output = place(output, &mut placed)?;
+    Ok((placed, output))
+}
+
+pub(super) fn inputs(value: &Sql) -> &[Sql] {
+    match value.0.as_ref() {
+        Expression::Alias { value, .. } | Expression::GroupAggregate(value) => {
+            std::slice::from_ref(value)
+        }
+        Expression::Native(_, parts) | Expression::Value(_, parts) => parts,
+        _ => &[],
+    }
+}
+
+fn postorder<'a>(
+    value: &'a Sql,
+    seen: &mut HashSet<SqlId>,
+    order: &mut Vec<&'a Sql>,
+) -> Result<()> {
+    if seen.insert(value.1) {
+        crate::interrupt::planning_charge(1 + inputs(value).len())?;
+        for child in inputs(value) {
+            postorder(child, seen, order)?;
+        }
+        order.push(value);
+    }
+    Ok(())
+}
+
+fn simple_read(value: &Sql) -> bool {
+    let literal = |part: &Sql| part.constant().is_some() || part.is_literal_null();
+    let field = |part: &Sql| {
+        matches!(
+            part.0.as_ref(),
+            Expression::Native(NativeOp::Call(Call::Get), parts)
+                if matches!(parts.as_slice(), [source, field]
+                    if source.as_column().is_some() && literal(field))
+        )
+    };
+    let leaf = |part: &Sql| {
+        part.as_column().is_some()
+            || literal(part)
+            || matches!(
+                part.0.as_ref(),
+                Expression::Native(NativeOp::Cast(_), parts)
+                    if parts.len() == 1 && literal(&parts[0])
+            )
+    };
+    if field(value) {
+        return true;
+    }
+    match value.0.as_ref() {
+        Expression::Value(ValueOp::IsNull(_), parts)
+        | Expression::Native(
+            NativeOp::IsNull { .. } | NativeOp::Unary { op: Unary::Not, .. },
+            parts,
+        ) => parts[0].as_column().is_some(),
+        Expression::Value(ValueOp::Equal(_), parts)
+        | Expression::Native(
+            NativeOp::Binary {
+                op:
+                    Binary::NullSafe
+                    | Binary::Operator(
+                        Operator::Equal
+                        | Operator::NotEqual
+                        | Operator::Less
+                        | Operator::LessEqual
+                        | Operator::Greater
+                        | Operator::GreaterEqual,
+                    ),
+                may_raise: false,
+                ..
+            },
+            parts,
+        ) => parts.iter().all(leaf),
+        _ => false,
+    }
+}
+
+/// Children that the SQL expression necessarily reads when it is evaluated.
+fn strict_inputs(value: &Sql) -> &[Sql] {
+    match value.0.as_ref() {
+        Expression::Native(NativeOp::Case { .. } | NativeOp::Coalesce, parts) => {
+            &parts[..parts.len().min(1)]
+        }
+        Expression::Native(
+            NativeOp::Predicates { .. }
+            | NativeOp::Binary {
+                op: Binary::Operator(Operator::And | Operator::Or),
+                ..
+            },
+            _,
+        ) => &[],
+        _ => inputs(value),
+    }
+}
+
+fn aggregate(value: &Sql) -> bool {
+    matches!(
+        value.0.as_ref(),
+        Expression::GroupAggregate(_)
+            | Expression::Native(
+                NativeOp::DistinctCount
+                    | NativeOp::Call(
+                        Call::Count
+                            | Call::Sum
+                            | Call::Avg
+                            | Call::Min
+                            | Call::Max
+                            | Call::Grouping
+                    ),
+                _,
+            )
+    )
+}
+
+fn window(value: &Sql) -> bool {
+    matches!(
+        value.0.as_ref(),
+        Expression::Native(NativeOp::Window { .. }, _)
+    )
+}
+
+/// A filter and a projection read different populations. A guarded filter
+/// use cannot make a fallible projection value available before that filter.
+fn common(order: &[&Sql], roots: &[Sql], filter: &[Sql], grouped: bool) -> HashSet<SqlId> {
+    let mut counts = HashMap::<SqlId, u8>::new();
+    for root in roots.iter().chain(filter) {
+        let count = counts.entry(root.1).or_default();
+        *count = (*count + 1).min(2);
+    }
+
+    let mut late = HashSet::new();
+    for value in order {
+        if aggregate(value)
+            || (grouped && window(value))
+            || inputs(value).iter().any(|child| late.contains(&child.1))
+        {
+            late.insert(value.1);
+        }
+    }
+
+    let mut filter_uses = filter.iter().map(|value| value.1).collect::<HashSet<_>>();
+    let mut filter_strict = filter_uses.clone();
+    let mut strict = roots.iter().map(|value| value.1).collect::<HashSet<_>>();
+    let mut selected = HashSet::new();
+    for &value in order.iter().rev() {
+        let id = value.1;
+        if filter_uses.contains(&id) {
+            filter_uses.extend(inputs(value).iter().map(|part| part.1));
+        }
+        if filter_strict.contains(&id) {
+            filter_strict.extend(strict_inputs(value).iter().map(|part| part.1));
+        }
+        // SQL evaluates these operands on the input rows of the stage even
+        // when a consumer of the resulting aggregate or window is guarded.
+        if !grouped && window(value) {
+            strict.insert(id);
+        }
+        if aggregate(value) || (!grouped && window(value)) {
+            strict.extend(inputs(value).iter().map(|part| part.1));
+        } else if strict.contains(&id) && !late.contains(&id) {
+            strict.extend(strict_inputs(value).iter().map(|part| part.1));
+        }
+
+        let count = counts[&id];
+        let count = if count > 1
+            && value.row_dependent()
+            && !late.contains(&id)
+            && !simple_read(value)
+            && (!value.may_raise()
+                || filter_strict.contains(&id)
+                || (!filter_uses.contains(&id) && strict.contains(&id)))
+            && matches!(value.0.as_ref(), Expression::Native(op, _)
+                if !matches!(op, NativeOp::Order { .. } | NativeOp::Parenthesized))
+        {
+            selected.insert(id);
+            1
+        } else {
+            count
+        };
+        for child in inputs(value) {
+            let reads = counts.entry(child.1).or_default();
+            *reads = (*reads + count).min(2);
+        }
+    }
+    selected
+}
+
+fn dependencies(
+    value: &Sql,
+    selected: &HashSet<SqlId>,
+    seen: &mut HashSet<SqlId>,
+    reads: &mut impl FnMut(&Sql),
+) {
+    if !seen.insert(value.1) {
+        return;
+    }
+    if selected.contains(&value.1)
+        || matches!(
+            value.0.as_ref(),
+            Expression::Column(_) | Expression::FlattenValue
+        )
+    {
+        reads(value);
+    } else {
+        for input in inputs(value) {
+            dependencies(input, selected, seen, reads);
+        }
+    }
+}
+
+fn replace_inputs(
+    value: &Sql,
+    named: &HashMap<SqlId, Sql>,
+    renames: &BTreeMap<SqlId, (Sql, String, usize)>,
+    alias: Option<&str>,
+    memo: &mut HashMap<SqlId, Sql>,
+) -> Sql {
+    if let Some(column) = named.get(&value.1).or_else(|| memo.get(&value.1)) {
+        return column.clone();
+    }
+    let result = match value.0.as_ref() {
+        Expression::Column(_) | Expression::FlattenValue => alias
+            .and_then(|alias| Some(Sql::column_like(alias, &renames.get(&value.1)?.1, value)))
+            .unwrap_or_else(|| value.clone()),
+        Expression::Alias { value, name } => {
+            replace_inputs(value, named, renames, alias, memo).aliased(name)
+        }
+        Expression::GroupAggregate(value) => {
+            replace_inputs(value, named, renames, alias, memo).group_aggregate()
+        }
+        Expression::Native(op, parts) => Sql::native(
+            *op,
+            parts
+                .iter()
+                .map(|part| replace_inputs(part, named, renames, alias, memo)),
+        ),
+        Expression::Value(op, parts) => Sql::value(
+            *op,
+            parts
+                .iter()
+                .map(|part| replace_inputs(part, named, renames, alias, memo)),
+        ),
+        _ => value.clone(),
+    };
+    memo.insert(value.1, result.clone());
+    result
+}
+
+fn place_select(mut select: Select, cte: &mut dyn FnMut(Query) -> RelationRef) -> Result<Query> {
+    let mut filter = Vec::new();
+    select.clauses.retain(|clause| {
+        if let Clause::Where(terms) = clause {
+            filter.extend(terms.iter().cloned());
+            false
+        } else {
+            true
+        }
+    });
+    let roots = select
         .projection
         .iter()
         .chain(select.clauses.iter().flat_map(Clause::expressions))
-    {
-        declarations.read(value);
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    for root in roots.iter().chain(&filter) {
+        postorder(root, &mut seen, &mut order)?;
     }
-    let Declarations {
-        reads: counts,
-        order,
-        ..
-    } = declarations;
-    let may_fail = |key: &SharedKey| match key {
-        SharedKey::Planned(key)
-        | SharedKey::GuardedPlanned(key, _)
-        | SharedKey::VersionedPlanned(key, _) => overflowable(*key),
-        _ => false,
-    };
-    let mut required = HashSet::new();
-    let row_stage = !select
-        .clauses
-        .iter()
-        .any(|clause| matches!(clause, Clause::Group(_)));
-    let mut guarded = HashMap::<SharedKey, Option<Sql>>::new();
-    if order
-        .iter()
-        .any(|(key, _)| counts[key] > 1 && may_fail(key))
-    {
-        let mut memo = HashMap::new();
-        // Component definitions are explicit evaluation sites. Their builders
-        // already retained the selecting CASE; use the existing placement rule
-        // on those definitions, rather than rediscovering guards in formatting.
-        let mask = |key| match key {
-            SharedKey::Component(_) => {
-                Some(Sql::column("component", "value", PhysicalType::Text, true))
-            }
-            _ => None,
-        };
-        let mut sites = select.projection.iter().cloned().collect::<Vec<_>>();
-        sites.extend(order.iter().filter_map(|(key, value)| {
-            matches!(key, SharedKey::Component(_)).then(|| value.clone())
-        }));
-        for value in &sites {
-            required.extend(value.replace_shared(&mask).required_shared(&mut memo, None));
-            let mut arms = Vec::new();
-            let mut at = value;
-            let mut selected = None;
-            while let Some((guard, arm)) = at.guarded_arm() {
-                let guard = match selected {
-                    Some(outer) => Sql::case([(outer, guard.clone())], Sql::bool(false)),
-                    None => guard.clone(),
-                };
-                let mut keys = arm.required_shared(&mut HashMap::new(), Some(&guard));
-                guard.visit_shared(&mut HashSet::new(), &mut |key, _| {
-                    keys.remove(&key);
-                });
-                selected = Some(guard.clone());
-                arms.push((guard, keys));
-                at = arm;
-            }
-            value.visit_shared(&mut HashSet::new(), &mut |key, _| {
-                if counts[&key] == 1 || !may_fail(&key) {
-                    return;
-                }
-                // A filtered projection can contain a nullable reference's
-                // own CASE. Demand belongs to the first enclosing arm that
-                // requires this value, under every preceding selecting test.
-                let condition = arms
-                    .iter()
-                    .find(|(_, keys)| keys.contains(&key))
-                    .map(|(guard, _)| guard.clone());
-                guarded
-                    .entry(key.clone())
-                    .and_modify(|known| {
-                        if *known != condition {
-                            *known = None;
-                        }
-                    })
-                    .or_insert(condition);
-            });
+    let selected = common(&order, &roots, &filter, grouped(&select));
+    if selected.is_empty() {
+        if !filter.is_empty() {
+            select.clauses.insert(0, Clause::Where(filter));
         }
-        for clause in &select.clauses {
-            for expression in clause.expressions() {
-                expression.visit_shared(&mut HashSet::new(), &mut |key, _| {
-                    guarded.remove(&key);
-                });
-            }
-        }
+        return Ok(select.query());
     }
-    // Builders explicitly declare constructed values; no size threshold or
-    // structural hunt is needed. Ordinary cell markers keep their old policy.
-    let order = order
+
+    let definitions = order
         .into_iter()
-        .filter(|(key, value)| {
-            needs_column(&counts, key, value)
-                && (!may_fail(key)
-                    || required.contains(key)
-                    || guarded.get(key).is_some_and(Option::is_some))
+        .filter(|value| selected.contains(&value.1))
+        .map(|value| {
+            let mut reads = Vec::new();
+            let mut seen = HashSet::new();
+            for part in inputs(value) {
+                dependencies(part, &selected, &mut seen, &mut |used| {
+                    reads.push(used.clone())
+                });
+            }
+            (value, reads)
         })
         .collect::<Vec<_>>();
-    if order.is_empty() {
-        return select.query();
+
+    let mut filter_reads = Vec::new();
+    let mut seen = HashSet::new();
+    for term in &filter {
+        dependencies(term, &selected, &mut seen, &mut |used| {
+            filter_reads.push(used.clone())
+        });
     }
-    let mut relations = HashSet::new();
-    select.expressions_mut(|value| {
-        value.visit_columns(&mut |column| {
-            relations.insert(column.relation.clone());
-        })
-    });
-    let mut row_name = "r".to_owned();
-    let mut suffix = 0;
-    while relations.contains(&row_name) {
-        suffix += 1;
-        row_name = numbered_name("r", suffix);
-    }
-    let row_alias = row_name.as_str();
-    let declared = order
+    let mut before = filter_reads
         .iter()
-        .map(|(key, _)| key.clone())
+        .filter(|value| selected.contains(&value.1))
+        .map(|value| value.1)
         .collect::<HashSet<_>>();
+    for (value, reads) in definitions.iter().rev() {
+        if before.contains(&value.1) {
+            before.extend(
+                reads
+                    .iter()
+                    .map(|part| part.1)
+                    .filter(|id| selected.contains(id)),
+            );
+        }
+    }
+
+    let mut depths = HashMap::<SqlId, usize>::new();
+    let mut filter_level = 0;
+    for (value, reads) in &definitions {
+        if before.contains(&value.1) {
+            let level = reads
+                .iter()
+                .filter_map(|read| depths.get(&read.1))
+                .map(|level| level + 1)
+                .max()
+                .unwrap_or(0);
+            depths.insert(value.1, level);
+            filter_level = filter_level.max(level + 1);
+        }
+    }
+
+    let mut levels = BTreeMap::<usize, Vec<(SqlId, Sql)>>::new();
+    let mut raw = BTreeMap::<SqlId, (Sql, String, usize)>::new();
+    let mut last = HashMap::<SqlId, usize>::new();
+    for (value, reads) in definitions {
+        let level = *depths.entry(value.1).or_insert(filter_level);
+        let level = reads
+            .iter()
+            .filter_map(|read| depths.get(&read.1))
+            .map(|depth| depth + 1)
+            .fold(level, usize::max);
+        depths.insert(value.1, level);
+        for child in &reads {
+            mark_read(child, &selected, level, &mut raw, &mut last);
+        }
+        levels
+            .entry(level)
+            .or_default()
+            .push((value.1, value.clone()));
+    }
+
+    if !filter.is_empty() {
+        levels.entry(filter_level).or_default();
+        for used in &filter_reads {
+            mark_read(used, &selected, filter_level, &mut raw, &mut last);
+        }
+    }
+    let mut seen = HashSet::new();
+    for root in &roots {
+        dependencies(root, &selected, &mut seen, &mut |used| {
+            mark_read(used, &selected, usize::MAX, &mut raw, &mut last);
+        });
+    }
+    let mut alias = "v".to_owned();
+    while raw
+        .values()
+        .any(|(value, _, _)| value.as_column().is_some_and(|c| c.relation == alias))
+    {
+        alias.push('_');
+    }
+
     let mut input = Select::new(Vec::new());
     input.from = select.from.take();
     input.joins = std::mem::take(&mut select.joins);
-    if row_stage {
-        select.clauses.retain_mut(|clause| {
-            if let Clause::Where(terms) = clause {
-                let mut early = Vec::new();
-                terms.retain(|term| {
-                    let mut reads_declared = false;
-                    row_inputs(term, &declared, &mut |_| {}, &mut |_| reads_declared = true);
-                    if !reads_declared {
-                        early.push(term.clone());
-                    }
-                    reads_declared
-                });
-                if !early.is_empty() {
-                    input.clauses.push(Clause::Where(early));
-                }
-                !terms.is_empty()
-            } else {
-                true
-            }
-        });
-    }
-    let mut defined = HashMap::<SharedKey, Sql>::new();
-    let mut levels = BTreeMap::<usize, Vec<(SharedKey, Sql)>>::new();
-    let mut depths = HashMap::<SharedKey, usize>::new();
-    let mut last_column_use = BTreeMap::<ColumnRef, (String, usize)>::new();
-    let mut last_shared_use = HashMap::<SharedKey, usize>::new();
-    let mut column_names = HashMap::new();
-    let mut read = |value: &Sql, at: usize| {
-        row_inputs(
-            value,
-            &declared,
-            &mut |column| {
-                let next = column_names.len() + 1;
-                let name = column_names
-                    .entry(column.clone())
-                    .or_insert_with(|| numbered_name("c", next));
-                let entry = last_column_use
-                    .entry(column.clone())
-                    .or_insert((name.clone(), at));
-                entry.1 = entry.1.max(at);
-            },
-            &mut |key| {
-                let last = last_shared_use.entry(key.clone()).or_insert(at);
-                *last = (*last).max(at);
-            },
-        );
-    };
-    for (key, value) in order {
-        let value = match guarded.remove(&key).flatten() {
-            Some(guard) if !required.contains(&key) => Sql::case([(guard, value)], Sql::null()),
-            _ => value,
-        };
-        let mut depth = 0;
-        row_inputs(&value, &declared, &mut |_| {}, &mut |child| {
-            if let Some(level) = depths.get(child) {
-                depth = depth.max(level + 1);
-            }
-        });
-        read(&value, depth);
-        depths.insert(key.clone(), depth);
-        levels.entry(depth).or_default().push((key, value));
-    }
-    for value in select
-        .projection
-        .iter()
-        .chain(select.clauses.iter().flat_map(Clause::expressions))
-    {
-        read(value, usize::MAX);
-    }
-    let rename = |column: &ColumnRef| {
-        column_names
-            .get(column)
-            .map(|name| column.at(row_alias, name))
-    };
-    let mut carried = BTreeMap::new();
-    for (column, (name, last)) in last_column_use {
-        if last > 0 {
-            carried.insert(name, (column, last));
-        }
-    }
-    let mut carried_shared = BTreeMap::<String, (Sql, usize)>::new();
-    for (depth, values) in levels {
-        let mut projection = Vec::new();
-        carried.retain(|name, (column, last)| {
-            if *last <= depth {
-                return false;
-            }
-            let value = if depth == 0 {
-                column.at(&column.relation, &column.name)
-            } else {
-                column.at(row_alias, name)
-            };
-            projection.push(value.aliased(name));
-            true
-        });
-        carried_shared.retain(|name, (column, last)| {
-            if *last <= depth {
+    let mut named = HashMap::new();
+    let mut carried = BTreeMap::<String, (Sql, usize)>::new();
+    for (level, values) in levels {
+        let source = (level != 0).then_some(alias.as_str());
+        let mut projection = raw
+            .values()
+            .filter(|(_, _, last)| *last > level)
+            .map(|(value, name, _)| {
+                let carried = source.map_or_else(
+                    || value.clone(),
+                    |source| Sql::column_like(source, name, value),
+                );
+                carried.aliased(name)
+            })
+            .collect::<Vec<_>>();
+        carried.retain(|name, (column, used)| {
+            if *used <= level {
                 return false;
             }
             projection.push(column.clone().aliased(name));
             true
         });
-        for (key, value) in values {
-            let mut value = value.replace_shared(&|child| defined.get(&child).cloned());
-            if depth > 0 {
-                value.map_columns(&rename);
+        let mut memo = HashMap::new();
+        if level == filter_level && !filter.is_empty() {
+            let terms = std::mem::take(&mut filter)
+                .iter()
+                .map(|term| replace_inputs(term, &named, &raw, source, &mut memo))
+                .collect();
+            input.clauses.push(Clause::Where(terms));
+        }
+        for (id, value) in values {
+            let value = replace_inputs(&value, &named, &raw, source, &mut memo);
+            let name = numbered_name("v", named.len() + 1);
+            let column = Sql::column_like(&alias, &name, &value);
+            if let Some(&used) = last.get(&id) {
+                carried.insert(name.clone(), (column.clone(), used));
             }
-            let name = numbered_name("v", defined.len() + 1);
-            let column = Sql::column_like(row_alias, &name, &value);
-            if let Some(&last) = last_shared_use.get(&key) {
-                carried_shared.insert(name.clone(), (column.clone(), last));
-            }
-            defined.insert(key, column);
+            named.insert(id, column);
             projection.push(value.aliased(&name));
         }
+        if projection.is_empty() {
+            projection.push(Sql::int(1).aliased("__row"));
+        }
         input.projection = projection;
-        let relation = cte(&input.query(), "row");
+        let relation = cte(input.query());
         input = Select::new(Vec::new());
-        input.from = Some(From::aliased(relation, row_alias));
+        input.from = Some(From::aliased(relation, &alias));
     }
+
+    let mut memo = HashMap::new();
+    let projection = std::mem::take(&mut select.projection);
     select.expressions_mut(|value| {
-        *value = value.replace_shared(&|key| defined.get(&key).cloned());
-        value.map_columns(&rename);
+        *value = replace_inputs(value, &named, &raw, Some(&alias), &mut memo);
     });
+    select.projection = projection
+        .iter()
+        .map(|value| {
+            let rewritten = replace_inputs(value, &named, &raw, Some(&alias), &mut memo);
+            match value.output_name() {
+                Some(name) if rewritten.output_name() != Some(name) => rewritten.aliased(name),
+                _ => rewritten,
+            }
+        })
+        .collect();
     select.from = input.from;
-    select.query()
+    Ok(select.query())
+}
+
+fn mark_read(
+    value: &Sql,
+    selected: &HashSet<SqlId>,
+    level: usize,
+    raw: &mut BTreeMap<SqlId, (Sql, String, usize)>,
+    last: &mut HashMap<SqlId, usize>,
+) {
+    if !selected.contains(&value.1) {
+        let next = raw.len() + 1;
+        let (_, _, used) = raw
+            .entry(value.1)
+            .or_insert_with(|| (value.clone(), numbered_name("c", next), level));
+        *used = (*used).max(level);
+    } else {
+        let used = last.entry(value.1).or_default();
+        *used = (*used).max(level);
+    }
 }
 
 /// The values of `target` (`__key`, `__value`) at the latest key at or

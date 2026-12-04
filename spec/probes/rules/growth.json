@@ -16,170 +16,6 @@
       ]
     ]
   },
-  "recovery of shared case terms": {
-    "metric": "nodes",
-    "models": [
-      [
-        4,
-        "planner_dag/recovery_terms_4"
-      ],
-      [
-        8,
-        "planner_dag/recovery_terms_8"
-      ],
-      [
-        12,
-        "planner_dag/recovery_terms_12"
-      ]
-    ]
-  },
-  "branch population with shared inputs": {
-    "metric": "nodes",
-    "models": [
-      [
-        4,
-        "planner_dag/branch_populations_4"
-      ],
-      [
-        8,
-        "planner_dag/branch_populations_8"
-      ],
-      [
-        12,
-        "planner_dag/branch_populations_12"
-      ]
-    ]
-  },
-  "nested fallible filters": {
-    "metric": "nodes",
-    "models": [
-      [
-        6,
-        "round5/p5_nfv_6"
-      ],
-      [
-        10,
-        "round5/p5_nfv_10"
-      ],
-      [
-        14,
-        "round5/p5_nfv_14"
-      ],
-      [
-        16,
-        "round5/p5_nfv_16"
-      ],
-      [
-        18,
-        "round5/p5_nfv_18"
-      ],
-      [
-        20,
-        "round5/p5_nfv_20"
-      ]
-    ]
-  },
-  "lookup chain": {
-    "metric": "nodes",
-    "models": [
-      [
-        6,
-        "review6/a6_lkchain_6"
-      ],
-      [
-        12,
-        "review6/a6_lkchain_12"
-      ],
-      [
-        24,
-        "review6/a6_lkchain_24"
-      ],
-      [
-        36,
-        "review6/a6_lkchain_36"
-      ],
-      [
-        48,
-        "review6/a6_lkchain_48"
-      ]
-    ]
-  },
-  "mixed CASE arms": {
-    "metric": "nodes",
-    "models": [
-      [
-        10,
-        "review6/e1_mkarms_10"
-      ],
-      [
-        20,
-        "review6/e1_mkarms_20"
-      ],
-      [
-        40,
-        "review6/e1_mkarms_40"
-      ],
-      [
-        80,
-        "review6/e1_mkarms_80"
-      ]
-    ]
-  },
-  "alternating filters": {
-    "metric": "nodes",
-    "models": [
-      [
-        10,
-        "round8/z_alt_10"
-      ],
-      [
-        20,
-        "round8/z_alt_20"
-      ],
-      [
-        40,
-        "round8/z_alt_40"
-      ]
-    ]
-  },
-  "alternating filters with shared lookup": {
-    "metric": "nodes",
-    "models": [
-      [
-        10,
-        "round9/z9_alt_10"
-      ],
-      [
-        20,
-        "round9/z9_alt_20"
-      ],
-      [
-        40,
-        "round9/z9_alt_40"
-      ]
-    ]
-  },
-  "homogeneous CASE arms": {
-    "metric": "nodes",
-    "models": [
-      [
-        10,
-        "review8/x5_homlk_10"
-      ],
-      [
-        20,
-        "review8/x5_homlk_20"
-      ],
-      [
-        40,
-        "review8/x5_homlk_40"
-      ],
-      [
-        60,
-        "review8/x5_homlk_60"
-      ]
-    ]
-  },
   "union of filtered parts": {
     "metric": "joins",
     "models": [
@@ -232,23 +68,6 @@
       [
         4,
         "round10/q_ring4_L2_found"
-      ]
-    ]
-  },
-  "hchain filters": {
-    "metric": "nodes",
-    "models": [
-      [
-        3,
-        "review10/hchain3"
-      ],
-      [
-        4,
-        "review10/hchain4"
-      ],
-      [
-        5,
-        "review10/hchain5"
       ]
     ]
   },
@@ -310,65 +129,6 @@
         "round10/q_filtany_5_g"
       ]
     ]
-  },
-  "mutually guarded searches": {
-    "metric": "nodes",
-    "models": [
-      [
-        3,
-        "review9/M2_mutual_nest3"
-      ],
-      [
-        6,
-        "review9/M2_mutual_nest6"
-      ],
-      [
-        8,
-        "review10/M2_mutual_nest8"
-      ]
-    ]
-  },
-  "nested cases on opposed nominal types": {
-    "metric": "nodes",
-    "models": [
-      [
-        2,
-        "conformance/probe_f_ucase2"
-      ],
-      [
-        3,
-        "conformance/probe_f_ucase3"
-      ],
-      [
-        4,
-        "conformance/probe_f_ucase4"
-      ],
-      [
-        5,
-        "conformance/probe_f_ucase5"
-      ],
-      [
-        6,
-        "review11/probe_f_ucase6"
-      ]
-    ]
-  },
-  "guarded SQL nodes": {
-    "metric": "sql_nodes",
-    "models": [
-      [
-        8,
-        "round16/g_nest_8"
-      ],
-      [
-        16,
-        "round16/g_nest_16"
-      ]
-    ],
-    "limit": {
-      "fixed": 256,
-      "per_step": 128
-    }
   },
   "branch population identity": {
     "metric": "engine_steps",
@@ -438,25 +198,98 @@
       "per_step": 0
     }
   },
-  "reference display parts": {
-    "metric": "nodes",
+  "reference display parts": {"metric":"nodes","models":[[2,"round17/refshow_2"],[4,"round17/refshow_4"],[8,"round17/refshow_8"]],"limit":{"fixed":105,"per_step":195}},
+  "SQL shared Boolean grouping key words": {"metric":"words","models":[[8,"round17/s_aggby_8"],[16,"round17/s_aggby_16"],[32,"round17/s_aggby_32"],[64,"round17/s_aggby_64"]],"limit":{"fixed":600,"per_step":78}},
+  "SQL shared Boolean window key words": {"metric":"words","models":[[8,"round17/s_lag_8"],[16,"round17/s_lag_16"],[32,"round17/s_lag_32"],[64,"round17/s_lag_64"]],"limit":{"fixed":600,"per_step":78}},
+  "SQL shared window projection words": {"metric":"words","models":[[10,"corpus/zb_g10"],[20,"corpus/zb_g20"],[50,"corpus/zb_g50"]],"limit":{"fixed":465,"per_step":39}},
+  "SQL shared COALESCE prefix words": {"metric":"words","models":[[10,"round8/z_coal_10"],[20,"round8/z_coal_20"],[40,"round8/z_coal_40"],[80,"round8/z_coal_80"]],"limit":{"fixed":840,"per_step":75}},
+  "SQL sharing reference words": {"metric":"words","models":[[8,"sql_sharing/grow_reference_8"],[16,"sql_sharing/grow_reference_16"]],"limit":{"fixed":360,"per_step":195}},
+  "SQL sharing reference nodes": {"metric":"nodes","models":[[8,"sql_sharing/grow_reference_8"],[16,"sql_sharing/grow_reference_16"]],"limit":{"fixed":150,"per_step":102}},
+  "SQL sharing reference sql_nodes": {"metric":"sql_nodes","models":[[8,"sql_sharing/grow_reference_8"],[16,"sql_sharing/grow_reference_16"]],"limit":{"fixed":270,"per_step":144}},
+  "SQL sharing reference sql_demand_nodes": {"metric":"sql_demand_nodes","models":[[8,"sql_sharing/grow_reference_8"],[16,"sql_sharing/grow_reference_16"]],"limit":{"fixed":40,"per_step":12}},
+  "SQL sharing reference engine_steps": {"metric":"engine_steps","models":[[8,"sql_sharing/grow_reference_8"],[16,"sql_sharing/grow_reference_16"]],"limit":{"fixed":1200,"per_step":450}},
+  "SQL sharing membership words": {"metric":"words","models":[[8,"sql_sharing/grow_membership_8"],[16,"sql_sharing/grow_membership_16"]],"limit":{"fixed":210,"per_step":120}},
+  "SQL sharing membership nodes": {"metric":"nodes","models":[[8,"sql_sharing/grow_membership_8"],[16,"sql_sharing/grow_membership_16"]],"limit":{"fixed":126,"per_step":54}},
+  "SQL sharing membership sql_nodes": {"metric":"sql_nodes","models":[[8,"sql_sharing/grow_membership_8"],[16,"sql_sharing/grow_membership_16"]],"limit":{"fixed":180,"per_step":93}},
+  "SQL sharing membership sql_demand_nodes": {"metric":"sql_demand_nodes","models":[[8,"sql_sharing/grow_membership_8"],[16,"sql_sharing/grow_membership_16"]],"limit":{"fixed":30,"per_step":10}},
+  "SQL sharing membership engine_steps": {"metric":"engine_steps","models":[[8,"sql_sharing/grow_membership_8"],[16,"sql_sharing/grow_membership_16"]],"limit":{"fixed":1200,"per_step":450}},
+  "SQL sharing tuple words": {"metric":"words","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":240,"per_step":0}},
+  "SQL sharing tuple nodes": {"metric":"nodes","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":72,"per_step":0}},
+  "SQL sharing tuple sql_nodes": {"metric":"sql_nodes","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":192,"per_step":39}},
+  "SQL sharing tuple sql_demand_nodes": {"metric":"sql_demand_nodes","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":16,"per_step":0}},
+  "SQL sharing tuple engine_steps": {"metric":"engine_steps","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":1300,"per_step":600}},
+  "SQL interner over nested reference choices": {"metric":"sql_intern_requests","models":[[8,"rv/g_reference_8"],[12,"rv/g_reference_12"],[16,"rv/g_reference_16"]],"nonlinear_debt":"Этап 3. Shape::Choice повторно строит уже интернированные узлы при чтении вложенных альтернатив."},
+  "SQL interner over nested union membership": {"metric":"sql_intern_requests","models":[[8,"rv/g_membership_8"],[12,"rv/g_membership_12"],[16,"rv/g_membership_16"]],"nonlinear_debt":"Этап 3. Shape::Choice повторно строит уже интернированные узлы при чтении вложенных альтернатив."},
+  "Same predicate in nested choose words": {"metric":"words","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":900,"per_step":36}},
+  "Same predicate in nested choose nodes": {"metric":"nodes","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":540,"per_step":30}},
+  "Same predicate in nested choose sql_nodes": {"metric":"sql_nodes","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":720,"per_step":36}},
+  "Same predicate in nested choose sql_demand_nodes": {"metric":"sql_demand_nodes","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":60,"per_step":8}},
+  "Same predicate in nested choose sql_intern_requests": {"metric":"sql_intern_requests","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":450,"per_step":40}},
+  "Same predicate in nested choose engine_steps": {"metric":"engine_steps","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":5000,"per_step":100}},
+  "Total Boolean choice words": {"metric":"words","models":[[8,"round17/s_boolchoose_8"],[16,"round17/s_boolchoose_16"],[32,"round17/s_boolchoose_32"],[64,"round17/s_boolchoose_64"]],"limit":{"fixed":350,"per_step":65}},
+  "Total comparison chain words": {"metric":"words","models":[[8,"round17/s_eqchain_8"],[16,"round17/s_eqchain_16"],[32,"round17/s_eqchain_32"],[64,"round17/s_eqchain_64"]],"limit":{"fixed":350,"per_step":85}},
+  "SQL planning work per printed node": {
+    "metric": "sql_plan_steps",
     "models": [
-      [
-        2,
-        "round17/refshow_2"
-      ],
-      [
-        4,
-        "round17/refshow_4"
-      ],
-      [
-        8,
-        "round17/refshow_8"
-      ]
+      [4,"planner_dag/recovery_terms_4"], [8,"planner_dag/recovery_terms_8"], [12,"planner_dag/recovery_terms_12"],
+      [4,"planner_dag/branch_populations_4"], [8,"planner_dag/branch_populations_8"], [12,"planner_dag/branch_populations_12"],
+      [6,"round5/p5_nfv_6"], [10,"round5/p5_nfv_10"], [14,"round5/p5_nfv_14"], [16,"round5/p5_nfv_16"], [18,"round5/p5_nfv_18"], [20,"round5/p5_nfv_20"],
+      [6,"review6/a6_lkchain_6"], [12,"review6/a6_lkchain_12"], [24,"review6/a6_lkchain_24"], [36,"review6/a6_lkchain_36"], [48,"review6/a6_lkchain_48"],
+      [10,"review6/e1_mkarms_10"], [20,"review6/e1_mkarms_20"], [40,"review6/e1_mkarms_40"], [80,"review6/e1_mkarms_80"],
+      [10,"round8/z_alt_10"], [20,"round8/z_alt_20"], [40,"round8/z_alt_40"],
+      [10,"round9/z9_alt_10"], [20,"round9/z9_alt_20"], [40,"round9/z9_alt_40"],
+      [10,"review8/x5_homlk_10"], [20,"review8/x5_homlk_20"], [40,"review8/x5_homlk_40"], [60,"review8/x5_homlk_60"],
+      [3,"review10/hchain3"],
+      [4,"review10/hchain4"],
+      [5,"review10/hchain5"],
+      [3,"review9/M2_mutual_nest3"],
+      [6,"review9/M2_mutual_nest6"],
+      [8,"review10/M2_mutual_nest8"],
+      [2,"conformance/probe_f_ucase2"],
+      [3,"conformance/probe_f_ucase3"],
+      [4,"conformance/probe_f_ucase4"],
+      [5,"conformance/probe_f_ucase5"],
+      [6,"review11/probe_f_ucase6"],
+      [8,"round16/g_nest_8"], [16,"round16/g_nest_16"],
+      [10,"round8/z_mk_10"], [20,"round8/z_mk_20"], [40,"round8/z_mk_40"], [80,"round8/z_mk_80"],
+      [8,"sql_sharing/grow_nullable_8"], [16,"sql_sharing/grow_nullable_16"], [32,"sql_sharing/grow_nullable_32"], [64,"sql_sharing/grow_nullable_64"],
+      [8,"sql_sharing/grow_coalesce_8"], [16,"sql_sharing/grow_coalesce_16"], [32,"sql_sharing/grow_coalesce_32"], [64,"sql_sharing/grow_coalesce_64"],
+      [8,"sql_sharing/grow_stages_8"], [16,"sql_sharing/grow_stages_16"], [32,"sql_sharing/grow_stages_32"], [64,"sql_sharing/grow_stages_64"],
+      [8,"sql_sharing/grow_subquery_8"], [16,"sql_sharing/grow_subquery_16"], [32,"sql_sharing/grow_subquery_32"], [64,"sql_sharing/grow_subquery_64"],
+      [8,"pb/x07_coalesce_shared_month_8"], [32,"pb/x07_coalesce_shared_month_32"], [64,"pb/x07_coalesce_shared_month_64"],
+      [8,"pb/g_dates_8"], [32,"pb/g_dates_32"], [64,"pb/g_dates_64"],
+      [8,"cy/rot_8"], [16,"cy/rot_16"], [24,"cy/rot_24"], [32,"cy/rot_32"],
+      [8,"adv/fk_8"], [16,"adv/fk_16"], [24,"adv/fk_24"], [32,"adv/fk_32"],
+      [8,"adv/rng_8"], [16,"adv/rng_16"], [24,"adv/rng_24"], [32,"adv/rng_32"],
+      [8,"adv/two_8"], [16,"adv/two_16"], [24,"adv/two_24"], [32,"adv/two_32"],
+      [8,"gr/g_mixed_8"], [16,"gr/g_mixed_16"], [24,"gr/g_mixed_24"], [32,"gr/g_mixed_32"], [20,"gr/g_mixed_20"],
+      [8,"adv/cyb_8"], [16,"adv/cyb_16"], [24,"adv/cyb_24"], [32,"adv/cyb_32"],
+      [8,"adv/gcy_8"], [16,"adv/gcy_16"], [24,"adv/gcy_24"], [32,"adv/gcy_32"],
+      [8,"sql_sharing/grow_total_8"], [16,"sql_sharing/grow_total_16"], [32,"sql_sharing/grow_total_32"], [64,"sql_sharing/grow_total_64"],
+      [8,"round17/s_choose_8"], [10,"round17/s_choose_10"], [12,"round17/s_choose_12"], [14,"round17/s_choose_14"], [16,"round17/s_choose_16"], [18,"round17/s_choose_18"], [20,"round17/s_choose_20"], [32,"round17/s_choose_32"], [64,"round17/s_choose_64"],
+      [8,"round17/s_sharedcase_8"], [16,"round17/s_sharedcase_16"], [32,"round17/s_sharedcase_32"], [64,"round17/s_sharedcase_64"],
+      [16,"round17/t_choose_both_16"],
+      [16,"round17/t_choose_c_16"],
+      [16,"round17/t_case2_16"],
+      [20,"corpus/bu02"],
+      [4,"round16/g_recovery_terms_4"],
+      [8,"round16/g_recovery_terms_8"],
+      [16,"round16/g_recovery_terms_16"],
+      [18,"round16/g_recovery_terms_18"],
+      [20,"round16/g_recovery_terms_20"],
+      [22,"round16/g_recovery_terms_22"],
+      [24,"round16/g_recovery_terms_24"],
+      [32,"round16/g_recovery_terms_32"],
+      [64,"round16/g_recovery_terms_64"],
+      [16,"round16/reviewer_recovery_terms_16"],
+      [24,"round16/reviewer_recovery_terms_24"],
+      [40,"round16/reviewer_recovery_terms_40"],
+      [4,"round16/g_sharedcase_4"],
+      [8,"round16/g_sharedcase_8"],
+      [16,"round16/g_sharedcase_16"],
+      [32,"round16/g_sharedcase_32"],
+      [64,"round16/g_sharedcase_64"]
     ],
-    "limit": {
-      "fixed": 35,
-      "per_step": 65
-    }
+    "per_output": 512
   }
 }

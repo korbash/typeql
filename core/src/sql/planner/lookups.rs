@@ -133,14 +133,6 @@ impl Planner<'_> {
             let tested = !tests.is_empty();
             let needs_guard = !strict || tested;
             let present = Sql::predicates(true, false, tests.into_iter().chain([present]));
-            // The same selection guards the fact, its properties, and the
-            // slots of its identity. Declare the test once before the key
-            // layout is lowered to its physical columns.
-            let present = if tested {
-                present.component(None)
-            } else {
-                present
-            };
             let identity = if needs_guard {
                 self.choice(vec![(present.clone(), identity)], Value::null())
             } else {
@@ -190,14 +182,13 @@ impl Planner<'_> {
             computed: &mut Vec<(String, Sql)>,
         ) -> Sql {
             use crate::sql::relation::Expression;
-            let unshared = super::values::unshared(value);
-            if let Expression::Value(ValueOp::Product(shape), parts) = unshared.0.as_ref() {
+            if let Expression::Value(ValueOp::Product(shape), parts) = value.0.as_ref() {
                 return Sql::value(
                     ValueOp::Product(*shape),
                     parts.iter().map(|part| columns(part, at, computed)),
                 );
             }
-            if unshared.as_column().is_some() || value.constant().is_some() {
+            if value.as_column().is_some() || value.constant().is_some() {
                 return value.clone();
             }
             let name = format!("__typeql_key_{}", computed.len() + 1);
@@ -474,7 +465,7 @@ fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<LookupKeys>> {
     use crate::sql::relation::{Expression, Shape};
 
     fn parts(value: &Sql) -> Option<(Shape, Vec<Sql>)> {
-        match super::values::unshared(value).0.as_ref() {
+        match value.0.as_ref() {
             Expression::Value(ValueOp::Product(shape), parts) => Some((*shape, parts.clone())),
             Expression::Value(ValueOp::Scalar { .. }, inner) => parts(&inner[0]),
             Expression::Value(ValueOp::Case, arms) if arms.len() == 3 && always_null(&arms[2]) => {
@@ -539,7 +530,7 @@ fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<LookupKeys>> {
     }
 
     let tuple = parts(target).is_some();
-    if !tuple && super::values::unshared(target).as_column().is_none() {
+    if !tuple && target.as_column().is_none() {
         return super::unsupported("an inverse of a computed key");
     }
     let mut pairs = Vec::new();
@@ -557,7 +548,7 @@ fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<LookupKeys>> {
             }
             continue;
         }
-        let Some(column) = super::values::unshared(&stored).as_column().cloned() else {
+        let Some(column) = stored.as_column().cloned() else {
             return defect("an inverse of a computed key component");
         };
         // An exact conversion to the stored kind; otherwise SQL compares the

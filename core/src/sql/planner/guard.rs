@@ -5,7 +5,7 @@
 //! (the keys of lookups, which become join keys) the condition of that
 //! branch. Translation itself never depends on a guard.
 use super::value::Value;
-use crate::sql::relation::{Expression, Guard, GuardTest, Lookup, SharedKey, ValueOp};
+use crate::sql::relation::{Expression, Guard, GuardTest, Lookup, ValueOp};
 use crate::sql::Sql;
 use std::sync::Arc;
 
@@ -34,25 +34,18 @@ pub(super) fn guarded(value: Value, condition: &Sql) -> Value {
 }
 
 pub(super) fn guard_sql(sql: &Sql, condition: &Sql) -> Sql {
-    let guard_components = sql.local_failure()
-        && sql.contains(|node| matches!(
-            node,
-            Expression::Shared(SharedKey::Component(_), value) if value.local_failure()
-        ));
-    if !sql.has_fallible_lookup() && !guard_components {
+    if !sql.has_fallible_lookup() {
         return sql.clone();
     }
-    let condition = condition.clone().component(None);
-    let condition = &condition;
     // A lookup used to decide the branch is already demanded before its
     // arm. Guarding that same lookup by its own witness would create a
     // second lookup, with a circular presence probe.
     fn required(
         sql: &Sql,
         lookups: &mut std::collections::HashSet<Arc<Lookup>>,
-        seen: &mut std::collections::HashSet<*const Expression>,
+        seen: &mut std::collections::HashSet<crate::sql::relation::SqlId>,
     ) {
-        if !seen.insert(Arc::as_ptr(&sql.0)) {
+        if !seen.insert(sql.1) {
             return;
         }
         use crate::sql::relation::{NativeOp, ValueOp};
@@ -62,7 +55,7 @@ pub(super) fn guard_sql(sql: &Sql, condition: &Sql) -> Sql {
                     lookup.visit_probes(&mut |probe| required(probe, lookups, seen));
                 }
             }
-            Expression::Alias { value, .. } | Expression::Shared(_, value) => {
+            Expression::Alias { value, .. } => {
                 required(value, lookups, seen)
             }
             Expression::Value(ValueOp::Case | ValueOp::Coalesce | ValueOp::LookupDemand, parts)
@@ -89,11 +82,11 @@ pub(super) fn guard_sql(sql: &Sql, condition: &Sql) -> Sql {
                 fn presence(
                     sql: &Sql,
                     lookups: &mut std::collections::HashSet<Arc<Lookup>>,
-                    seen: &mut std::collections::HashSet<*const Expression>,
+                    seen: &mut std::collections::HashSet<crate::sql::relation::SqlId>,
                 ) {
                     match sql.0.as_ref() {
                         Expression::Found(..) => required(sql, lookups, seen),
-                        Expression::Alias { value, .. } | Expression::Shared(_, value) => {
+                        Expression::Alias { value, .. } => {
                             presence(value, lookups, seen)
                         }
                         Expression::Value(ValueOp::Scalar { .. } | ValueOp::Identity(_), parts) => {
@@ -118,69 +111,17 @@ pub(super) fn guard_sql(sql: &Sql, condition: &Sql) -> Sql {
             _ => {}
         }
     }
-    let needs_lookup_guard = if sql.has_fallible_lookup() {
-        let mut demanded = std::collections::HashSet::new();
-        required(
-            condition,
-            &mut demanded,
-            &mut std::collections::HashSet::new(),
-        );
-        let mut conditional = false;
-        sql.visit_lookups(&mut |lookup| {
-            conditional |= lookup.has_fallible_probe() && !demanded.contains(lookup);
-        });
-        conditional
-    } else {
-        false
-    };
-    let sql = if guard_components {
-        guard_scalar_components(sql, condition)
+    let mut demanded = std::collections::HashSet::new();
+    required(condition, &mut demanded, &mut std::collections::HashSet::new());
+    let mut conditional = false;
+    sql.visit_lookups(&mut |lookup| {
+        conditional |= lookup.has_fallible_probe() && !demanded.contains(lookup);
+    });
+    if conditional {
+        Sql::value(ValueOp::LookupDemand, [sql.clone(), condition.clone()])
     } else {
         sql.clone()
-    };
-    if needs_lookup_guard {
-        Sql::value(ValueOp::LookupDemand, [sql, condition.clone()])
-    } else {
-        sql
     }
-}
-
-fn guard_scalar_components(sql: &Sql, condition: &Sql) -> Sql {
-    let mut demanded_components = std::collections::HashSet::new();
-    condition.visit_shared(&mut std::collections::HashSet::new(), &mut |key, _| {
-        if matches!(key, SharedKey::Component(_)) {
-            demanded_components.insert(key);
-        }
-    });
-    sql.rewrite_local(&mut |original, node| {
-        if let (Expression::Shared(key, before), Expression::Shared(_, after)) =
-            (original.0.as_ref(), node.0.as_ref())
-        {
-            let identity = match key {
-                SharedKey::Planned(key) => Some((*key, condition.clone())),
-                SharedKey::GuardedPlanned(key, previous) => Some((
-                    *key,
-                    Sql::case([(condition.clone(), previous.clone())], Sql::bool(false)),
-                )),
-                _ => None,
-            };
-            if let Some((key, condition)) = identity.filter(|_| before != after) {
-                return Some(
-                    after
-                        .clone()
-                        .marked(SharedKey::GuardedPlanned(key, condition)),
-                );
-            }
-        }
-        if let Expression::Shared(key @ SharedKey::Component(_), value) = node.0.as_ref() {
-            // A component used to select this branch is already demanded.
-            // Total components can also be evaluated before selection.
-            if value.local_failure() && !demanded_components.contains(key) {
-                return Some(value.clone().component(Some(condition)));
-            }
-        }
-        None
-    })
 }
 
 /// The condition that a branch whose own test is `when` is selected after
@@ -199,15 +140,6 @@ pub(super) fn branch(outer: Option<&Arc<Guard>>, when: &Sql, selected: bool) -> 
 mod tests {
     use super::*;
     use crate::sql::{scalar, scalar::PhysicalType};
-
-    #[test]
-    fn a_component_demanded_by_the_condition_keeps_its_definition() {
-        let raw = Sql::column("r", "code", PhysicalType::Text, false);
-        let value = scalar::recover(&raw, PhysicalType::Text, PhysicalType::Decimal)
-            .unwrap()
-            .component(None);
-        assert_eq!(guard_sql(&value, &value.clone().is_null(true)), value);
-    }
 
     #[test]
     fn a_lookup_demanded_by_the_condition_keeps_its_original_probe() {
@@ -269,7 +201,7 @@ mod tests {
         let condition = raw.is_null(true);
         assert_eq!(
             guard_sql(&name, &condition),
-            Sql::value(ValueOp::LookupDemand, [name, condition.clone().component(None)])
+            Sql::value(ValueOp::LookupDemand, [name, condition.clone()])
         );
     }
 }

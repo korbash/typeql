@@ -2108,6 +2108,7 @@ impl ProbeQuery {
             "joins": profile.joins,
             "reads": profile.table_reads,
             "grouping_sets": profile.occurrences("clause:grouping_sets"),
+            "ctes": profile.ctes,
         });
         if count_growth_nodes {
             metrics["nodes"] = json!(count_expression_nodes(&self.statements));

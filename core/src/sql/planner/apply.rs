@@ -312,7 +312,7 @@ impl Planner<'_> {
         // Unit (a rolled cube role) is no fact of a declared base.
         if fact.sql.is_literal_null()
             || matches!(
-                super::values::unshared(&fact.sql).0.as_ref(),
+                fact.sql.0.as_ref(),
                 crate::sql::relation::Expression::Value(
                     ValueOp::Product(crate::sql::relation::Shape::Unit),
                     _

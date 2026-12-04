@@ -248,7 +248,6 @@ impl Planner<'_> {
             // is evaluated only on facts surviving the outer population.
             if condition.row_may_raise() {
                 if scope.conditions.is_empty() && !scope.has_read_conditions() {
-                    condition = condition.component(None);
                     scope.first_fallible_filter = Some(condition.clone());
                 } else {
                     condition = self
@@ -888,7 +887,7 @@ impl Planner<'_> {
         let current = self.rows(rows).clone();
         let alias = current.alias().map(str::to_owned);
         let stored = |value: &Sql| {
-            super::values::unshared(value)
+            value
                 .as_column()
                 .is_some_and(|column| Some(column.relation.as_str()) == alias.as_deref())
                 && value.physical() == PhysicalType::Timestamp
@@ -1354,7 +1353,6 @@ impl Reads {
     pub(super) fn finish(
         self,
         used: &std::collections::HashSet<String>,
-        overflowable: &dyn Fn(usize) -> bool,
     ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
         let mut reads = self.reads.into_values().collect::<Vec<_>>();
         reads.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1443,24 +1441,7 @@ impl Reads {
                         ctes.push((name.clone(), input));
                     }
                 }
-                let mut placed = Vec::new();
-                for (name, query) in ctes {
-                    let mut index = 0;
-                    let query = query.rewrite_selects(&mut |select| {
-                        super::super::relation::share_row_expressions(
-                            select,
-                            overflowable,
-                            &mut |query, _| {
-                                index += 1;
-                                let stage = format!("{name}_values_{index}");
-                                placed.push((stage.clone(), query.clone()));
-                                RelationRef::Cte(stage)
-                            },
-                        )
-                    });
-                    placed.push((name, query));
-                }
-                Ok(placed)
+                Ok(ctes)
             })
             .collect::<std::result::Result<Vec<_>, crate::CoreError>>()
             .map(|ctes| ctes.into_iter().flatten().collect())
@@ -1487,7 +1468,7 @@ fn shared_scan_guard_forwards_columns_through_its_value_stage() {
     let table = "fixture.ITEM";
     let alias = crate::sql::table_alias(table);
     let amount = Sql::column(&alias, "amount", PhysicalType::Int, false);
-    let value = Sql::binary(Operator::Add, amount, Sql::int(1), false).shared(1);
+    let value = Sql::binary(Operator::Add, amount, Sql::int(1), false);
     let positive = Sql::binary(Operator::Greater, value.clone(), Sql::int(0), false);
     let small = Sql::binary(Operator::Less, value, Sql::int(5), false);
     let reads = Reads {
@@ -1509,7 +1490,7 @@ fn shared_scan_guard_forwards_columns_through_its_value_stage() {
         )]),
     };
     let used = ["items".into(), "filtered".into()].into();
-    let ctes = reads.finish(&used, &|_| false).unwrap();
+    let ctes = reads.finish(&used).unwrap();
     let mut select = Select::new(vec![Sql::column("s", "id", PhysicalType::Int, false)]);
     select.from = Some(From::aliased(RelationRef::Cte("filtered".into()), "s"));
     super::super::relation::print(&ctes, &select.query()).unwrap();

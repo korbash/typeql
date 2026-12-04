@@ -60,7 +60,7 @@ fn scalar_display_text(value: &Sql, kinds: &[StorageKind]) -> Result<Sql> {
             _ => 0,
         }
     });
-    Ok(Sql::value(ValueOp::Display(mask), [value.clone()]).component(None))
+    Ok(Sql::value(ValueOp::Display(mask), [value.clone()]))
 }
 
 fn decimal_operand(value: &Sql, source: Option<PhysicalType>) -> Result<Sql> {
