@@ -208,14 +208,11 @@ impl Cast {
     }
 
     pub(in crate::sql) fn may_raise(self) -> bool {
-        if self.mode == CastMode::Try {
-            // Placement keeps text parsing at the reader even when TRY returns NULL.
-            return self.source == PhysicalType::Text && may_reject(self.source, self.target);
-        }
         // Extracting the civil date or clock time of a valid timestamp
         // loses information, but does not reject the input.
-        !matches!((self.source, self.target),
-            (PhysicalType::Timestamp, PhysicalType::Date | PhysicalType::Time))
+        self.mode != CastMode::Try
+            && !matches!((self.source, self.target),
+                (PhysicalType::Timestamp, PhysicalType::Date | PhysicalType::Time))
             && (may_reject(self.source, self.target)
                 || self.flavor == CastFlavor::Timestamp && self.source != PhysicalType::Timestamp)
     }

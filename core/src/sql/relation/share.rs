@@ -273,20 +273,13 @@ fn simple_read(value: &Sql) -> bool {
     }
 }
 
-/// Children that the SQL expression necessarily reads when it is evaluated.
+/// Children eligible for evaluation whenever the SQL expression is evaluated.
+/// Native predicates permit eager evaluation of every operand.
 fn strict_inputs(value: &Sql) -> &[Sql] {
     match value.0.as_ref() {
         Expression::Native(NativeOp::Case { .. } | NativeOp::Coalesce, parts) => {
             &parts[..parts.len().min(1)]
         }
-        Expression::Native(
-            NativeOp::Predicates { .. }
-            | NativeOp::Binary {
-                op: Binary::Operator(Operator::And | Operator::Or),
-                ..
-            },
-            _,
-        ) => &[],
         _ => inputs(value),
     }
 }

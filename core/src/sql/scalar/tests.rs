@@ -37,7 +37,7 @@ fn conversion_modes_match_the_result_contract() {
     let parsed = parse_number(&text, None).unwrap();
     assert_eq!(parsed.physical(), Decimal);
     assert!(parsed.nullable());
-    assert!(parsed.may_raise());
+    assert!(!parsed.may_raise());
 
     let date = Sql::column("row", "date", Date, false);
     let error = model_cast(&date, Date, Time, None).unwrap_err();

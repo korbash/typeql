@@ -237,6 +237,9 @@
   "SQL sharing nullable words": {"metric":"words","models":[[8,"sql_sharing/grow_nullable_8"],[16,"sql_sharing/grow_nullable_16"],[32,"sql_sharing/grow_nullable_32"],[64,"sql_sharing/grow_nullable_64"]],"limit":{"fixed":180,"per_step":80}},
   "SQL sharing stages words": {"metric":"words","models":[[8,"sql_sharing/grow_stages_8"],[16,"sql_sharing/grow_stages_16"],[32,"sql_sharing/grow_stages_32"],[64,"sql_sharing/grow_stages_64"]],"limit":{"fixed":400,"per_step":195}},
   "SQL sharing subquery words": {"metric":"words","models":[[8,"sql_sharing/grow_subquery_8"],[16,"sql_sharing/grow_subquery_16"],[32,"sql_sharing/grow_subquery_32"],[64,"sql_sharing/grow_subquery_64"]],"limit":{"fixed":180,"per_step":70}},
+  "SQL Boolean chain with guarded dates words": {"metric":"words","models":[[5,"round8/z_bool_5"],[10,"round8/z_bool_10"],[20,"round8/z_bool_20"],[40,"round8/z_bool_40"],[80,"round8/z_bool_80"]],"limit":{"fixed":350,"per_step":80}},
+  "SQL Boolean chain with multiplication and dates words": {"metric":"words","models":[[8,"rv5/zb_8"],[16,"rv5/zb_16"],[24,"rv5/zb_24"],[32,"rv5/zb_32"]],"limit":{"fixed":300,"per_step":80}},
+  "SQL Boolean chain with division and dates words": {"metric":"words","models":[[8,"rv5/zv_8"],[16,"rv5/zv_16"],[24,"rv5/zv_24"],[32,"rv5/zv_32"]],"limit":{"fixed":300,"per_step":80}},
   "SQL planning work per printed node": {
     "metric": "sql_plan_steps",
     "models": [
@@ -272,7 +275,6 @@
       [16,"round17/t_choose_both_16"],
       [16,"round17/t_choose_c_16"],
       [16,"round17/t_case2_16"],
-      [5,"round8/z_bool_5"], [10,"round8/z_bool_10"], [20,"round8/z_bool_20"], [40,"round8/z_bool_40"], [80,"round8/z_bool_80"],
       [20,"corpus/bu02"]
     ],
     "per_output": 512
