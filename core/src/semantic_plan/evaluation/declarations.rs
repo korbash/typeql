@@ -270,12 +270,16 @@ impl Evaluator {
                     return self.projection(formula, member, fetch);
                 }
                 if inputs.len() != 2 {
-                    return Err(format!(
-                        "{} metric {}",
-                        if inputs.len() > 2 { "ambiguous" } else { "no" },
-                        member.name.as_deref().unwrap_or("")
-                    )
-                    .into());
+                    let name = member.name.as_deref().unwrap_or("");
+                    return Err(if inputs.len() > 2 {
+                        format!("ambiguous metric {name}").into()
+                    } else {
+                        crate::error::SemanticError::new(
+                            crate::error::SemanticErrorKind::MissingMetric,
+                            format!("no metric {name}"),
+                        )
+                        .into()
+                    });
                 }
                 let (receiver_id, receiver) = input(0)?;
                 let (selected_id, selected) = input(1)?;

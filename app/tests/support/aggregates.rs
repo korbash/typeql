@@ -139,11 +139,12 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // The aggregates introduce no declarations for group keys.
     // Pair is explicitly exported, so its name participates in domain rekeying.
     // Namespace reads also subscribe to a function appearing at the same key.
-    counters(&first, 3, 163, 659, 0);
+    // The final wave bypasses transient recipes before providers settle.
+    counters(&first, 3, 132, 659, 0);
     counters(&changed, 1, 30, 376, 29);
-    counters(&changed_key, 1, 40, 509, 36);
+    counters(&changed_key, 1, 39, 509, 36);
     counters(&failed, 1, 30, 411, 30);
-    counters(&repaired, 1, 31, 411, 30);
+    counters(&repaired, 1, 30, 411, 30);
 }
 
 #[test]

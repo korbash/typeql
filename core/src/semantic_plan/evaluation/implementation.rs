@@ -31,7 +31,10 @@ impl Evaluator {
             value.validate_inputs(&formula)?;
             Ok((cell.clone(), value))
         };
-        if let Operation::ImplementationRepresentation { table, key, .. } = &formula.operation {
+        if let Operation::ImplementationRepresentation {
+            table, key, catalog_rows, ..
+        } = &formula.operation
+        {
             let (_, selection) = input(0, fetch)?;
             let Value::Composition { members, .. } = &selection.value else {
                 return match selection.value {
@@ -46,9 +49,9 @@ impl Evaluator {
                     _ => Err("materialized_as expects a dimension".into()),
                 };
             };
-            let mut names = std::collections::BTreeSet::new();
+            let mut types = BTreeMap::new();
             for (name, cell) in members {
-                if !names.insert(name) {
+                if types.contains_key(name) {
                     return Err(format!("ambiguous metric {name} in physical contract").into());
                 }
                 let (_, value) = fetch.read(cell)?;
@@ -69,6 +72,10 @@ impl Evaluator {
                     .into());
                 }
                 crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
+                types.insert(name.clone(), dtype.result);
+            }
+            if let Some(rows) = catalog_rows {
+                self.validate_catalog_rows(rows, members, &types, fetch)?;
             }
             // Every table representation has a row key (semantics §5.4).
             crate::storage::bindings::infer_row_key(
@@ -142,5 +149,60 @@ impl Evaluator {
                 result: dtype.result,
             }),
         )
+    }
+
+    /// Validate finite rows as part of the representation recipe so column
+    /// types can be resolved during saved recomputation.
+    fn validate_catalog_rows(
+        &self,
+        rows: &[BTreeMap<String, crate::datum::Datum>],
+        members: &[(String, CellId)],
+        types: &BTreeMap<String, Type>,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<()> {
+        for row in rows {
+            for name in row.keys() {
+                if !types.contains_key(name) {
+                    return Err(format!("catalog record names no column {name}").into());
+                }
+            }
+            for (name, dtype) in types {
+                let value = row.get(name).cloned().unwrap_or_default();
+                if !crate::membership::accepts(dtype, &value, &self.builtins)? {
+                    return Err(format!("catalog value does not belong to column {name}").into());
+                }
+            }
+        }
+        // A declared inverse for a catalog column promises distinct literals.
+        for (name, cell) in members {
+            let crate::recoverability::Term::Leaf(leaf) = crate::recoverability::term(cell, fetch)?
+            else {
+                continue;
+            };
+            let (formula, value) = fetch.read(&leaf)?;
+            let (Operation::SourceField { key, .. }, StaticType::Metric(dtype)) =
+                (formula.operation, value.r#type)
+            else {
+                continue;
+            };
+            if crate::invertibility::invertibility(&leaf, fetch)?.is_none() {
+                continue;
+            }
+            let mut seen = Vec::new();
+            for row in rows {
+                let Some(value) = row.get(name).filter(|value| !value.is_null()) else {
+                    continue;
+                };
+                if seen.contains(&value) {
+                    let metric = format!("{}.{}", dtype.domain.presentation()?, key.name);
+                    return Err(format!(
+                        "значение {value} колонки {name} повторяется в записях каталога, а {metric} объявлена inverse = true"
+                    )
+                    .into());
+                }
+                seen.push(value);
+            }
+        }
+        Ok(())
     }
 }

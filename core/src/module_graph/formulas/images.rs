@@ -126,10 +126,7 @@ impl Graph {
             inputs,
         })?;
         if self.error_message(&domain)?.is_some() {
-            let paths = names
-                .into_iter()
-                .map(|name| (name.clone(), vec![name]))
-                .collect();
+            let paths = named_paths(names)?;
             return self.project_local_dimension(site, domain, paths, "named product");
         }
         let dtype = self.set_type_at(&domain)?;
@@ -333,16 +330,23 @@ fn unresolved_image_paths(
         fields,
     } = formula.operation
     {
-        let mut roles = fields
-            .into_iter()
-            .filter_map(|field| field.name)
-            .collect::<Vec<_>>();
-        roles.sort();
-        return Ok(names
-            .unwrap_or_else(|| roles.clone())
-            .into_iter()
-            .zip(roles.into_iter().map(|role| vec![role]))
-            .collect());
+        let fields = named_paths(fields.into_iter().filter_map(|field| field.name))?;
+        return match names {
+            None => Ok(fields),
+            Some(names) => {
+                let mut paths = fields.into_iter().map(|(_, path)| path).collect::<Vec<_>>();
+                paths.sort();
+                if names.len() != paths.len() {
+                    return Err(format!(
+                        "image expects {} projection names, got {}",
+                        paths.len(),
+                        names.len(),
+                    )
+                    .into());
+                }
+                Ok(names.into_iter().zip(paths).collect())
+            }
+        };
     }
     let Some(names) = names else {
         return Ok(Vec::new());
@@ -353,6 +357,14 @@ fn unresolved_image_paths(
         positional_paths(key)?
     };
     Ok(names.into_iter().zip(paths).collect())
+}
+
+fn named_paths(names: impl IntoIterator<Item = String>) -> Result<Vec<(String, Vec<String>)>> {
+    let fields = names.into_iter().map(|name| (name, ())).collect::<Vec<_>>();
+    Ok(crate::semantics::product_fields(&fields)?
+        .into_iter()
+        .map(|field| (field.name, field.path))
+        .collect())
 }
 
 fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {

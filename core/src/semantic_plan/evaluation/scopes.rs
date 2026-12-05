@@ -9,19 +9,6 @@ impl Evaluator {
             _ => None,
         }
     }
-    pub(crate) fn select_changed(
-        &mut self,
-        formula: &CellFormula,
-        _changed: &std::collections::BTreeSet<CellNameKey>,
-        name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: impl crate::storage::ReadCells,
-    ) -> Result<CellFormula> {
-        if let Operation::Scope(scope) = &formula.operation {
-            Ok(self.select_scope(formula, scope, name, fetch)?.formula)
-        } else {
-            self.select(formula, name, fetch)
-        }
-    }
     pub(super) fn select_scope(
         &mut self,
         formula: &CellFormula,
@@ -30,10 +17,10 @@ impl Evaluator {
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
         let mut includes = std::collections::BTreeSet::new();
-        let (_, mut checked) = crate::scope::visible_names(scope, None, |namespace, _| {
+        let (_, checked) = crate::scope::visible_names(scope, None, |namespace, _| {
             let mut views = Vec::new();
             // Only includes are read here; metrics need not be loaded.
-            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceObjects {
+            for NameBinding { key, cell, .. } in name(&CellNameKey::NamespaceIncludes {
                 namespace: namespace.clone(),
             })? {
                 if matches!(key, CellNameKey::Include { .. }) {
@@ -45,7 +32,14 @@ impl Evaluator {
             }
             Ok((vec![], views))
         })?;
-        checked.extend(includes);
+        let checked = checked.into_iter()
+            .map(|key| match key {
+                CellNameKey::NamespaceMembers { namespace } => {
+                    CellNameKey::NamespaceIncludes { namespace }
+                }
+                _ => key,
+            })
+            .chain(includes);
         let mut result = formula.clone();
         result.inputs = checked.into_iter().map(CellInput::Name).collect();
         Ok(Selection::empty(result))

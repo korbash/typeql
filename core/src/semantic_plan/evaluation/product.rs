@@ -42,7 +42,12 @@ impl Evaluator {
         let name = member.name.as_deref().ok_or("projection has no name")?;
         let projection = result
             .role_projection(name, &null)?
-            .ok_or_else(|| crate::CoreError::Invalid(format!("no metric {name} in scope")))?;
+            .ok_or_else(|| {
+                crate::CoreError::from(crate::error::SemanticError::new(
+                    crate::error::SemanticErrorKind::MissingMetric,
+                    format!("no metric {name} in scope"),
+                ))
+            })?;
         let expression = Expr::Input(cell.clone());
         let (expression, returns) =
             super::super::product::lower_projection(expression, &result, projection, &null)?;

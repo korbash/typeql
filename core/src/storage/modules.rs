@@ -84,13 +84,15 @@ pub enum ModuleStep {
     Complete,
 }
 
-pub struct ModulePlan;
+pub struct ModulePlan {
+    pub(crate) active: Option<ModulePath>,
+}
 
 impl ModulePlan {
     pub(crate) fn new(db: &Store, candidates: Vec<ModulePath>) -> Result<Self> {
         db.module_wave
             .replace(Some(Wave::prepare(db, candidates)?));
-        Ok(Self)
+        Ok(Self { active: None })
     }
 
     pub(crate) fn next(&mut self, db: &Store) -> Result<ModuleStep> {
@@ -110,6 +112,12 @@ impl ModulePlan {
             step => step,
         };
         if let Some(step) = step {
+            if let ModuleStep::Execute(module)
+            | ModuleStep::Remove(module)
+            | ModuleStep::UnresolvedCall { module, .. } = &step
+            {
+                self.active = Some(module.clone());
+            }
             db.module_wave.replace(Some(wave));
             Ok(step)
         } else {

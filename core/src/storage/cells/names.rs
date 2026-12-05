@@ -140,9 +140,8 @@ impl Store {
     }
 
     fn metric_root(&self, cell: &CellId) -> Option<NominalDeclKey> {
-        if !matches!(self.cell(cell)?.result.r#type, StaticType::Metric(_)) {
-            return None;
-        }
+        // An explicitly declared receiver can give the root even when the
+        // metric body failed. Keep such failures in their own root bucket.
         crate::semantic_plan::domains::Domain::metric_cell(cell, &mut self.fetch())
             .ok()
             .flatten()?
@@ -167,8 +166,20 @@ impl Store {
         self.name_epoch.get()
     }
 
-    fn names_changed(&self) {
-        self.name_epoch.set(self.name_epoch.get().wrapping_add(1));
+    pub(crate) fn name_revision(&self, key: &NameKey) -> u64 {
+        let revisions = self.name_revisions.borrow();
+        revisions.changed.get(key).copied().unwrap_or(revisions.baseline)
+    }
+
+    fn names_changed(&self, key: &NameKey) {
+        // A diagnostic is not a candidate or an alias in the name graph.
+        if !matches!(key, NameKey::Diagnostic { .. }) {
+            let epoch = self.name_epoch.get().wrapping_add(1);
+            self.name_epoch.set(epoch);
+            let mut revisions = self.name_revisions.borrow_mut();
+            revisions.changed.insert(key.clone(), epoch);
+            revisions.changed.extend(key.subscriptions().map(|key| (key, epoch)));
+        }
     }
 
     fn stage_name(&self, draft: &mut Draft, key: NameKey, value: Option<Name>) -> Result<()> {
@@ -186,8 +197,8 @@ impl Store {
         {
             draft.bindings.remove(binding);
         }
+        self.names_changed(&key);
         draft.names.set(key, value, root, visible, recovery);
-        self.names_changed();
         Ok(())
     }
 
@@ -1384,7 +1395,7 @@ impl Store {
         if key.builtin() {
             revision.sdk_types = self.index_sdk_types(&revision.names);
         }
-        self.names_changed();
+        self.names_changed(key);
         Ok(())
     }
     fn diagnostic_owner(&self, cell: &CellId, site: &DiagnosticSite) -> Result<NameOwner> {
@@ -1580,6 +1591,7 @@ impl Store {
         }
         if !cycle_metrics.is_empty() {
             let mut places = Vec::new();
+            let mut metric_shapes = BTreeMap::new();
             if let DiagnosticSubject::Name(NameKey::Metric {
                 namespace: NameNamespace::Public(namespace),
                 name,
@@ -1591,10 +1603,15 @@ impl Store {
             for key in &cycle_metrics {
                 for (binding, candidate) in self.cell_metric_family(&key.namespace, &key.name)? {
                     let domain = match binding.domain() {
-                        Some(domain) => Some(domain.to_string()),
-                        None => crate::semantic_plan::evaluation::Evaluator::metric_shape(
+                        Some(domain) => crate::semantic_plan::domains::Domain::metric_cell(
                             &candidate.cell,
                             &mut self.fetch(),
+                        )?
+                        .map(|_| domain.to_string()),
+                        None => crate::semantic_plan::evaluation::Evaluator::recover_metric_shape(
+                            &candidate.cell,
+                            &mut self.fetch(),
+                            &mut metric_shapes,
                         )?
                         .map(|shape| shape.domain.hash())
                         .transpose()?,
@@ -1603,7 +1620,7 @@ impl Store {
                         .formula(&candidate.cell)?
                         .and_then(|formula| formula.operation.condition().cloned())
                         .is_some_and(|condition| condition.metrics().contains(key));
-                    if !rejected && domain.as_ref() != Some(&key.domain) {
+                    if !rejected && domain != key.domain {
                         continue;
                     }
                     places.extend(
@@ -1981,8 +1998,8 @@ impl Store {
             NameKey::NamespaceMembers { namespace } => {
                 self.raw_names(&NameKey::namespace_prefix(namespace), None, None)
             }
-            NameKey::NamespaceObjects { namespace } => {
-                self.raw_names(&NameKey::object_prefix(namespace), None, None)
+            NameKey::NamespaceIncludes { namespace } => {
+                self.raw_names(&NameKey::include_prefix(namespace), None, None)
             }
             _ => return Ok(self.current_selector_binding(key).into_iter().collect()),
         };
@@ -2001,11 +2018,9 @@ impl Store {
             NameKey::NamespaceMembers { namespace } => {
                 self.raw_names(&[], Some(roots), Some(namespace))
             }
-            NameKey::NamespaceObjects { namespace } => self
-                .raw_names(&[], Some(&[]), Some(namespace))
-                .into_iter()
-                .filter(|(candidate, _)| matches!(candidate, NameKey::Include { .. }))
-                .collect(),
+            NameKey::NamespaceIncludes { namespace } => {
+                self.raw_names(&NameKey::include_prefix(namespace), None, None)
+            }
             NameKey::MetricFamily { namespace, name } => {
                 let prefix = NameKey::metric_prefix(namespace, name);
                 let rows = self.raw_names(&prefix, Some(roots), None);

@@ -56,6 +56,98 @@ fn metric_family_checks_cells_without_a_proven_domain() {
         "incompatible metric domains demo.value: compatibility is not proved"
     );
 }
+
+#[test]
+fn an_untyped_failure_is_the_fallback_for_an_otherwise_missing_member() {
+    use crate::storage::CellNameKey;
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let receiver = domain(&mut cells, &item);
+    let value = constant(&mut cells, &receiver, &item, &types["Integer"], 1);
+    let failed = insert(
+        &mut cells,
+        CellFormula {
+            operation: Operation::Error("unresolved receiver".into()),
+            inputs: vec![],
+        },
+        Completed::new(Value::Error("unresolved receiver".into()), StaticType::Error).unwrap(),
+    );
+    let (formula, scope, scope_cell) = file_selection(
+        &mut cells,
+        &receiver,
+        Some("value"),
+        None,
+        vec![imported("demo")],
+    );
+    let known = CellNameKey::metric("demo", "value", receiver);
+    let unknown = CellNameKey::metric("demo", "value", failed);
+    let mut bindings = BTreeMap::from([
+        (known.clone(), vec![value]),
+        (unknown.clone(), vec![failed]),
+        (scope, vec![scope_cell]),
+    ]);
+    let select = |evaluator: &mut Evaluator, bindings: &BTreeMap<_, Vec<CellId>>| {
+        evaluator
+            .select_with_names(
+                &formula,
+                |key| Ok(name_rows(key, bindings).into_iter().map(Into::into).collect()),
+                |id: &CellId| Ok(cells[id].clone()),
+            )
+            .unwrap()
+    };
+    let (selected, names) = select(&mut evaluator, &bindings);
+    assert_eq!(names, [(known.clone(), value)]);
+    assert!(selected.inputs.contains(&CellInput::Name(unknown.clone())));
+
+    bindings.remove(&known);
+    let (selected, names) = select(&mut evaluator, &bindings);
+    assert_eq!(names, [(unknown, failed)]);
+    assert!(matches!(
+        evaluate(&mut evaluator, &selected, &cells).value,
+        Value::Error(cause) if cause.as_str() == "unresolved receiver"
+    ));
+}
+
+#[test]
+fn a_cycle_with_an_unproved_domain_has_one_recipe_across_provisional_keys() {
+    use crate::storage::CellNameKey;
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let receiver = domain(&mut cells, &item);
+    let (read, scope, scope_cell) = file_selection(
+        &mut cells,
+        &receiver,
+        Some("depends_on_itself"),
+        None,
+        vec![imported("demo")],
+    );
+    let failed = insert(
+        &mut cells,
+        read.clone(),
+        Completed::new(Value::Error("unresolved domain".into()), StaticType::Error).unwrap(),
+    );
+    let mut recipes = Vec::new();
+    for label in ["first provisional address", "second provisional address"] {
+        let binding = CellNameKey::metric("demo", "depends_on_itself", CellId::fixture(label));
+        let names = BTreeMap::from([(binding, vec![failed]), (scope.clone(), vec![scope_cell])]);
+        let selected = evaluator
+            .select(
+                &read,
+                |key| Ok(name_rows(key, &names)),
+                |id: &CellId| Ok(cells[id].clone()),
+            )
+            .unwrap();
+        assert!(matches!(
+            selected.operation.condition(),
+            Some(SelectionCondition::RejectedNameCycle { .. })
+        ));
+        recipes.push(selected.id().unwrap());
+    }
+    assert_eq!(recipes[0], recipes[1]);
+}
+
 #[test]
 fn equality_cannot_treat_a_nominal_fact_as_its_numeric_lookup_key() {
     let (types, item) = setup();
@@ -140,11 +232,11 @@ fn name_rows(
             .filter(|(key, _)| key.member().is_some_and(|(scope, _)| scope == namespace))
             .flat_map(|(key, cells)| cells.iter().map(|cell| (key.clone(), *cell)))
             .collect()
-    } else if let CellNameKey::NamespaceObjects { namespace } = key {
+    } else if let CellNameKey::NamespaceIncludes { namespace } = key {
         bindings
             .iter()
             .filter(|(key, _)| {
-                key.domain().is_none() && key.member().is_some_and(|(scope, _)| scope == namespace)
+                matches!(key, CellNameKey::Include { namespace: scope, .. } if scope == namespace)
             })
             .flat_map(|(key, cells)| cells.iter().map(|cell| (key.clone(), *cell)))
             .collect()
@@ -1359,8 +1451,8 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
         db.cell_substitute(
             BTreeMap::new(),
             &std::collections::BTreeSet::from([later_key.clone()]),
-            |formula, _| Ok(formula.clone()),
-            |formula| {
+            |formula| Ok(formula.clone()),
+            |formula, _| {
                 let formula =
                     evaluator.select(formula, |key| db.cell_selector_bindings(key), db.fetch())?;
                 let value = evaluator.evaluate(&formula, db.fetch())?;

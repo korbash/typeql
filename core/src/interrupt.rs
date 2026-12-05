@@ -88,10 +88,12 @@ pub enum WorkKind {
     MatchingTests,
     EngineSteps,
     ModuleSchedule,
+    CellWaveVisits,
+    NameCycleVisits,
 }
 
 #[derive(Clone, Default)]
-pub struct WorkCounters(Arc<[AtomicU64; WorkKind::ModuleSchedule as usize + 1]>);
+pub struct WorkCounters(Arc<[AtomicU64; WorkKind::NameCycleVisits as usize + 1]>);
 
 impl WorkCounters {
     pub fn current() -> Option<Self> {
@@ -145,8 +147,8 @@ pub fn with_work_budget<T>(request: impl FnOnce() -> T) -> T {
                 counters.0[WorkKind::EngineSteps as usize].fetch_add(work as u64, Ordering::Relaxed);
             }
         }
-        #[cfg(debug_assertions)]
-        if std::env::var_os("TYPEQL_STORAGE_TRACE").is_some() {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TRACE.get_or_init(|| std::env::var_os("TYPEQL_STORAGE_TRACE").is_some()) {
             if let Some(work) = work_used().filter(|work| *work > 0) {
                 eprintln!("typeql-engine-work: {work}");
             }
@@ -204,7 +206,7 @@ pub(crate) fn measured_work<T>(request: impl FnOnce() -> T) -> (T, usize) {
     })
 }
 
-fn work_used() -> Option<usize> {
+pub(crate) fn work_used() -> Option<usize> {
     REMAINING
         .get()
         .map(|remaining| engine_work_budget() - remaining)

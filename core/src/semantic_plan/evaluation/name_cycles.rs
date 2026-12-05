@@ -3,6 +3,7 @@ use super::selection::{MetricKey, SelectionCondition};
 use super::*;
 use crate::storage::CellNameKey;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Node {
     Cell(CellId),
@@ -17,6 +18,7 @@ struct Search {
     run: u64,
     entered: Vec<Node>,
     stack: Vec<Node>,
+    edges: BTreeMap<Node, Arc<[Node]>>,
     components: Vec<BTreeSet<Node>>,
 }
 
@@ -24,6 +26,26 @@ struct Search {
 pub(super) struct Visits {
     run: u64,
     marks: BTreeMap<Node, Mark>,
+    neighbors: BTreeMap<Node, Neighbors>,
+}
+
+struct Neighbors {
+    epoch: Option<u64>,
+    watched: Vec<(CellNameKey, u64)>,
+    edges: Arc<[Node]>,
+    dynamic: bool,
+}
+
+impl Neighbors {
+    fn current(&self, epoch: Option<u64>) -> bool {
+        !self.dynamic
+            || self.epoch == epoch
+            || crate::context::with(|context| {
+                self.watched
+                    .iter()
+                    .all(|(key, revision)| context.store.name_revision(key) == *revision)
+            })
+    }
 }
 
 impl Visits {
@@ -48,6 +70,7 @@ struct Mark {
 }
 impl Evaluator {
     fn cycle_metric(
+        &mut self,
         key: &CellNameKey,
         cell: &CellId,
         fetch: &mut dyn crate::storage::ReadCells,
@@ -56,13 +79,19 @@ impl Evaluator {
             return Ok(None);
         };
         let domain = if let Some(domain) = key.domain() {
-            Some(domain.to_string())
-        } else if let Some(dtype) = Self::metric_shape(cell, &mut *fetch)? {
-            Some(dtype.domain.hash()?)
+            // A failed declaration may be temporarily keyed by its input
+            // CellId. That address is not a proven declaration domain and
+            // must not change the identity of the cycle on every retarget.
+            Some(
+                crate::semantic_plan::domains::Domain::metric_cell(cell, &mut *fetch)?
+                    .map(|_| domain.to_string()),
+            )
+        } else if let Some(dtype) = self.metric_shape(cell, &mut *fetch)? {
+            Some(Some(dtype.domain.hash()?))
         } else {
             let (formula, value) = fetch.read(cell)?;
             if let StaticType::Set(dtype) = value.r#type {
-                Some(dtype.hash()?)
+                Some(Some(dtype.hash()?))
             } else if let Some(condition) = formula.operation.condition() {
                 condition
                     .metrics()
@@ -92,12 +121,22 @@ impl Evaluator {
         node: &Node,
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         fetch: &mut dyn crate::storage::ReadCells,
-    ) -> Result<(Vec<Node>, bool)> {
+        epoch: Option<u64>,
+    ) -> Result<(Arc<[Node]>, bool)> {
+        crate::interrupt::count_work(crate::interrupt::WorkKind::NameCycleVisits);
+        if let Some(cached) = self.cycle_visits.neighbors.get_mut(node) {
+            if cached.current(epoch) {
+                cached.epoch = epoch;
+                return Ok((cached.edges.clone(), cached.dynamic));
+            }
+        }
         let mut out = Vec::new();
+        let mut watched = BTreeSet::new();
         let dynamic = match node {
             Node::Metric { binding, cell, .. } => {
                 // The diagnostic shape is independent of the original address:
                 // a non-metric Name can still participate in an alias cycle.
+                watched.insert(binding.clone());
                 let sources = name(binding)?
                     .into_iter()
                     .filter(|binding| binding.cell == *cell)
@@ -107,8 +146,9 @@ impl Evaluator {
                     out.push(Node::Cell(*cell));
                 } else {
                     for source in sources {
+                        watched.insert(source.clone());
                         for binding in name(&source)? {
-                            if let Some(node) = Self::cycle_metric(&source, &binding.cell, fetch)? {
+                            if let Some(node) = self.cycle_metric(&source, &binding.cell, fetch)? {
                                 out.push(node);
                             }
                         }
@@ -120,16 +160,29 @@ impl Evaluator {
                 let mut formula = fetch.cell(cell)?.formula.clone();
                 let fixed_member = matches!(&formula.operation, Operation::Member(member)
                     if member.projection || member.scope.is_none());
+                let named_value = matches!(formula.operation, Operation::NamedValue { .. });
                 if formula.operation.is_lookup() {
                     formula.operation.set_condition(None);
-                    if let Some(CellInput::Cell(receiver)) = formula.inputs.first() {
-                        out.push(Node::Cell(*receiver));
+                    // A NamedValue stores its last selection in the first
+                    // slot. Only member and interface reads have a receiver.
+                    if !named_value {
+                        if let Some(CellInput::Cell(receiver)) = formula.inputs.first() {
+                            out.push(Node::Cell(*receiver));
+                        }
                     }
                     if !fixed_member {
                         let selected = self.select_candidates(&formula, &mut *name, &mut *fetch)?;
+                        watched.extend(selected.formula.inputs.iter().filter_map(|input| {
+                            match input {
+                                CellInput::Name(key) => Some(key.clone()),
+                                CellInput::Cell(_) => None,
+                            }
+                        }));
                         for (key, cell) in selected.names {
-                            if let Some(node) = Self::cycle_metric(&key, &cell, fetch)? {
+                            if let Some(node) = self.cycle_metric(&key, &cell, fetch)? {
                                 out.push(node);
+                            } else if named_value {
+                                out.push(Node::Cell(cell));
                             }
                         }
                     }
@@ -147,18 +200,39 @@ impl Evaluator {
         };
         out.sort_unstable();
         out.dedup();
-        Ok((out, dynamic))
+        let edges: Arc<[Node]> = out.into();
+        if !dynamic || epoch.is_some() {
+            // The selector's checked keys are enough to reuse this vertex
+            // across changes to unrelated Names. Reachability still uses the
+            // current graph, with the same edges for search and diagnostics.
+            let watched = if watched.is_empty() {
+                Vec::new()
+            } else {
+                crate::context::with(|context| {
+                    watched
+                        .into_iter()
+                        .map(|key| {
+                            let revision = context.store.name_revision(&key);
+                            (key, revision)
+                        })
+                        .collect()
+                })
+            };
+            self.cycle_visits.neighbors.insert(
+                node.clone(),
+                Neighbors { epoch, watched, edges: edges.clone(), dynamic },
+            );
+        }
+        Ok((edges, dynamic))
     }
     // Diagnostic witness order uses semantic MetricKeys, never Cell hashes
     // (which themselves contain the rejection condition being constructed).
     fn cycle_metric_neighbors(
-        &mut self,
         node: &Node,
         component: &BTreeSet<Node>,
-        name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        fetch: &mut dyn crate::storage::ReadCells,
-    ) -> Result<Vec<Node>> {
-        let mut pending = self.cycle_neighbors(node, name, fetch)?.0;
+        edges: &BTreeMap<Node, Arc<[Node]>>,
+    ) -> Vec<Node> {
+        let mut pending = edges[node].to_vec();
         let mut seen = BTreeSet::new();
         let mut metrics = BTreeSet::new();
         while let Some(next) = pending.pop() {
@@ -171,12 +245,12 @@ impl Evaluator {
                 }
                 Node::Cell(_) => {
                     if seen.insert(next.clone()) {
-                        pending.extend(self.cycle_neighbors(&next, name, fetch)?.0);
+                        pending.extend(edges[&next].iter().cloned());
                     }
                 }
             }
         }
-        Ok(metrics.into_iter().collect())
+        metrics.into_iter().collect()
     }
     pub(super) fn name_cycle_condition(
         &mut self,
@@ -195,7 +269,7 @@ impl Evaluator {
         where
             F: FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         {
-            let (neighbors, mut dynamic) = evaluator.cycle_neighbors(&node, name, fetch)?;
+            let (neighbors, mut dynamic) = evaluator.cycle_neighbors(&node, name, fetch, epoch)?;
             let index = search.entered.len();
             search.entered.push(node.clone());
             evaluator.cycle_visits.marks.insert(
@@ -212,26 +286,27 @@ impl Evaluator {
             search.stack.push(node.clone());
             let self_loop = neighbors.contains(&node);
             let mut low = index;
-            for next in neighbors {
-                if let Some(named) = evaluator.cycle_visits.settled(&next, epoch) {
+            for next in neighbors.iter() {
+                if let Some(named) = evaluator.cycle_visits.settled(next, epoch) {
                     dynamic |= named;
                     continue;
                 }
                 match evaluator
                     .cycle_visits
                     .marks
-                    .get(&next)
+                    .get(next)
                     .filter(|mark| mark.run == search.run)
                 {
                     Some(mark) if mark.active => low = low.min(mark.index),
                     Some(_) => {}
                     None => {
                         visit(evaluator, next.clone(), name, fetch, search, epoch)?;
-                        low = low.min(evaluator.cycle_visits.marks[&next].low);
+                        low = low.min(evaluator.cycle_visits.marks[next].low);
                     }
                 }
-                dynamic |= evaluator.cycle_visits.marks[&next].dynamic;
+                dynamic |= evaluator.cycle_visits.marks[next].dynamic;
             }
+            search.edges.insert(node.clone(), neighbors);
             let mark = evaluator.cycle_visits.marks.get_mut(&node).unwrap();
             mark.low = low;
             mark.dynamic = dynamic;
@@ -260,17 +335,11 @@ impl Evaluator {
             }
             Ok(())
         }
-        fn path<F>(
-            evaluator: &mut Evaluator,
+        fn path(
             start: &Node,
             end: &Node,
-            component: &BTreeSet<Node>,
-            name: &mut F,
-            fetch: &mut dyn crate::storage::ReadCells,
-        ) -> Result<Vec<Node>>
-        where
-            F: FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        {
+            edges: &BTreeMap<Node, Vec<Node>>,
+        ) -> Result<Vec<Node>> {
             let mut queue = VecDeque::from([start.clone()]);
             let mut parent = BTreeMap::<Node, Option<Node>>::from([(start.clone(), None)]);
             while let Some(node) = queue.pop_front() {
@@ -284,10 +353,10 @@ impl Evaluator {
                     result.reverse();
                     return Ok(result);
                 }
-                for next in evaluator.cycle_metric_neighbors(&node, component, name, fetch)? {
-                    if !parent.contains_key(&next) {
+                for next in &edges[&node] {
+                    if !parent.contains_key(next) {
                         parent.insert(next.clone(), Some(node.clone()));
-                        queue.push_back(next);
+                        queue.push_back(next.clone());
                     }
                 }
             }
@@ -318,7 +387,7 @@ impl Evaluator {
         }
         let mut roots = BTreeSet::new();
         for (key, cell) in selected {
-            if let Some(node) = Self::cycle_metric(key, cell, fetch)? {
+            if let Some(node) = self.cycle_metric(key, cell, fetch)? {
                 roots.insert(node);
             }
         }
@@ -363,23 +432,26 @@ impl Evaluator {
                 .cloned()
                 .collect::<Vec<_>>();
             let root = metrics.first().ok_or("cyclic component without metric")?;
+            // A witness walks the same graph as the SCC search. In particular,
+            // it must not repeat name selection for each step of each path.
+            let edges = metrics
+                .iter()
+                .map(|metric| {
+                    (
+                        metric.clone(),
+                        Self::cycle_metric_neighbors(metric, &component, &search.edges),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
             for metric in &metrics {
                 let walk = if metric == root {
-                    let next = self
-                        .cycle_metric_neighbors(root, &component, name, fetch)?
-                        .into_iter()
-                        .next()
-                        .ok_or("cyclic metric without edge")?;
+                    let next = edges[root].first().ok_or("cyclic metric without edge")?;
                     let mut walk = vec![root.clone()];
-                    walk.extend(path(self, &next, root, &component, name, fetch)?);
+                    walk.extend(path(next, root, &edges)?);
                     walk
                 } else {
-                    let mut walk = path(self, root, metric, &component, name, fetch)?;
-                    walk.extend(
-                        path(self, metric, root, &component, name, fetch)?
-                            .into_iter()
-                            .skip(1),
-                    );
+                    let mut walk = path(root, metric, &edges)?;
+                    walk.extend(path(metric, root, &edges)?.into_iter().skip(1));
                     walk
                 };
                 let keys = walk

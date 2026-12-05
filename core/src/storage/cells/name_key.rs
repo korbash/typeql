@@ -140,7 +140,7 @@ pub enum NameKey {
     Project(ProjectName),
     /// Selector of the objects and includes of a namespace without its metrics:
     /// a read of one metric name loads only that family besides them.
-    NamespaceObjects {
+    NamespaceIncludes {
         namespace: NameNamespace,
     },
 }
@@ -225,7 +225,15 @@ impl NameKey {
                     name: name.clone(),
                 }),
             ),
-            Self::Object { namespace, .. } | Self::Include { namespace, .. } => (
+            Self::Include { namespace, .. } => (
+                Some(Self::NamespaceMembers {
+                    namespace: namespace.clone(),
+                }),
+                Some(Self::NamespaceIncludes {
+                    namespace: namespace.clone(),
+                }),
+            ),
+            Self::Object { namespace, .. } => (
                 Some(Self::NamespaceMembers {
                     namespace: namespace.clone(),
                 }),
@@ -244,9 +252,9 @@ impl NameKey {
         namespace.storage_prefix()
     }
 
-    pub(super) fn object_prefix(namespace: &NameNamespace) -> Vec<u8> {
+    pub(super) fn include_prefix(namespace: &NameNamespace) -> Vec<u8> {
         let mut key = namespace.storage_prefix();
-        key.push(0);
+        key.push(2);
         key
     }
 
@@ -290,11 +298,12 @@ impl NameKey {
     // call output groups by prefix. The suffix is the ordinary serde address.
     pub(super) fn ordered_prefix(&self) -> Vec<u8> {
         match self {
-            Self::Object { namespace, .. } | Self::Include { namespace, .. } => {
+            Self::Object { namespace, .. } => {
                 let mut key = namespace.storage_prefix();
                 key.push(0);
                 key
             }
+            Self::Include { namespace, .. } => Self::include_prefix(namespace),
             Self::Metric {
                 namespace, name, ..
             } => Self::metric_prefix(namespace, name),
@@ -348,7 +357,7 @@ impl std::fmt::Display for NameKey {
             | Self::MetricFamily { namespace, name } => write!(f, "{namespace}.{name}"),
             Self::Include { namespace, .. } => write!(f, "include into namespace {namespace}"),
             Self::NamespaceMembers { namespace } => write!(f, "namespace {namespace}"),
-            Self::NamespaceObjects { namespace } => write!(f, "objects of namespace {namespace}"),
+            Self::NamespaceIncludes { namespace } => write!(f, "includes of namespace {namespace}"),
             Self::FileScope(path) => write!(f, "tq.use scope of {path}"),
             Self::QualifiedScope => write!(f, "qualified namespace view"),
             Self::Diagnostic { module, .. } => write!(f, "diagnostic of module {module}"),

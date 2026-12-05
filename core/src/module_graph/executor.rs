@@ -2,13 +2,50 @@
 use super::*;
 use crate::storage::DiagnosticSubject;
 
-pub(crate) fn advance_saved_wave(finalize: bool) -> Result<()> {
+pub(crate) fn advance_saved_wave() -> Result<()> {
     crate::context::with(|c| {
         let mut graph = c.module_graph.borrow_mut();
-        if finalize {
-            c.store.cell_names_prepare()?;
-        }
+        c.store.cell_names_prepare()?;
+        c.store.cell_sync_draft_roots()?;
+        // Lua has finished. Discard anonymous recipes without live users
+        // before following reverse edges from the staged declarations.
+        c.store.cell_collect_garbage()?;
         graph.saved_cell_wave().map(|_| ())
+    })
+}
+
+pub(crate) fn stage_saved_bindings() -> Result<()> {
+    crate::context::with(|c| {
+        c.store.cell_sync_draft_roots()?;
+        let changed = c.store.take_cell_name_changes()?;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let evaluator = std::cell::RefCell::new(cell_evaluator()?);
+        // Alias and parked-export bindings participate in the next Lua unit's
+        // code selection. Formula users can wait for the definitive bindings.
+        let aliases = c.store.cell_reselect_aliases(
+            &changed,
+            &mut |formula| {
+                evaluator.borrow_mut().select(
+                    formula,
+                    |key| c.store.cell_selector_bindings(key),
+                    crate::storage::CURRENT_CELLS,
+                )
+            },
+            &mut |formula| {
+                let result = evaluator
+                    .borrow_mut()
+                    .evaluate(formula, crate::storage::CURRENT_CELLS)?;
+                Ok((formula.clone(), result))
+            },
+        )?;
+        c.store.cell_sync_draft_roots()?;
+        let mut graph = c.module_graph.borrow_mut();
+        graph.saved_name_changes.extend(changed);
+        graph.saved_name_changes.extend(aliases);
+        graph.saved_name_changes.extend(c.store.take_cell_name_changes()?);
+        Ok(())
     })
 }
 pub(crate) fn finish_names(c: &crate::context::CoreContext) -> Result<()> {
@@ -59,7 +96,6 @@ pub(crate) fn module_failure(
         if c.store
             .record_syntax_failure(name, path, dependency, Some(message))?
         {
-            graph.saved_cell_wave()?;
             return Ok(());
         }
         // This execution is discarded. Keep only the failure that caused
@@ -87,34 +123,87 @@ impl Graph {
         let evaluator = std::cell::RefCell::new(cell_evaluator()?);
         crate::context::with(|c| {
             c.store.cell_sync_draft_roots()?;
-            let changed = c.store.take_cell_name_changes()?;
-            let wave = c.store.cell_substitute(
+            let mut changed = std::mem::take(&mut self.saved_name_changes);
+            changed.extend(c.store.take_cell_name_changes()?);
+            let mut case_repairs = Vec::new();
+            let wave = crate::semantic_plan::Type::with_proof_memo(|| c.store.cell_substitute(
                 BTreeMap::new(),
                 &changed,
-                |formula, changed| {
-                    evaluator.borrow_mut().select_changed(
+                |formula| {
+                    evaluator.borrow_mut().select(
                         formula,
-                        changed,
                         |key| c.store.cell_selector_bindings(key),
                         crate::storage::CURRENT_CELLS,
                     )
                 },
-                |formula| {
+                |formula, previous| {
                     if let Operation::ImplementationRecovery { binding, recovery } =
                         &formula.operation
                     {
                         self.affected_recoveries.insert(recovery.name(binding));
                     }
                     let mut formula = formula.clone();
-                    if matches!(formula.operation, Operation::Case) {
-                        Self::scope_case_values(&mut formula.inputs, None)?;
+                    let repairs = if matches!(formula.operation, Operation::Case) {
+                        Self::scope_case_values(&mut formula.inputs, None)?
+                    } else {
+                        BTreeSet::new()
+                    };
+                    let value = if let Some(cell) = c.store.cell(&formula.id()?) {
+                        cell.result.clone()
+                    } else {
+                        evaluator
+                            .borrow_mut()
+                            .evaluate(&formula, crate::storage::CURRENT_CELLS)?
+                    };
+                    if let Some(previous) = previous.filter(|_| {
+                        !repairs.is_empty()
+                            && !matches!(value.value, crate::semantic_plan::values::Value::Error(_))
+                    }) {
+                        // The case and the branch diagnostics share an owner
+                        // even when a qualified lookup has no FileScope input.
+                        let mut paths = BTreeSet::new();
+                        for user in c.store.cell_users(previous)? {
+                            let crate::storage::CellUser::Name { key, .. } = user else {
+                                continue;
+                            };
+                            if let Some(binding) = c.store.cell_get_name(&key)?
+                                .filter(|binding| binding.cell == *previous)
+                            {
+                                if let Some(site) = binding.metadata.diagnostic() {
+                                    paths.insert(c.store.canonical_file_path(&site.location.path));
+                                }
+                            }
+                        }
+                        if !paths.is_empty() {
+                            case_repairs.push((formula.id()?, repairs, paths));
+                        }
                     }
-                    let value = evaluator
-                        .borrow_mut()
-                        .evaluate(&formula, crate::storage::CURRENT_CELLS)?;
                     Ok((formula, value))
                 },
-            )?;
+            ))?;
+            if !case_repairs.is_empty() {
+                let mut repaired = BTreeMap::<CellId, BTreeSet<String>>::new();
+                for (case, repairs, paths) in case_repairs {
+                    let result = c.store.require_result(wave.current(&case))?;
+                    if !matches!(result.value, crate::semantic_plan::values::Value::Error(_)) {
+                        for cell in repairs {
+                            repaired.entry(cell).or_default().extend(paths.iter().cloned());
+                            repaired.entry(*wave.current(&cell)).or_default().extend(paths.iter().cloned());
+                        }
+                    }
+                }
+                for (key, name) in c.store.cell_diagnostic_names(None)? {
+                    if matches!(name.metadata.diagnostic_subject(), Some(DiagnosticSubject::Site { .. }))
+                        && name.metadata.diagnostic().is_some_and(|site| {
+                            repaired.get(&name.cell).is_some_and(|paths| {
+                                paths.contains(&c.store.canonical_file_path(&site.location.path))
+                            })
+                        })
+                    {
+                        c.store.cell_delete_name(&key)?;
+                    }
+                }
+            }
             // The topological wave already processed its retargeted Names.
             c.store.cell_sync_draft_roots()?;
             c.store.take_cell_name_changes()?;

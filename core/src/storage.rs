@@ -5,7 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     io::Read,
     path::{Path, PathBuf},
     rc::Rc,
@@ -108,7 +108,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 72; // Unresolved call observations and diagnostic subjects.
+const SCHEMA_VERSION: u32 = 73; // Exact lookup and namespace include subscriptions.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 48; // Cold-equivalent namespace observations and rollback.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -176,11 +176,18 @@ pub(crate) fn canonical_key<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>>
     encode(value)
 }
 
+#[derive(Default)]
+struct NameRevisions {
+    baseline: u64,
+    changed: BTreeMap<CellNameKey, u64>,
+}
+
 pub(crate) struct Store {
     graph: RefCell<CellGraph>,
     graph_at_begin: RefCell<Option<(CellGraph, RevisionIndex)>>,
     revision_index: RefCell<RevisionIndex>,
     name_epoch: std::cell::Cell<u64>,
+    name_revisions: RefCell<NameRevisions>,
     name_draft: RefCell<Option<cells::NameDraft>>,
     // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
@@ -229,6 +236,12 @@ impl Drop for Store {
 }
 impl Store {
     pub(crate) fn reset_request(&self) {
+        let epoch = self.name_epoch.get().wrapping_add(1);
+        self.name_epoch.set(epoch);
+        *self.name_revisions.borrow_mut() = NameRevisions {
+            baseline: epoch,
+            ..Default::default()
+        };
         self.name_draft.borrow_mut().take();
         self.cell_garbage.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
@@ -356,6 +369,7 @@ impl Store {
             graph_at_begin: Default::default(),
             revision_index: Default::default(),
             name_epoch: Default::default(),
+            name_revisions: Default::default(),
             name_draft: Default::default(),
             cell_garbage: Default::default(),
             saved_name_owner: Default::default(),

@@ -24,6 +24,7 @@ mod identity_tests;
 pub(crate) struct Graph {
     values: BTreeMap<String, AddressValue>,
     affected_recoveries: BTreeSet<crate::storage::CellNameKey>,
+    saved_name_changes: BTreeSet<crate::storage::CellNameKey>,
 }
 #[derive(Clone)]
 enum AddressValue {
@@ -59,5 +60,7 @@ mod references;
 mod tests;
 pub(crate) use cell_build::cell_evaluator;
 use cell_build::*;
-pub(crate) use executor::{advance_saved_wave, finish_names, module_failure, unresolved_call};
+pub(crate) use executor::{
+    advance_saved_wave, finish_names, module_failure, stage_saved_bindings, unresolved_call,
+};
 pub(crate) use references::check_references;

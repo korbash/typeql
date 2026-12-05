@@ -47,6 +47,18 @@ impl ReadFailure {
 }
 
 impl CoreError {
+    pub(crate) fn at_work_budget_location(self, location: impl FnOnce() -> String) -> Self {
+        if crate::interrupt::exhausted(&self) {
+            if let Self::Limit(message) = self {
+                return Self::LocatedLimit {
+                    message,
+                    location: location(),
+                };
+            }
+        }
+        self
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::Read(ReadFailure::SqlPlannerDefect { .. }) => "internal",
@@ -157,6 +169,7 @@ pub(crate) enum SemanticErrorKind {
     General,
     DuplicateDeclaration,
     MetricFamily(String),
+    MissingMetric,
     InvalidLiteral,
     InvalidBaseDimension,
     /// A formula chain beyond `semantic_plan::depth::MAX_FORMULA_DEPTH`.

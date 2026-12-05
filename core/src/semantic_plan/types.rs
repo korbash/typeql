@@ -7,8 +7,29 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
+thread_local! {
+    static PROOFS: RefCell<Option<ProofMemo>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct ProofMemo {
+    empty: HashMap<Type, bool>,
+    restrictions: HashMap<Restriction, Type>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum Restriction {
+    Value(Type, Type),
+    Projection(Type, Vec<String>, Type, Type),
+}
+
+// Do not keep every temporary branch type alive for an entire rebuild.
+const PROOF_MEMO_CAPACITY: usize = 8192;
 #[derive(Clone, Debug, Default, PartialEq, Hash, Deserialize)]
 pub(crate) enum Type {
     #[default]
@@ -688,7 +709,10 @@ impl Type {
         bound: &Self,
         null: &Self,
     ) -> Result<Self> {
-        self.restrict_field(&[], roles, bound, null)
+        Self::restrict_cached(
+            || Restriction::Projection(self.clone(), roles.to_vec(), bound.clone(), null.clone()),
+            || self.restrict_field(&[], roles, bound, null),
+        )
     }
 
     fn restrict_field(
@@ -756,6 +780,39 @@ impl Type {
     }
 
     pub(crate) fn restrict(&self, bound: &Self) -> Result<Self> {
+        Self::restrict_cached(
+            || Restriction::Value(self.clone(), bound.clone()),
+            || self.restrict_type(bound),
+        )
+    }
+
+    fn restrict_cached(
+        key: impl FnOnce() -> Restriction,
+        restrict: impl FnOnce() -> Result<Self>,
+    ) -> Result<Self> {
+        let key = PROOFS.with(|memo| memo.borrow().is_some()).then(key);
+        if let Some(key) = &key {
+            if let Some(proved) =
+                PROOFS.with(|memo| memo.borrow().as_ref()?.restrictions.get(key).cloned())
+            {
+                crate::interrupt::check()?;
+                return Ok(proved);
+            }
+        }
+        let proved = restrict()?;
+        if let Some(key) = key {
+            PROOFS.with(|memo| {
+                let mut memo = memo.borrow_mut();
+                let entries = &mut memo.as_mut().expect("active type proof memo").restrictions;
+                if entries.len() < PROOF_MEMO_CAPACITY {
+                    entries.insert(key, proved.clone());
+                }
+            });
+        }
+        Ok(proved)
+    }
+
+    fn restrict_type(&self, bound: &Self) -> Result<Self> {
         if self.subtype(bound)? {
             return Ok(self.clone());
         }
@@ -1139,12 +1196,38 @@ impl Type {
             }
             _ => {}
         }
+        if let Some(empty) =
+            PROOFS.with(|memo| memo.borrow().as_ref()?.empty.get(self).copied())
+        {
+            crate::interrupt::check()?;
+            return Ok(empty);
+        }
+        let mut empty = true;
         for term in self.dnf(false)? {
             if possible(term)? {
-                return Ok(false);
+                empty = false;
+                break;
             }
         }
-        Ok(true)
+        PROOFS.with(|memo| {
+            if let Some(memo) = memo.borrow_mut().as_mut() {
+                if memo.empty.len() < PROOF_MEMO_CAPACITY {
+                    memo.empty.insert(self.clone(), empty);
+                }
+            }
+        });
+        Ok(empty)
+    }
+
+    pub(crate) fn with_proof_memo<T>(evaluate: impl FnOnce() -> T) -> T {
+        struct Restore(Option<ProofMemo>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PROOFS.with(|memo| *memo.borrow_mut() = self.0.take());
+            }
+        }
+        let _restore = Restore(PROOFS.with(|memo| memo.replace(Some(ProofMemo::default()))));
+        evaluate()
     }
 
     pub(crate) fn subtype(&self, other: &Self) -> Result<bool> {

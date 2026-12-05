@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 pub(crate) struct MetricKey {
     pub namespace: crate::storage::NameNamespace,
     pub name: String,
-    pub domain: String,
+    pub domain: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
@@ -124,13 +124,13 @@ impl Evaluator {
             crate::scope::visible_names(scope, wanted, |namespace, originals| {
                 let mut members = Vec::new();
                 let mut includes = Vec::new();
-                // A read of one name loads the objects and includes of the
-                // namespace and only the metric families it can select.
+                // Exact object bindings are fetched by key after applying the
+                // view. Only includes and the requested metric families need ranges.
                 let mut bindings = match originals {
                     None => read(&CellNameKey::NamespaceMembers {
                         namespace: namespace.clone(),
                     })?,
-                    Some(_) => read(&CellNameKey::NamespaceObjects {
+                    Some(_) => read(&CellNameKey::NamespaceIncludes {
                         namespace: namespace.clone(),
                     })?,
                 };
@@ -221,6 +221,12 @@ impl Evaluator {
         if let Some(condition) =
             self.name_cycle_condition(&decision.names, &mut name, &mut fetch)?
         {
+            let mut proven_keys = BTreeSet::new();
+            for (key, cell) in &decision.names {
+                if key.domain().is_some() && Domain::metric_cell(cell, &mut fetch)?.is_some() {
+                    proven_keys.insert(key.clone());
+                }
+            }
             let receiver = (!matches!(selected.operation, Operation::NamedValue { .. }))
                 .then(|| {
                     selected.inputs.iter().find_map(|input| {
@@ -235,6 +241,17 @@ impl Evaluator {
             let mut inputs = Vec::new();
             for input in &selected.inputs {
                 match input {
+                    CellInput::Name(key @ CellNameKey::Metric { namespace, name, .. })
+                        if !proven_keys.contains(key)
+                            && selected.inputs.contains(&CellInput::Name(CellNameKey::MetricFamily {
+                                namespace: namespace.clone(),
+                                name: name.clone(),
+                            })) =>
+                    {
+                        // The family wakes this rejected read on every rekey.
+                        // The exact provisional address can change while its
+                        // domain is still failing with this same cycle.
+                    }
                     CellInput::Name(_) => inputs.push(input.clone()),
                     CellInput::Cell(cell) => {
                         if Some(cell) == receiver.as_ref()
@@ -254,28 +271,37 @@ impl Evaluator {
     /// A failed expression retains its declared function domain. This shared
     /// typed-input rule is also used for candidate diagnostics; it grants no
     /// origin to aliases or to arbitrary structural literals.
-    pub(crate) fn metric_shape(
+    pub(super) fn metric_shape(
+        &mut self,
         cell: &CellId,
         fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Option<MetricType>> {
+        Self::recover_metric_shape(cell, fetch, &mut self.failed_metric_shapes)
+    }
+
+    pub(crate) fn recover_metric_shape(
+        cell: &CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+        cache: &mut BTreeMap<CellId, Option<MetricType>>,
     ) -> Result<Option<MetricType>> {
         fn walk(
             cell: &CellId,
             fetch: &mut dyn crate::storage::ReadCells,
-            active: &mut std::collections::BTreeSet<CellId>,
+            cache: &mut BTreeMap<CellId, Option<MetricType>>,
         ) -> Result<Option<MetricType>> {
-            if !active.insert(cell.clone()) {
-                return Ok(None);
+            if let Some(shape) = cache.get(cell) {
+                return Ok(shape.clone());
             }
-            let (formula, value) = fetch.read(cell)?;
-            if let StaticType::Metric(dtype) = value.r#type {
-                active.remove(cell);
-                return Ok(Some(dtype));
+            let stored = fetch.cell(cell)?;
+            match &stored.result.r#type {
+                StaticType::Metric(dtype) => return Ok(Some(dtype.clone())),
+                StaticType::Error => {}
+                _ => return Ok(None),
             }
-            if !matches!(value.r#type, StaticType::Error) {
-                active.remove(cell);
-                return Ok(None);
-            }
-            let inputs = formula
+            // Failed formulas form an immutable DAG too. Lookup and cycle
+            // checking can both encounter the same failed branch many times.
+            crate::interrupt::check()?;
+            let inputs = stored.formula
                 .inputs
                 .iter()
                 .filter_map(|input| {
@@ -286,7 +312,7 @@ impl Evaluator {
                     }
                 })
                 .collect::<Vec<_>>();
-            let domain = match formula.operation {
+            let domain = match stored.formula.operation {
                 Operation::Formula { .. }
                 | Operation::LiftLiteral
                 | Operation::SourceField { .. } => match inputs.first() {
@@ -301,7 +327,7 @@ impl Evaluator {
                         Some(cell) => match fetch.read(cell)?.1.r#type {
                             StaticType::Set(dtype) => Some(dtype),
                             StaticType::Metric(dtype) => Some(dtype.domain),
-                            _ => walk(cell, fetch, active)?.map(|dtype| dtype.domain),
+                            _ => walk(cell, fetch, cache)?.map(|dtype| dtype.domain),
                         },
                         None => None,
                     }
@@ -309,7 +335,7 @@ impl Evaluator {
                 Operation::Binary { .. } | Operation::Unary(_) | Operation::Call { .. } => {
                     let mut domain = None;
                     for cell in inputs {
-                        if let Some(dtype) = walk(cell, fetch, active)? {
+                        if let Some(dtype) = walk(cell, fetch, cache)? {
                             domain = Some(dtype.domain);
                             break;
                         }
@@ -322,13 +348,14 @@ impl Evaluator {
                 }
                 _ => None,
             };
-            active.remove(cell);
-            Ok(domain.map(|domain| MetricType {
+            let shape = domain.map(|domain| MetricType {
                 domain,
                 result: Type::Absent,
-            }))
+            });
+            cache.insert(*cell, shape.clone());
+            Ok(shape)
         }
-        walk(cell, fetch, &mut std::collections::BTreeSet::new())
+        walk(cell, fetch, cache)
     }
     // Publication of an identity application is an alias of that function.
     // Keep its own Cell dependency for reselection; only candidate dedup uses
@@ -605,7 +632,7 @@ impl Evaluator {
                 // so consumers inherit its first cause through the unique binding.
                 let dtype = match &value.r#type {
                     StaticType::Metric(dtype) => dtype.clone(),
-                    StaticType::Error => match Self::metric_shape(&cell, &mut fetch)? {
+                    StaticType::Error => match self.metric_shape(&cell, &mut fetch)? {
                         Some(dtype) => dtype,
                         None => {
                             untyped_errors.push((key.clone(), cell.clone()));
@@ -649,7 +676,7 @@ impl Evaluator {
                     .into_iter()
                     .filter(|(name, _)| wanted.is_none_or(|wanted| name == wanted))
                 {
-                    let Some(dtype) = Self::metric_shape(&cell, &mut fetch)? else {
+                    let Some(dtype) = self.metric_shape(&cell, &mut fetch)? else {
                         continue;
                     };
                     let id = cells.len() + 1;
@@ -669,25 +696,6 @@ impl Evaluator {
                     );
                 }
             }
-        }
-        // An errored binding with no computable domain still carries the original cause; inventing a domain or
-        // dropping the binding would turn it into a misleading missing name.
-        if matches!(formula.operation, Operation::Member(_))
-            && wanted.is_some()
-            && !untyped_errors.is_empty()
-        {
-            let mut decision = Selection::empty(formula.clone());
-            decision.formula.inputs = std::iter::once(CellInput::Cell(receiver.clone()))
-                .chain(
-                    untyped_errors
-                        .iter()
-                        .map(|(_, cell)| CellInput::Cell(cell.clone())),
-                )
-                .chain(scope_cell.into_iter().map(CellInput::Cell))
-                .chain(checked.into_iter().map(CellInput::Name))
-                .collect();
-            decision.names = untyped_errors;
-            return Ok(decision);
         }
         let response = crate::dimensions::resolve_exact(
             RankRequest {
@@ -725,6 +733,23 @@ impl Evaluator {
             .iter()
             .map(|(_, candidate)| *candidate)
             .collect::<Vec<_>>();
+        // An errored binding without a computable domain cannot displace an
+        // applicable declaration. Keep the error as the cause of an otherwise
+        // missing selection. The subscriptions also cover later domain repair.
+        if matches!(formula.operation, Operation::Member(_))
+            && wanted.is_some()
+            && selected.is_empty()
+            && !untyped_errors.is_empty()
+        {
+            let mut decision = Selection::empty(formula.clone());
+            decision.formula.inputs = std::iter::once(CellInput::Cell(*receiver))
+                .chain(untyped_errors.iter().map(|(_, cell)| CellInput::Cell(*cell)))
+                .chain(scope_cell.into_iter().map(CellInput::Cell))
+                .chain(checked.into_iter().map(CellInput::Name))
+                .collect();
+            decision.names = untyped_errors;
+            return Ok(decision);
+        }
         if matches!(formula.operation, Operation::Member(_))
             && selected.is_empty()
             && structural.is_some()

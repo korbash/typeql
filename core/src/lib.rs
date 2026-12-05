@@ -196,12 +196,18 @@ impl Engine {
     }
     pub fn advance_modules(&self, plan: &mut ModulePlan) -> Result<ModuleStep, CoreError> {
         self.with(|| {
-            module_graph::advance_saved_wave(false)?;
+            // The scheduler needs the current export bindings, while
+            // symbolic readers retain their Name inputs until the wave ends.
+            module_graph::stage_saved_bindings()?;
             let step = plan.next(&self.0.store)?;
             if matches!(step, ModuleStep::Complete) {
-                module_graph::advance_saved_wave(true)?;
+                module_graph::advance_saved_wave()?;
             }
             Ok(step)
+        })
+        .map_err(|error: CoreError| match &plan.active {
+            Some(module) => error.at_work_budget_location(|| module.path.clone()),
+            None => error,
         })
     }
     pub fn record_module_failure(
@@ -402,7 +408,10 @@ impl Engine {
     pub fn saved_name_scope_finish(&self, module: &str, factory: bool) -> Result<(), CoreError> {
         self.with(|| {
             self.0.store.saved_name_scope_finish(module, factory)?;
-            module_graph::advance_saved_wave(false)
+            module_graph::stage_saved_bindings()
+        })
+        .map_err(|error| {
+            error.at_work_budget_location(|| format!("module {module}"))
         })
     }
     pub fn saved_name_failure(&self, module: &str, factory: bool) -> Result<(), CoreError> {

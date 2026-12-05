@@ -168,11 +168,6 @@ impl Graph {
             operation: Operation::Composition(names),
             inputs: cells.iter().copied().map(CellInput::Cell).collect(),
         })?;
-        if let Storage::Finite { rows } = &storage {
-            if self.error_message(&selection)?.is_none() {
-                self.validate_catalog_rows(rows, &selection)?;
-            }
-        }
         let origin = crate::context::with(|c| c.store.name_owner(Some(location)))?;
         let key = table_key(namespace, name)?;
         let root = complete(CellFormula {
@@ -180,6 +175,10 @@ impl Graph {
                 binding: key.clone(),
                 table: storage.table().map(|(_, table)| table.to_owned()),
                 key: explicit,
+                catalog_rows: match &storage {
+                    Storage::Finite { rows } => Some(rows.clone()),
+                    Storage::Table { .. } => None,
+                },
             },
             inputs: vec![CellInput::Cell(selection), CellInput::Cell(domain)],
         })?;
@@ -245,78 +244,6 @@ impl Graph {
             Some(location.clone()),
         )?;
         Ok(Ok(root))
-    }
-
-    /// Catalog records are keyed by column names; each value belongs to the
-    /// result type of its column formula, an absent value is null.
-    fn validate_catalog_rows(
-        &self,
-        rows: &[BTreeMap<String, crate::datum::Datum>],
-        selection: &CellId,
-    ) -> Result<()> {
-        let members = crate::context::with(|c| columns(&c.store, selection))?;
-        let mut types = BTreeMap::new();
-        for (name, cell) in &members {
-            let result = crate::context::with(|c| c.store.require_result(cell))?;
-            let crate::semantic_plan::values::StaticType::Metric(dtype) = result.r#type else {
-                return Err("catalog columns must be metrics".into());
-            };
-            types.insert(name.clone(), dtype.result);
-        }
-        for row in rows {
-            for name in row.keys() {
-                if !types.contains_key(name) {
-                    return Err(format!("catalog record names no column {name}").into());
-                }
-            }
-            for (name, dtype) in &types {
-                let value = row.get(name).cloned().unwrap_or_default();
-                let accepts = self.with_builtin_types(|builtins| {
-                    crate::membership::accepts(dtype, &value, builtins)
-                })?;
-                if !accepts {
-                    return Err(format!("catalog value does not belong to column {name}").into());
-                }
-            }
-        }
-        // The literals are known statically: a repeated value of a metric
-        // declared `inverse = true` is an error (reverse-sources.md
-        // «Конечный каталог»).
-        let mut fetch = crate::storage::CURRENT_CELLS;
-        for (name, cell) in &members {
-            let crate::recoverability::Term::Leaf(leaf) =
-                crate::recoverability::term(cell, &mut fetch)?
-            else {
-                continue;
-            };
-            let declared = crate::context::with(|c| {
-                Ok::<_, CoreError>(
-                    matches!(
-                        c.store.formula(&leaf)?.map(|formula| formula.operation),
-                        Some(Operation::SourceField { .. })
-                    ) && c.store.invertibility(&leaf)?.is_some(),
-                )
-            })?;
-            if !declared {
-                continue;
-            }
-            let mut seen: Vec<&crate::datum::Datum> = Vec::new();
-            for row in rows {
-                let Some(value) = row.get(name).filter(|value| !value.is_null()) else {
-                    continue;
-                };
-                if seen.contains(&value) {
-                    let metric =
-                        crate::context::with(|c| super::derivation::metric_name(&c.store, &leaf))?;
-                    return Err(format!(
-                        "значение {value} колонки {name} повторяется в записях каталога, а {metric} объявлена inverse = true"
-                    )
-                    .into());
-                }
-                seen.push(value);
-            }
-        }
-        Ok(())
     }
 
     /// `D:from { tables }`: every promised property of `D` must be

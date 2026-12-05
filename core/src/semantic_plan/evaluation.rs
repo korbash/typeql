@@ -50,6 +50,7 @@ pub(crate) struct Evaluator {
     rooted_names: Option<selection::RootedNames>,
     validation_names: Option<fn(&crate::storage::CellNameKey) -> Result<Vec<NameBinding>>>,
     cycle_visits: name_cycles::Visits,
+    failed_metric_shapes: BTreeMap<CellId, Option<MetricType>>,
 }
 struct Input {
     cell: CellId,
@@ -70,6 +71,7 @@ impl Evaluator {
             rooted_names: None,
             validation_names: None,
             cycle_visits: Default::default(),
+            failed_metric_shapes: BTreeMap::new(),
         })
     }
     pub(crate) fn with_name_index(

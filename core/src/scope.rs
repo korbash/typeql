@@ -141,8 +141,13 @@ pub(crate) fn visible_names(
         names: &mut BTreeSet<(CellNameKey, String)>,
         checked: &mut BTreeSet<CellNameKey>,
     ) -> Result<(), crate::CoreError> {
-        checked.insert(CellNameKey::NamespaceMembers {
-            namespace: import.namespace.clone(),
+        checked.insert(match wanted {
+            Some(_) => CellNameKey::NamespaceIncludes {
+                namespace: import.namespace.clone(),
+            },
+            None => CellNameKey::NamespaceMembers {
+                namespace: import.namespace.clone(),
+            },
         });
         if !active.insert(import.namespace.clone()) {
             return Ok(());
@@ -171,11 +176,15 @@ pub(crate) fn visible_names(
                 key.member()
                     .is_some_and(|(_, name)| originals.contains(name))
             });
-            members.extend(
-                originals
-                    .into_iter()
-                    .map(|name| CellNameKey::object(import.namespace.clone(), name)),
-            );
+            for name in originals {
+                checked.insert(CellNameKey::MetricFamily {
+                    namespace: import.namespace.clone(),
+                    name: name.clone(),
+                });
+                let key = CellNameKey::object(import.namespace.clone(), name);
+                checked.insert(key.clone());
+                members.insert(key);
+            }
         }
         for key in members {
             let Some((_, original)) = key.member() else {

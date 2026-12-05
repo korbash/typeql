@@ -71,27 +71,28 @@ impl Graph {
     pub(in crate::module_graph) fn scope_case_values(
         inputs: &mut [crate::storage::CellInput],
         site: Option<&crate::lua_boundary::ExpressionSite>,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<CellId>> {
         use crate::storage::CellInput::Cell;
+        let mut repairs = BTreeSet::new();
         if inputs.len() < 2 || inputs.len() % 2 != 0 {
-            return Ok(());
+            return Ok(repairs);
         }
         let mut guards = Vec::new();
         for index in (1..inputs.len() - 1).step_by(2) {
             let (Cell(condition), Cell(value)) = (&inputs[index], &inputs[index + 1]) else {
                 unreachable!()
             };
-            let condition = Self::case_value_in_scope(*condition, &guards, site)?;
+            let condition = Self::case_value_in_scope(*condition, &guards, site, &mut repairs)?;
             let value = *value;
             inputs[index] = Cell(condition);
             guards.push((condition, true));
-            inputs[index + 1] = Cell(Self::case_value_in_scope(value, &guards, site)?);
+            inputs[index + 1] = Cell(Self::case_value_in_scope(value, &guards, site, &mut repairs)?);
             guards.last_mut().expect("current guard").1 = false;
         }
         if let Some(Cell(default)) = inputs.last_mut() {
-            *default = Self::case_value_in_scope(*default, &guards, site)?;
+            *default = Self::case_value_in_scope(*default, &guards, site, &mut repairs)?;
         }
-        Ok(())
+        Ok(repairs)
     }
 
     /// A member or cast can need a proof before a value exists to retype.
@@ -101,6 +102,7 @@ impl Graph {
         value: CellId,
         guards: &[(CellId, bool)],
         site: Option<&crate::lua_boundary::ExpressionSite>,
+        repairs: &mut BTreeSet<CellId>,
     ) -> Result<CellId> {
         use crate::semantic_plan::values::Value;
         crate::context::with(|c| {
@@ -118,6 +120,16 @@ impl Graph {
             let refined = Self::refine_case_value(value, guards, &mut memo)?;
             if matches!(store.require_result(&refined)?.value, Value::Error(_)) {
                 return Ok(value);
+            }
+            if invalid && site.is_none() {
+                for (before, after) in &memo {
+                    if before != after
+                        && matches!(store.require_result(before)?.value, Value::Error(_))
+                        && !matches!(store.require_result(after)?.value, Value::Error(_))
+                    {
+                        repairs.insert(*before);
+                    }
+                }
             }
             let Some(site) = site
                 .filter(|_| invalid)

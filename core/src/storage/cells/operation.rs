@@ -98,6 +98,8 @@ pub(crate) enum Operation {
         binding: String,
         table: Option<String>,
         key: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog_rows: Option<Vec<BTreeMap<String, Datum>>>,
     },
     ImplementationColumn(String),
     /// Rule 4 proved the key's scalar type from a stored branch discriminator.

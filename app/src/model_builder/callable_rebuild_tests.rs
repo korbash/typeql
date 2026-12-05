@@ -724,6 +724,153 @@ fn discovery_order_keeps_identical_cells_names_and_diagnostics() {
 }
 
 #[test]
+fn late_inputs_repair_prepared_projections_guarded_casts_and_catalogs() {
+    let provider = r#"
+local ns = tq.namespace('late_inputs')
+ns.Kind = tq.Integer | tq.String
+ns.Row = tq.dimension()
+local row = ns.Row:with_namespace(ns)
+row:declare('id', tq.Integer, {inverse=true})
+row:declare('value', ns.Kind)
+"#;
+    let consumer = r#"
+local ns = tq.use('late_inputs')
+local row = ns.Row:with_namespace(ns)
+local product = tq.product{material = ns.Kind, rank = tq.Integer}
+ns.Materials = product.material:defined()
+local value = row.value
+row.converted = row:case{{value:is(tq.Integer), value:as_type(tq.Integer)}}
+local catalog = tq.catalog{schema=row, rows={{ID=1, VALUE='one'}}}
+catalog.ID = row.id
+catalog.VALUE = row.value
+ns.Rows = catalog
+row:from{ns.Rows}
+"#;
+    for (provider_path, consumer_path) in [("a.lua", "b.lua"), ("b.lua", "a.lua")] {
+        let mut project = Project::new();
+        project.write(provider_path, Some(provider));
+        project.write(consumer_path, Some(consumer));
+        project.write("project.lua", Some("return tq.use('late_inputs').Row"));
+        let (diagnostics, compiled) = project.observation();
+        assert!(diagnostics.is_empty(), "{provider_path}: {diagnostics:?}");
+        assert!(compiled["sql"].is_string(), "{compiled:?}");
+    }
+}
+
+#[test]
+fn cold_module_order_keeps_semantic_work_proportional_to_model_size() {
+    let mut previous = [0; 4];
+    for size in [20, 40, 80] {
+        let pairs = size / 2;
+        let good = (0..size).collect::<Vec<_>>();
+        let bad = (pairs..size).chain(0..pairs).collect::<Vec<_>>();
+        let shuffled = |mut seed: u64| {
+            let mut order = good.clone();
+            for i in (1..size).rev() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                order.swap(i, ((seed >> 32) as usize) % (i + 1));
+            }
+            order
+        };
+        let orders = [good.clone(), bad, shuffled(123), shuffled(456)];
+        let mut reference = None;
+        let mut steps = [0; 4];
+        for (index, order) in orders.iter().enumerate() {
+            let work = WorkCounters::default();
+            let _counts = work.enter();
+            let mut project = Project::new();
+            for (position, &module) in order.iter().enumerate() {
+                let i = module % pairs;
+                let source = if module < pairs {
+                    format!(
+                        r#"local ns = tq.namespace('order_work')
+tq.use(ns)
+ns.Row{i} = tq.dimension()
+local row = ns.Row{i}
+local fields = row:with_namespace(ns)
+fields:declare('id{i}', tq.Integer, {{inverse=true}})
+fields:declare('value{i}', tq.Integer)
+local rows = row:materialized_as{{database='fixture', table='rows{i}', key={{'ID'}}}}
+rows.ID = fields.id{i}
+rows.VALUE = fields.value{i}
+ns.Rows{i} = rows
+row:from{{ns.Rows{i}}}
+"#
+                    )
+                } else {
+                    format!(
+                        r#"local ns = tq.use('order_work')
+local row = ns.Row{i}
+row:with_namespace(ns).size{i} = row.value{i} + row.value{i}
+row:with_namespace(ns).total{i} = row.size{i} + row.id{i}
+"#
+                    )
+                };
+                project.write(&format!("module{position:03}.lua"), Some(&source));
+            }
+            project.write(
+                "project.lua",
+                Some("local ns = tq.use('order_work')\nreturn ns.Row0"),
+            );
+            let report = project.model().rebuild(|| false).unwrap();
+            let executions = report["attempt"]["modules_executed"].as_u64().unwrap();
+            steps[index] = work.count(WorkKind::EngineSteps);
+            eprintln!(
+                "{size} modules, order {index}: executions={executions} steps={} cells={} cycle_nodes={}",
+                steps[index],
+                work.count(WorkKind::CellWaveVisits),
+                work.count(WorkKind::NameCycleVisits),
+            );
+            assert_eq!(executions, size as u64 + 1);
+            assert_eq!(report["errors"], json!([]), "{size} modules, order {index}");
+            let names = report["names"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row[0] == "order_work")
+                .map(|row| {
+                    (
+                        row[1].as_str().unwrap().to_owned(),
+                        row[2]["metadata"]["kind"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect::<BTreeSet<_>>();
+            assert_eq!(names.len(), 6 * pairs);
+            let (diagnostics, compiled) = project.observation();
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert!(compiled["sql"].is_string(), "{compiled:?}");
+            // Renumbering file paths changes the editor's definition locations.
+            let result = (
+                names,
+                compiled["sql"].clone(),
+                compiled["parameters"].clone(),
+                compiled["result_columns"].clone(),
+            );
+            if let Some(reference) = &reference {
+                assert_eq!(&result, reference, "{size} modules, order {index}");
+            } else {
+                reference = Some(result);
+            }
+            if index < 2 {
+                assert!(
+                    previous[index] == 0 || 2 * steps[index] <= 5 * previous[index],
+                    "doubling {size} modules, order {index}: {} -> {} engine steps",
+                    previous[index],
+                    steps[index],
+                );
+            }
+        }
+        // A shuffle changes how many consumers go first as the size grows.
+        // Bound its work at each size against the two fixed-order cases.
+        assert!(
+            steps.iter().max().unwrap() <= &(2 * steps.iter().min().unwrap()),
+            "{size} modules: {steps:?}"
+        );
+        previous = steps;
+    }
+}
+
+#[test]
 fn a_new_publication_replaces_a_missing_call_after_an_unrelated_save() {
     let second_view = VIEW.replace("shared.answer()", "shared.alternative()");
     compare_states(
