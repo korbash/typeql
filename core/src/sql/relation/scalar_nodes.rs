@@ -167,6 +167,13 @@ pub(in crate::sql) enum Binary {
     NullSafe,
 }
 
+impl Binary {
+    pub(in crate::sql) fn may_raise(self) -> bool {
+        // Placement does not account for overflow of addition, subtraction or multiplication.
+        matches!(self, Self::Operator(Operator::Divide | Operator::Modulo))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::sql) enum NativeOp {
     Call(Call),
@@ -179,7 +186,6 @@ pub(in crate::sql) enum NativeOp {
     Binary {
         op: Binary,
         wrapped: bool,
-        may_raise: bool,
     },
     // The conjunction/disjunction represents predicates with the same
     // operation, including lists produced by component-wise lowering.
@@ -222,7 +228,7 @@ impl NativeOp {
                 if matches!(args, [zone, time]
                     if matches!(zone.constant(), Some(Literal::Text(zone)) if zone == "UTC")
                         && matches!(time.physical(), P::Date | P::Timestamp)) => false,
-            Self::Binary { may_raise, .. } => may_raise,
+            Self::Binary { op, .. } => op.may_raise(),
             Self::Call(call) => match call {
                 // Typed numeric ABS preserves the range of Snowflake NUMBER
                 // (symmetric +/- 10^p-1) and floating point values.

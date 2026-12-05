@@ -208,11 +208,14 @@ impl Cast {
     }
 
     pub(in crate::sql) fn may_raise(self) -> bool {
+        if self.mode == CastMode::Try {
+            // Placement keeps text parsing at the reader even when TRY returns NULL.
+            return self.source == PhysicalType::Text && may_reject(self.source, self.target);
+        }
         // Extracting the civil date or clock time of a valid timestamp
         // loses information, but does not reject the input.
-        !matches!(self.mode, CastMode::Try)
-            && !matches!((self.source, self.target),
-                (PhysicalType::Timestamp, PhysicalType::Date | PhysicalType::Time))
+        !matches!((self.source, self.target),
+            (PhysicalType::Timestamp, PhysicalType::Date | PhysicalType::Time))
             && (may_reject(self.source, self.target)
                 || self.flavor == CastFlavor::Timestamp && self.source != PhysicalType::Timestamp)
     }
@@ -578,7 +581,7 @@ pub(super) fn add_seconds(value: &Sql, seconds: &Sql, date: bool) -> Result<Sql>
 }
 
 fn binary(operator: Operator, left: impl Into<Sql>, right: impl Into<Sql>) -> Sql {
-    Sql::bounded_binary(operator, left, right)
+    Sql::binary(operator, left, right, false)
 }
 
 /// JSON encoding belongs to scalar lowering, after the typed carrier is known.

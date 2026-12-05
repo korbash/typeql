@@ -37,7 +37,7 @@ fn conversion_modes_match_the_result_contract() {
     let parsed = parse_number(&text, None).unwrap();
     assert_eq!(parsed.physical(), Decimal);
     assert!(parsed.nullable());
-    assert!(!parsed.may_raise());
+    assert!(parsed.may_raise());
 
     let date = Sql::column("row", "date", Date, false);
     let error = model_cast(&date, Date, Time, None).unwrap_err();
@@ -45,6 +45,29 @@ fn conversion_modes_match_the_result_contract() {
         error.to_string(),
         "no checked SQL conversion from DATE to TIME"
     );
+}
+
+#[test]
+fn arithmetic_placement_uses_the_same_rule_before_and_after_lowering() {
+    use super::super::ValueOp;
+    for physical in [PhysicalType::Int, PhysicalType::Decimal] {
+        let value = Sql::column("row", "input", physical, true);
+        for (op, may_raise) in [
+            (Operator::Add, false),
+            (Operator::Subtract, false),
+            (Operator::Multiply, false),
+            (Operator::Divide, true),
+            (Operator::Modulo, true),
+        ] {
+            let logical = Sql::value(ValueOp::Arithmetic(op), [value.clone(), value.clone()]);
+            let native = Sql::binary(op, value.clone(), value.clone(), true);
+            assert_eq!(logical.row_may_raise(), may_raise, "{op:?} on {physical:?}");
+            assert_eq!(native.row_may_raise(), may_raise, "{op:?} on {physical:?}");
+        }
+        let division = Sql::binary(Operator::Divide, value.clone(), value.clone(), true);
+        let sum = Sql::binary(Operator::Add, value, division, true);
+        assert!(sum.row_may_raise());
+    }
 }
 
 #[test]

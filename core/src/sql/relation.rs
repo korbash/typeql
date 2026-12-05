@@ -261,9 +261,7 @@ impl Expression {
                 own || children.iter().any(Sql::may_raise)
             }
             Self::Value(op, children) => {
-                matches!(op, ValueOp::Arithmetic(_))
-                    || matches!(op, ValueOp::Cast(cast) if cast.may_raise())
-                    || children.iter().any(Sql::may_raise)
+                op.may_raise() || children.iter().any(Sql::may_raise)
             }
             Self::Alias { value, .. } | Self::GroupAggregate(value) => {
                 value.may_raise()
@@ -283,10 +281,8 @@ impl Expression {
             Self::Value(ValueOp::Cast(_), parts) if parts.len() == 2 => {
                 return parts[0].local_failure();
             }
-            Self::Value(ValueOp::Cast(cast), parts) => (cast.may_raise(), parts),
-            Self::Value(ValueOp::Arithmetic(_), parts) => (true, parts),
             Self::Value(ValueOp::LookupDemand, parts) => return parts[0].local_failure(),
-            Self::Value(_, parts) => (false, parts),
+            Self::Value(op, parts) => (op.may_raise(), parts),
             Self::Alias { value, .. } | Self::GroupAggregate(value) => {
                 return value.local_failure();
             }
@@ -330,6 +326,14 @@ impl Expression {
 }
 
 impl ValueOp {
+    fn may_raise(self) -> bool {
+        match self {
+            Self::Arithmetic(op) => Binary::Operator(op).may_raise(),
+            Self::Cast(cast) => cast.may_raise(),
+            _ => false,
+        }
+    }
+
     fn properties(self, args: &[Sql]) -> (PhysicalType, bool) {
         use PhysicalType as P;
         let any_null = || args.iter().any(Sql::nullable);
@@ -370,7 +374,6 @@ impl ValueOp {
                 let binary = NativeOp::Binary {
                     op: Binary::Operator(op),
                     wrapped: true,
-                    may_raise: true,
                 };
                 (binary.physical(args), binary.nullable(args))
             }
@@ -549,38 +552,7 @@ impl Sql {
         right: impl Into<Self>,
         wrapped: bool,
     ) -> Self {
-        Self::native(
-            NativeOp::Binary {
-                op: Binary::Operator(op),
-                wrapped,
-                may_raise: matches!(
-                    op,
-                    Operator::Add
-                        | Operator::Subtract
-                        | Operator::Multiply
-                        | Operator::Divide
-                        | Operator::Modulo
-                ),
-            },
-            [left.into(), right.into()],
-        )
-    }
-
-    /// Internal formatting arithmetic is bounded by the coefficient length
-    /// and exponent range of the SQL numeric carrier, so it cannot overflow.
-    pub(super) fn bounded_binary(
-        op: Operator,
-        left: impl Into<Self>,
-        right: impl Into<Self>,
-    ) -> Self {
-        Self::native(
-            NativeOp::Binary {
-                op: Binary::Operator(op),
-                wrapped: false,
-                may_raise: false,
-            },
-            [left.into(), right.into()],
-        )
+        Self::compare(Binary::Operator(op), left, right, wrapped)
     }
 
     pub(super) fn compare(
@@ -589,14 +561,7 @@ impl Sql {
         right: impl Into<Self>,
         wrapped: bool,
     ) -> Self {
-        Self::native(
-            NativeOp::Binary {
-                op,
-                wrapped,
-                may_raise: false,
-            },
-            [left.into(), right.into()],
-        )
+        Self::native(NativeOp::Binary { op, wrapped }, [left.into(), right.into()])
     }
 
     pub(super) fn unary(op: Unary, operand: impl Into<Self>, wrapped: bool) -> Self {

@@ -265,7 +265,6 @@ fn simple_read(value: &Sql) -> bool {
                         | Operator::Greater
                         | Operator::GreaterEqual,
                     ),
-                may_raise: false,
                 ..
             },
             parts,
