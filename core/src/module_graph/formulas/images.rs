@@ -79,7 +79,8 @@ impl Graph {
             (None, None) => Vec::new(),
             (Some(names), fields) => {
                 let mut paths = match fields {
-                    Some([]) => positional_paths(&key)?,
+                    Some([]) => paths_for_arity(dtype.positional_arity(&null)?
+                        .ok_or("image requires one positional tuple arity")?),
                     Some(fields) => fields.iter().map(|field| field.path.clone()).collect(),
                     None => vec![Vec::new()],
                 };
@@ -383,7 +384,11 @@ fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {
         };
         key = *target;
     };
-    Ok((0..arity)
+    Ok(paths_for_arity(arity))
+}
+
+fn paths_for_arity(arity: usize) -> Vec<Vec<String>> {
+    (0..arity)
         .map(|index| {
             let mut path = vec!["left".into(); arity - index - 1];
             if index > 0 {
@@ -391,5 +396,5 @@ fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {
             }
             path
         })
-        .collect())
+        .collect()
 }

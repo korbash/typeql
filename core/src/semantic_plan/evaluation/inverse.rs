@@ -3,7 +3,7 @@
 //! and type; the inverse body is an input of its cell, so it is part of the
 //! `CellId`. Only types are checked, never `f(g(x)) = x`.
 use super::*;
-use crate::invertibility::{forward_input, metric_leaves};
+use crate::invertibility::{forward_input, metric_leaves, MetricLeaves};
 
 impl Evaluator {
     pub(super) fn inverse(
@@ -31,7 +31,7 @@ impl Evaluator {
                 };
                 let parameter = crate::invertibility::inverse_value(forward.cell).id()?;
                 let leaves = metric_leaves(&body.cell, fetch)?;
-                if leaves != [parameter] {
+                if leaves != MetricLeaves::One(parameter) {
                     return Err("with_inverse: функция должна вернуть выражение от своего аргумента и литералов".into());
                 }
                 let (_, input_value) = fetch.read(&input)?;

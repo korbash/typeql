@@ -301,7 +301,7 @@ impl BranchBounds {
                 // With no population this is only the requested metric, not
                 // a receiver fact. It contributes nothing to the assumption.
                 (!self.populations.is_empty()).then_some(self.receiver),
-                &self.types,
+                self.types.iter().map(|(cell, dtype)| (cell, dtype.identity())).collect::<Vec<_>>(),
                 &self.populations,
                 self.reachable,
                 &self.enclosing,
@@ -614,16 +614,12 @@ pub(crate) fn same_fact_population(
     if !matches!(fetch.read(subject)?.1.value, Value::Set { .. }) {
         return Ok(None);
     }
-    let (target_formula, target) = fetch.read(target)?;
-    let Value::Set {
-        source: Some(source),
-        ..
-    } = &target.value
-    else {
+    let vertex = fetch.cell(target)?;
+    if !matches!(vertex.result.value, Value::Set { source: Some(_), .. }) {
         return Ok(None);
-    };
-    let key = super::super::values::population_key(source, &target_formula, &mut *fetch)?;
-    Ok(Some((key, *method == Method::IsNot)))
+    }
+    let source = super::super::source::for_cell(target, fetch)?;
+    Ok(Some((source.address().into(), *method == Method::IsNot)))
 }
 
 /// A narrowing that a type error leaves undecided: under these assumptions
@@ -784,19 +780,19 @@ impl Evaluator {
             // inputs are global cell identities; equal recipes and upper
             // bounds resolve identically. A type hash alone is insufficient.
             let function_groups = if set.is_some() {
-                let mut domains = BTreeMap::<Vec<u8>, Vec<(usize, CellId)>>::new();
+                let mut domains = BTreeMap::<_, Vec<(usize, CellId)>>::new();
                 for (index, function) in functions {
                     let (formula, value) = fetch.read(&function)?;
                     let key = if let Some(domain) =
                         super::super::domains::Domain::declaration_cell(&formula)
                     {
-                        crate::storage::canonical_key(&(0, domain))?
-                    } else if let (StaticType::Metric(dtype), Value::Metric(plan)) =
+                        (0, None, domain)
+                    } else if let (StaticType::Metric(dtype), Value::Metric(_)) =
                         (&value.r#type, &value.value)
                     {
-                        crate::storage::canonical_key(&(1, &dtype.domain, &plan.source))?
+                        (1, Some(dtype.domain.identity()), super::super::source::for_cell(&function, fetch)?.id())
                     } else {
-                        crate::storage::canonical_key(&(2, function))?
+                        (2, None, function)
                     };
                     domains.entry(key).or_default().push((index, function));
                 }
@@ -1771,6 +1767,27 @@ impl Evaluator {
         vertex: &crate::storage::GraphCell,
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<StaticTest>> {
+        if matches!(vertex.formula.operation, Operation::Call { method: Method::Or, .. }) {
+            if let [CellInput::Cell(left), CellInput::Cell(right)] = vertex.formula.inputs.as_slice() {
+                let (Some(mut left), Some(right)) =
+                    (self.static_test(*left, fetch)?, self.static_test(*right, fetch)?)
+                else {
+                    return Ok(None);
+                };
+                let same_subject = left.subject == right.subject
+                    || term(&left.subject, fetch)? == term(&right.subject, fetch)?;
+                // A disjunction is true on the union of the two true ranges.
+                // Both ranges must refer to the same value on the parent fact.
+                if same_subject && left.entire == right.entire
+                    && left.bound.finite_literals().is_some() && right.bound.finite_literals().is_some()
+                {
+                    left.bound = left.bound.union(&right.bound)?;
+                    left.presence = None;
+                    return Ok(Some(left));
+                }
+            }
+            return Ok(None);
+        }
         let Some(test) = self.case_membership(
             &Input {
                 cell,
@@ -2088,7 +2105,7 @@ impl Evaluator {
         // Only reachable branches enter the expression: a branch whose
         // condition never holds is left out, and one whose condition always
         // holds when reached becomes the default.
-        let mut returns = Type::empty();
+        let mut returns = Vec::new();
         let mut branches = Vec::new();
         let mut selected = None;
         // The key changes only when the assumptions do. A sequence of false
@@ -2189,7 +2206,7 @@ impl Evaluator {
                 &constraints,
                 fetch,
             )?;
-            returns = either(&returns, &dtype)?;
+            returns.push(dtype);
             if always {
                 selected = Some(then_value);
             } else {
@@ -2217,7 +2234,7 @@ impl Evaluator {
                 &constraints,
                 fetch,
             )?;
-            returns = either(&returns, &dtype)?;
+            returns.push(dtype);
             value
         } else {
             if ambient.is_none() {
@@ -2232,6 +2249,7 @@ impl Evaluator {
             }
             null_value()
         };
+        let returns = Type::join_parts(returns)?;
         let nullable = !returns.disjoint(&null)?;
         let expression = if branches.is_empty() {
             default

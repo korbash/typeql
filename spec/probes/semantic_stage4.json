@@ -1,0 +1,22 @@
+{
+  "deep_8": {"status":"ok","no_result":true},
+  "deep_16": {"status":"ok","no_result":true},
+  "deep_32": {"status":"ok","no_result":true},
+  "deep_64": {"status":"ok","no_result":true},
+  "filters_25": {"status":"ok","no_result":true},
+  "filters_50": {"status":"ok","no_result":true},
+  "filters_100": {"status":"ok","no_result":true},
+  "filters_200": {"status":"ok","no_result":true},
+  "unions_25": {"status":"ok","no_result":true},
+  "unions_50": {"status":"ok","no_result":true},
+  "unions_100": {"status":"ok","no_result":true},
+  "unions_200": {"status":"ok","no_result":true},
+  "inverse_25": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"id","type":"Integer","nullable":false}],"rows":[[3]]},
+  "inverse_50": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"id","type":"Integer","nullable":false}],"rows":[[3]]},
+  "inverse_100": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"id","type":"Integer","nullable":false}],"rows":[[3]]},
+  "inverse_200": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"id","type":"Integer","nullable":false}],"rows":[[3]]},
+  "case_25": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"choice","type":"Integer","nullable":false},{"name":"id","type":"Integer","nullable":false}],"rows":[[6,3],[0,26]]},
+  "case_50": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"choice","type":"Integer","nullable":false},{"name":"id","type":"Integer","nullable":false}],"rows":[[6,3],[0,51]]},
+  "case_100": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"choice","type":"Integer","nullable":false},{"name":"id","type":"Integer","nullable":false}],"rows":[[6,3],[0,101]]},
+  "case_200": {"status":"ok","oracle":"manual","metrics":{"joins":0,"reads":{"inline:4e7ab824e035":1},"grouping_sets":0},"columns":[{"name":"choice","type":"Integer","nullable":false},{"name":"id","type":"Integer","nullable":false}],"rows":[[6,3],[0,201]]}
+}

@@ -54,8 +54,7 @@ impl Evaluator {
         let (plan, dtype) = metric(input)?;
         let returns = dtype.result.clone();
         let scalar = crate::semantics::scalar(&returns, self.builtins.require("Null")?, false)?;
-        let resolved =
-            super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)?;
+        let resolved = super::super::source::for_cell(&input.cell, fetch)?;
         Ok(kernel::Input {
             value: Operand {
                 expression: Expr::Input(input.cell.clone()),
@@ -65,7 +64,7 @@ impl Evaluator {
                 shape: plan.shape,
                 nullable: plan.properties.nullable,
                 source: Source::Input(input.cell.clone()),
-                source_key: resolved.comparison_key()?,
+                source_key: resolved.comparison_key(),
                 parameter: matches!(&plan.expression,Expr::Node(n) if matches!(n.as_ref(),Expression { kind: ExpressionKind::Parameter {..}, .. })),
                 literal: false,
                 literal_integral: None,
@@ -396,7 +395,7 @@ impl Evaluator {
             };
             let source = dtype.result.without_null(null)?;
             let target_domain =
-                super::super::domains::Domain::dimension(&input.formula, &input.value, fetch)?
+                super::super::domains::Domain::dimension_cell(&input.cell, fetch)?
                     .ok_or("as_type expects a dimension")?;
             if !target_domain.covers(&super::super::domains::Domain::typed(source.clone()))? {
                 let name = target.subject_name()?;

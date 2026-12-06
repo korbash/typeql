@@ -2,27 +2,33 @@
 //! values, and their address is built from input addresses rather than by
 //! repeatedly expanding every prefix into a serialized tree.
 use super::{
-    values::{SetPlan, Source, Value},
+    values::{ResolvedSourceKey, SetPlan, Source, Value},
     Expr, Type,
 };
-use crate::storage::{CellFormula, CellId, CellInput, ReadCells};
-use std::{collections::BTreeSet, sync::Arc};
+use crate::storage::{CellFormula, CellId, CellInput, GraphCell, ReadCells};
+use std::{collections::BTreeSet, sync::{Arc, OnceLock}};
 type Result<T> = std::result::Result<T, crate::CoreError>;
+
+mod parts;
+use parts::Parts;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedSource(Arc<Recipe>);
 #[derive(Debug)]
 struct Recipe {
-    address: String,
+    address: CellId,
+    text: OnceLock<String>,
+    canonical: OnceLock<ResolvedSource>,
+    empty: OnceLock<bool>,
     kind: Kind,
 }
 #[derive(Debug)]
-enum Kind {
+pub(super) enum Kind {
     Unit,
     Read(String),
     Input(CellId),
     Nominal(Type),
-    Union(Vec<ResolvedSource>),
+    Union(Parts),
     Product {
         left: ResolvedSource,
         right: ResolvedSource,
@@ -43,17 +49,14 @@ enum Kind {
     },
 }
 impl ResolvedSource {
-    fn new(kind: Kind) -> Result<Self> {
-        use sha2::{Digest, Sha256};
+    pub(super) fn new(kind: Kind) -> Result<Self> {
+        crate::interrupt::count_work(crate::interrupt::WorkKind::SourceRecipes);
         let bytes = match &kind {
             Kind::Unit => crate::storage::canonical_key(&("unit",))?,
             Kind::Read(binding) => crate::storage::canonical_key(&("read", binding))?,
             Kind::Input(id) => crate::storage::canonical_key(&("input", id))?,
-            Kind::Nominal(domain) => crate::storage::canonical_key(&("nominal", domain))?,
-            Kind::Union(parts) => crate::storage::canonical_key(&(
-                "union",
-                parts.iter().map(Self::address).collect::<Vec<_>>(),
-            ))?,
+            Kind::Nominal(domain) => crate::storage::canonical_key(&("nominal", domain.identity()))?,
+            Kind::Union(parts) => crate::storage::canonical_key(&("union", parts.id()))?,
             Kind::Product { left, right, roles } => {
                 crate::storage::canonical_key(&("product", left.address(), right.address(), roles))?
             }
@@ -67,40 +70,121 @@ impl ResolvedSource {
                 crate::storage::canonical_key(&("group", input.address(), key))?
             }
         };
-        let address = format!("owned:{:x}", Sha256::digest(bytes));
-        Ok(Self(Arc::new(Recipe { address, kind })))
+        Ok(Self(Arc::new(Recipe {
+            address: CellId::digest(&bytes),
+            text: OnceLock::new(),
+            canonical: OnceLock::new(),
+            empty: OnceLock::new(),
+            kind,
+        })))
     }
+
     pub(crate) fn address(&self) -> &str {
-        &self.0.address
+        self.0.text.get_or_init(|| format!("owned:{}", self.0.address))
     }
+
+    pub(super) fn id(&self) -> CellId {
+        self.0.address
+    }
+
+    pub(super) fn comparison_key(&self) -> ResolvedSourceKey {
+        ResolvedSourceKey {
+            address: self.id(),
+            unit: matches!(self.kind(), Kind::Unit),
+        }
+    }
+
+    pub(super) fn unit_key() -> ResolvedSourceKey {
+        static KEY: OnceLock<ResolvedSourceKey> = OnceLock::new();
+        KEY.get_or_init(|| Self::new(Kind::Unit).expect("unit source is encodable").comparison_key())
+            .clone()
+    }
+
+    pub(super) fn kind(&self) -> &Kind {
+        &self.0.kind
+    }
+
+    pub(super) fn nominal(dtype: Type) -> Self {
+        Self::new(Kind::Nominal(dtype)).expect("nominal source identity is encodable")
+    }
+
+    pub(super) fn known_empty(&self, prove: impl FnOnce() -> Result<bool>) -> Result<bool> {
+        if let Some(empty) = self.0.empty.get() {
+            return Ok(*empty);
+        }
+        let empty = prove()?;
+        let _ = self.0.empty.set(empty);
+        Ok(empty)
+    }
+
+    pub(super) fn normalize(&self, build: impl FnOnce() -> Result<Self>) -> Result<Self> {
+        if let Some(result) = self.0.canonical.get() {
+            return Ok(result.clone());
+        }
+        let result = build()?;
+        if !Arc::ptr_eq(&self.0, &result.0) {
+            let _ = self.0.canonical.set(result.clone());
+        }
+        Ok(result)
+    }
+
+    pub(super) fn union(parts: Parts) -> Result<Self> {
+        if let Some(part) = parts.single() {
+            return Ok(part.clone());
+        }
+        Self::new(Kind::Union(parts))
+    }
+
+    pub(super) fn dynamic(&self, include_groups: bool) -> bool {
+        match self.kind() {
+            Kind::Read(_) | Kind::Filter { .. } | Kind::Image { .. } => true,
+            Kind::Group { .. } => include_groups,
+            Kind::Union(parts) => parts.dynamic(include_groups),
+            Kind::Product { left, right, .. } => left.dynamic(include_groups) || right.dynamic(include_groups),
+            _ => false,
+        }
+    }
+
+    pub(super) fn observed_key(&self) -> Option<(&Self, &Expr)> {
+        match self.kind() {
+            Kind::Image { input, key } | Kind::Group { input, key: Some(key) } => Some((input, key)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn covers(&self, receiver: &Self) -> Result<bool> {
+        super::domains::covers(self, receiver, None)
+    }
+
     pub(crate) fn owned_address(source: &Source) -> Result<String> {
-        Ok(Self::build(source, &mut |id| Self::new(Kind::Input(*id)))?
+        Ok(Self::owned(source)?
             .address()
             .to_owned())
     }
+
+    pub(super) fn owned(source: &Source) -> Result<Self> {
+        Self::build(source, &mut |id| {
+            crate::interrupt::check()?;
+            Self::new(Kind::Input(*id))
+        })
+    }
     fn build(source: &Source, resolve: &mut dyn FnMut(&CellId) -> Result<Self>) -> Result<Self> {
+        if let Source::Input(id) = source {
+            return resolve(id);
+        }
         crate::interrupt::check()?;
         let kind = match source {
             Source::Unit => Kind::Unit,
             Source::Read { binding } => Kind::Read(binding.clone()),
-            Source::Input(id) => return resolve(id),
+            Source::Input(_) => unreachable!("input sources are resolved above"),
             Source::Nominal { domain } => Kind::Nominal(domain.clone()),
             Source::Union(parts) => {
-                let mut flattened = Vec::new();
+                let mut flattened = Parts::default();
                 for part in parts {
-                    let part = Self::build(part, resolve)?;
-                    if let Kind::Union(parts) = &part.0.kind {
-                        flattened.extend(parts.iter().cloned());
-                    } else {
-                        flattened.push(part);
-                    }
+                    let part = Parts::from_source(Self::build(part, resolve)?);
+                    flattened = flattened.merge(&part)?;
                 }
-                flattened.sort_by(|a, b| a.address().cmp(b.address()));
-                flattened.dedup_by(|a, b| a.address() == b.address());
-                if flattened.len() == 1 {
-                    return Ok(flattened.pop().unwrap());
-                }
-                Kind::Union(flattened)
+                return Self::union(flattened);
             }
             Source::Product { left, right, roles } => Kind::Product {
                 left: Self::build(left, resolve)?,
@@ -176,17 +260,13 @@ impl ResolvedSource {
     }
 }
 
-pub(crate) fn resolve(
-    source: &Source,
-    formula: &CellFormula,
-    mut fetch: impl ReadCells,
-) -> Result<ResolvedSource> {
-    fn walk(
-        source: &Source,
-        formula: &CellFormula,
-        fetch: &mut dyn ReadCells,
-        active: &mut BTreeSet<CellId>,
-    ) -> Result<ResolvedSource> {
+struct Resolver<'a> {
+    fetch: &'a mut dyn ReadCells,
+    active: BTreeSet<CellId>,
+}
+
+impl Resolver<'_> {
+    fn walk(&mut self, source: &Source, formula: &CellFormula) -> Result<ResolvedSource> {
         ResolvedSource::build(source, &mut |id| {
             if !formula
                 .inputs
@@ -195,35 +275,52 @@ pub(crate) fn resolve(
             {
                 return Err("source reference outside formula inputs".into());
             }
-            let cell = fetch.cell(id)?;
+            let cell = self.fetch.cell(id)?;
             if let Some(resolved) = cell.source.get() {
                 return Ok(resolved.clone());
             }
-            if !active.insert(*id) {
+            crate::interrupt::check()?;
+            if !self.active.insert(*id) {
                 return Err("cycle in immutable source inputs".into());
             }
-            cell.result.validate_inputs(&cell.formula)?;
-            let source = match &cell.result.value {
-                Value::Metric(metric) => metric.source.clone(),
-                Value::Set {
-                    source: Some(source),
-                    ..
-                } => source.clone(),
-                Value::Set {
-                    plan: SetPlan::Static(domain),
-                    source: None,
-                } => Source::Nominal {
-                    domain: domain.clone(),
-                },
-                _ => return Err("input has no logical source".into()),
-            };
-            let resolved = walk(&source, &cell.formula, fetch, active)?;
-            active.remove(id);
-            let _ = cell.source.set(resolved.clone());
+            let resolved = self.cell(&cell)?.ok_or("input has no logical source")?;
+            self.active.remove(id);
             Ok(resolved)
         })
     }
-    walk(source, formula, &mut fetch, &mut BTreeSet::new())
+
+    fn cell(&mut self, cell: &GraphCell) -> Result<Option<ResolvedSource>> {
+        if let Some(resolved) = cell.source.get() {
+            return Ok(Some(resolved.clone()));
+        }
+        let resolved = match &cell.result.value {
+            Value::Metric(metric) => self.walk(&metric.source, &cell.formula)?,
+            Value::Set { source: Some(source), .. } => self.walk(source, &cell.formula)?,
+            Value::Set { plan: SetPlan::Static(domain), source: None } => {
+                ResolvedSource::new(Kind::Nominal(domain.clone()))?
+            }
+            _ => return Ok(None),
+        };
+        let _ = cell.source.set(resolved.clone());
+        Ok(Some(resolved))
+    }
+}
+
+pub(crate) fn resolve(
+    source: &Source,
+    formula: &CellFormula,
+    mut fetch: impl ReadCells,
+) -> Result<ResolvedSource> {
+    Resolver { fetch: &mut fetch, active: BTreeSet::new() }.walk(source, formula)
+}
+
+pub(crate) fn cell_source(cell: &GraphCell, fetch: &mut dyn ReadCells) -> Result<Option<ResolvedSource>> {
+    Resolver { fetch, active: BTreeSet::new() }.cell(cell)
+}
+
+pub(super) fn for_cell(id: &CellId, fetch: &mut dyn ReadCells) -> Result<ResolvedSource> {
+    let cell = fetch.cell(id)?;
+    cell_source(&cell, fetch)?.ok_or_else(|| "cell has no logical source".into())
 }
 
 #[cfg(test)]

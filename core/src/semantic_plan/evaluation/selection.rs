@@ -368,7 +368,7 @@ impl Evaluator {
         let mut current = cell.clone();
         let mut seen = std::collections::BTreeSet::new();
         while seen.insert(current.clone()) {
-            let (formula, value) = fetch.read(&current)?;
+            let (formula, _) = fetch.read(&current)?;
             if !matches!(formula.operation, Operation::Formula { .. }) {
                 break;
             }
@@ -395,10 +395,9 @@ impl Evaluator {
             let Some(CellInput::Cell(selected)) = body.inputs.get(1) else {
                 break;
             };
-            let (selected_formula, selected_value) = fetch.read(selected)?;
             let (Some(alias_domain), Some(selected_domain)) = (
-                Domain::metric(&formula, &value, fetch)?,
-                Domain::metric(&selected_formula, &selected_value, fetch)?,
+                Domain::metric_cell(&current, fetch)?,
+                Domain::metric_cell(selected, fetch)?,
             ) else {
                 break;
             };

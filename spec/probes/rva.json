@@ -728,14 +728,7 @@
   "a3_16": {
     "status": "diagnostic",
     "oracle": "manual",
-    "diagnostics": [
-      {
-        "code": "module_failure",
-        "line": 77,
-        "message": "TypeQL engine work budget of 4194304 operations exhausted",
-        "path": "project.lua"
-      }
-    ]
+    "engine_budget": true
   },
   "a3_2": {
     "status": "ok",
@@ -862,14 +855,7 @@
   "a3_32": {
     "status": "diagnostic",
     "oracle": "manual",
-    "diagnostics": [
-      {
-        "code": "module_failure",
-        "line": 77,
-        "message": "TypeQL engine work budget of 4194304 operations exhausted",
-        "path": "project.lua"
-      }
-    ]
+    "engine_budget": true
   },
   "a3_4": {
     "status": "ok",

@@ -1114,43 +1114,40 @@ impl Store {
 
     /// The inverse keys (`Metric:inverse(...)` functions) an implementation
     /// cell reads, without descending into stored column formulas.
-    pub(crate) fn inverse_functions(&self, cell: &CellId) -> Result<Vec<CellId>> {
-        let mut pending = vec![*cell];
-        let mut seen = BTreeSet::new();
+    pub(crate) fn inverse_functions(&self, cell: &CellId) -> Result<std::sync::Arc<[CellId]>> {
+        let entry = self.require_cell(cell)?;
+        if let Some(functions) = entry.inverse_functions.get() {
+            return Ok(functions.clone());
+        }
+        crate::interrupt::check()?;
         let mut functions = Vec::new();
-        while let Some(cell) = pending.pop() {
-            if !seen.insert(cell) {
-                continue;
-            }
-            let formula = self.formula(&cell)?.ok_or("missing recovery formula")?;
-            match formula.operation {
-                Operation::ImplementationColumn(_) | Operation::ImplementationRead(_) => {}
-                Operation::Call {
-                    method: Method::Inverse,
-                    ..
-                }
-                | Operation::DiscriminatedInverse => {
-                    if let Value::Metric(plan) = self.require_result(&cell)?.value {
-                        if let Expr::Lookup {
-                            function,
-                            receiver,
-                            lookup: Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
-                        } = plan.expression
-                        {
-                            if !functions.contains(&function) {
-                                functions.push(function);
-                            }
-                            pending.push(receiver);
-                        }
+        match entry.formula.operation {
+            Operation::ImplementationColumn(_) | Operation::ImplementationRead(_)
+            | Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
+            Operation::Call { method: Method::Inverse, .. } | Operation::DiscriminatedInverse => {
+                if let Value::Metric(plan) = &entry.result.value {
+                    if let Expr::Lookup {
+                        function, receiver,
+                        lookup: Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
+                    } = &plan.expression {
+                        functions.push(*function);
+                        functions.extend(self.inverse_functions(receiver)?.iter().copied()
+                            .filter(|known| known != function));
                     }
                 }
-                Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
-                _ => pending.extend(formula.inputs.into_iter().filter_map(|input| match input {
-                    CellInput::Cell(cell) => Some(cell),
-                    CellInput::Name(_) => None,
-                })),
+            }
+            _ => {
+                let mut seen = BTreeSet::new();
+                for input in entry.formula.inputs.iter().rev() {
+                    if let CellInput::Cell(input) = input {
+                        functions.extend(self.inverse_functions(input)?.iter().copied()
+                            .filter(|function| seen.insert(*function)));
+                    }
+                }
             }
         }
+        let functions: std::sync::Arc<[CellId]> = functions.into();
+        let _ = entry.inverse_functions.set(functions.clone());
         Ok(functions)
     }
 

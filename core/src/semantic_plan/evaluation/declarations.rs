@@ -200,10 +200,9 @@ impl Evaluator {
                 let mut source = None;
                 let dtype = match recipe {
                     SetRecipe::Base(identity) => Type::Base(identity.clone()),
-                    SetRecipe::Subset(declaration) => Type::OpaqueSubset {
-                        declaration: declaration.clone(),
-                        parent: Box::new(set_type(&input(0)?.1)?),
-                    },
+                    SetRecipe::Subset(declaration) => {
+                        Type::subset(declaration.clone(), set_type(&input(0)?.1)?)
+                    }
                     SetRecipe::Structural(dtype) => dtype.clone(),
                     SetRecipe::Node(recipe) => {
                         let component = |index| -> Result<Box<Source>> {
@@ -256,10 +255,7 @@ impl Evaluator {
                             "dimension parent must be a built-in or declared base dimension",
                         ));
                     }
-                    Type::OpaqueSubset {
-                        declaration,
-                        parent: Box::new(set_type(value)?),
-                    }
+                    Type::subset(declaration, set_type(value)?)
                 } else {
                     Type::Base(BaseIdentity::Declared(declaration))
                 };

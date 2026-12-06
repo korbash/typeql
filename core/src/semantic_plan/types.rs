@@ -6,11 +6,17 @@ use crate::{
     storage::cell_operation::Datum,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, OnceLock},
 };
+
+mod interned;
+mod literals;
+pub(crate) use interned::TypeId;
+use interned::InternedSet;
+use literals::Literals;
 
 thread_local! {
     static PROOFS: RefCell<Option<ProofMemo>> = const { RefCell::new(None) };
@@ -18,28 +24,54 @@ thread_local! {
 
 #[derive(Default)]
 struct ProofMemo {
-    empty: HashMap<Type, bool>,
+    empty: HashMap<TypeId, bool>,
     restrictions: HashMap<Restriction, Type>,
+    intersections: HashMap<(TypeId, TypeId), Type>,
+    subtypes: HashMap<(TypeId, TypeId), bool>,
+    disjoint: HashMap<(TypeId, TypeId), bool>,
 }
 
 #[derive(PartialEq, Eq, Hash)]
 enum Restriction {
-    Value(Type, Type),
-    Projection(Type, Vec<String>, Type, Type),
+    Value(TypeId, TypeId),
+    Projection(TypeId, Vec<String>, TypeId, TypeId),
 }
 
 // Do not keep every temporary branch type alive for an entire rebuild.
 const PROOF_MEMO_CAPACITY: usize = 8192;
-#[derive(Clone, Debug, Default, PartialEq, Hash, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(from = "WireType")]
 pub(crate) enum Type {
     #[default]
     Absent,
     Base(BaseIdentity),
     OpaqueSubset {
         declaration: NominalDeclKey,
-        parent: Box<Type>,
+        parent: Arc<Type>,
+        metadata: OnceLock<(TypeId, usize)>,
     },
-    Set(std::sync::Arc<Node<Type>>),
+    Set(InternedSet),
+}
+
+#[derive(Deserialize)]
+enum WireType {
+    Absent,
+    Base(BaseIdentity),
+    OpaqueSubset { declaration: NominalDeclKey, parent: Box<Type> },
+    Set(InternedSet),
+    Tuple { binary: InternedSet, arity: usize },
+}
+
+impl From<WireType> for Type {
+    fn from(wire: WireType) -> Self {
+        match wire {
+            WireType::Absent => Self::Absent,
+            WireType::Base(base) => Self::Base(base),
+            WireType::OpaqueSubset { declaration, parent } => Self::subset(declaration, *parent),
+            WireType::Set(set) => Self::Set(set),
+            WireType::Tuple { binary, arity } => Self::Set(InternedSet::positional(binary, arity)),
+        }
+    }
 }
 
 /// Inspection uses an externally tagged Type with a labeled set document.
@@ -121,11 +153,19 @@ impl Serialize for Type {
             Self::OpaqueSubset {
                 declaration,
                 parent,
+                ..
             } => {
                 let mut variant =
                     serializer.serialize_struct_variant("Type", 2, "OpaqueSubset", 2)?;
                 variant.serialize_field("declaration", declaration)?;
                 variant.serialize_field("parent", parent)?;
+                variant.end()
+            }
+            Self::Set(node) if node.tuple().is_some() => {
+                let (binary, arity) = node.tuple().expect("positional tuple");
+                let mut variant = serializer.serialize_struct_variant("Type", 4, "Tuple", 2)?;
+                variant.serialize_field("binary", binary)?;
+                variant.serialize_field("arity", &arity)?;
                 variant.end()
             }
             Self::Set(node) if serializer.is_human_readable() => {
@@ -154,59 +194,45 @@ impl DisplayScalar {
 }
 
 impl Type {
-    /// Nodes of this type written out as a tree, counting at most `limit`.
-    /// Shared subtrees are visited once, so the count costs time linear in the
-    /// shared graph even when the tree is exponentially larger.
-    pub(crate) fn tree_size(
-        &self,
-        limit: usize,
-        memo: &mut std::collections::HashMap<*const Node<Type>, usize>,
-    ) -> usize {
+    pub(crate) fn identity(&self) -> TypeId {
+        static ABSENT: OnceLock<TypeId> = OnceLock::new();
         match self {
-            Type::Absent | Type::Base(_) => 1,
-            Type::OpaqueSubset { parent, .. } => parent.tree_size(limit, memo).saturating_add(1),
-            Type::Set(node) => {
-                let address = std::sync::Arc::as_ptr(node);
-                if let Some(size) = memo.get(&address) {
-                    return *size;
-                }
-                let mut size: usize = 1;
-                let mut add = |child: &Type, size: &mut usize| {
-                    if *size <= limit {
-                        *size = size.saturating_add(child.tree_size(limit, memo));
-                    }
-                };
-                match node.as_ref() {
-                    Node::Empty | Node::Any => {}
-                    Node::Union { parts } | Node::Intersection { parts } => {
-                        for part in parts {
-                            add(part, &mut size);
-                        }
-                    }
-                    Node::Product {
-                        left,
-                        right,
-                        fields,
-                    } => {
-                        add(left, &mut size);
-                        add(right, &mut size);
-                        for field in fields {
-                            add(&field.dtype, &mut size);
-                        }
-                    }
-                    Node::Literal { primitive, .. } => add(primitive, &mut size),
-                    Node::Refinement { parent, .. } | Node::Negate { parent } => {
-                        add(parent, &mut size)
-                    }
-                }
-                let size = size.min(limit.saturating_add(1));
-                memo.insert(address, size);
-                size
-            }
+            Self::Absent => *ABSENT.get_or_init(|| TypeId::of(&"absent")),
+            Self::Base(base) => TypeId::base(base),
+            Self::OpaqueSubset { declaration, parent, metadata } => metadata
+                .get_or_init(|| Self::subset_metadata(declaration, parent)).0,
+            Self::Set(node) => node.id(),
         }
+    }
+
+    /// Number of nodes in the expanded type. Interned structural nodes count
+    /// their children once at construction, including repeated edges.
+    pub(crate) fn tree_size(&self) -> usize {
+        match self {
+            Self::Absent | Self::Base(_) => 1,
+            Self::OpaqueSubset { declaration, parent, metadata } => metadata
+                .get_or_init(|| Self::subset_metadata(declaration, parent)).1,
+            Self::Set(node) => node.tree_size(),
+        }
+    }
+
+    pub(crate) fn subset(declaration: NominalDeclKey, parent: Self) -> Self {
+        let metadata = OnceLock::from(Self::subset_metadata(&declaration, &parent));
+        Self::OpaqueSubset {
+            declaration,
+            parent: Arc::new(parent),
+            metadata,
+        }
+    }
+
+    fn subset_metadata(declaration: &NominalDeclKey, parent: &Self) -> (TypeId, usize) {
+        (TypeId::of(&("subset", declaration, parent.identity())), 1 + parent.tree_size())
     }
     pub(crate) fn storage_kind(&self) -> Result<crate::storage_kind::StorageKind> {
         use crate::storage_kind::StorageKind as Kind;
+        if let Some((base, _)) = self.exclusions() {
+            return base.storage_kind();
+        }
         match self {
             Self::Base(BaseIdentity::Declared(_)) => Ok(Kind::Any),
             Self::Base(BaseIdentity::Builtin(kind)) => Ok(match kind {
@@ -254,10 +280,7 @@ impl Type {
     }
 
     pub(crate) fn hash(&self) -> Result<String> {
-        Ok(format!(
-            "{:x}",
-            Sha256::digest(crate::storage::canonical_key(self)?)
-        ))
+        Ok(self.identity().hex())
     }
 
     pub(crate) fn empty() -> Self {
@@ -278,9 +301,97 @@ impl Type {
 
     pub(crate) fn set_node(&self) -> Option<&Node<Self>> {
         match self {
-            Self::Set(node) => Some(node),
+            Self::Set(node) => Some(node.as_ref()),
             _ => None,
         }
+    }
+
+    fn plain_node(&self) -> Option<&Node<Self>> {
+        self.exclusions().is_none().then(|| self.set_node()).flatten()
+    }
+
+    fn exclusions(&self) -> Option<(&Self, &Literals)> {
+        match self {
+            Self::Set(set) => set.exclusions(),
+            _ => None,
+        }
+    }
+
+    // Removing finitely many literal values cannot exhaust these carriers.
+    fn infinite_scalar(&self) -> bool {
+        match self {
+            Self::Base(BaseIdentity::Builtin(BuiltinKind::Number | BuiltinKind::String)) => true,
+            _ => matches!(self.plain_node(), Some(Node::Refinement { parent,
+                predicate: Predicate::Integer | Predicate::NonZero,
+            }) if parent.infinite_scalar()),
+        }
+    }
+
+    fn literal_exclusions(parts: &[Self]) -> Option<(Self, Literals)> {
+        let mut base = None;
+        let mut negative = Vec::new();
+        for part in parts {
+            match part.plain_node() {
+                Some(Node::Negate { parent }) if matches!(parent.plain_node(), Some(Node::Literal { .. })) => {
+                    negative.push(parent);
+                }
+                _ if base.is_none() && part.infinite_scalar() => base = Some(part.clone()),
+                _ => return None,
+            }
+        }
+        let base = base?;
+        let mut literals: Option<Literals> = None;
+        for literal in negative {
+            if !literal.subtype(&base).ok()? {
+                return None;
+            }
+            literals = Some(match literals {
+                None => Literals::One(literal.clone()),
+                Some(previous) => previous.with(literal.clone()),
+            });
+        }
+        Some((base, literals?))
+    }
+
+    fn restrict_literal(&self, bound: &Self) -> Result<Option<Self>> {
+        let (base, excluded) = match self.exclusions() {
+            Some((base, excluded)) => (base, Some(excluded)),
+            None if self.infinite_scalar() => (self, None),
+            None => return Ok(None),
+        };
+        let negated = |value: &Self| match value.plain_node() {
+            Some(Node::Negate { parent }) => Some(parent.clone()),
+            _ => None,
+        };
+        let literal = match bound.plain_node() {
+            Some(Node::Intersection { parts }) if parts.len() == 2 => {
+                let (Some(a), Some(b)) = (negated(&parts[0]), negated(&parts[1])) else {
+                    return Ok(None);
+                };
+                let null = Self::builtin(BuiltinKind::Null);
+                if a == null { Some(b) } else if b == null { Some(a) } else { None }
+            }
+            _ => negated(bound),
+        };
+        if let Some(literal) = literal.filter(|value| matches!(value.plain_node(), Some(Node::Literal { .. }))) {
+            if excluded.is_some_and(|excluded| excluded.contains(literal.identity()))
+                || base.disjoint(&literal)?
+            {
+                return Ok(Some(self.clone()));
+            }
+            let literals = match excluded {
+                Some(previous) => previous.with(literal),
+                None => Literals::One(literal),
+            };
+            return Ok(Some(Self::Set(InternedSet::excluding(base.clone(), literals))));
+        }
+        if excluded.is_some() && (
+            matches!(bound.plain_node(), Some(Node::Literal { .. }))
+            || *bound == Self::builtin(BuiltinKind::Null))
+        {
+            return Ok(Some(if self.disjoint(bound)? { Self::empty() } else { bound.clone() }));
+        }
+        Ok(None)
     }
 
     pub(crate) fn tag(&self) -> &str {
@@ -288,7 +399,9 @@ impl Type {
             Self::Absent => "",
             Self::Base(_) => "atom",
             Self::OpaqueSubset { .. } => "refinement",
-            Self::Set(node) => node.tag(),
+            Self::Set(node) => {
+                if node.exclusions().is_some() { "intersection" } else { node.as_ref().tag() }
+            }
         }
     }
 
@@ -302,14 +415,8 @@ impl Type {
 
     pub(crate) fn is_unit_carrier(&self) -> bool {
         let dtype = self.carrier();
-        match dtype {
-            Self::Base(BaseIdentity::Builtin(BuiltinKind::Unit)) => true,
-            Self::Set(node) => match node.as_ref() {
-                Node::Literal { primitive, .. } => primitive.is_unit_carrier(),
-                _ => false,
-            },
-            _ => false,
-        }
+        matches!(dtype, Self::Base(BaseIdentity::Builtin(BuiltinKind::Unit)))
+            || matches!(dtype.plain_node(), Some(Node::Literal { primitive, .. }) if primitive.is_unit_carrier())
     }
 
     pub(crate) fn needs_fact_key(&self) -> bool {
@@ -317,7 +424,7 @@ impl Type {
         if matches!(dtype, Self::Base(BaseIdentity::Declared(_))) {
             return true;
         }
-        match dtype.set_node() {
+        match dtype.plain_node() {
             Some(Node::Union { parts } | Node::Intersection { parts }) => {
                 parts.iter().any(Self::needs_fact_key)
             }
@@ -379,7 +486,7 @@ impl Type {
                 return Ok(Some(DisplayScalar::Uniform(Kind::Date)));
             }
         }
-        if let Some(Node::Union { parts }) = dtype.set_node() {
+        if let Some(Node::Union { parts }) = dtype.plain_node() {
             let mut result: Option<DisplayScalar> = None;
             for part in parts {
                 let Some(scalar) = part.display_scalar(day)? else {
@@ -405,7 +512,7 @@ impl Type {
     }
 
     pub(crate) fn has_product_type(&self) -> bool {
-        match self.carrier().set_node() {
+        match self.carrier().plain_node() {
             Some(Node::Product { .. }) => true,
             Some(Node::Union { parts }) => parts.iter().any(Self::has_product_type),
             _ => false,
@@ -413,7 +520,7 @@ impl Type {
     }
 
     pub(crate) fn predicate(&self) -> Option<Predicate> {
-        match self.set_node()? {
+        match self.plain_node()? {
             Node::Refinement { predicate, .. } => Some(*predicate),
             _ => None,
         }
@@ -422,7 +529,7 @@ impl Type {
     pub(crate) fn refinement_parent(&self) -> Option<&Self> {
         match self {
             Self::OpaqueSubset { parent, .. } => Some(parent),
-            Self::Set(node) => match node.as_ref() {
+            Self::Set(node) if node.exclusions().is_none() => match node.as_ref() {
                 Node::Refinement { parent, .. } => Some(parent),
                 _ => None,
             },
@@ -443,7 +550,7 @@ impl Type {
                 roots.push(root.clone());
                 return true;
             }
-            match dtype.carrier().set_node() {
+            match dtype.carrier().plain_node() {
                 Some(Node::Union { parts }) => parts.iter().all(|part| collect(part, roots)),
                 _ => false,
             }
@@ -473,8 +580,8 @@ impl Type {
     }
 
     pub(crate) fn product(&self, other: &Self) -> Self {
-        if matches!(self.set_node(), Some(Node::Empty))
-            || matches!(other.set_node(), Some(Node::Empty))
+        if matches!(self.plain_node(), Some(Node::Empty))
+            || matches!(other.plain_node(), Some(Node::Empty))
         {
             return Self::empty();
         }
@@ -486,12 +593,45 @@ impl Type {
         .into()
     }
 
+    pub(super) fn with_tuple_arity(self, arity: usize) -> Self {
+        match self {
+            Self::Set(node)
+                if arity > 2 && matches!(node.as_ref(), Node::Product { fields, .. } if fields.is_empty()) =>
+            {
+                Self::Set(InternedSet::positional(node, arity))
+            }
+            value => value,
+        }
+    }
+
+    pub(crate) fn explicit_tuple_arity(&self) -> Option<usize> {
+        match self {
+            Self::Set(node) => node.tuple().map(|(_, arity)| arity),
+            _ => None,
+        }
+    }
+
+    /// Arity shared by all non-null positional tuple alternatives.
+    pub(crate) fn positional_arity(&self, null: &Self) -> Result<Option<usize>> {
+        if let Some(Node::Product { fields, .. }) = self.plain_node() {
+            return Ok(fields.is_empty().then(|| self.explicit_tuple_arity().unwrap_or(2)));
+        }
+        let Some(products) = self.product_alternatives(null)? else {
+            return Ok(None);
+        };
+        let Some((shape, _)) = products.first() else {
+            return Ok(None);
+        };
+        Ok((shape.fields.is_empty() && products.iter().all(|(other, _)| shape.matches(*other)))
+            .then(|| shape.arity.unwrap_or(2)))
+    }
+
     pub(crate) fn literal(&self, value: &Datum) -> Result<Self> {
         if self.is_unit_carrier() {
             return Err("Unit requires the tq.unit fact".into());
         }
 
-        let primitive = match self.carrier().set_node() {
+        let primitive = match self.carrier().plain_node() {
             Some(Node::Literal { primitive, .. }) => primitive,
             _ => self.carrier(),
         };
@@ -539,13 +679,13 @@ impl Type {
 
     /// Enumerate an exact finite bound in its canonical literal carriers.
     pub(crate) fn finite_literals(&self) -> Option<Vec<(Self, Datum)>> {
-        let alternatives = match self.set_node() {
+        let alternatives = match self.plain_node() {
             Some(Node::Union { parts }) => parts,
             _ => std::slice::from_ref(self),
         };
         alternatives
             .iter()
-            .map(|part| match part.set_node() {
+            .map(|part| match part.plain_node() {
                 Some(Node::Literal { primitive, value }) => {
                     Some((primitive.clone(), value.clone()))
                 }
@@ -593,7 +733,7 @@ impl Type {
     /// The roles of a common product layout, including the empty role list
     /// of a positional product. Layouts that disagree have no shared list.
     pub(crate) fn product_layout(&self, null: &Self) -> Result<Option<&[Component<Self>]>> {
-        if let Some(Node::Product { fields, .. }) = self.set_node() {
+        if let Some(Node::Product { fields, .. }) = self.plain_node() {
             return Ok(Some(fields));
         }
         let Some(products) = self.product_alternatives(null)? else {
@@ -608,11 +748,11 @@ impl Type {
                 .map(|field| (field.name.clone(), field.path.clone()))
                 .collect::<Vec<_>>()
         };
-        let expected = layout(first.0);
+        let expected = layout(first.0.fields);
         Ok(rest
             .iter()
-            .all(|(fields, _)| layout(fields) == expected)
-            .then_some(first.0))
+            .all(|(shape, _)| layout(shape.fields) == expected && shape.arity == first.0.arity)
+            .then_some(first.0.fields))
     }
 
     fn project_field(&self, field: Field<'_>, null: &Self) -> Result<Option<FieldProjection>> {
@@ -622,7 +762,7 @@ impl Type {
             left,
             right,
             fields,
-        }) = self.set_node()
+        }) = self.plain_node()
         {
             let Some(path) = field.path(fields) else {
                 return Ok(None);
@@ -653,7 +793,7 @@ impl Type {
         let products = products
             .into_iter()
             .map(|(shape, rectangles)| {
-                let path = field.path(shape)?;
+                let path = field.path(shape.fields)?;
                 Some((shape, rectangles, path))
             })
             .collect::<Option<Vec<_>>>();
@@ -673,7 +813,7 @@ impl Type {
                 return Ok(Some(FieldProjection {
                     dtype: Self::join_parts(values)?,
                     alternatives: vec![ProjectionAlternative {
-                        roles: shape.iter().map(|field| field.name.clone()).collect(),
+                        roles: shape.fields.iter().map(|field| field.name.clone()).collect(),
                         path: path.clone(),
                         input: self.clone(),
                     }],
@@ -689,7 +829,7 @@ impl Type {
                     input.push(rectangle.rebuild(shape, null)?);
                 }
             }
-            let roles = shape
+            let roles = shape.fields
                 .iter()
                 .map(|field| field.name.clone())
                 .collect::<Vec<_>>();
@@ -717,7 +857,7 @@ impl Type {
         null: &Self,
     ) -> Result<Self> {
         Self::restrict_cached(
-            || Restriction::Projection(self.clone(), roles.to_vec(), bound.clone(), null.clone()),
+            || Restriction::Projection(self.identity(), roles.to_vec(), bound.identity(), null.identity()),
             || self.restrict_field(&[], roles, bound, null),
         )
     }
@@ -744,8 +884,8 @@ impl Type {
             let (sides, roles) = if sides.is_empty() {
                 let (name, roles) = roles.split_first().expect("nonempty role path");
                 let Some(found) = Field::Named(name)
-                    .path(shape)
-                    .or_else(|| Field::Positional(name).path(shape))
+                    .path(shape.fields)
+                    .or_else(|| Field::Positional(name).path(shape.fields))
                 else {
                     return Ok(self.clone());
                 };
@@ -788,7 +928,7 @@ impl Type {
 
     pub(crate) fn restrict(&self, bound: &Self) -> Result<Self> {
         Self::restrict_cached(
-            || Restriction::Value(self.clone(), bound.clone()),
+            || Restriction::Value(self.identity(), bound.identity()),
             || self.restrict_type(bound),
         )
     }
@@ -797,30 +937,16 @@ impl Type {
         key: impl FnOnce() -> Restriction,
         restrict: impl FnOnce() -> Result<Self>,
     ) -> Result<Self> {
-        let key = PROOFS.with(|memo| memo.borrow().is_some()).then(key);
-        if let Some(key) = &key {
-            if let Some(proved) =
-                PROOFS.with(|memo| memo.borrow().as_ref()?.restrictions.get(key).cloned())
-            {
-                crate::interrupt::check()?;
-                return Ok(proved);
-            }
-        }
-        crate::interrupt::count_planning_work(crate::interrupt::WorkKind::SqlTypeRestrictions);
-        let proved = restrict()?;
-        if let Some(key) = key {
-            PROOFS.with(|memo| {
-                let mut memo = memo.borrow_mut();
-                let entries = &mut memo.as_mut().expect("active type proof memo").restrictions;
-                if entries.len() < PROOF_MEMO_CAPACITY {
-                    entries.insert(key, proved.clone());
-                }
-            });
-        }
-        Ok(proved)
+        memoized(key, |memo| &mut memo.restrictions, || {
+            crate::interrupt::count_planning_work(crate::interrupt::WorkKind::SqlTypeRestrictions);
+            restrict()
+        })
     }
 
     fn restrict_type(&self, bound: &Self) -> Result<Self> {
+        if let Some(result) = self.restrict_literal(bound)? {
+            return Ok(result);
+        }
         if self.subtype(bound)? {
             return Ok(self.clone());
         }
@@ -832,7 +958,7 @@ impl Type {
         }
         // Keep a finite union as a union of its possible alternatives.
         for (alternatives, other) in [(self, bound), (bound, self)] {
-            if let Some(Node::Union { parts }) = alternatives.set_node() {
+            if let Some(Node::Union { parts }) = alternatives.plain_node() {
                 let parts = parts
                     .iter()
                     .map(|part| part.restrict(other))
@@ -845,7 +971,7 @@ impl Type {
 
     pub(crate) fn named_product(&self, fields: &[(String, Self)]) -> Result<Self> {
         let fields = crate::semantics::product_fields(fields)?;
-        let (left, right) = match self.set_node() {
+        let (left, right) = match self.plain_node() {
             Some(Node::Empty) => return Ok(self.clone()),
             Some(Node::Product { left, right, .. }) => (left.clone(), right.clone()),
             _ => return Err("named product requires a product type".into()),
@@ -865,7 +991,7 @@ impl Type {
         if self.subtype(null)? {
             return Ok(Self::empty());
         }
-        if let Some(Node::Union { parts }) = self.set_node() {
+        if let Some(Node::Union { parts }) = self.plain_node() {
             return parts.iter().try_fold(Self::empty(), |clean, part| {
                 clean.union(&part.without_null(null)?)
             });
@@ -890,7 +1016,7 @@ impl Type {
 
     pub(crate) fn public_union(&self, other: &Self, null: &Self) -> Result<Self> {
         // Empty is the identity of `|`; any other operand is checked.
-        let empty = |dtype: &Self| matches!(dtype.set_node(), Some(Node::Empty));
+        let empty = |dtype: &Self| matches!(dtype.plain_node(), Some(Node::Empty));
         if empty(self) {
             return Ok(other.clone());
         }
@@ -912,20 +1038,24 @@ impl Type {
     }
 
     pub(crate) fn intersection(&self, other: &Self) -> Result<Self> {
-        self.combine(other, false)
+        memoized(
+            || ordered_pair(self.identity(), other.identity()),
+            |memo| &mut memo.intersections,
+            || self.combine(other, false),
+        )
     }
 
     /// A restriction can retain many distinct literal alternatives at once.
     /// Normalize that union once, without re-proving disjointness of every
     /// prefix of the same alternatives.
-    fn join_parts(mut parts: Vec<Self>) -> Result<Self> {
+    pub(super) fn join_parts(mut parts: Vec<Self>) -> Result<Self> {
         let null = Self::builtin(BuiltinKind::Null);
         let mut have_null = false;
         parts.retain(|part| {
             if part == &null {
                 return !std::mem::replace(&mut have_null, true);
             }
-            !matches!(part.set_node(), Some(Node::Empty))
+            !matches!(part.plain_node(), Some(Node::Empty))
         });
         if parts.len() > 1 && Self::distinct_literals(parts.iter().filter(|part| *part != &null)) {
             let mut kept = Vec::with_capacity(parts.len());
@@ -958,7 +1088,7 @@ impl Type {
         }
         let mut parts = Vec::new();
         for value in [self, other] {
-            match value.set_node() {
+            match value.plain_node() {
                 Some(Node::Union { parts: children }) => parts.extend(children.iter().cloned()),
                 _ => parts.push(value.clone()),
             }
@@ -1013,13 +1143,13 @@ impl Type {
     fn disjoint_literal_alternatives(&self, other: &Self) -> Result<bool> {
         if ![self, other]
             .iter()
-            .any(|value| matches!(value.set_node(), Some(Node::Union { .. })))
+            .any(|value| matches!(value.plain_node(), Some(Node::Union { .. })))
         {
             return Ok(false);
         }
         let parts = [self, other]
             .into_iter()
-            .flat_map(|value| match value.set_node() {
+            .flat_map(|value| match value.plain_node() {
                 Some(Node::Union { parts }) => parts.as_slice(),
                 _ => std::slice::from_ref(value),
             })
@@ -1137,12 +1267,12 @@ impl Type {
     }
 
     fn combine(&self, other: &Self, union: bool) -> Result<Self> {
-        let top = |dtype: &Self| match dtype.set_node() {
+        let top = |dtype: &Self| match dtype.plain_node() {
             Some(Node::Any) => union,
             Some(Node::Empty) => !union,
             _ => false,
         };
-        let bottom = |dtype: &Self| match dtype.set_node() {
+        let bottom = |dtype: &Self| match dtype.plain_node() {
             Some(Node::Empty) => union,
             Some(Node::Any) => !union,
             _ => false,
@@ -1165,7 +1295,7 @@ impl Type {
                 _ => std::slice::from_ref(&value),
             };
             for part in children {
-                parts.insert(crate::storage::canonical_key(part)?, part.clone());
+                parts.insert(part.identity(), part.clone());
             }
         }
         let parts = parts.into_values().collect();
@@ -1178,7 +1308,7 @@ impl Type {
     }
 
     pub(crate) fn negate(&self) -> Self {
-        match self.set_node() {
+        match self.plain_node() {
             Some(Node::Empty) => Self::any(),
             Some(Node::Any) => Self::empty(),
             Some(Node::Negate { parent }) => parent.clone(),
@@ -1190,6 +1320,16 @@ impl Type {
     }
 
     pub(crate) fn is_empty(&self) -> Result<bool> {
+        if let Self::Set(set) = self {
+            if set.exclusions().is_some() {
+                return Ok(false);
+            }
+            return set.known_empty(|| self.prove_empty());
+        }
+        memoized(|| self.identity(), |memo| &mut memo.empty, || self.prove_empty())
+    }
+
+    fn prove_empty(&self) -> Result<bool> {
         match self.set_node() {
             Some(Node::Product { left, right, .. }) => {
                 return Ok(left.is_empty()? || right.is_empty()?);
@@ -1204,30 +1344,18 @@ impl Type {
             }
             _ => {}
         }
-        if let Some(empty) =
-            PROOFS.with(|memo| memo.borrow().as_ref()?.empty.get(self).copied())
-        {
-            crate::interrupt::check()?;
-            return Ok(empty);
-        }
-        let mut empty = true;
         for term in self.dnf(false)? {
             if possible(term)? {
-                empty = false;
-                break;
+                return Ok(false);
             }
         }
-        PROOFS.with(|memo| {
-            if let Some(memo) = memo.borrow_mut().as_mut() {
-                if memo.empty.len() < PROOF_MEMO_CAPACITY {
-                    memo.empty.insert(self.clone(), empty);
-                }
-            }
-        });
-        Ok(empty)
+        Ok(true)
     }
 
     pub(crate) fn with_proof_memo<T>(evaluate: impl FnOnce() -> T) -> T {
+        if PROOFS.with(|memo| memo.borrow().is_some()) {
+            return evaluate();
+        }
         struct Restore(Option<ProofMemo>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -1240,10 +1368,41 @@ impl Type {
 
     pub(crate) fn subtype(&self, other: &Self) -> Result<bool> {
         if self == other
-            || matches!(self.set_node(), Some(Node::Empty))
-            || matches!(other.set_node(), Some(Node::Any))
+            || matches!(self.plain_node(), Some(Node::Empty))
+            || matches!(other.plain_node(), Some(Node::Any))
         {
             return Ok(true);
+        }
+        memoized(
+            || (self.identity(), other.identity()),
+            |memo| &mut memo.subtypes,
+            || self.prove_subtype(other),
+        )
+    }
+
+    fn prove_subtype(&self, other: &Self) -> Result<bool> {
+        if let Some((base, excluded)) = self.exclusions() {
+            if let Some(Node::Negate { parent }) = other.plain_node() {
+                if matches!(parent.plain_node(), Some(Node::Literal { .. })) {
+                    return Ok(excluded.contains(parent.identity()) || base.disjoint(parent)?);
+                }
+            }
+            if let Some((target, missing)) = other.exclusions() {
+                if base == target {
+                    return Ok(excluded.contains_all(missing));
+                }
+            } else if base.subtype(other)? {
+                return Ok(true);
+            } else if matches!(other.plain_node(), Some(Node::Literal { .. })) || base.disjoint(other)? {
+                return Ok(false);
+            }
+        } else if let Some((base, excluded)) = other.exclusions() {
+            if matches!(self.plain_node(), Some(Node::Literal { .. })) {
+                return Ok(!excluded.contains(self.identity()) && self.subtype(base)?);
+            }
+            if base == self {
+                return Ok(false);
+            }
         }
         if self.base_or_refinement() && other.base_or_refinement() {
             if self.ancestor(other) {
@@ -1253,7 +1412,7 @@ impl Type {
                 return Ok(false);
             }
         }
-        match (self.set_node(), other.set_node()) {
+        match (self.plain_node(), other.plain_node()) {
             (Some(Node::Union { parts: left }), Some(Node::Union { parts: right })) => {
                 if let Some(covered) = Self::literal_partition_subtype(left, right)? {
                     return Ok(covered);
@@ -1262,7 +1421,7 @@ impl Type {
             (_, Some(Node::Union { parts })) if parts.contains(self) => return Ok(true),
             _ => {}
         }
-        match (self.set_node(), other.set_node()) {
+        match (self.plain_node(), other.plain_node()) {
             (Some(Node::Union { parts }), _) => {
                 for part in parts {
                     if !part.subtype(other)? {
@@ -1291,7 +1450,9 @@ impl Type {
                     fields: bf,
                 }),
             ) => {
-                return Ok(self.is_empty()? || same_roles(af, bf) && a.subtype(c)? && b.subtype(d)?);
+                let a_shape = ProductShape::new(self, af);
+                let b_shape = ProductShape::new(other, bf);
+                return Ok(self.is_empty()? || a_shape.matches(b_shape) && a.subtype(c)? && b.subtype(d)?);
             }
             _ => {}
         }
@@ -1299,7 +1460,34 @@ impl Type {
     }
 
     pub(crate) fn disjoint(&self, other: &Self) -> Result<bool> {
-        match (self.set_node(), other.set_node()) {
+        memoized(
+            || ordered_pair(self.identity(), other.identity()),
+            |memo| &mut memo.disjoint,
+            || self.prove_disjoint(other),
+        )
+    }
+
+    fn prove_disjoint(&self, other: &Self) -> Result<bool> {
+        if let Some((base, excluded)) = self.exclusions() {
+            if let Some((target, _)) = other.exclusions() {
+                if base == target {
+                    return Ok(false);
+                }
+            } else if matches!(other.plain_node(), Some(Node::Literal { .. })) {
+                return Ok(excluded.contains(other.identity()) || base.disjoint(other)?);
+            } else if matches!(other.plain_node(), Some(Node::Negate { parent })
+                if matches!(parent.plain_node(), Some(Node::Literal { .. })))
+            {
+                return Ok(false);
+            } else if base.disjoint(other)? {
+                return Ok(true);
+            } else if base.subtype(other)? {
+                return Ok(false);
+            }
+        } else if other.exclusions().is_some() {
+            return other.prove_disjoint(self);
+        }
+        match (self.plain_node(), other.plain_node()) {
             (Some(Node::Literal { .. }), Some(Node::Literal { .. })) => {
                 return Ok(self != other);
             }
@@ -1315,7 +1503,9 @@ impl Type {
                     fields: bf,
                 }),
             ) => {
-                return Ok(!same_roles(af, bf) || a.disjoint(c)? || b.disjoint(d)?);
+                let a_shape = ProductShape::new(self, af);
+                let b_shape = ProductShape::new(other, bf);
+                return Ok(!a_shape.matches(b_shape) || a.disjoint(c)? || b.disjoint(d)?);
             }
             (Some(Node::Union { parts }), _) => {
                 for part in parts {
@@ -1325,7 +1515,14 @@ impl Type {
                 }
                 return Ok(true);
             }
-            (_, Some(Node::Union { .. })) => return other.disjoint(self),
+            (_, Some(Node::Union { parts })) => {
+                for part in parts {
+                    if !self.disjoint(part)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
+            }
             _ => {}
         }
         if matches!(self.carrier(), Self::Base(_)) && matches!(other.carrier(), Self::Base(_)) {
@@ -1393,9 +1590,40 @@ impl Type {
     }
 }
 
+fn ordered_pair(left: TypeId, right: TypeId) -> (TypeId, TypeId) {
+    (left.min(right), left.max(right))
+}
+
+fn memoized<K: std::hash::Hash + Eq, V: Clone>(
+    key: impl FnOnce() -> K,
+    map: fn(&mut ProofMemo) -> &mut HashMap<K, V>,
+    compute: impl FnOnce() -> Result<V>,
+) -> Result<V> {
+    let key = PROOFS.with(|memo| memo.borrow().is_some()).then(key);
+    if let Some(key) = &key {
+        if let Some(value) =
+            PROOFS.with(|memo| map(memo.borrow_mut().as_mut()?).get(key).cloned())
+        {
+            crate::interrupt::check()?;
+            return Ok(value);
+        }
+    }
+    let value = compute()?;
+    if let Some(key) = key {
+        PROOFS.with(|memo| {
+            let mut memo = memo.borrow_mut();
+            let entries = map(memo.as_mut().expect("active type proof memo"));
+            if entries.len() < PROOF_MEMO_CAPACITY {
+                entries.insert(key, value.clone());
+            }
+        });
+    }
+    Ok(value)
+}
+
 impl From<Node<Type>> for Type {
     fn from(node: Node<Type>) -> Self {
-        Self::Set(node.into())
+        Self::Set(InternedSet::new(node))
     }
 }
 
@@ -1412,13 +1640,13 @@ impl LiteralPosition {
     const ALL: [Self; 3] = [Self::Scalar, Self::Left, Self::Right];
 
     fn literal(self, dtype: &Type) -> Option<(&Type, &Datum)> {
-        let selected = match (self, dtype.set_node()) {
+        let selected = match (self, dtype.plain_node()) {
             (Self::Scalar, _) => dtype,
             (Self::Left, Some(Node::Product { left, .. })) => left,
             (Self::Right, Some(Node::Product { right, .. })) => right,
             _ => return None,
         };
-        match selected.set_node() {
+        match selected.plain_node() {
             Some(Node::Literal { primitive, value }) => Some((primitive, value)),
             _ => None,
         }
@@ -1470,7 +1698,24 @@ pub(crate) struct ProjectionAlternative {
 }
 
 struct Rectangle(Type, Type);
-type ProductTerm<'a> = (&'a [Component<Type>], Vec<Rectangle>);
+
+#[derive(Clone, Copy)]
+struct ProductShape<'a> {
+    fields: &'a [Component<Type>],
+    arity: Option<usize>,
+}
+
+impl<'a> ProductShape<'a> {
+    fn new(dtype: &Type, fields: &'a [Component<Type>]) -> Self {
+        Self { fields, arity: dtype.explicit_tuple_arity() }
+    }
+
+    fn matches(self, other: Self) -> bool {
+        self.arity == other.arity && same_roles(self.fields, other.fields)
+    }
+}
+
+type ProductTerm<'a> = (ProductShape<'a>, Vec<Rectangle>);
 
 fn project_pair(left: &Type, right: &Type, path: &[String], null: &Type) -> Result<Type> {
     let (side, rest) = path.split_first().ok_or("empty product field path")?;
@@ -1483,18 +1728,19 @@ fn project_pair(left: &Type, right: &Type, path: &[String], null: &Type) -> Resu
 }
 
 impl Rectangle {
-    fn rebuild(self, shape: &[Component<Type>], null: &Type) -> Result<Type> {
+    fn rebuild(self, shape: ProductShape<'_>, null: &Type) -> Result<Type> {
         let Self(left, right) = self;
-        let mut fields = shape.to_vec();
+        let mut fields = shape.fields.to_vec();
         for field in &mut fields {
             field.dtype = project_pair(&left, &right, &field.path, null)?;
         }
-        Ok(Node::Product {
+        let product: Type = Node::Product {
             left,
             right,
             fields,
         }
-        .into())
+        .into();
+        Ok(product.with_tuple_arity(shape.arity.unwrap_or(2)))
     }
 }
 
@@ -1518,16 +1764,19 @@ fn possible(term: Term<'_>) -> Result<bool> {
 
 fn split_term(term: Term<'_>) -> Option<(Vec<&Type>, Vec<&Type>)> {
     let (mut positive, mut negative) = (Vec::new(), Vec::new());
+    let (mut seen_positive, mut seen_negative) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for (dtype, negated) in term {
-        let (own, other) = if negated {
-            (&mut negative, &positive)
+        let (own, seen, other) = if negated {
+            (&mut negative, &mut seen_negative, &seen_positive)
         } else {
-            (&mut positive, &negative)
+            (&mut positive, &mut seen_positive, &seen_negative)
         };
-        if other.contains(&dtype) {
+        if other.contains(&dtype.identity()) {
             return None;
         }
-        own.push(dtype);
+        if seen.insert(dtype.identity()) {
+            own.push(dtype);
+        }
     }
     Some((positive, negative))
 }
@@ -1550,12 +1799,12 @@ fn product_rectangles<'a>(
                 } else {
                     vec![Rectangle(left.clone(), right.clone())]
                 };
-                return Ok(Some((fields, rectangles)));
+                return Ok(Some((ProductShape::new(dtype, fields), rectangles)));
             }
         }
     }
-    let Some(fields) = positive.iter().find_map(|dtype| match dtype.set_node() {
-        Some(Node::Product { fields, .. }) => Some(fields.as_slice()),
+    let Some(shape) = positive.iter().find_map(|dtype| match dtype.set_node() {
+        Some(Node::Product { fields, .. }) => Some(ProductShape::new(dtype, fields)),
         _ => None,
     }) else {
         return Ok(None);
@@ -1567,16 +1816,16 @@ fn product_rectangles<'a>(
                 left: l,
                 right: r,
                 fields: other,
-            }) if same_roles(fields, other) => {
+            }) if shape.matches(ProductShape::new(dtype, other)) => {
                 left = intersect(&left, l)?;
                 right = intersect(&right, r)?;
             }
             _ if dtype.refinement_parent().is_some() => {}
-            _ => return Ok(Some((fields, Vec::new()))),
+            _ => return Ok(Some((shape, Vec::new()))),
         }
     }
     if left.is_empty()? || right.is_empty()? {
-        return Ok(Some((fields, Vec::new())));
+        return Ok(Some((shape, Vec::new())));
     }
     let mut rectangles = vec![Rectangle(left, right)];
     for dtype in negative {
@@ -1588,7 +1837,7 @@ fn product_rectangles<'a>(
         else {
             continue;
         };
-        if !same_roles(fields, other) {
+        if !shape.matches(ProductShape::new(dtype, other)) {
             continue;
         }
         let mut next = Vec::new();
@@ -1624,11 +1873,11 @@ fn product_rectangles<'a>(
             }
         }
         if next.is_empty() {
-            return Ok(Some((fields, next)));
+            return Ok(Some((shape, next)));
         }
         rectangles = next;
     }
-    Ok(Some((fields, rectangles)))
+    Ok(Some((shape, rectangles)))
 }
 
 fn possible_atoms(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
@@ -1711,9 +1960,12 @@ fn count_test_rectangles(added: usize) {
 fn product_subtraction_prunes_empty_rectangles_during_twenty_subtractions() -> Result<()> {
     let string = Type::builtin(BuiltinKind::String);
     let positive = string.product(&Type::builtin(BuiltinKind::Bool));
-    let negative = string.product(&Type::builtin(BuiltinKind::Number));
+    let number = Type::builtin(BuiltinKind::Number);
+    let negatives = (0..20).map(|literal| {
+        number.literal(&literal.into()).map(|literal| string.product(&literal))
+    }).collect::<Result<Vec<_>>>()?;
     let mut term = vec![(&positive, false)];
-    term.extend(std::iter::repeat_n((&negative, true), 20));
+    term.extend(negatives.iter().map(|negative| (negative, true)));
     TEST_RECTANGLES.with(|counter| counter.set(Some(0)));
     let possible = possible(term);
     let count = TEST_RECTANGLES.with(|counter| counter.take());
@@ -1840,8 +2092,72 @@ fn literal_types_use_exact_canonical_values_and_the_base_carrier() -> Result<()>
     Ok(())
 }
 
-// Non-finite strides cannot be constructed by the set declaration boundary.
+impl PartialEq for Type {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Base(left), Self::Base(right)) => left == right,
+            (Self::Absent, Self::Absent) => true,
+            (Self::OpaqueSubset { .. }, Self::OpaqueSubset { .. }) | (Self::Set(_), Self::Set(_)) => {
+                self.identity() == other.identity()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl std::hash::Hash for Type {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Absent => 0u8.hash(state),
+            Self::Base(base) => base.hash(state),
+            _ => self.identity().hash(state),
+        }
+    }
+}
+
 impl Eq for Type {}
+
+#[test]
+fn finite_literal_exclusions_share_prefixes_and_keep_the_same_identity() -> Result<()> {
+    let number = Type::builtin(BuiltinKind::Number);
+    let integer = Type::refined(number, Predicate::Integer);
+    let literals = (0..100).map(|value| integer.literal(&value.into()))
+        .collect::<Result<Vec<_>>>()?;
+    let excluding = |literals: &mut dyn Iterator<Item = &Type>| {
+        literals.fold(Ok(integer.clone()), |base, literal| base?.restrict(&literal.negate()))
+    };
+    let forward = excluding(&mut literals.iter())?;
+    let reverse = excluding(&mut literals.iter().rev())?;
+    assert_eq!(forward, reverse);
+    assert!(forward.subtype(&integer)?);
+    assert!(forward.disjoint(&literals[90])?);
+    let remaining = integer.literal(&101.into())?;
+    assert!(!forward.disjoint(&remaining)?);
+    let null = Type::builtin(BuiltinKind::Null);
+    let disjoint = literals[90].union(&null)?;
+    let overlapping = remaining.union(&null)?;
+    assert!(forward.disjoint(&disjoint)? && disjoint.disjoint(&forward)?);
+    assert!(!forward.disjoint(&overlapping)? && !overlapping.disjoint(&forward)?);
+    let bytes = crate::storage::canonical_key(&forward)?;
+    let decoded: Type = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(forward, decoded);
+    Ok(())
+}
+
+#[test]
+fn positional_arity_is_preserved_in_type_proofs_and_storage() -> Result<()> {
+    let number = Type::builtin(BuiltinKind::Number);
+    let null = Type::builtin(BuiltinKind::Null);
+    let nested = number.product(&number).product(&number);
+    let triple = nested.clone().with_tuple_arity(3);
+    assert_eq!(triple.union(&null)?.positional_arity(&null)?, Some(3));
+    assert_eq!(nested.positional_arity(&null)?, Some(2));
+    assert!(triple.disjoint(&nested)?);
+    let bytes = crate::storage::canonical_key(&triple)?;
+    let decoded: Type = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(triple, decoded);
+    Ok(())
+}
 
 #[test]
 fn emptiness_proofs_charge_expanded_terms_to_the_engine_budget() {

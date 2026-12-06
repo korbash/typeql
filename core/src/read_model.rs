@@ -1320,7 +1320,7 @@ impl TypePresentation {
             let StaticType::Set(actual) = store.require_result(&binding.cell)?.r#type else {
                 return Ok(None);
             };
-            if crate::storage::canonical_key(&actual)? != crate::storage::canonical_key(dtype)? {
+            if &actual != dtype {
                 return Ok(None);
             }
             Ok(binding.metadata.definition().cloned())
@@ -1336,9 +1336,7 @@ impl TypePresentation {
                 for (_, binding) in store.cell_namespace_members(&"@sdk".into())? {
                     if let StaticType::Set(candidate) = store.require_result(&binding.cell)?.r#type
                     {
-                        if crate::storage::canonical_key(&candidate)?
-                            == crate::storage::canonical_key(dtype)?
-                        {
+                        if &candidate == dtype {
                             definition = binding.metadata.definition().cloned();
                             break;
                         }

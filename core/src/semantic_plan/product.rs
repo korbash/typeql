@@ -138,6 +138,8 @@ pub(crate) fn apply(names: Option<&[String]>, values: Vec<Operand>) -> Result<Bi
             .map(|(name, value)| (name.clone(), value.value_type.clone()))
             .collect::<Vec<_>>();
         returns = returns.named_product(&fields)?;
+    } else {
+        returns = returns.with_tuple_arity(values.len());
     }
     let leaves = values
         .iter()

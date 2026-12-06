@@ -155,13 +155,13 @@ mod storage_tests {
             name: "item".into(),
         }));
         let number = Type::builtin(BuiltinKind::Number);
-        let subset = Type::OpaqueSubset {
-            declaration: NominalDeclKey {
+        let subset = Type::subset(
+            NominalDeclKey {
                 namespace: "demo".into(),
                 name: "count".into(),
             },
-            parent: Box::new(number.clone()),
-        };
+            number.clone(),
+        );
         assert_eq!(
             dtype.storage_kind().unwrap(),
             crate::storage_kind::StorageKind::Any

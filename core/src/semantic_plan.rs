@@ -17,7 +17,7 @@ pub(crate) mod source;
 mod types;
 pub(crate) mod values;
 use serde::{Deserialize, Serialize};
-pub(crate) use types::Type;
+pub(crate) use types::{Type, TypeId};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Lookup {
     Asof { next: bool },

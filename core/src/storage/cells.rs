@@ -33,6 +33,16 @@ impl CellId {
         Self(Sha256::digest(bytes).into())
     }
 
+    pub(crate) fn bit(self, bit: usize) -> bool {
+        self.0[bit / 8] & (0x80 >> (bit % 8)) != 0
+    }
+
+    pub(crate) fn common_prefix(self, other: Self) -> usize {
+        self.0.iter().zip(other.0).enumerate().find_map(|(index, (a, b))| {
+            (a != &b).then(|| index * 8 + (a ^ b).leading_zeros() as usize)
+        }).unwrap_or(256)
+    }
+
     #[cfg(test)]
     pub(crate) fn fixture(label: &str) -> Self {
         Self::digest(label.as_bytes())
@@ -122,6 +132,10 @@ pub(crate) struct Cell {
     pub dimension: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
     pub declaration_domain: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
     pub recovery_term: OnceLock<Arc<crate::recoverability::Term>>,
+    pub inverse: OnceLock<Option<crate::invertibility::Invertibility>>,
+    pub inverse_step: OnceLock<crate::invertibility::InverseStep>,
+    pub metric_leaves: OnceLock<crate::invertibility::MetricLeaves>,
+    pub inverse_functions: OnceLock<Arc<[CellId]>>,
     pub static_test: OnceLock<crate::semantic_plan::evaluation::PredicateProof>,
     pub population_identity: OnceLock<CellId>,
 }
@@ -135,6 +149,10 @@ impl Cell {
             dimension: OnceLock::new(),
             declaration_domain: OnceLock::new(),
             recovery_term: OnceLock::new(),
+            inverse: OnceLock::new(),
+            inverse_step: OnceLock::new(),
+            metric_leaves: OnceLock::new(),
+            inverse_functions: OnceLock::new(),
             static_test: OnceLock::new(),
             population_identity: OnceLock::new(),
         })
@@ -261,11 +279,16 @@ impl Store {
             }
             return Ok(id);
         }
-        self.save_formula(id, &formula)?;
-        self.save_result(id, &result)?;
-        self.graph
-            .borrow_mut()
-            .insert(id, Cell::new(formula, result));
+        let cell = Cell::new(formula, result);
+        let mut inputs = self.fetch();
+        crate::semantic_plan::source::cell_source(&cell, &mut inputs)?;
+        if matches!(cell.result.value, crate::semantic_plan::values::Value::Metric(_)) {
+            crate::invertibility::prepare(&id, &cell, &mut inputs)?;
+            crate::recoverability::prepare(&id, &cell, &mut inputs)?;
+        }
+        self.save_formula(id, &cell.formula)?;
+        self.save_result(id, &cell.result)?;
+        self.graph.borrow_mut().insert(id, cell);
         Ok(id)
     }
 

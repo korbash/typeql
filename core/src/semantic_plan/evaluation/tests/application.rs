@@ -8,13 +8,13 @@ fn nominal(name: &str) -> Type {
     }))
 }
 fn subset(parent: &Type, name: &str) -> Type {
-    Type::OpaqueSubset {
-        declaration: NominalDeclKey {
+    Type::subset(
+        NominalDeclKey {
             namespace: "demo".into(),
             name: name.into(),
         },
-        parent: Box::new(parent.clone()),
-    }
+        parent.clone(),
+    )
 }
 fn set(cells: &mut Cells, dtype: &Type) -> CellId {
     insert(

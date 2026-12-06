@@ -157,30 +157,46 @@ pub(super) fn type_cell_for(
     dtype: &crate::semantic_plan::Type,
     finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
 ) -> Result<CellId> {
+    type_cell(dtype, finish, &mut std::collections::HashMap::new())
+}
+
+fn type_cell(
+    dtype: &crate::semantic_plan::Type,
+    finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
+    memo: &mut std::collections::HashMap<crate::semantic_plan::TypeId, CellId>,
+) -> Result<CellId> {
     use crate::{semantic_plan::Type, storage::CellInput};
 
     let mut inputs = Vec::new();
+    let key = dtype.identity();
+    if let Some(cell) = memo.get(&key) {
+        return Ok(*cell);
+    }
     use cell_operation::SetRecipe;
     let recipe = match dtype {
         Type::Base(identity) => SetRecipe::Base(identity.clone()),
         Type::OpaqueSubset {
             declaration,
             parent,
+            ..
         } => {
-            inputs.push(CellInput::Cell(type_cell_for(parent, finish)?));
+            inputs.push(CellInput::Cell(type_cell(parent, finish, memo)?));
             SetRecipe::Subset(declaration.clone())
         }
+        Type::Set(_) if dtype.explicit_tuple_arity().is_some() => SetRecipe::Structural(dtype.clone()),
         Type::Set(node) => {
             let syntax = node.as_ref().clone().try_map_refs(|child| {
-                inputs.push(CellInput::Cell(type_cell_for(&child, finish)?));
+                inputs.push(CellInput::Cell(type_cell(&child, finish, memo)?));
                 Ok(inputs.len() - 1)
             })?;
             SetRecipe::Node(syntax)
         }
         _ => return Err("missing structural set type".into()),
     };
-    finish(CellFormula {
+    let cell = finish(CellFormula {
         operation: Operation::Set(recipe),
         inputs,
-    })
+    })?;
+    memo.insert(key, cell);
+    Ok(cell)
 }

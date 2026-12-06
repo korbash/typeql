@@ -1,7 +1,8 @@
 //! Exact logical populations for name identity and selection. Bounds and proofs
 //! are temporary reads of immutable inputs, never another saved dependency graph.
 use super::{
-    values::{resolve_source, Completed, Source, StaticType, Value},
+    source::{self, Kind, ResolvedSource},
+    values::{Completed, Source, StaticType, Value},
     Expr, Type,
 };
 use crate::formula::ExpressionKind;
@@ -12,14 +13,14 @@ use crate::{
         CellFormula, CellId, CellInput,
     },
 };
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 #[derive(Clone)]
 pub(crate) struct Domain {
     upper: Type,
-    source: Source,
+    source: ResolvedSource,
 }
 
 pub(crate) enum Compatibility {
@@ -33,10 +34,8 @@ impl Domain {
     /// Exact independent root populations have distinct identities.
     pub(crate) fn declared_root(&self) -> Option<&super::identity::NominalDeclKey> {
         use super::identity::BaseIdentity;
-        match &self.source {
-            Source::Nominal {
-                domain: Type::Base(BaseIdentity::Declared(key)),
-            } => Some(key),
+        match self.source.kind() {
+            Kind::Nominal(Type::Base(BaseIdentity::Declared(key))) => Some(key),
             _ => None,
         }
     }
@@ -46,18 +45,18 @@ impl Domain {
     }
 
     pub(crate) fn is_image(&self) -> bool {
-        matches!(self.source, Source::Image { .. })
+        matches!(self.source.kind(), Kind::Image { .. })
     }
 
     pub(crate) fn image_input_type(&self) -> Option<&Type> {
-        let Source::Image { input, .. } = &self.source else {
+        let Kind::Image { input, .. } = self.source.kind() else {
             return None;
         };
-        let mut source = input.as_ref();
+        let mut source = input;
         loop {
-            match source {
-                Source::Filter { input, .. } => source = input,
-                Source::Nominal { domain } => return Some(domain),
+            match source.kind() {
+                Kind::Filter { input, .. } => source = input,
+                Kind::Nominal(domain) => return Some(domain),
                 _ => return None,
             }
         }
@@ -65,15 +64,13 @@ impl Domain {
 
     pub(crate) fn typed(upper: Type) -> Self {
         Self {
-            source: Source::Nominal {
-                domain: upper.clone(),
-            },
+            source: ResolvedSource::nominal(upper.clone()),
             upper,
         }
     }
 
     pub(crate) fn nonnull(self, upper: Type) -> Self {
-        if matches!(self.source, Source::Nominal { .. }) {
+        if matches!(self.source.kind(), Kind::Nominal(_)) {
             Self::typed(upper)
         } else {
             Self { upper, ..self }
@@ -88,27 +85,12 @@ impl Domain {
         if let Some(domain) = cell.dimension.get() {
             return Ok(domain.clone());
         }
-        let domain = Self::dimension(&cell.formula, &cell.result, fetch)?;
+        let domain = match &cell.result.r#type {
+            StaticType::Set(upper) => Self::of_cell(upper, &cell, fetch).map(Some)?,
+            _ => None,
+        };
         let _ = cell.dimension.set(domain.clone());
         Ok(domain)
-    }
-
-    pub(crate) fn dimension(
-        formula: &CellFormula,
-        value: &Completed,
-        fetch: &mut dyn crate::storage::ReadCells,
-    ) -> Result<Option<Self>> {
-        let StaticType::Set(upper) = &value.r#type else {
-            return Ok(None);
-        };
-        let Value::Set {
-            source: Some(source),
-            ..
-        } = &value.value
-        else {
-            return Ok(Some(Self::typed(upper.clone())));
-        };
-        Self::resolve(upper, source, formula, fetch).map(Some)
     }
 
     pub(crate) fn declaration_cell(formula: &CellFormula) -> Option<CellId> {
@@ -132,40 +114,39 @@ impl Domain {
         if let Some(domain) = cell.declaration_domain.get() {
             return Ok(domain.clone());
         }
-        let domain = Self::metric(&cell.formula, &cell.result, fetch)?;
+        let domain = if let Some(input) = Self::declaration_cell(&cell.formula) {
+            Self::dimension_cell(&input, fetch)?
+        } else if let StaticType::Metric(dtype) = &cell.result.r#type {
+            Some(Self::of_cell(&dtype.domain, &cell, fetch)?)
+        } else {
+            None
+        };
         let _ = cell.declaration_domain.set(domain.clone());
         Ok(domain)
     }
 
-    pub(crate) fn metric(
-        formula: &CellFormula,
-        value: &Completed,
-        fetch: &mut dyn crate::storage::ReadCells,
-    ) -> Result<Option<Self>> {
-        // Declaration domains are authoritative even when the metric body
-        // failed, or when a literal body uses the Unit execution source.
-        if let Some(input) = Self::declaration_cell(formula) {
-            return Self::dimension_cell(&input, fetch);
-        }
-        let (StaticType::Metric(dtype), Value::Metric(plan)) = (&value.r#type, &value.value) else {
-            return Ok(None);
-        };
-        Self::resolve(&dtype.domain, &plan.source, formula, fetch).map(Some)
-    }
-
-    fn resolve(
+    fn of_cell(
         upper: &Type,
-        source: &Source,
-        formula: &CellFormula,
+        cell: &crate::storage::GraphCell,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Self> {
-        let source = resolve_source(source, formula, &mut *fetch)?;
-        if !source.dynamic_population(true) {
+        match source::cell_source(cell, fetch)? {
+            Some(source) => Self::with_source(upper, source, fetch),
+            None => Ok(Self::typed(upper.clone())),
+        }
+    }
+
+    fn with_source(
+        upper: &Type,
+        source: ResolvedSource,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Self> {
+        if !source.dynamic(true) {
             return Ok(Self::typed(upper.clone()));
         }
         let mut keys = PopulationKeys { fetch };
         Ok(Self {
-            source: keys.source(source)?,
+            source: keys.resolved(&source)?,
             upper: upper.clone(),
         })
     }
@@ -174,9 +155,28 @@ impl Domain {
     /// edges can change the declaration input cell without changing the
     /// selected cells or predicate that define the population.
     pub(crate) fn key(&self) -> Result<CellId> {
-        Ok(CellId::digest(&crate::storage::canonical_key(
-            &self.source,
-        )?))
+        let Kind::Nominal(domain) = self.source.kind() else {
+            return Ok(self.source.id());
+        };
+        // A declared metric's key is hashed into its own cell. Keep the
+        // address of type-only populations stable when the recipe changes.
+        thread_local! {
+            static NOMINAL_KEYS: RefCell<HashMap<super::types::TypeId, CellId>> = RefCell::new(HashMap::new());
+        }
+        NOMINAL_KEYS.with(|keys| {
+            let mut keys = keys.borrow_mut();
+            let id = domain.identity();
+            if let Some(key) = keys.get(&id) {
+                return Ok(*key);
+            }
+            let key = CellId::digest(&crate::storage::canonical_key(&Source::Nominal {
+                domain: domain.clone(),
+            })?);
+            if keys.len() < 8192 {
+                keys.insert(id, key);
+            }
+            Ok(key)
+        })
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
@@ -186,7 +186,7 @@ impl Domain {
         if self.upper.disjoint(&receiver.upper)? {
             return Ok(false);
         }
-        source_covers(&self.source, &receiver.source, Some(&receiver.upper))
+        covers(&self.source, &receiver.source, Some(&receiver.upper))
     }
 
     pub(crate) fn equivalent(&self, other: &Self) -> Result<bool> {
@@ -201,7 +201,7 @@ impl Domain {
     }
 
     fn is_empty(&self) -> Result<bool> {
-        Ok(self.upper.is_empty()? || disjoint(&self.source, &self.source)?)
+        Ok(self.upper.is_empty()? || source_empty(&self.source)?)
     }
 
     pub(crate) fn compatibility(&self, other: &Self) -> Result<Compatibility> {
@@ -241,8 +241,9 @@ impl Domain {
     }
 }
 
-/// A logical domain supplies a proven bound. Execution-source callers can use
-/// the same population rules without asserting a bound on a physical read.
+/// Check a temporary execution source directly. In a branch of a wide case
+/// most alternatives fail at the first differing predicate. Resolving both
+/// complete trees for each of those comparisons repeats work on every prefix.
 pub(super) fn source_covers(
     domain: &Source,
     receiver: &Source,
@@ -253,10 +254,6 @@ pub(super) fn source_covers(
             return Ok(true);
         }
     }
-    // Different recipe operations cannot have equal serialized keys. In a
-    // filter chain, serializing the entire remaining receiver at every step
-    // makes this proof quadratic (and normalizing every prefix cubic).
-    // Reject unequal operations before comparing their complete recipes.
     if std::mem::discriminant(domain) == std::mem::discriminant(receiver)
         && domain.same_recipe(receiver)?
     {
@@ -267,22 +264,12 @@ pub(super) fn source_covers(
             return Ok(true);
         }
     }
-    if let Source::Filter {
-        input,
-        predicate,
-        proof,
-    } = receiver
-    {
+    if let Source::Filter { input, predicate, proof } = receiver {
         if empty_filter(predicate, proof.as_deref())? || source_covers(domain, input, upper)? {
             return Ok(true);
         }
     }
-    // A filter whose predicate is proven true keeps its whole input, as in
-    // `Emailed & User` for `Emailed ⊆ User`.
-    if let Source::Filter {
-        input, predicate, ..
-    } = domain
-    {
+    if let Source::Filter { input, predicate, .. } = domain {
         if constant(predicate) == Some(true) && source_covers(input, receiver, upper)? {
             return Ok(true);
         }
@@ -296,16 +283,8 @@ pub(super) fn source_covers(
     }
     match (domain, receiver) {
         (
-            Source::Filter {
-                input: a,
-                proof: Some(left),
-                ..
-            },
-            Source::Filter {
-                input: b,
-                proof: Some(right),
-                ..
-            },
+            Source::Filter { input: a, proof: Some(left), .. },
+            Source::Filter { input: b, proof: Some(right), .. },
         ) if left.covers(right)? => source_covers(a, b, upper),
         (Source::Nominal { domain: a }, Source::Nominal { domain: b }) if upper.is_some() => {
             b.subtype(a)
@@ -330,11 +309,92 @@ pub(super) fn source_covers(
     }
 }
 
-fn disjoint(a: &Source, b: &Source) -> Result<bool> {
-    match (a, b) {
-        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) => a.disjoint(b),
-        (Source::Union(parts), other) | (other, Source::Union(parts)) => {
-            for part in parts {
+pub(super) fn covers(domain: &ResolvedSource, receiver: &ResolvedSource, upper: Option<&Type>) -> Result<bool> {
+    crate::interrupt::check()?;
+    if domain.id() == receiver.id() {
+        return Ok(true);
+    }
+    if let (Kind::Nominal(domain), Some(upper)) = (domain.kind(), upper) {
+        if upper.subtype(domain)? {
+            return Ok(true);
+        }
+    }
+    if upper.is_some() && matches!(receiver.kind(), Kind::Nominal(_)) && source_empty(receiver)? {
+        return Ok(true);
+    }
+    if let Kind::Filter {
+        input,
+        predicate,
+        proof,
+    } = receiver.kind()
+    {
+        if empty_filter(predicate, proof.as_deref())? || covers(domain, input, upper)? {
+            return Ok(true);
+        }
+    }
+    // A filter whose predicate is proven true keeps its whole input, as in
+    // `Emailed & User` for `Emailed ⊆ User`.
+    if let Kind::Filter {
+        input, predicate, ..
+    } = domain.kind()
+    {
+        if constant(predicate) == Some(true) && covers(input, receiver, upper)? {
+            return Ok(true);
+        }
+    }
+    if let (Some((input, key)), Some((candidate, other_key))) =
+        (domain.observed_key(), receiver.observed_key())
+    {
+        return Ok(crate::storage::canonical_key(key)?
+            == crate::storage::canonical_key(other_key)?
+            && covers(input, candidate, None)?);
+    }
+    match (domain.kind(), receiver.kind()) {
+        (
+            Kind::Filter {
+                input: a,
+                proof: Some(left),
+                ..
+            },
+            Kind::Filter {
+                input: b,
+                proof: Some(right),
+                ..
+            },
+        ) if left.covers(right)? => covers(a, b, upper),
+        (Kind::Nominal(a), Kind::Nominal(b)) if upper.is_some() => {
+            b.subtype(a)
+        }
+        (_, Kind::Union(parts)) => {
+            for part in parts.iter() {
+                if !covers(domain, part, upper)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Kind::Union(parts), _) => {
+            for part in parts.iter() {
+                if covers(part, receiver, upper)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn disjoint(a: &ResolvedSource, b: &ResolvedSource) -> Result<bool> {
+    crate::interrupt::check()?;
+    if a.id() == b.id() {
+        return source_empty(a);
+    }
+    match (a.kind(), b.kind()) {
+        (Kind::Nominal(a), Kind::Nominal(b)) => a.disjoint(b),
+        (Kind::Union(parts), _) | (_, Kind::Union(parts)) => {
+            let other = if matches!(a.kind(), Kind::Union(_)) { b } else { a };
+            for part in parts.iter() {
                 if !disjoint(part, other)? {
                     return Ok(false);
                 }
@@ -342,33 +402,34 @@ fn disjoint(a: &Source, b: &Source) -> Result<bool> {
             Ok(true)
         }
         (
-            Source::Filter {
+            Kind::Filter {
                 input: a,
                 proof: Some(left),
                 ..
             },
-            Source::Filter {
+            Kind::Filter {
                 input: b,
                 proof: Some(right),
                 ..
             },
-        ) if left.disjoint(right, || a.same_recipe(b))? => Ok(true),
+        ) if left.disjoint(right, || Ok(a.id() == b.id()))? => Ok(true),
         (
-            Source::Filter {
+            Kind::Filter {
                 input,
                 predicate,
                 proof,
             },
-            other,
+            _,
         )
         | (
-            other,
-            Source::Filter {
+            _,
+            Kind::Filter {
                 input,
                 predicate,
                 proof,
             },
         ) => {
+            let other = if matches!(a.kind(), Kind::Filter { .. }) { b } else { a };
             if empty_filter(predicate, proof.as_deref())? {
                 return Ok(true);
             }
@@ -378,12 +439,30 @@ fn disjoint(a: &Source, b: &Source) -> Result<bool> {
     }
 }
 
+fn source_empty(source: &ResolvedSource) -> Result<bool> {
+    source.known_empty(|| match source.kind() {
+        Kind::Nominal(domain) => domain.is_empty(),
+        Kind::Filter { input, predicate, proof } => {
+            Ok(empty_filter(predicate, proof.as_deref())? || source_empty(input)?)
+        }
+        Kind::Union(parts) => {
+            for part in parts.iter() {
+                if !source_empty(part)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    })
+}
+
 // A complete base population or a literal supplies a witness in the
 // logical type universe. An arbitrary subset can be empty.
-fn witnesses(source: &Source) -> Vec<Type> {
-    match source {
-        Source::Nominal { domain } => nominal_witnesses(domain),
-        Source::Union(parts) => parts.iter().flat_map(witnesses).collect(),
+fn witnesses(source: &ResolvedSource) -> Vec<Type> {
+    match source.kind() {
+        Kind::Nominal(domain) => nominal_witnesses(domain),
+        Kind::Union(parts) => parts.iter().flat_map(witnesses).collect(),
         _ => Vec::new(),
     }
 }
@@ -533,40 +612,35 @@ impl PopulationKeys<'_> {
     }
 
     fn source(&mut self, source: Source) -> Result<Source> {
-        Ok(match source {
-            Source::Input(id) => Source::Input(self.cell(id)?),
-            Source::Union(parts) => {
-                let mut parts = parts
-                    .into_iter()
-                    .map(|part| {
-                        let part = self.source(part)?;
-                        Ok((crate::storage::canonical_key(&part)?, part))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                parts.sort_by(|a, b| a.0.cmp(&b.0));
-                parts.dedup_by(|a, b| a.0 == b.0);
-                if parts.len() == 1 {
-                    parts.pop().unwrap().1
-                } else {
-                    Source::Union(parts.into_iter().map(|(_, part)| part).collect())
-                }
-            }
-            Source::Product { left, right, roles } => Source::Product {
-                left: Box::new(self.source(*left)?),
-                right: Box::new(self.source(*right)?),
-                roles,
+        self.resolved(&ResolvedSource::owned(&source)?)?.expanded()
+    }
+
+    fn resolved(&mut self, source: &ResolvedSource) -> Result<ResolvedSource> {
+        source.normalize(|| self.normalize(source))
+    }
+
+    fn normalize(&mut self, source: &ResolvedSource) -> Result<ResolvedSource> {
+        let kind = match source.kind() {
+            Kind::Input(id) => Kind::Input(self.cell(*id)?),
+            Kind::Union(parts) => return ResolvedSource::union(
+                parts.normalize(&mut |part| self.resolved(part))?
+            ),
+            Kind::Product { left, right, roles } => Kind::Product {
+                left: self.resolved(left)?,
+                right: self.resolved(right)?,
+                roles: roles.clone(),
             },
-            Source::Filter {
+            Kind::Filter {
                 input,
                 predicate,
                 proof,
             } => {
-                let normalized = self.filter_predicate(&input, predicate.clone())?;
-                let input = self.source(*input)?;
-                let repeated = if let Source::Filter {
+                let normalized = self.filter_predicate(input, predicate.clone())?;
+                let input = self.resolved(input)?;
+                let repeated = if let Kind::Filter {
                     predicate: previous,
                     ..
-                } = &input
+                } = input.kind()
                 {
                     crate::storage::canonical_key(previous)?
                         == crate::storage::canonical_key(&normalized)?
@@ -574,41 +648,38 @@ impl PopulationKeys<'_> {
                     false
                 };
                 if constant(&normalized) == Some(true) || repeated {
-                    input
-                } else {
-                    let proof = match proof {
-                        Some(proof) => Some(proof),
-                        None => super::evaluation::Evaluator::filter_bound(&predicate, self.fetch)?,
-                    };
-                    Source::Filter {
-                        input: Box::new(input),
-                        predicate: normalized,
-                        proof,
-                    }
+                    return Ok(input);
                 }
+                let proof = match proof {
+                    Some(proof) => Some(proof.clone()),
+                    None => super::evaluation::Evaluator::filter_bound(predicate, self.fetch)?,
+                };
+                Kind::Filter { input, predicate: normalized, proof }
             }
-            Source::Image { input, key } => Source::Image {
-                input: Box::new(self.source(*input)?),
-                key: self.expression(key)?,
+            Kind::Image { input, key } => Kind::Image {
+                input: self.resolved(input)?,
+                key: self.expression(key.clone())?,
             },
-            Source::Group { input, group_key } => Source::Group {
-                input: Box::new(self.source(*input)?),
-                group_key: group_key.map(|key| self.expression(key)).transpose()?,
+            Kind::Group { input, key } => Kind::Group {
+                input: self.resolved(input)?,
+                key: key.as_ref().map(|key| self.expression(key.clone())).transpose()?,
             },
-            source => source,
-        })
+            Kind::Nominal(_) | Kind::Unit | Kind::Read(_) => return Ok(source.clone()),
+        };
+        ResolvedSource::new(kind)
     }
 
-    fn filter_predicate(&mut self, input: &Source, mut predicate: Expr) -> Result<Expr> {
+    fn filter_predicate(&mut self, input: &ResolvedSource, mut predicate: Expr) -> Result<Expr> {
         if let Expr::Input(id) = &predicate {
-            let (formula, value) = self.fetch.read(id)?;
-            if let Value::Metric(plan) = value.value {
+            let cell = self.fetch.cell(id)?;
+            if let Value::Metric(plan) = &cell.result.value {
                 if matches!(&plan.expression, Expr::Node(node) if matches!(node.as_ref(),
                     Expression { kind: ExpressionKind::NullCheck {..}, .. } | Expression { kind: ExpressionKind::Compare {..}, .. } | Expression { kind: ExpressionKind::Literal {..}, .. }))
                 {
-                    let population = resolve_source(&plan.source, &formula, &mut *self.fetch)?;
-                    if population.covers(input)? || matches!(population, Source::Unit) {
-                        predicate = plan.expression;
+                    if let Some(population) = source::cell_source(&cell, self.fetch)? {
+                        if covers(&population, input, None)? || matches!(population.kind(), Kind::Unit) {
+                            predicate = plan.expression.clone();
+                        }
                     }
                 }
             }

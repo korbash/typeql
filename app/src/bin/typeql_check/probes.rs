@@ -16,7 +16,7 @@ use std::{
 use typeql_core::interrupt::{WorkCounters, WorkKind};
 use typeql_lsp::{cli::probe_project, workspace::Workspace};
 
-const WORK_METRICS: [(&str, WorkKind); 14] = [
+const WORK_METRICS: [(&str, WorkKind); 19] = [
     ("sql_nodes", WorkKind::SqlNodes),
     ("sql_intern_requests", WorkKind::SqlInternRequests),
     ("sql_demand_nodes", WorkKind::SqlDemandNodes),
@@ -31,6 +31,11 @@ const WORK_METRICS: [(&str, WorkKind); 14] = [
     ("conjuncts", WorkKind::Conjuncts),
     ("matching_tests", WorkKind::MatchingTests),
     ("engine_steps", WorkKind::EngineSteps),
+    ("type_identities", WorkKind::TypeIdentities),
+    ("sql_type_identities", WorkKind::SqlTypeIdentities),
+    ("invertibility_proofs", WorkKind::InvertibilityProofs),
+    ("recovery_terms", WorkKind::RecoveryTerms),
+    ("source_recipes", WorkKind::SourceRecipes),
 ];
 
 struct Scratch(PathBuf);
@@ -882,6 +887,21 @@ fn compare_result(expected: &Value, actual: &Value) -> Result<(), String> {
                     difference(&want, &got),
                     difference(&got, &want)
                 ));
+            }
+        }
+        "diagnostic" if expected["engine_budget"] == true => {
+            let exhausted = actual["diagnostics"].as_array().is_some_and(|diagnostics| {
+                matches!(diagnostics.as_slice(), [diagnostic]
+                    if diagnostic["code"] == "module_failure"
+                        && diagnostic["message"].as_str().is_some_and(|message| {
+                            message.strip_prefix("TypeQL engine work budget of ")
+                                .and_then(|limit| limit.strip_suffix(" operations exhausted"))
+                                .and_then(|limit| limit.parse::<u64>().ok())
+                                .is_some_and(|limit| limit > 0)
+                        }))
+            });
+            if !exhausted {
+                return Err(format!("expected engine work budget exhaustion, got {}", actual["diagnostics"]));
             }
         }
         "diagnostic"

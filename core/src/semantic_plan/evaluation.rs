@@ -120,7 +120,9 @@ impl Evaluator {
             base: &mut fetch,
             deepest: 0,
         };
-        let mut value = self.evaluate_unbounded(formula, &mut reader as &mut dyn ReadCells)?;
+        let mut value = Type::with_proof_memo(|| {
+            self.evaluate_unbounded(formula, &mut reader as &mut dyn ReadCells)
+        })?;
         if !matches!(
             value.value,
             Value::Metric(_) | Value::Set { .. } | Value::Literal { .. }

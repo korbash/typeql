@@ -1262,13 +1262,13 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
     use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
     let (types, broad_type) = setup();
     let mut cells = Cells::new();
-    let narrow_type = Type::OpaqueSubset {
-        declaration: NominalDeclKey {
+    let narrow_type = Type::subset(
+        NominalDeclKey {
             namespace: "demo".into(),
             name: "Narrow".into(),
         },
-        parent: Box::new(broad_type.clone()),
-    };
+        broad_type.clone(),
+    );
     let other_type = Type::Base(BaseIdentity::Declared(NominalDeclKey {
         namespace: "demo".into(),
         name: "Other".into(),

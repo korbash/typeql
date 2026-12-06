@@ -1,6 +1,6 @@
 //! Immutable semantic values. These data carry no external handles, SQL text,
 //! positions or declaration records. All CellId leaves must be formula inputs.
-use super::{Expr, Type};
+use super::{Expr, Type, TypeId};
 use crate::formula::ExpressionKind;
 use crate::storage::{CellFormula, CellId, CellInput};
 use serde::{Deserialize, Serialize};
@@ -90,26 +90,31 @@ pub(crate) enum StaticType {
 /// Largest result type, in nodes written out as a tree.
 pub(crate) const MAX_TYPE_NODES: usize = 1 << 16;
 impl StaticType {
-    fn tree_size(&self, limit: usize) -> usize {
-        let mut memo = std::collections::HashMap::new();
-        let mut types = Vec::new();
-        fn collect<'a>(dtype: &'a StaticType, types: &mut Vec<&'a Type>) {
-            match dtype {
-                StaticType::Metric(metric) => types.extend([&metric.domain, &metric.result]),
-                StaticType::Set(dtype) | StaticType::Literal(dtype) => types.push(dtype),
-                StaticType::Composition(members) => {
-                    for (_, member) in members {
-                        collect(member, types);
-                    }
-                }
-                _ => {}
-            }
+    fn tree_size(&self) -> usize {
+        match self {
+            Self::Metric(metric) => metric.domain.tree_size().saturating_add(metric.result.tree_size()),
+            Self::Set(dtype) | Self::Literal(dtype) => dtype.tree_size(),
+            Self::Composition(members) => members.iter().fold(0usize, |size, (_, member)| {
+                size.saturating_add(member.tree_size())
+            }),
+            _ => 0,
         }
-        collect(self, &mut types);
-        types.into_iter().fold(0usize, |size, dtype| {
-            size.saturating_add(dtype.tree_size(limit, &mut memo))
-                .min(limit.saturating_add(1))
-        })
+    }
+
+    fn identity(&self) -> TypeId {
+        match self {
+            Self::Metric(metric) => TypeId::metric(metric.domain.identity(), metric.result.identity()),
+            Self::Set(dtype) => TypeId::tagged(b"dimension", &[dtype.identity()]),
+            Self::Literal(dtype) => TypeId::tagged(b"literal", &[dtype.identity()]),
+            Self::Namespace => TypeId::tagged(b"namespace", &[]),
+            Self::Callable => TypeId::tagged(b"callable", &[]),
+            Self::Scope => TypeId::tagged(b"scope", &[]),
+            Self::Composition(members) => TypeId::of(&(
+                "composition",
+                members.iter().map(|(name, dtype)| (name, dtype.identity())).collect::<Vec<_>>(),
+            )),
+            Self::Error => TypeId::tagged(b"error", &[]),
+        }
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -124,11 +129,10 @@ pub struct Completed {
 }
 impl Completed {
     pub(crate) fn new(value: Value, r#type: StaticType) -> Result<Self> {
-        use sha2::{Digest, Sha256};
-        // A result type is stored and hashed as a tree. A formula whose type
+        // A result type is stored as a tree. A formula whose type
         // repeats a shared part, such as `tq.tuple(x, x)` in a loop, would grow
         // it exponentially: such a result is an error instead (review 8, 4.5).
-        let (value, r#type) = if r#type.tree_size(MAX_TYPE_NODES) > MAX_TYPE_NODES {
+        let (value, r#type) = if r#type.tree_size() > MAX_TYPE_NODES {
             (
                 Value::Error(crate::error::SemanticError::new(
                     crate::error::SemanticErrorKind::General,
@@ -139,10 +143,7 @@ impl Completed {
         } else {
             (value, r#type)
         };
-        let type_hash = format!(
-            "{:x}",
-            Sha256::digest(crate::storage::canonical_key(&r#type)?)
-        );
+        let type_hash = r#type.identity().hex();
         Ok(Self {
             value,
             r#type,
@@ -234,19 +235,17 @@ impl Source {
         }
     }
 
-    pub(super) fn observed_key(&self) -> Option<(&Self, &Expr)> {
-        match self {
-            Self::Image { input, key }
-            | Self::Group {
-                input,
-                group_key: Some(key),
-            } => Some((input, key)),
-            _ => None,
-        }
-    }
-
     pub(crate) fn covers(&self, receiver: &Source) -> Result<bool> {
         super::domains::source_covers(self, receiver, None)
+    }
+
+    pub(super) fn observed_key(&self) -> Option<(&Self, &Expr)> {
+        match self {
+            Self::Image { input, key } | Self::Group { input, group_key: Some(key) } => {
+                Some((input, key))
+            }
+            _ => None,
+        }
     }
     /// Terminal read rows have an execution-local separator, not public facts.
     /// Group keys are explicit typed values; internal case/membership checks
@@ -569,8 +568,8 @@ mod tests {
 /// or persisted, and cannot establish freshness or validate a saved name.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ResolvedSourceKey {
-    bytes: Vec<u8>,
-    unit: bool,
+    pub(super) address: CellId,
+    pub(super) unit: bool,
 }
 impl std::fmt::Display for ResolvedSourceKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -584,7 +583,7 @@ impl ResolvedSourceKey {
     #[cfg(test)]
     pub(super) fn fixture(name: &str) -> Self {
         Self {
-            bytes: name.as_bytes().into(),
+            address: CellId::digest(name.as_bytes()),
             unit: name == "unit",
         }
     }
@@ -611,11 +610,7 @@ impl Source {
                 (Self::Unit, Self::Unit) => {}
                 (Self::Input(a), Self::Input(b)) if a == b => {}
                 (Self::Read { binding: a }, Self::Read { binding: b }) if a == b => {}
-                (Self::Nominal { domain: a }, Self::Nominal { domain: b }) => {
-                    if crate::storage::canonical_key(a)? != crate::storage::canonical_key(b)? {
-                        return Ok(false);
-                    }
-                }
+                (Self::Nominal { domain: a }, Self::Nominal { domain: b }) if a == b => {}
                 (
                     Self::Filter {
                         input: a,
@@ -677,10 +672,10 @@ impl Source {
     }
 
     pub(crate) fn comparison_key(&self) -> Result<ResolvedSourceKey> {
-        Ok(ResolvedSourceKey {
-            bytes: crate::storage::canonical_key(self)?,
-            unit: matches!(self, Source::Unit),
-        })
+        if matches!(self, Self::Unit) {
+            return Ok(super::source::ResolvedSource::unit_key());
+        }
+        Ok(super::source::ResolvedSource::owned(self)?.comparison_key())
     }
 }
 

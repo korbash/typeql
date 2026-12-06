@@ -23,8 +23,7 @@
 //! those values. A missing rule asks for an explicit `:with_inverse`.
 use crate::formula::Operator;
 use crate::invertibility::{
-    arithmetic_inverse, explicit_inverse, invertibility, ExplicitInverse, Fetch, Invertibility,
-    Undo,
+    inverse_step, invertibility, ExplicitInverse, Fetch, InverseStep, Invertibility, Undo,
 };
 use crate::semantic_plan::{
     identity::{BaseIdentity, BuiltinKind},
@@ -36,7 +35,7 @@ use crate::storage::{
     CellFormula, CellId, CellInput,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -241,10 +240,22 @@ pub(crate) fn term(cell: &CellId, fetch: &mut Fetch) -> Result<Term> {
     Ok(term_at(cell, fetch, 0)?.as_ref().clone())
 }
 
+pub(crate) fn prepare(
+    cell: &CellId,
+    entry: &crate::storage::GraphCell,
+    fetch: &mut Fetch,
+) -> Result<()> {
+    crate::interrupt::count_work(crate::interrupt::WorkKind::RecoveryTerms);
+    let term = term_node(cell, entry, fetch, 0)?;
+    let _ = entry.recovery_term.set(Arc::new(term));
+    Ok(())
+}
+
 fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Arc<Term>> {
-    crate::interrupt::check()?;
+    crate::interrupt::charge(0)?;
     let limit = crate::semantic_plan::depth::MAX_FORMULA_DEPTH;
     if depth > limit {
+        crate::interrupt::check()?;
         return Ok(Arc::new(Term::Leaf(*cell)));
     }
     let entry = fetch.cell(cell)?;
@@ -254,7 +265,9 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Arc<Term>> 
             return Ok(Arc::clone(term));
         }
     }
-    let term = Arc::new(term_node(cell, &entry.formula, fetch, depth)?);
+    crate::interrupt::check()?;
+    crate::interrupt::count_work(crate::interrupt::WorkKind::RecoveryTerms);
+    let term = Arc::new(term_node(cell, &entry, fetch, depth)?);
     if complete {
         let _ = entry.recovery_term.set(Arc::clone(&term));
     }
@@ -328,10 +341,14 @@ fn recovery_term_shares_each_immutable_graph_input() {
 
 fn term_node(
     cell: &CellId,
-    formula: &CellFormula,
+    entry: &crate::storage::GraphCell,
     fetch: &mut Fetch,
     depth: usize,
 ) -> Result<Term> {
+    let formula = &entry.formula;
+    if matches!(formula.operation, Operation::SourceField { .. }) {
+        return Ok(Term::Leaf(*cell));
+    }
     let inputs = cells(formula);
     let nested = |cell: &CellId, fetch: &mut Fetch| term_at(cell, fetch, depth + 1);
     Ok(match &formula.operation {
@@ -386,13 +403,13 @@ fn term_node(
         Operation::Call {
             method: Method::WithInverse,
             ..
-        } => match explicit_inverse(&formula, fetch)? {
-            Some(inverse) => Term::Inverted {
+        } => match inverse_step(entry, fetch)? {
+            InverseStep::Explicit(inverse) => Term::Inverted {
                 cell: *cell,
                 input: nested(&inverse.input, fetch)?,
                 inverse,
             },
-            None => Term::Leaf(*cell),
+            _ => Term::Leaf(*cell),
         },
         Operation::Case if inputs.len() >= 2 && inputs.len() % 2 == 0 => {
             let mut branches = Vec::new();
@@ -554,10 +571,10 @@ pub(crate) enum Recipe {
         presence: Option<Presence>,
     },
     /// Rule 2: a role of a derived tuple.
-    Project { parent: Box<Recipe>, role: String },
+    Project { parent: Arc<Recipe>, role: String },
     /// Rule 4: `key⁻¹(value)`.
     Reference {
-        value: Box<Recipe>,
+        value: Arc<Recipe>,
         key: CellId,
         /// The declared subset the reference points to when the key is
         /// declared on a wider base: the key is restricted to it (rule 3),
@@ -568,19 +585,19 @@ pub(crate) enum Recipe {
     /// Rule 4 over a union of bases: the branch discriminators select the
     /// inverse of each branch key.
     Branches {
-        value: Box<Recipe>,
+        value: Arc<Recipe>,
         branches: Vec<Branch>,
     },
     /// Rule 5: the input of an arithmetic step with a literal.
-    Arithmetic { value: Box<Recipe>, undo: Undo },
+    Arithmetic { value: Arc<Recipe>, undo: Undo },
     /// The input of a formula with an explicit `:with_inverse`.
     Inverse {
-        value: Box<Recipe>,
+        value: Arc<Recipe>,
         inverse: ExplicitInverse,
     },
     /// Rule 6: a branch condition of a `case` with distinct literals:
     /// `value = literal`.
-    Branch { value: Box<Recipe>, literal: Datum },
+    Branch { value: Arc<Recipe>, literal: Datum },
     /// Rule 7: a metric equal to a literal by the filter of the part.
     Constant { dtype: Type },
 }
@@ -989,10 +1006,22 @@ pub(crate) type Derivation = std::result::Result<(Recipe, Vec<String>), String>;
 #[derive(Clone)]
 struct Unfolded {
     term: Term,
-    recipe: Recipe,
+    recipe: Arc<Recipe>,
     premises: Vec<String>,
     /// The index of the stored column it is computed from.
     root: usize,
+}
+
+pub(crate) struct DeterminedValues(Vec<Unfolded>);
+
+fn term_bucket(term: &Term) -> (std::mem::Discriminant<Term>, Option<CellId>) {
+    let address = match term {
+        Term::Leaf(cell) | Term::Other { cell, .. } | Term::Case { cell, .. }
+        | Term::Inverted { cell, .. } => Some(*cell),
+        Term::Apply { selected, .. } => Some(*selected),
+        _ => None,
+    };
+    (std::mem::discriminant(term), address)
 }
 
 /// The bound on values unfolded from the stored columns of one table.
@@ -1177,59 +1206,66 @@ impl Deriver<'_, '_> {
     /// `Base.metric: inverse = true`, or `formula: with_inverse` for an
     /// explicit inverse.
     fn premise(&mut self, premise: &CellId) -> Result<String> {
-        let (formula, _) = self.fetch.read(premise)?;
-        if let Some(inverse) = explicit_inverse(&formula, self.fetch)? {
-            let forward = term(&inverse.forward, self.fetch)?;
-            return Ok(format!("{}: with_inverse", self.render(&forward)?));
+        match inverse_step(self.fetch.cell(premise)?.as_ref(), self.fetch)? {
+            InverseStep::Explicit(inverse) => {
+                let forward = term(&inverse.forward, self.fetch)?;
+                Ok(format!("{}: with_inverse", self.render(&forward)?))
+            }
+            InverseStep::Arithmetic(..) => {
+                let step = term(premise, self.fetch)?;
+                Ok(format!("{}: rule 5", self.render(&step)?))
+            }
+            InverseStep::None => Ok(format!("{}: inverse = true", (self.names)(premise)?)),
         }
-        if arithmetic_inverse(&formula, self.fetch)?.is_some() {
-            let step = term(premise, self.fetch)?;
-            return Ok(format!("{}: rule 5", self.render(&step)?));
-        }
-        Ok(format!("{}: inverse = true", (self.names)(premise)?))
     }
 
     /// Every value the stored columns determine, breadth first: a column
     /// first, then the inputs its invertible steps recover.
-    fn unfold(&mut self) -> Result<Vec<Unfolded>> {
+    pub(crate) fn unfold(&mut self) -> Result<DeterminedValues> {
         let mut out = self
             .columns
             .iter()
             .enumerate()
             .map(|(root, column)| Unfolded {
                 term: column.term.clone(),
-                recipe: Recipe::Column {
+                recipe: Arc::new(Recipe::Column {
                     column: column.name.clone(),
-                },
+                }),
                 premises: vec![],
                 root,
             })
             .collect::<Vec<_>>();
+        let mut known = HashMap::<_, Vec<usize>>::new();
+        for (index, value) in out.iter().enumerate() {
+            known.entry(term_bucket(&value.term)).or_default().push(index);
+        }
         let mut next = 0;
         while next < out.len() && out.len() < UNFOLD_LIMIT {
             let item = out[next].clone();
             next += 1;
             for (term, recipe, premise) in self.steps(&item)? {
-                if out.iter().any(|known| known.term == term) {
+                let bucket = known.entry(term_bucket(&term)).or_default();
+                if bucket.iter().any(|&index| out[index].term == term) {
                     continue;
                 }
                 let mut premises = item.premises.clone();
                 premises.extend(premise);
+                bucket.push(out.len());
                 out.push(Unfolded {
                     term,
-                    recipe,
+                    recipe: Arc::new(recipe),
                     premises,
                     root: item.root,
                 });
             }
         }
-        Ok(out)
+        Ok(DeterminedValues(out))
     }
 
     /// The values one invertible step recovers from a known value.
     #[allow(clippy::type_complexity)]
     fn steps(&mut self, item: &Unfolded) -> Result<Vec<(Term, Recipe, Option<String>)>> {
-        let value = Box::new(item.recipe.clone());
+        let value = item.recipe.clone();
         Ok(match &item.term {
             // Rule 5.
             Term::Other {
@@ -1237,9 +1273,8 @@ impl Deriver<'_, '_> {
                 kind: OtherKind::Arithmetic { .. },
                 ..
             } => {
-                let (formula, _) = self.fetch.read(cell)?;
-                match arithmetic_inverse(&formula, self.fetch)? {
-                    Some((input, undo)) => {
+                match inverse_step(self.fetch.cell(cell)?.as_ref(), self.fetch)? {
+                    InverseStep::Arithmetic(input, undo) => {
                         let premise = format!("правило 5: {}", self.render(&item.term)?);
                         vec![(
                             term(&input, self.fetch)?,
@@ -1247,7 +1282,7 @@ impl Deriver<'_, '_> {
                             Some(premise),
                         )]
                     }
-                    None => vec![],
+                    _ => vec![],
                 }
             }
             Term::Inverted { input, inverse, .. } => {
@@ -1293,9 +1328,9 @@ impl Deriver<'_, '_> {
         subject: &str,
         target: &Term,
         dtype: &Type,
+        values: &DeterminedValues,
     ) -> Result<Derivation> {
-        let values = self.unfold()?;
-        self.derive_at(subject, target, dtype, &values, 0)
+        self.derive_at(subject, target, dtype, &values.0, 0)
     }
 
     fn derive_at(
@@ -1323,7 +1358,7 @@ impl Deriver<'_, '_> {
         }
         // Rule 1, through the unfolded values of rules 5 and 6.
         if let Some(value) = values.iter().find(|value| value.term == *target) {
-            return Ok(Ok((value.recipe.clone(), value.premises.clone())));
+            return Ok(Ok((value.recipe.as_ref().clone(), value.premises.clone())));
         }
         // Rule 2: a tuple from its stored roles.
         if let Some(derivation) = self.tuple(subject, target, dtype, values, depth)? {
@@ -1383,9 +1418,9 @@ impl Deriver<'_, '_> {
         &mut self,
         condition: &CellId,
         build: &mut dyn Build,
+        values: &DeterminedValues,
     ) -> Result<Option<CellId>> {
-        let values = self.unfold()?;
-        self.rewrite_at(condition, &values, build, 0)
+        self.rewrite_at(condition, &values.0, build, 0)
     }
 
     fn rewrite_at(
@@ -1449,10 +1484,31 @@ impl Deriver<'_, '_> {
         use crate::sets::Node;
         let null = null();
         let present = dtype.without_null(&null)?;
-        let fields = match present.set_node() {
-            Some(Node::Product { fields, .. }) if !fields.is_empty() => fields.clone(),
-            _ => return Ok(None),
+        let Some(fields) = present.product_layout(&null)?.filter(|fields| !fields.is_empty()) else {
+            return Ok(None);
         };
+        let mut fields = fields.to_vec();
+        if !matches!(present.set_node(), Some(Node::Product { .. })) {
+            // A part may retain several literal tags with the same payload.
+            // Reassemble its roles only when their product still has the
+            // promised type: independent projections must not widen a
+            // correlated union of products.
+            for field in &mut fields {
+                let Some(projection) = present.role_projection(&field.name, &null)? else {
+                    return Ok(None);
+                };
+                field.dtype = projection.dtype;
+            }
+            let roles = fields.iter().map(|field| (field.name.clone(), field.dtype.clone()))
+                .collect::<Vec<_>>();
+            let mut product = roles[0].1.clone();
+            for (_, value) in &roles[1..] {
+                product = product.product(value);
+            }
+            if !product.named_product(&roles)?.subtype(&present)? {
+                return Ok(None);
+            }
+        }
         let components = fields
             .iter()
             .map(|field| {
@@ -1498,7 +1554,7 @@ impl Deriver<'_, '_> {
         } else if let Some((column, absent)) =
             values
                 .iter()
-                .find_map(|value| match (&value.term, &value.recipe) {
+                .find_map(|value| match (&value.term, value.recipe.as_ref()) {
                     (
                         Term::Presence {
                             value: tuple,
@@ -1635,7 +1691,7 @@ impl Deriver<'_, '_> {
                     stored = Some((
                         Unfolded {
                             term: parent.as_ref().clone(),
-                            recipe,
+                            recipe: Arc::new(recipe),
                             premises,
                             root: value.root,
                         },
@@ -1659,7 +1715,7 @@ impl Deriver<'_, '_> {
                     premises.push(format!("{name} восстанавливает from у {set}"));
                     return Ok(Some(Ok((
                         Recipe::Reference {
-                            value: Box::new(value.recipe),
+                            value: value.recipe,
                             key,
                             restrict: self.restriction(&key, &bases)?,
                         },
@@ -1725,7 +1781,7 @@ impl Deriver<'_, '_> {
                 None => undiscriminated += 1,
             }
             branches.push(Branch {
-                discriminator: discriminator.map(|found| found.recipe.clone()),
+                discriminator: discriminator.map(|found| found.recipe.as_ref().clone()),
                 key: branch_key,
             });
         }
@@ -1747,7 +1803,7 @@ impl Deriver<'_, '_> {
         }
         Ok(Some(Ok((
             Recipe::Branches {
-                value: Box::new(value.recipe),
+                value: value.recipe,
                 branches,
             },
             premises,

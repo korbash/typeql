@@ -44,15 +44,15 @@ pub(crate) enum InvertibilityRule {
 }
 
 /// A proof that a metric is total and injective on its exact domain.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Invertibility {
     pub rule: InvertibilityRule,
     /// Declared metrics (`inverse = true`) the proof relies on.
-    pub premises: Vec<CellId>,
+    pub premises: im::Vector<CellId>,
 }
 
 impl Invertibility {
-    fn new(rule: InvertibilityRule, premises: Vec<CellId>) -> Self {
+    fn new(rule: InvertibilityRule, premises: im::Vector<CellId>) -> Self {
         Self { rule, premises }
     }
 }
@@ -102,13 +102,10 @@ fn image_projection(
                 let Some(CellInput::Cell(image)) = formula.inputs.first() else {
                     return Ok(None);
                 };
-                let (image_formula, image_value) = fetch.read(image)?;
-                let Some(image_domain) = Domain::dimension(&image_formula, &image_value, fetch)?
-                else {
+                let Some(image_domain) = Domain::dimension_cell(image, fetch)? else {
                     return Ok(None);
                 };
-                let (origin_formula, origin_value) = fetch.read(&origin)?;
-                let Some(domain) = Domain::metric(&origin_formula, &origin_value, fetch)? else {
+                let Some(domain) = Domain::metric_cell(&origin, fetch)? else {
                     return Ok(None);
                 };
                 return Ok(
@@ -173,6 +170,16 @@ pub(crate) fn invertibility(metric: &CellId, fetch: &mut Fetch) -> Result<Option
     invertibility_at(metric, fetch, 0)
 }
 
+pub(crate) fn prepare(
+    metric: &CellId,
+    cell: &crate::storage::GraphCell,
+    fetch: &mut Fetch,
+) -> Result<()> {
+    let proof = prove(metric, cell, fetch, 0)?;
+    let _ = cell.inverse.set(proof);
+    Ok(())
+}
+
 fn invertibility_at(
     metric: &CellId,
     fetch: &mut Fetch,
@@ -181,20 +188,44 @@ fn invertibility_at(
     if depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
         return Ok(None);
     }
-    let (formula, value) = fetch.read(metric)?;
-    let Value::Metric(plan) = &value.value else {
+    let cell = fetch.cell(metric)?;
+    let complete = depth + cell.result.depth as usize <= crate::semantic_plan::depth::MAX_FORMULA_DEPTH;
+    if complete {
+        if let Some(proof) = cell.inverse.get() {
+            return Ok(proof.clone());
+        }
+    }
+    let proof = prove(metric, &cell, fetch, depth)?;
+    if complete {
+        let _ = cell.inverse.set(proof.clone());
+    }
+    Ok(proof)
+}
+
+fn prove(
+    metric: &CellId,
+    cell: &crate::storage::GraphCell,
+    fetch: &mut Fetch,
+    depth: usize,
+) -> Result<Option<Invertibility>> {
+    let Value::Metric(plan) = &cell.result.value else {
         return Ok(None);
     };
     // A null value on an ordinary fact breaks invertibility (§5.1).
     if plan.properties.nullable {
         return Ok(None);
     }
-    let inputs = cells(&formula);
-    let declared = || Invertibility::new(InvertibilityRule::Declared, vec![*metric]);
+    crate::interrupt::count_work(crate::interrupt::WorkKind::InvertibilityProofs);
+    let formula = &cell.formula;
+    let declared = || Invertibility::new(InvertibilityRule::Declared, im::vector![*metric]);
+    match &formula.operation {
+        Operation::SourceField { unique, .. } => return Ok(unique.then(declared)),
+        Operation::Formula { unique: true } => return Ok(Some(declared())),
+        _ => {}
+    }
+    let inputs = cells(formula);
     let nested = |cell: &CellId, fetch: &mut Fetch| invertibility_at(cell, fetch, depth + 1);
     Ok(match &formula.operation {
-        Operation::SourceField { unique, .. } => unique.then(declared),
-        Operation::Formula { unique: true } => Some(declared()),
         // A published formula restricts its body to the declared domain.
         Operation::Formula { unique: false } => match inputs.get(1) {
             Some(body) => nested(body, fetch)?
@@ -208,7 +239,7 @@ fn invertibility_at(
         Operation::Member(member) if !member.projection => {
             // A qualified member has scope inputs too; its plan names the
             // receiver and the selected metric.
-            let Some((receiver_cell, function_cell)) = member_inputs(&formula, fetch)? else {
+            let Some((receiver_cell, function_cell)) = member_inputs(formula, fetch)? else {
                 return Ok(None);
             };
             let Some(function) = nested(&function_cell, fetch)? else {
@@ -224,7 +255,7 @@ fn invertibility_at(
                     let mut premises = function.premises;
                     for premise in receiver.premises {
                         if !premises.contains(&premise) {
-                            premises.push(premise);
+                            premises.push_back(premise);
                         }
                     }
                     Invertibility::new(InvertibilityRule::Composition, premises)
@@ -233,31 +264,31 @@ fn invertibility_at(
             }
         }
         Operation::Binary { .. } | Operation::Unary(_) => {
-            match arithmetic_inverse(&formula, fetch)? {
+            match inverse_step(cell, fetch)? {
                 // The step itself is a premise of the explanation, like an
                 // explicit inverse (semantics §5.4: rule, columns, premises).
-                Some((input, _)) => nested(&input, fetch)?.map(|proof| {
+                InverseStep::Arithmetic(input, _) => nested(&input, fetch)?.map(|proof| {
                     let mut premises = proof.premises;
-                    premises.push(*metric);
+                    premises.push_back(*metric);
                     Invertibility::new(InvertibilityRule::Arithmetic, premises)
                 }),
-                None => None,
+                _ => None,
             }
         }
         Operation::Call {
             method: Method::WithInverse,
             ..
-        } => match explicit_inverse(&formula, fetch)? {
-            Some(explicit) => nested(&explicit.input, fetch)?.map(|proof| {
+        } => match inverse_step(cell, fetch)? {
+            InverseStep::Explicit(explicit) => nested(&explicit.input, fetch)?.map(|proof| {
                 let mut premises = proof.premises;
-                premises.push(*metric);
+                premises.push_back(*metric);
                 Invertibility::new(InvertibilityRule::Explicit, premises)
             }),
-            None => None,
+            _ => None,
         },
         Operation::Product { .. } if plan.unique => Some(Invertibility::new(
             InvertibilityRule::ImageProjections,
-            Vec::new(),
+            im::Vector::new(),
         )),
         Operation::Product { fields, .. } => {
             let mut proof = None;
@@ -279,6 +310,28 @@ fn invertibility_at(
         }
         _ => None,
     })
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum InverseStep {
+    None,
+    Arithmetic(CellId, Undo),
+    Explicit(ExplicitInverse),
+}
+
+pub(crate) fn inverse_step(cell: &crate::storage::GraphCell, fetch: &mut Fetch) -> Result<InverseStep> {
+    if let Some(step) = cell.inverse_step.get() {
+        return Ok(step.clone());
+    }
+    let step = match cell.formula.operation {
+        Operation::Binary { .. } | Operation::Unary(_) => arithmetic_inverse(&cell.formula, fetch)?
+            .map_or(InverseStep::None, |(input, undo)| InverseStep::Arithmetic(input, undo)),
+        Operation::Call { method: Method::WithInverse, .. } => explicit_inverse(&cell.formula, fetch)?
+            .map_or(InverseStep::None, InverseStep::Explicit),
+        _ => InverseStep::None,
+    };
+    let _ = cell.inverse_step.set(step.clone());
+    Ok(step)
 }
 
 /// How rule 5 computes the input of an arithmetic step from its value.
@@ -439,28 +492,45 @@ fn value_operation(formula: &CellFormula) -> bool {
     }
 }
 
-/// Distinct metric leaves of a value expression: metrics reached through
-/// [`value_operation`]s; literal cells are skipped.
-pub(crate) fn metric_leaves(cell: &CellId, fetch: &mut Fetch) -> Result<Vec<CellId>> {
-    fn walk(cell: &CellId, fetch: &mut Fetch, out: &mut Vec<CellId>, depth: usize) -> Result<()> {
-        let (formula, value) = fetch.read(cell)?;
-        if !matches!(value.value, Value::Metric(_)) {
-            return Ok(());
-        }
-        if !value_operation(&formula) || depth > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
-            if !out.contains(cell) {
-                out.push(*cell);
-            }
-            return Ok(());
-        }
-        for input in cells(&formula) {
-            walk(&input, fetch, out, depth + 1)?;
-        }
-        Ok(())
+/// Which single input an explicit inverse may recover. Once two distinct
+/// leaves are known, the others cannot change the decision.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MetricLeaves {
+    None,
+    One(CellId),
+    Several,
+}
+
+pub(crate) fn metric_leaves(cell: &CellId, fetch: &mut Fetch) -> Result<MetricLeaves> {
+    let entry = fetch.cell(cell)?;
+    leaves(cell, &entry, fetch)
+}
+
+fn leaves(cell: &CellId, entry: &crate::storage::GraphCell, fetch: &mut Fetch) -> Result<MetricLeaves> {
+    use MetricLeaves::{None, One, Several};
+    if let Some(result) = entry.metric_leaves.get() {
+        return Ok(*result);
     }
-    let mut out = Vec::new();
-    walk(cell, fetch, &mut out, 0)?;
-    Ok(out)
+    let mut result = None;
+    if matches!(entry.result.value, Value::Metric(_)) {
+        if !value_operation(&entry.formula) {
+            result = One(*cell);
+        } else {
+            for input in cells(&entry.formula) {
+                let nested = metric_leaves(&input, fetch)?;
+                result = match (result, nested) {
+                    (None, leaves) | (leaves, None) => leaves,
+                    (One(a), One(b)) if a == b => One(a),
+                    _ => Several,
+                };
+                if result == Several {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = entry.metric_leaves.set(result);
+    Ok(result)
 }
 
 /// The single metric input of a `with_inverse` forward formula, or the
@@ -486,10 +556,10 @@ pub(crate) fn forward_input(
             "with_inverse: формула должна быть выражением от одной метрики и литералов".into(),
         ));
     }
-    Ok(match metric_leaves(forward, fetch)?[..] {
-        [input] => Ok(input),
-        [] => Err("with_inverse: у формулы нет входа-метрики".into()),
-        _ => Err(
+    Ok(match metric_leaves(forward, fetch)? {
+        MetricLeaves::One(input) => Ok(input),
+        MetricLeaves::None => Err("with_inverse: у формулы нет входа-метрики".into()),
+        MetricLeaves::Several => Err(
             "with_inverse: у формулы должен быть ровно один вход-метрика; остальное — литералы"
                 .into(),
         ),

@@ -92,10 +92,15 @@ pub enum WorkKind {
     ModuleSchedule,
     CellWaveVisits,
     NameCycleVisits,
+    TypeIdentities,
+    SqlTypeIdentities,
+    InvertibilityProofs,
+    RecoveryTerms,
+    SourceRecipes,
 }
 
 #[derive(Clone, Default)]
-pub struct WorkCounters(Arc<[AtomicU64; WorkKind::NameCycleVisits as usize + 1]>);
+pub struct WorkCounters(Arc<[AtomicU64; WorkKind::SourceRecipes as usize + 1]>);
 
 impl WorkCounters {
     pub fn current() -> Option<Self> {
@@ -131,6 +136,14 @@ pub(crate) fn count_planning_work(kind: WorkKind) {
     if PLAN_REMAINING.get().is_some() {
         count_work(kind);
     }
+}
+
+pub(crate) fn count_type_identity() {
+    count_work(if PLAN_REMAINING.get().is_some() {
+        WorkKind::SqlTypeIdentities
+    } else {
+        WorkKind::TypeIdentities
+    });
 }
 
 pub(crate) fn count_work_units(kind: WorkKind, units: u64) {

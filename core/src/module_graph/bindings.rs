@@ -549,7 +549,7 @@ impl Graph {
         lookups: &mut Lookups,
     ) -> Result<()> {
         let store = &crate::context::current().store;
-        for function in store.inverse_functions(&implementation)? {
+        for &function in store.inverse_functions(&implementation)?.iter() {
             if lookups.found.iter().any(|(known, _)| *known == function) {
                 continue;
             }

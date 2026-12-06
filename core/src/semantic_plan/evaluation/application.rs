@@ -253,9 +253,8 @@ impl Evaluator {
         let metric_domain = dtype.domain.clone();
         let mut result = dtype.result.clone();
         let source = Source::Input(selected_id.clone());
-        let (selected_formula, _) = fetch.read(selected_id)?;
-        let resolved =
-            super::super::values::resolve_source(&plan.source, &selected_formula, &mut *fetch)?;
+        use super::super::source::{self, Kind};
+        let resolved = source::for_cell(selected_id, fetch)?;
         // Defined(f) proves an observation for f. A known populated group
         // with identical input and keys also proves a non-null observation
         // for any aggregate whose input is non-null on every fact in that group.
@@ -282,14 +281,14 @@ impl Evaluator {
             if !defined
                 && plan.properties.nullable
                 && matches!(
-                    &resolved,
-                    Source::Group {
-                        group_key: Some(_),
+                    resolved.kind(),
+                    Kind::Group {
+                        key: Some(_),
                         ..
                     }
                 )
             {
-                if let (Some(source), Expr::Node(node)) = (source, &plan.expression) {
+                if let (Some(_), Expr::Node(node)) = (source, &plan.expression) {
                     if let Expression {
                         kind: ExpressionKind::Aggregate { metric, .. },
                         ..
@@ -307,12 +306,7 @@ impl Evaluator {
                             _ => false,
                         };
                         if observed {
-                            let (formula, _) = fetch.read(receiver_id)?;
-                            let population = super::super::values::resolve_source(
-                                source,
-                                &formula,
-                                &mut *fetch,
-                            )?;
+                            let population = source::for_cell(receiver_id, fetch)?;
                             defined = resolved.covers(&population)?;
                         }
                     }
@@ -339,19 +333,18 @@ impl Evaluator {
         // A non-null value at the grain of populated groups (such as a row
         // number) can still be absent when applied to a key outside those rows.
         let keyed_group = matches!(
-            &resolved,
-            Source::Group {
-                group_key: Some(_),
+            resolved.kind(),
+            Kind::Group {
+                key: Some(_),
                 ..
             }
         );
         let mut dynamic = !covered
-            && (resolved.dynamic_population(false) || keyed_group && !plan.properties.nullable);
+            && (resolved.dynamic(false) || keyed_group && !plan.properties.nullable);
         if dynamic && matches!(&receiver.value, Value::Set { .. }) {
-            let (receiver_formula, _) = fetch.read(receiver_id)?;
             if let (Some(domain), Some(receiver)) = (
-                Domain::metric(&selected_formula, selected, fetch)?,
-                Domain::dimension(&receiver_formula, receiver, fetch)?,
+                Domain::metric_cell(selected_id, fetch)?,
+                Domain::dimension_cell(receiver_id, fetch)?,
             ) {
                 dynamic = !domain.covers(&receiver)?;
             }

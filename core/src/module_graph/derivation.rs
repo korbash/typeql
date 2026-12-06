@@ -728,6 +728,11 @@ impl Graph {
             inputs: vec![CellInput::Cell(part.domain)],
         })?;
         let mut names = |cell: &CellId| metric_name(store, cell);
+        let determined = Deriver {
+            columns: &stored,
+            fetch: &mut read_fetch,
+            names: &mut names,
+        }.unfold()?;
         let mut build = RecipeBuild {
             graph: self,
             read,
@@ -754,7 +759,7 @@ impl Graph {
                 fetch: &mut read_fetch,
                 names: &mut names,
             };
-            match deriver.rewrite(&condition, &mut build)? {
+            match deriver.rewrite(&condition, &mut build, &determined)? {
                 Some(rewritten) => {
                     population = complete(CellFormula {
                         operation: Operation::Call {
@@ -817,7 +822,7 @@ impl Graph {
             };
             let derivation = match role {
                 Some(column) => Ok((crate::recoverability::Recipe::Column { column }, vec![])),
-                None => deriver.derive(&subject(name), requested, &result)?,
+                None => deriver.derive(&subject(name), requested, &result, &determined)?,
             };
             match derivation {
                 Ok((recipe, mut premises)) => {
@@ -892,9 +897,10 @@ fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Result<Vec<Cell
     let mut predicates = Vec::new();
     let mut cell = *cell;
     while let Some((receiver, predicate)) = filter_of(store, &cell)? {
-        predicates.insert(0, predicate);
+        predicates.push(predicate);
         cell = receiver;
     }
+    predicates.reverse();
     Ok(predicates)
 }
 

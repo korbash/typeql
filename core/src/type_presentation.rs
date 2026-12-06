@@ -288,6 +288,7 @@ pub(crate) fn qualified(dtype: &Type) -> Result<String, crate::CoreError> {
             Type::OpaqueSubset {
                 declaration,
                 parent,
+                ..
             } => {
                 names.insert(
                     dtype.clone(),

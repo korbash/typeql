@@ -346,7 +346,7 @@ pub(crate) fn infer_row_key(
             return Ok(RowKey {
                 rule: RowKeyRule::InjectiveMetric,
                 parts: vec![part(index, vec![], None, fetch)?],
-                premises: proof.map(|proof| proof.premises).unwrap_or_default(),
+                premises: proof.map(|proof| proof.premises.into_iter().collect()).unwrap_or_default(),
             });
         }
     }
@@ -476,7 +476,7 @@ fn tuple_key(
         return Ok(Some(RowKey {
             rule: RowKeyRule::InjectiveMetric,
             parts,
-            premises: proof.premises,
+            premises: proof.premises.into_iter().collect(),
         }));
     }
     Ok(None)
