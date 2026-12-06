@@ -1451,7 +1451,7 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
         db.cell_substitute(
             BTreeMap::new(),
             &std::collections::BTreeSet::from([later_key.clone()]),
-            |formula| Ok(formula.clone()),
+            |formula, _| Ok(formula.clone()),
             |formula, _| {
                 let formula =
                     evaluator.select(formula, |key| db.cell_selector_bindings(key), db.fetch())?;

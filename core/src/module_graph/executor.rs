@@ -129,12 +129,15 @@ impl Graph {
             let wave = crate::semantic_plan::Type::with_proof_memo(|| c.store.cell_substitute(
                 BTreeMap::new(),
                 &changed,
-                |formula| {
-                    evaluator.borrow_mut().select(
-                        formula,
-                        |key| c.store.cell_selector_bindings(key),
-                        crate::storage::CURRENT_CELLS,
-                    )
+                |formula, wave| {
+                    let name = |key: &crate::storage::CellNameKey| c.store.cell_selector_bindings(key);
+                    if let Some(wave) = wave {
+                        // Cached visits describe the stored graph. Selection
+                        // against the in-flight substitutions needs fresh visits.
+                        cell_evaluator()?.select(formula, name, wave.view(&c.store))
+                    } else {
+                        evaluator.borrow_mut().select(formula, name, crate::storage::CURRENT_CELLS)
+                    }
                 },
                 |formula, previous| {
                     if let Operation::ImplementationRecovery { binding, recovery } =

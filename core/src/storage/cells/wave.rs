@@ -34,15 +34,27 @@ impl DiagnosticUpdates {
             if old == *current {
                 continue;
             }
-            if let Some(name) = store
+            if let Some(mut name) = store
                 .cell_get_name(&key)?
                 .filter(|name| name.cell == old && name.metadata.owner() == module)
             {
+                let subject = name.metadata.diagnostic_subject().cloned().unwrap_or_default();
+                if store.cell_error(&old)? != store.cell_error(current)? {
+                    if let Some(mut site) = name.metadata.diagnostic().cloned() {
+                        // The site survives; the previous cause's labels and
+                        // related declarations do not describe the new error.
+                        site.metric = None;
+                        site.related.clear();
+                        name.metadata = NameMetadata::diagnostic_name(
+                            name.metadata.owner_origin(), site, subject.clone(),
+                        );
+                    }
+                }
                 store.cell_remove_candidate(&key, &module, &old)?;
                 store.cell_publish_error(
                     current,
                     &name.metadata,
-                    name.metadata.diagnostic_subject().cloned().unwrap_or_default(),
+                    subject,
                 )
                 .map_err(|error| store.cell_wave_error(error, current))?;
             }
@@ -192,6 +204,39 @@ impl Wave {
         cell
     }
 
+    fn substitute_inputs(&self, formula: &mut Formula) -> bool {
+        let mut substituted = false;
+        for input in &mut formula.inputs {
+            if let Input::Cell(cell) = input {
+                let current = self.current(cell);
+                if cell != current {
+                    *cell = *current;
+                    substituted = true;
+                }
+            }
+        }
+        substituted
+    }
+
+    pub(crate) fn view<'a>(&'a self, store: &'a Store) -> impl ReadCells + 'a {
+        struct View<'a> {
+            store: &'a Store,
+            wave: &'a Wave,
+        }
+
+        impl ReadCells for View<'_> {
+            fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<Cell>> {
+                self.store.require_cell(self.wave.current(id))
+            }
+
+            fn builtin_types(&self) -> Option<crate::temporal::Types> {
+                self.store.fetch().builtin_types()
+            }
+        }
+
+        View { store, wave: self }
+    }
+
     fn replace(&mut self, old: CellId, new: CellId) {
         // A transient conflict can repair to an earlier immutable recipe
         // in this wave. The recipe that just completed is current again.
@@ -280,20 +325,23 @@ impl Store {
                 continue;
             }
             if self.cell_retarget_candidate(&key, &module, old, new)? {
-                let target = self.cell_current_domain_key(&key, new)?;
-                let target = if self.cell_stored_name(&target)?.is_some_and(|candidate| {
+                let destination = self.cell_current_domain_key(&key, new)?;
+                let target = if self.cell_stored_name(&destination)?.is_some_and(|candidate| {
                     candidate.cell == *new && candidate.metadata.owner() == module
                 }) {
-                    target
+                    destination.clone()
                 } else {
                     key.clone()
                 };
-                if key != target || !self.cell_keeps_missing_metric(&key, old, new)? {
-                    if key != target || self.cell_changes_name_range(&key, old, new, shared_metric)? {
+                // Parking at an occupied destination still withdraws the
+                // previous exact declaration from the selectable family.
+                let rekeyed = key != destination;
+                if rekeyed || !self.cell_keeps_missing_metric(&key, old, new)? {
+                    if rekeyed || self.cell_changes_name_range(&key, old, new, shared_metric)? {
                         changed.readers.extend(key.subscriptions());
-                        changed.readers.extend(target.subscriptions());
+                        changed.readers.extend(destination.subscriptions());
                         changed.readers.insert(key.clone());
-                        changed.readers.insert(target.clone());
+                        changed.readers.insert(destination);
                     } else if matches!(key, NameKey::Metric { .. }) {
                         // Direct Cell edges update successful selections.
                         // A rejection can have lost those edges. Recheck it
@@ -578,11 +626,39 @@ impl Store {
         Ok(())
     }
 
+    fn cell_stalled_name_cycle(
+        &self,
+        work: &Work,
+        wave: &Wave,
+        select: &mut impl FnMut(&Formula, Option<&Wave>) -> Result<Formula>,
+    ) -> Result<(CellId, Formula)> {
+        // A selected candidate can depend on a lookup whose receiver or scope
+        // was repaired earlier in this wave. Retry against those settled cells
+        // before treating the wait as a cycle in immutable inputs.
+        for cell in &work.pending {
+            let mut formula = self.formula(cell)?.ok_or("missing affected cell")?;
+            if !formula.operation.is_lookup() {
+                continue;
+            }
+            wave.substitute_inputs(&mut formula);
+            let selected = select(&formula, Some(wave))
+                .map_err(|error| self.cell_wave_error(error, cell))?;
+            if matches!(
+                selected.operation.condition(),
+                Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameCycle { .. })
+            ) && work.dependencies(&selected).is_empty()
+            {
+                return Ok((*cell, selected));
+            }
+        }
+        Err("cycle in immutable cell users".into())
+    }
+
     pub(crate) fn cell_substitute(
         &self,
         replacements: BTreeMap<CellId, CellId>,
         changed_names: &BTreeSet<NameKey>,
-        mut select: impl FnMut(&Formula) -> Result<Formula>,
+        mut select: impl FnMut(&Formula, Option<&Wave>) -> Result<Formula>,
         mut evaluate: impl FnMut(&Formula, Option<&CellId>) -> Result<(Formula, CellResult)>,
     ) -> Result<Wave> {
         let mut updated_names = changed_names.clone();
@@ -591,7 +667,7 @@ impl Store {
         extend_subscriptions(&mut updated_names);
         let aliases = self.cell_reselect_aliases(
             changed_names,
-            &mut select,
+            &mut |formula| select(formula, None),
             &mut |formula| evaluate(formula, None),
         )?;
         updated_names.extend(aliases);
@@ -614,7 +690,7 @@ impl Store {
             self.cell_sync_wave_roots(&retargeted.roots)?;
             let mut aliases = self.cell_reselect_aliases(
                 &retargeted.roots,
-                &mut select,
+                &mut |formula| select(formula, None),
                 &mut |formula| evaluate(formula, None),
             )?;
             extend_subscriptions(&mut aliases);
@@ -650,22 +726,28 @@ impl Store {
         let mut validations = BTreeSet::new();
         let mut validating = false;
         loop {
-            let Some(old) = work.ready.pop_first() else {
-                if dirty_names.is_empty() && changed_rejections.is_empty() {
-                    if !proofs.is_empty() {
-                        due_proofs = std::mem::take(&mut proofs);
-                        work.ready.extend(due_proofs.iter().copied());
-                        continue;
-                    }
-                    if validations.is_empty() {
-                        break;
-                    }
-                    // Validation cells report diagnostics. Run them after
-                    // member selection and publication rekeys have settled.
+            let (old, cycle) = if let Some(old) = work.ready.pop_first() {
+                (old, None)
+            } else if dirty_names.is_empty() && changed_rejections.is_empty() {
+                if !proofs.is_empty() {
+                    due_proofs = std::mem::take(&mut proofs);
+                    work.ready.extend(due_proofs.iter().copied());
+                    continue;
+                }
+                if !validations.is_empty() {
+                    // Validation reports diagnostics against the settled selections.
                     work.ready.append(&mut validations);
                     validating = true;
                     continue;
                 }
+                if work.pending.is_empty() {
+                    break;
+                }
+                let (old, cycle) = self.cell_stalled_name_cycle(&work, &wave, &mut select)?;
+                work.wake_for_selection(old);
+                work.ready.remove(&old);
+                (old, Some(cycle))
+            } else {
                 // Follow actual name changes after the current Cell frontier.
                 // Several publications can change the same family. A reader
                 // repaired after its last change already has current inputs.
@@ -714,23 +796,16 @@ impl Store {
                 continue;
             }
             crate::interrupt::check().map_err(|error| self.cell_wave_error(error, &old))?;
-            let mut substituted = false;
-            for input in &mut formula.inputs {
-                if let Input::Cell(cell) = input {
-                    let current = wave.current(cell);
-                    if cell != current {
-                        *cell = current.clone();
-                        substituted = true;
-                    }
-                }
-            }
+            let substituted = wave.substitute_inputs(&mut formula);
             let checked_at = selected_at.get(&old).copied().unwrap_or_default();
             let name_changed = recheck.contains(&old) || formula.inputs.iter().any(|input| {
                 matches!(input, Input::Name(key)
                     if name_revisions.get(key).copied().unwrap_or_default() > checked_at)
             });
-            let selected = if substituted || name_changed {
-                Some(select(&formula).map_err(|error| self.cell_wave_error(error, &old))?)
+            let selected = if cycle.is_some() {
+                cycle
+            } else if substituted || name_changed {
+                Some(select(&formula, None).map_err(|error| self.cell_wave_error(error, &old))?)
             } else {
                 None
             };
@@ -767,7 +842,7 @@ impl Store {
                 self.cell_sync_wave_roots(&late_names.roots)?;
                 let mut aliases = self.cell_reselect_aliases(
                     &late_names.roots,
-                    &mut select,
+                    &mut |formula| select(formula, None),
                     &mut |formula| evaluate(formula, None),
                 )?;
                 // Retarget the existing users edges in the same transaction
@@ -784,9 +859,6 @@ impl Store {
                     dirty_names.insert(key.clone());
                 }
             }
-        }
-        if !work.pending.is_empty() {
-            return Err("cycle in immutable cell users".into());
         }
         diagnostics.publish(self, &wave)?;
         Ok(wave)
@@ -872,7 +944,7 @@ mod tests {
                 .cell_substitute(
                     BTreeMap::from([(input, next.clone())]),
                     &BTreeSet::new(),
-                    |formula| Ok(formula.clone()),
+                    |formula, _| Ok(formula.clone()),
                     |formula, _| {
                         let Input::Cell(input) = &formula.inputs[0] else {
                             panic!("cell input")
@@ -954,7 +1026,7 @@ mod tests {
             .cell_substitute(
                 BTreeMap::from([(a.clone(), new_a)]),
                 &BTreeSet::new(),
-                |formula| Ok(formula.clone()),
+                |formula, _| Ok(formula.clone()),
                 |formula, _| {
                     let Operation::Fixture(crate::storage::test_support::FixtureOperation(name, _)) = &formula.operation else {
                         panic!("dependent formula")
@@ -1007,7 +1079,7 @@ mod tests {
             .cell_substitute(
                 BTreeMap::new(),
                 &BTreeSet::from([key]),
-                |formula| Ok(formula.clone()),
+                |formula, _| Ok(formula.clone()),
                 |formula, _| {
                     let mut formula = formula.clone();
                     formula.inputs.push(Input::Cell(candidate.clone()));
@@ -1071,7 +1143,7 @@ mod tests {
             .cell_substitute(
                 BTreeMap::new(),
                 &BTreeSet::from([key_a]),
-                |formula| Ok(formula.clone()),
+                |formula, _| Ok(formula.clone()),
                 |formula, _| {
                     calls += 1;
                     let mut formula = formula.clone();
@@ -1228,7 +1300,7 @@ mod metric_retarget_tests {
             .cell_substitute(
                 BTreeMap::new(),
                 &BTreeSet::from([target.clone()]),
-                |_| panic!("a vacancy does not execute a formula"),
+                |_, _| panic!("a vacancy does not execute a formula"),
                 |_, _| panic!("a vacancy does not require Lua or a new Cell"),
             )
             .unwrap();

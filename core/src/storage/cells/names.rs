@@ -1517,7 +1517,9 @@ impl Store {
         else {
             return Ok(None);
         };
+        use crate::semantic_plan::evaluation::SelectionCondition;
         let mut cycle_metrics = BTreeSet::new();
+        let mut conflict = None;
         let mut pending = vec![cell.clone()];
         let mut seen = BTreeSet::new();
         let Some(cause) = self.cell_error(cell)? else {
@@ -1538,6 +1540,13 @@ impl Store {
             if let Some(condition) = formula.operation.condition() {
                 if condition.message() == cause.as_str() {
                     cycle_metrics.extend(condition.metrics());
+                    if conflict.is_none()
+                        && matches!(condition, SelectionCondition::RejectedNameConflict { .. })
+                    {
+                        // The publication can inherit the error from a read.
+                        // Its related declarations belong to that read's scope.
+                        conflict = Some(formula.clone());
+                    }
                 }
             }
             if cause.kind == crate::error::SemanticErrorKind::InvalidBaseDimension
@@ -1570,10 +1579,9 @@ impl Store {
         }
         let mut conflicts = Vec::new();
         let formula = self.formula(cell)?.ok_or("error without a formula")?;
-        if let Some(condition) = formula.operation.condition() {
-            if let crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict {
-                conflicts: groups,
-            } = condition
+        if let Some(lookup) = &conflict {
+            if let Some(SelectionCondition::RejectedNameConflict { conflicts: groups }) =
+                lookup.operation.condition()
             {
                 let mut bindings = Vec::new();
                 for key in groups.iter().flat_map(|group| &group.bindings) {
@@ -1653,7 +1661,8 @@ impl Store {
             }
         }
         if !conflicts.is_empty() {
-            for input in &formula.inputs {
+            let scope = conflict.as_ref().unwrap_or(&formula);
+            for input in &scope.inputs {
                 if let Input::Name(key) = input {
                     if matches!(key, NameKey::FileScope(_)) {
                         if let Some(scope) = self.cell_get_name(key)? {

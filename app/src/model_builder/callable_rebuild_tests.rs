@@ -432,6 +432,90 @@ fn review_callable_isolation_and_order_match_cold() {
     compare_review_group(&["l", "r", "order_"]);
 }
 
+fn compare_rebuild_wave_sequences(
+    select: impl Fn(&str) -> bool,
+    check_diagnostics: impl Fn(usize, &[String]),
+) {
+    let fixture = include_str!("../../../spec/fixtures/callable-rebuild-round6.json");
+    let cases: BTreeMap<String, Vec<ReviewStep>> = serde_json::from_str(fixture).unwrap();
+    let cells = |project: &mut Project| project.model().rebuild(|| false).unwrap()["cells"].clone();
+    for (case, steps) in cases.iter().filter(|(case, _)| select(case)) {
+        for prefix in ["a_", "z_"] {
+            let paths = steps
+                .iter()
+                .flat_map(|step| step.edits.keys())
+                .map(|file| {
+                    let (role, stem) = file.split_once('/').unwrap();
+                    let prefix = if role == "P" { prefix } else { "" };
+                    (file, format!("{prefix}{stem}.lua"))
+                })
+                .collect::<BTreeMap<_, _>>();
+            let mut warm = Project::new();
+            let mut saved = BTreeMap::new();
+            for (step, edit) in steps.iter().enumerate() {
+                for (file, change) in &edit.edits {
+                    let ReviewEdit::Source(source) = change else {
+                        panic!("expected a source edit in {case}");
+                    };
+                    let path = paths[file].as_str();
+                    warm.write(path, source.as_deref());
+                    if let Some(source) = source {
+                        saved.insert(path, source);
+                    } else {
+                        saved.remove(path);
+                    }
+                }
+                if edit.coalesce {
+                    continue;
+                }
+                let description = format!("{case}, prefix {prefix}, saved state {}", step + 1);
+                let mut cold = Project::new();
+                for (path, source) in &saved {
+                    cold.write(path, Some(source));
+                }
+                let (diagnostics, _) = assert_same_builds(&mut warm, &mut cold, &description);
+                assert_eq!(cells(&mut warm), cells(&mut cold), "{description}: current cells");
+                check_diagnostics(step + 1, &diagnostics);
+            }
+        }
+    }
+}
+
+#[test]
+fn round6_parked_metric_rekeys_match_cold() {
+    compare_rebuild_wave_sequences(|case| case.starts_with("c03"), |_, _| {});
+}
+
+#[test]
+fn round6_mutual_namespace_cycle_and_repair_match_cold() {
+    compare_rebuild_wave_sequences(
+        |case| case.starts_with("e03"),
+        |step, diagnostics| {
+            let (count, message) = match step {
+                2 | 4 => (3, "cyclic metric names: ma.a -> mb.b -> ma.a"),
+                5 => (2, "no metric a"),
+                _ => (0, ""),
+            };
+            assert_eq!(diagnostics.len(), count, "step {step}: {diagnostics:?}");
+            for diagnostic in diagnostics {
+                let diagnostic: Value = serde_json::from_str(diagnostic).unwrap();
+                assert_eq!(diagnostic["message"], message);
+                if step == 5 {
+                    assert!(diagnostic.get("related").is_none(), "{diagnostic}");
+                }
+            }
+        },
+    );
+}
+
+#[test]
+fn round6_metric_selection_changes_match_cold() {
+    compare_rebuild_wave_sequences(
+        |case| !case.starts_with("c03") && !case.starts_with("e03"),
+        |_, _| {},
+    );
+}
+
 #[test]
 fn directory_membership_is_discovered_without_notifications() {
     let mut warm = Project::new();
