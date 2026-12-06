@@ -1,0 +1,30 @@
+[
+  {
+    "database": "fixture",
+    "name": "LAYOUT_PERSON",
+    "fields": [
+      {"name":"ID","kind":"integer"},
+      {"name":"CODE","kind":"string"}
+    ],
+    "rows": [{"ID":1,"CODE":"ana"},{"ID":2,"CODE":"boris"}]
+  },
+  {
+    "database": "fixture",
+    "name": "LAYOUT_EMAIL",
+    "fields": [
+      {"name":"ID","kind":"integer"},
+      {"name":"EMAIL","kind":"string"}
+    ],
+    "rows": [{"ID":1,"EMAIL":"ana@example.test"}]
+  },
+  {
+    "database": "fixture",
+    "name": "LAYOUT_SALE",
+    "fields": [
+      {"name":"ID","kind":"integer"},
+      {"name":"BUYER_ID","kind":"integer"},
+      {"name":"BUYER_CODE","kind":"string"}
+    ],
+    "rows": [{"ID":1,"BUYER_ID":2,"BUYER_CODE":"boris"},{"ID":2,"BUYER_ID":1,"BUYER_CODE":"ana"}]
+  }
+]

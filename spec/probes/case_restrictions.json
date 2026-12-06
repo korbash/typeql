@@ -1,0 +1,5 @@
+{
+  "readers_8": {"status":"ok","oracle":"manual","columns":[{"name":"id","type":"Integer","nullable":false},{"name":"value","type":"Integer","nullable":true}],"rows":[[1,88],[5,152],[10,116],[13,140]],"metrics":{"reads":{"inline:620f86ed470d":1},"joins":0,"grouping_sets":0}},
+  "readers_16": {"status":"ok","oracle":"manual","columns":[{"name":"id","type":"Integer","nullable":false},{"name":"value","type":"Integer","nullable":true}],"rows":[[1,304],[5,432],[10,296],[13,344]],"metrics":{"reads":{"inline:620f86ed470d":1},"joins":0,"grouping_sets":0}},
+  "readers_32": {"status":"ok","oracle":"manual","columns":[{"name":"id","type":"Integer","nullable":false},{"name":"value","type":"Integer","nullable":true}],"rows":[[1,1120],[5,1376],[10,848],[13,944]],"metrics":{"reads":{"inline:620f86ed470d":1},"joins":0,"grouping_sets":0}}
+}

@@ -273,7 +273,11 @@ pub(crate) fn apply(
             }
             crate::sql::scalar::validate_public_cast(&receiver.value.dtype, *function, types)?;
             returns = types.require(result)?.clone();
-            nullable |= matches!(function, ScalarCall::ToNumber);
+            if matches!(function, ScalarCall::ToNumber) {
+                let promise = crate::sets::TextParser::Number.refinement();
+                nullable |= !arguments.is_empty()
+                    || !receiver.value.dtype.without_null(types.require("Null")?)?.subtype(&promise)?;
+            }
         }
     }
     if let Some(public) = public {

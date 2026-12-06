@@ -13,11 +13,109 @@ use crate::{
     CoreError,
 };
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
 };
 
 type Schema = Vec<(String, Layout)>;
+pub(super) type Roles = HashMap<usize, Vec<Arc<str>>>;
+
+/// The physical vocabulary of a logical type. No SQL value participates in
+/// choosing which role and leaf identify an alternative.
+pub(in crate::sql) enum TypeLayout {
+    Absent,
+    Scalar { carrier: PhysicalType, literal: Option<Arc<Literal>> },
+    Product { shape: Shape, fields: Vec<Arc<TypeLayout>> },
+    Optional(Arc<TypeLayout>),
+    Union(Vec<Arc<TypeLayout>>),
+}
+
+impl TypeLayout {
+    fn slots(&self, roles: &Roles) -> BTreeMap<Slot, SlotLayout> {
+        let mut slots = BTreeMap::new();
+        self.collect_slots(roles, &mut Vec::new(), false, &mut slots);
+        slots
+    }
+
+    fn collect_slots(
+        &self,
+        roles: &Roles,
+        path: &mut Vec<Step>,
+        optional: bool,
+        slots: &mut BTreeMap<Slot, SlotLayout>,
+    ) {
+        let visible = |present, literal| SlotLayout {
+            nullable: optional, present: present && !optional, literal, proof: SlotProof::default(),
+        };
+        match self {
+            Self::Absent => {}
+            Self::Scalar { carrier, literal } => {
+                let slot = Slot { path: path.clone(), kind: Part::Leaf(*carrier) };
+                slots.insert(slot, visible(false, literal.clone()));
+            }
+            Self::Product { shape, fields } => {
+                let slot = Slot { path: path.clone(), kind: Part::Marker(*shape) };
+                slots.insert(slot, visible(true, None));
+                for (index, field) in fields.iter().enumerate() {
+                    path.push(role_step(roles, *shape, index));
+                    field.collect_slots(roles, path, optional, slots);
+                    path.pop();
+                }
+            }
+            Self::Optional(inner) => inner.collect_slots(roles, path, true, slots),
+            Self::Union(parts) => {
+                let inputs = parts.iter().map(|part| part.slots(roles)).collect::<Vec<_>>();
+                let mut joined = inputs.iter().cloned().reduce(common_slots).unwrap_or_default();
+                typed_slot_proofs(&mut joined, &inputs);
+                let prefix = |slot: &Slot| Some(Slot {
+                    path: path.iter().cloned().chain(slot.path.iter().cloned()).collect(),
+                    kind: slot.kind,
+                });
+                slots.extend(joined.into_iter().map(|(slot, mut metadata)| {
+                    if optional {
+                        metadata = metadata.optional();
+                    }
+                    metadata.proof = metadata.proof.remap(&prefix);
+                    (prefix(&slot).unwrap(), metadata)
+                }));
+            }
+        }
+    }
+
+    fn annotate(slots: &BTreeMap<Slot, SlotLayout>, value: Value) -> Value {
+        let Value::Flat(mut flat) = value else { return value; };
+        for (slot, layout) in slots {
+            let Some(expression) = flat.get(slot) else { continue; };
+            if let Some(literal) = &layout.literal {
+                if flat.literals.get(slot).or_else(|| expression.known_literal()).is_none() {
+                    flat.literals.insert(slot.clone(), literal.clone());
+                }
+            }
+            if layout.proof == SlotProof::default() { continue; }
+            if layout.proof.witnesses().any(|witness| !flat.contains_key(witness)) { continue; }
+            flat.proofs.insert(slot.clone(), layout.proof.clone());
+        }
+        Value::Flat(flat)
+    }
+}
+
+/// Materialize the annotations only for layouts that the lowered SQL reads.
+struct LayoutAnnotations<'a> {
+    types: &'a [Arc<TypeLayout>],
+    slots: Vec<OnceCell<BTreeMap<Slot, SlotLayout>>>,
+}
+
+impl LayoutAnnotations<'_> {
+    fn get(&self, index: usize, roles: &Roles) -> Option<&BTreeMap<Slot, SlotLayout>> {
+        let dtype = self.types.get(index)?;
+        Some(self.slots[index].get_or_init(|| {
+            let mut slots = dtype.slots(roles);
+            slots.retain(|_, layout| layout.literal.is_some() || layout.proof != SlotProof::default());
+            slots
+        }))
+    }
+}
 
 fn match_column(schema: &Schema) -> String {
     let mut name = "__typeql_join_present".to_string();
@@ -34,28 +132,86 @@ enum Layout {
     Flat(BTreeMap<Slot, SlotLayout>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ScalarLayout {
     physical: PhysicalType,
     nullable: bool,
     // An explicit carrier can refine the SQL node's physical type. Without
     // one, its own physical type still participates in layout alignment.
     align_as: Option<PhysicalType>,
+    literal: Option<Arc<Literal>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SlotLayout {
     nullable: bool,
     // An inhabited shape is known by the plan until a nullable value or
     // incompatible alternative requires a discriminator column.
     present: bool,
+    literal: Option<Arc<Literal>>,
+    // The value's type establishes these facts about its leaves.
+    proof: SlotProof,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SlotProof {
+    witness: Option<Slot>,
+    labels: Option<LabelLayout>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LabelLayout {
+    Witnesses(Arc<[(Slot, Arc<Literal>)]>),
+    Codes(Arc<[Arc<Literal>]>),
+}
+
+impl SlotProof {
+    fn witnesses(&self) -> impl Iterator<Item = &Slot> {
+        let labels = match &self.labels {
+            Some(LabelLayout::Witnesses(labels)) => labels.as_ref(),
+            _ => &[],
+        };
+        self.witness.iter().chain(labels.iter().map(|(slot, _)| slot))
+    }
+
+    fn without_overlapping_input(self, other: &BTreeMap<Slot, SlotLayout>) -> Self {
+        if self.witnesses().any(|slot| other.keys().any(|peer| slot.compatible(peer))) {
+            Self::default()
+        } else {
+            self
+        }
+    }
+
+    fn remap(&self, slot: &impl Fn(&Slot) -> Option<Slot>) -> Self {
+        let labels = match &self.labels {
+            Some(LabelLayout::Witnesses(labels)) => labels.iter()
+                .map(|(witness, literal)| Some((slot(witness)?, literal.clone())))
+                .collect::<Option<Vec<_>>>()
+                .map(|labels| LabelLayout::Witnesses(labels.into())),
+            labels => labels.clone(),
+        };
+        Self { witness: self.witness.as_ref().and_then(slot), labels }
+    }
 }
 
 impl SlotLayout {
-    fn optional(self) -> Self {
+    fn materializes_leaf(&self, slot: &Slot) -> bool {
+        self.proof.labels.is_none() && self.fixed_component(slot).is_none()
+    }
+
+    fn fixed_component(&self, slot: &Slot) -> Option<&Literal> {
+        if slot.path.is_empty() || self.nullable || !matches!(slot.kind, Part::Leaf(_)) {
+            return None;
+        }
+        self.literal.as_deref()
+    }
+
+    fn optional(&self) -> Self {
         Self {
             nullable: true,
             present: false,
+            literal: self.literal.clone(),
+            proof: self.proof.clone(),
         }
     }
 
@@ -63,17 +219,25 @@ impl SlotLayout {
         Self {
             nullable: self.nullable || other.nullable,
             present: self.present && other.present,
+            literal: (self.literal == other.literal).then_some(self.literal).flatten(),
+            proof: if self.proof == other.proof { self.proof } else { SlotProof::default() },
         }
     }
 }
 
-/// Paths are positional within the statically identified shape. A marker is
-/// TRUE when that shape is inhabited and NULL otherwise. A present product
-/// with all nullable leaves absent is still distinct from a null product.
+/// A slot is identified by its path and the kind of its leaf. Named roles
+/// keep the same path even when alternatives put them in other positions.
+/// A present product with null components is distinct from a null product.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Slot {
-    path: Vec<usize>,
+    path: Vec<Step>,
     kind: Part,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    Position(usize),
+    Role(Arc<str>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,9 +245,17 @@ enum Part {
     Marker(Shape),
     Leaf(PhysicalType),
     Discriminator,
+    LabelCode,
 }
 
 impl Slot {
+    fn compatible(&self, other: &Self) -> bool {
+        self.path == other.path && match (self.kind, other.kind) {
+            (Part::Leaf(a), Part::Leaf(b)) => a == b || a.common(b) != PhysicalType::Variant,
+            _ => self.kind == other.kind,
+        }
+    }
+
     fn marker(shape: Shape) -> Self {
         Self {
             path: Vec::new(),
@@ -98,16 +270,24 @@ impl Slot {
         }
     }
 
-    fn discriminator(path: &[usize]) -> Self {
+    fn discriminator(path: &[Step]) -> Self {
         Self {
             path: path.to_vec(),
             kind: Part::Discriminator,
         }
     }
 
+    fn label_code(path: &[Step]) -> Self {
+        Self { path: path.to_vec(), kind: Part::LabelCode }
+    }
+
+    fn is_code(&self) -> bool {
+        matches!(self.kind, Part::Discriminator | Part::LabelCode)
+    }
+
     fn physical(&self) -> PhysicalType {
         match self.kind {
-            Part::Discriminator => PhysicalType::Int,
+            Part::Discriminator | Part::LabelCode => PhysicalType::Int,
             Part::Marker(_) => PhysicalType::Bool,
             Part::Leaf(physical) => physical,
         }
@@ -120,7 +300,10 @@ impl Slot {
             _ => format!("__p{}_{name}", name.len()),
         };
         for part in &self.path {
-            write!(&mut column, "_{part}").unwrap();
+            match part {
+                Step::Position(position) => write!(&mut column, "_{position}").unwrap(),
+                Step::Role(role) => write!(&mut column, "_r{}_{role}", role.len()).unwrap(),
+            }
         }
         match self.kind {
             Part::Marker(Shape::Unit) => column.push_str("_unit"),
@@ -137,7 +320,7 @@ impl Slot {
                 column.push('_');
                 column.push_str(physical.projection());
             }
-            Part::Discriminator => column.push_str("_kind"),
+            Part::Discriminator | Part::LabelCode => column.push_str("_kind"),
         }
         column
     }
@@ -147,7 +330,70 @@ impl Slot {
 enum Value {
     Null,
     Scalar(Sql, Option<PhysicalType>),
-    Flat(BTreeMap<Slot, Sql>),
+    Flat(FlatValue),
+}
+
+#[derive(Clone, Default)]
+struct FlatValue {
+    expressions: BTreeMap<Slot, Sql>,
+    proofs: BTreeMap<Slot, SlotProof>,
+    literals: BTreeMap<Slot, Arc<Literal>>,
+}
+
+impl FlatValue {
+    fn new(expressions: BTreeMap<Slot, Sql>) -> Self {
+        Self { expressions, proofs: BTreeMap::new(), literals: BTreeMap::new() }
+    }
+
+    fn with_layout(expressions: BTreeMap<Slot, Sql>, layout: &BTreeMap<Slot, SlotLayout>) -> Self {
+        let proofs = layout.iter().filter(|(_, layout)| layout.proof != SlotProof::default())
+            .map(|(slot, layout)| (slot.clone(), layout.proof.clone())).collect();
+        let literals = layout.iter().filter_map(|(slot, layout)| {
+            Some((slot.clone(), layout.literal.clone()?))
+        }).collect();
+        Self { expressions, proofs, literals }
+    }
+
+    fn remap(&self, map: impl Fn(&Slot) -> Option<Slot>) -> Self {
+        let expressions = self.expressions.iter().filter_map(|(slot, expression)| {
+            Some((map(slot)?, expression.clone()))
+        }).collect();
+        let proofs = self.proofs.iter().filter_map(|(slot, proof)| {
+            Some((map(slot)?, proof.remap(&map)))
+        }).collect();
+        let literals = self.literals.iter().filter_map(|(slot, literal)| {
+            Some((map(slot)?, literal.clone()))
+        }).collect();
+        Self { expressions, proofs, literals }
+    }
+
+    fn insert_under(&mut self, step: &Step, field: Self) {
+        let field = field.remap(|slot| {
+            let mut slot = slot.clone();
+            slot.path.insert(0, step.clone());
+            Some(slot)
+        });
+        self.expressions.extend(field.expressions);
+        self.proofs.extend(field.proofs);
+        self.literals.extend(field.literals);
+    }
+}
+
+impl std::ops::Deref for FlatValue {
+    type Target = BTreeMap<Slot, Sql>;
+    fn deref(&self) -> &Self::Target { &self.expressions }
+}
+
+impl IntoIterator for FlatValue {
+    type Item = (Slot, Sql);
+    type IntoIter = std::collections::btree_map::IntoIter<Slot, Sql>;
+    fn into_iter(self) -> Self::IntoIter { self.expressions.into_iter() }
+}
+
+impl<'a> IntoIterator for &'a FlatValue {
+    type Item = (&'a Slot, &'a Sql);
+    type IntoIter = std::collections::btree_map::Iter<'a, Slot, Sql>;
+    fn into_iter(self) -> Self::IntoIter { self.expressions.iter() }
 }
 
 fn invalid(message: impl Into<String>) -> CoreError {
@@ -211,7 +457,7 @@ fn common_slots(
     let mut layout = BTreeMap::new();
     for slot in slots {
         let metadata = |slots: &BTreeMap<Slot, SlotLayout>| {
-            slots.get(&slot).copied().or_else(|| {
+            slots.get(&slot).cloned().or_else(|| {
                 let narrower = match slot.kind {
                     Part::Leaf(PhysicalType::Decimal) => PhysicalType::Int,
                     Part::Leaf(PhysicalType::Timestamp) => PhysicalType::Date,
@@ -222,7 +468,11 @@ fn common_slots(
                         path: slot.path.clone(),
                         kind: Part::Leaf(narrower),
                     })
-                    .copied()
+                    .map(|layout| SlotLayout {
+                        literal: None,
+                        proof: SlotProof::default(),
+                        ..layout.clone()
+                    })
             })
         };
         let wider = match slot.kind {
@@ -241,10 +491,28 @@ fn common_slots(
         }
         let metadata = match (metadata(&left), metadata(&right)) {
             (Some(left), Some(right)) => left.merge(right),
-            (Some(layout), None) | (None, Some(layout)) => layout.optional(),
+            (Some(layout), None) => SlotLayout {
+                proof: layout.proof.clone().without_overlapping_input(&right),
+                ..layout.optional()
+            },
+            (None, Some(layout)) => SlotLayout {
+                proof: layout.proof.clone().without_overlapping_input(&left),
+                ..layout.optional()
+            },
             (None, None) => unreachable!(),
         };
         layout.insert(slot, metadata);
+    }
+    let removed = layout.iter().filter_map(|(slot, visible)| {
+        let ambiguous_code = matches!(visible.proof.labels, Some(LabelLayout::Codes(_)))
+            && layout.keys().any(|peer| peer != slot && peer.path == slot.path);
+        let missing_witness = visible.proof.witnesses().any(|witness| {
+            layout.get(witness).is_none_or(|hidden| !hidden.materializes_leaf(witness))
+        });
+        (ambiguous_code || missing_witness).then(|| slot.clone())
+    }).collect::<Vec<_>>();
+    for slot in removed {
+        layout.get_mut(&slot).expect("known layout slot").proof = SlotProof::default();
     }
     layout
 }
@@ -279,15 +547,92 @@ fn align_leaves(
     Ok(values)
 }
 
-fn alternatives<'a>(slots: impl Iterator<Item = &'a Slot>) -> BTreeMap<Vec<usize>, Vec<Slot>> {
-    let mut paths: BTreeMap<Vec<usize>, Vec<Slot>> = BTreeMap::new();
-    for slot in slots.filter(|slot| slot.kind != Part::Discriminator) {
+fn alternatives<'a>(slots: impl Iterator<Item = &'a Slot>) -> BTreeMap<Vec<Step>, Vec<Slot>> {
+    let mut paths: BTreeMap<Vec<Step>, Vec<Slot>> = BTreeMap::new();
+    for slot in slots.filter(|slot| !slot.is_code()) {
         paths
             .entry(slot.path.clone())
             .or_default()
             .push(slot.clone());
     }
     paths
+}
+
+fn needs_kind(alternatives: &[Slot], layouts: &BTreeMap<Slot, SlotLayout>) -> bool {
+    let markers = alternatives.iter().filter(|slot| matches!(slot.kind, Part::Marker(_)));
+    markers.clone().nth(1).is_some() && markers.into_iter().any(|slot| {
+        layouts[slot].proof.witness.is_none()
+    })
+}
+
+/// A typed leaf that only one alternative can inhabit can identify that
+/// alternative. Reconstruct the literal and the presence of the kind from
+/// that leaf at each read, including optional reads through a lookup.
+fn typed_slot_proofs(slots: &mut BTreeMap<Slot, SlotLayout>, inputs: &[BTreeMap<Slot, SlotLayout>]) {
+    if inputs.len() < 2 { return; }
+    let choose = |index: usize, slot: &Slot, other: &dyn Fn(usize) -> bool| {
+        inputs[index].iter().find_map(|(candidate, layout)| {
+            (candidate != slot
+                && candidate.path.starts_with(&slot.path[..slot.path.len().saturating_sub(1)])
+                && matches!(candidate.kind, Part::Leaf(_))
+                && !layout.nullable && layout.literal.is_none()
+                && slots.get(candidate).is_some_and(|layout| layout.materializes_leaf(candidate))
+                && inputs.iter().enumerate().all(|(i, alternatives)| {
+                    i == index || !other(i) || alternatives.keys().all(|peer| !candidate.compatible(peer))
+                }))
+                .then(|| candidate.clone())
+        })
+    };
+    let choices = slots.iter().filter_map(|(slot, layout)| match slot.kind {
+        Part::Leaf(_) if !slot.path.is_empty() && layout.literal.is_none() => {
+            let arms = inputs.iter().enumerate().filter(|(_, input)| input.contains_key(slot))
+                .map(|(i, input)| {
+                    let part = &input[slot];
+                    let literal = part.literal.as_ref().filter(|_| !part.nullable)?;
+                    let other = |j: usize| inputs[j].get(slot)
+                        .is_none_or(|layout| layout.literal.as_ref() != Some(literal));
+                    let witness = choose(i, slot, &other).or_else(|| {
+                        input.iter().find_map(|(candidate, layout)| {
+                            (matches!(candidate.kind, Part::Marker(_))
+                                && layout.present
+                                && slot.path.starts_with(&candidate.path)
+                                && inputs.iter().enumerate().all(|(j, input)| {
+                                    j == i || !other(j) || !input.contains_key(candidate)
+                                }))
+                            .then(|| candidate.clone())
+                        })
+                    });
+                    Some((witness, literal.clone()))
+                }).collect::<Option<Vec<_>>>()?;
+            let distinct = arms.iter().map(|(_, literal)| literal.clone()).collect::<BTreeSet<_>>();
+            if distinct.len() < 2 { return None; }
+            let witnesses = arms.into_iter().map(|(slot, literal)| Some((slot?, literal)))
+                .collect::<Option<Vec<_>>>();
+            let labels = if let Some(witnesses) = witnesses {
+                LabelLayout::Witnesses(witnesses.into())
+            } else {
+                // Every alternative carries one literal at this path, and
+                // the other columns cannot identify it. Use the kind number.
+                if slots.keys().any(|peer| peer.path == slot.path && peer != slot) {
+                    return None;
+                }
+                LabelLayout::Codes(distinct.into_iter().collect())
+            };
+            Some((slot.clone(), SlotProof { witness: None, labels: Some(labels) }))
+        }
+        Part::Marker(_) => {
+            let mut owners = inputs.iter().enumerate().filter(|(_, input)| input.contains_key(slot));
+            let (index, input) = owners.next()?;
+            if owners.next().is_some() || !input[slot].present { return None; }
+            let witness = choose(index, slot, &|_| true)?;
+            if !witness.path.starts_with(&slot.path) { return None; }
+            Some((slot.clone(), SlotProof { witness: Some(witness), labels: None }))
+        }
+        _ => None,
+    }).collect::<Vec<_>>();
+    for (slot, proof) in choices {
+        slots.get_mut(&slot).expect("known layout slot").proof = proof;
+    }
 }
 
 fn alternative_test(discriminator: &Sql, position: usize) -> Sql {
@@ -311,22 +656,32 @@ fn discriminator(values: &BTreeMap<Slot, Sql>, slots: &[Slot]) -> Sql {
 
 impl Layout {
     fn presence_witness(slot: &Slot, slots: &BTreeMap<Slot, SlotLayout>) -> Option<Slot> {
-        if matches!(slot.kind, Part::Marker(Shape::Identity(_))) {
+        if let Some(witness) = &slots[slot].proof.witness {
+            return Some(witness.clone());
+        }
+        let sole_marker = || slots.keys().filter(|peer| {
+            peer.path == slot.path && matches!(peer.kind, Part::Marker(_))
+        }).nth(1).is_none();
+        if matches!(slot.kind, Part::Marker(Shape::Identity(_))) && sole_marker() {
             let mut key = slot.path.clone();
-            key.push(0);
+            key.push(Step::Position(0));
             let fields = slots
-                .keys()
-                .filter(|slot| slot.path == key)
+                .iter()
+                .filter(|(slot, layout)| slot.path == key && layout.materializes_leaf(slot))
+                .map(|(slot, _)| slot)
+                .cloned()
                 .collect::<Vec<_>>();
             match fields.as_slice() {
-                [field] if matches!(field.kind, Part::Leaf(_)) => return Some((*field).clone()),
-                [_, _, ..] => return Some(Slot::discriminator(&key)),
+                [field] if matches!(field.kind, Part::Leaf(_)) => return Some(field.clone()),
+                _ if needs_kind(&fields, slots) => return Some(Slot::discriminator(&key)),
                 _ => {}
             }
         }
         if slots[slot].present {
             return slots.iter().find_map(|(slot, layout)| {
-                (matches!(slot.kind, Part::Leaf(_)) && !layout.nullable).then(|| slot.clone())
+                (matches!(slot.kind, Part::Leaf(_))
+                    && !layout.nullable
+                    && layout.materializes_leaf(slot)).then(|| slot.clone())
             });
         }
         None
@@ -339,7 +694,14 @@ impl Layout {
     fn flat_columns(slots: &BTreeMap<Slot, SlotLayout>) -> Vec<Slot> {
         let mut columns = Vec::new();
         for (path, alternatives) in alternatives(slots.keys()) {
-            if alternatives.len() > 1 {
+            let label_code = alternatives.iter().any(|slot| {
+                matches!(slots[slot].proof.labels, Some(LabelLayout::Codes(_)))
+            });
+            let discriminated = needs_kind(&alternatives, slots);
+            if label_code {
+                columns.push(Slot::label_code(&path));
+            }
+            if discriminated {
                 columns.push(Slot::discriminator(&path));
             }
             columns.extend(
@@ -347,9 +709,9 @@ impl Layout {
                     .iter()
                     .filter(|slot| match slot.kind {
                         Part::Marker(_) => {
-                            alternatives.len() == 1 && Self::materializes(slot, slots)
+                            !discriminated && Self::materializes(slot, slots)
                         }
-                        _ => true,
+                        _ => slots[*slot].materializes_leaf(slot),
                     })
                     .cloned(),
             );
@@ -373,6 +735,8 @@ impl Layout {
                 SlotLayout {
                     nullable: layout.nullable,
                     present: false,
+                    literal: layout.literal.clone(),
+                    proof: SlotProof::default(),
                 },
             )]),
             Self::Flat(slots) => slots.clone(),
@@ -384,7 +748,7 @@ impl Layout {
             (Self::Null, Self::Scalar(layout)) | (Self::Scalar(layout), Self::Null) => {
                 Ok(Self::Scalar(ScalarLayout {
                     nullable: true,
-                    ..*layout
+                    ..layout.clone()
                 }))
             }
             (Self::Null, Self::Null) => Ok(Self::Null),
@@ -405,6 +769,7 @@ impl Layout {
                     physical: common,
                     nullable: left.nullable || right.nullable,
                     align_as: Some(common),
+                    literal: (left.literal == right.literal && a == b).then(|| left.literal.clone()).flatten(),
                 }))
             }
             _ => Ok(Self::Flat(common_slots(self.slots(), other.slots()))),
@@ -414,7 +779,8 @@ impl Layout {
     fn needs_match_column(&self) -> bool {
         match self {
             Self::Flat(slots) => slots.iter().any(|(slot, layout)| {
-                layout.present && Self::presence_witness(slot, slots).is_none()
+                layout.fixed_component(slot).is_some()
+                    || (layout.present && Self::presence_witness(slot, slots).is_none())
             }),
             _ => false,
         }
@@ -425,18 +791,31 @@ impl Layout {
         match self {
             Self::Null => Value::Null,
             Self::Scalar(layout) => Value::Scalar(
-                Sql::column(
+                Sql::column_in_range(
                     relation,
                     column,
                     layout.physical,
                     layout.nullable || may_be_absent,
+                    layout.literal.clone(),
                 ),
                 layout.align_as,
             ),
             Self::Flat(slots) => {
                 let mut values = BTreeMap::new();
                 for (path, alternatives) in alternatives(slots.keys()) {
-                    let discriminator = (alternatives.len() > 1).then(|| {
+                    if let Some(leaf) = alternatives.iter().find(|slot| {
+                        matches!(slots[*slot].proof.labels, Some(LabelLayout::Codes(_)))
+                    }) {
+                        let slot = Slot::label_code(&path);
+                        let code = Sql::column(
+                            relation,
+                            &slot.column(column),
+                            PhysicalType::Int,
+                            may_be_absent || slots[leaf].nullable,
+                        );
+                        values.insert(slot, code);
+                    }
+                    let discriminator = needs_kind(&alternatives, slots).then(|| {
                         let slot = Slot::discriminator(&path);
                         let nullable =
                             may_be_absent || alternatives.iter().all(|slot| slots[slot].nullable);
@@ -450,8 +829,18 @@ impl Layout {
                         value
                     });
                     for (position, slot) in alternatives.into_iter().enumerate() {
-                        let layout = slots[&slot];
-                        let value = match (&discriminator, slot.kind) {
+                        let layout = &slots[&slot];
+                        if layout.proof.labels.is_some() { continue; }
+                        let value = if let Some(literal) = layout.fixed_component(&slot) {
+                            let literal = Sql::literal(literal.clone());
+                            match absent {
+                                Some(matched) => {
+                                    let matched = Sql::column(relation, matched, PhysicalType::Bool, true);
+                                    scalar_case([(null_test(&matched, true), literal)], Sql::null())
+                                }
+                                None => literal,
+                            }
+                        } else { match (&discriminator, slot.kind) {
                             (Some(discriminator), Part::Marker(_)) => scalar_case(
                                 [(alternative_test(discriminator, position), Sql::bool(true))],
                                 Sql::null(),
@@ -479,17 +868,37 @@ impl Layout {
                                     Sql::null(),
                                 )
                             }
-                            _ => Sql::column(
+                            _ => Sql::column_in_range(
                                 relation,
                                 &slot.column(column),
                                 slot.physical(),
                                 layout.nullable || may_be_absent,
+                                layout.literal.clone(),
                             ),
-                        };
+                        }};
                         values.insert(slot, value);
                     }
                 }
-                Value::Flat(values)
+                for (slot, layout) in slots {
+                    if let Some(labels) = &layout.proof.labels {
+                        let sql = match labels {
+                            LabelLayout::Witnesses(labels) => scalar_case(
+                                labels.iter().map(|(witness, literal)| {
+                                    (null_test(&values[witness], true), Sql::literal(literal.as_ref().clone()))
+                                }),
+                                Sql::null(),
+                            ),
+                            LabelLayout::Codes(labels) => {
+                                let tag = &values[&Slot::label_code(&slot.path)];
+                                scalar_case(labels.iter().enumerate().map(|(position, literal)| {
+                                    (alternative_test(tag, position), Sql::literal(literal.as_ref().clone()))
+                                }), Sql::null())
+                            }
+                        };
+                        values.insert(slot.clone(), sql);
+                    }
+                }
+                Value::Flat(FlatValue::with_layout(values, slots))
             }
         }
     }
@@ -500,7 +909,7 @@ impl Value {
         match self {
             Self::Null => {}
             Self::Scalar(value, _) => rewrite(value),
-            Self::Flat(slots) => slots.values_mut().for_each(rewrite),
+            Self::Flat(slots) => slots.expressions.values_mut().for_each(rewrite),
         }
     }
 
@@ -515,16 +924,19 @@ impl Value {
                 physical: align_as.unwrap_or_else(|| value.physical()),
                 nullable: value.nullable(),
                 align_as: *align_as,
+                literal: value.known_literal().cloned(),
             }),
             Self::Flat(slots) => Layout::Flat(
                 slots
                     .iter()
-                    .filter(|(slot, _)| slot.kind != Part::Discriminator)
+                    .filter(|(slot, _)| !slot.is_code())
                     .map(|(slot, sql)| {
                         let layout = SlotLayout {
                             nullable: sql.nullable(),
                             present: matches!(slot.kind, Part::Marker(_))
                                 && sql.constant_bool() == Some(true),
+                            literal: slots.literals.get(slot).or_else(|| sql.known_literal()).cloned(),
+                            proof: slots.proofs.get(slot).cloned().unwrap_or_default(),
                         };
                         (slot.clone(), layout)
                     })
@@ -542,7 +954,7 @@ impl Value {
                     let mut leaves = slots
                         .into_iter()
                         .filter_map(|(slot, value)| match slot.kind {
-                            Part::Marker(_) | Part::Discriminator => None,
+                            Part::Marker(_) | Part::Discriminator | Part::LabelCode => None,
                             Part::Leaf(physical) => Some((value, physical)),
                         })
                         .collect::<Vec<_>>();
@@ -582,16 +994,16 @@ impl Value {
                 if let Some(discriminator) = slots.get(&Slot::discriminator(&[])) {
                     return discriminator.clone();
                 }
-                let mut roots = slots.iter().filter(|(slot, _)| slot.path.is_empty());
+                let mut roots = slots.iter().filter(|(slot, _)| slot.path.is_empty() && !slot.is_code());
                 if let (Some((_, single)), None) = (roots.next(), roots.next()) {
                     return single.clone();
                 }
                 let present = Sql::predicates(
                     false,
-                    false,
+                    true,
                     slots
                         .iter()
-                        .filter(|(slot, _)| slot.path.is_empty())
+                        .filter(|(slot, _)| slot.path.is_empty() && !slot.is_code())
                         .map(|(_, value)| null_test(value, true)),
                 );
                 scalar_case([(present, Sql::bool(true))], Sql::null())
@@ -600,13 +1012,17 @@ impl Value {
     }
 
     fn flat(self) -> BTreeMap<Slot, Sql> {
+        self.into_flat().expressions
+    }
+
+    fn into_flat(self) -> FlatValue {
         match self {
             Self::Flat(slots) => slots,
-            Self::Null => BTreeMap::new(),
-            Self::Scalar(value, physical) => BTreeMap::from([(
+            Self::Null => FlatValue::default(),
+            Self::Scalar(value, physical) => FlatValue::new(BTreeMap::from([(
                 Slot::leaf(physical.unwrap_or_else(|| value.physical())),
                 value,
-            )]),
+            )])),
         }
     }
 
@@ -688,13 +1104,32 @@ impl Value {
         Layout::flat_columns(target)
             .into_iter()
             .map(|slot| {
-                let value = if slot.kind == Part::Discriminator {
+                let value = if slot.is_code() {
                     let alternatives = &target_shapes[&slot.path];
-                    values
-                        .get(&slot)
-                        .filter(|_| source_shapes.get(&slot.path) == Some(alternatives))
-                        .cloned()
-                        .unwrap_or_else(|| discriminator(values, alternatives))
+                    let label = alternatives.iter().find_map(|leaf| {
+                        let Some(LabelLayout::Codes(labels)) = &target[leaf].proof.labels else {
+                            return None;
+                        };
+                        Some((leaf, labels))
+                    });
+                    if let Some((leaf, labels)) = label {
+                        if let Some(value) = values.get(leaf) {
+                            scalar_case(labels.iter().enumerate().map(|(position, literal)| {
+                                let test = Sql::binary(
+                                    Operator::Equal, value.clone(), Sql::literal(literal.as_ref().clone()), false,
+                                );
+                                (test, Sql::int(position as u64 + 1))
+                            }), Sql::null())
+                        } else {
+                            Sql::null()
+                        }
+                    } else {
+                        values
+                            .get(&slot)
+                            .filter(|_| source_shapes.get(&slot.path) == Some(alternatives))
+                            .cloned()
+                            .unwrap_or_else(|| discriminator(values, alternatives))
+                    }
                 } else {
                     values
                         .get(&slot)
@@ -764,7 +1199,7 @@ impl Value {
         if matches!(layout, Layout::Null) {
             return Ok(Self::Null);
         }
-        if let Layout::Flat(slots) = &layout {
+        if let Layout::Flat(slots) = &mut layout {
             let values = values
                 .into_iter()
                 .map(|value| {
@@ -774,16 +1209,15 @@ impl Value {
                     values.extend(
                         physical
                             .into_iter()
-                            .filter(|(slot, _)| slot.kind == Part::Discriminator),
+                            .filter(|(slot, _)| slot.is_code()),
                     );
                     Ok(values)
                 })
                 .collect::<Result<Vec<_>>>()?;
             let discriminators = Layout::flat_columns(slots)
                 .into_iter()
-                .filter(|slot| slot.kind == Part::Discriminator);
-            Ok(Self::Flat(
-                slots
+                .filter(Slot::is_code);
+            let expressions = slots
                     .keys()
                     .cloned()
                     .chain(discriminators)
@@ -794,8 +1228,8 @@ impl Value {
                             .collect();
                         (slot, make(args))
                     })
-                    .collect(),
-            ))
+                    .collect();
+            Ok(Self::Flat(FlatValue::with_layout(expressions, slots)))
         } else {
             let values = values
                 .into_iter()
@@ -910,14 +1344,14 @@ fn physical_type(value: Value) -> Result<Sql> {
             let discriminator = slots.get(&Slot::discriminator(&[]));
             let arms = slots
                 .iter()
-                .filter(|(slot, _)| slot.path.is_empty() && slot.kind != Part::Discriminator)
+                .filter(|(slot, _)| slot.path.is_empty() && !slot.is_code())
                 .enumerate()
                 .map(|(position, (slot, value))| {
                     let name = match slot.kind {
                         Part::Marker(Shape::Product { .. } | Shape::Unit) => "ARRAY",
                         Part::Marker(Shape::Identity(_)) => "RECORD",
                         Part::Leaf(kind) => kind.variant_tag(),
-                        Part::Discriminator => unreachable!(),
+                        Part::Discriminator | Part::LabelCode => unreachable!(),
                     };
                     let present = discriminator.map_or_else(
                         || null_test(value, true),
@@ -1059,7 +1493,7 @@ fn union_scalar_equality(union: &Value, scalar: &Value) -> Result<Option<Sql>> {
     let discriminator = slots.get(&Slot::discriminator(&[]));
     let alternatives = slots
         .iter()
-        .filter(|(slot, _)| slot.kind != Part::Discriminator);
+        .filter(|(slot, _)| !slot.is_code());
     for (position, (slot, value)) in alternatives.enumerate() {
         let Part::Leaf(carrier) = slot.kind else {
             continue;
@@ -1148,6 +1582,8 @@ fn distinct(value: Value) -> Sql {
 }
 
 struct Scope<'a> {
+    roles: &'a Roles,
+    layouts: &'a LayoutAnnotations<'a>,
     relations: HashMap<&'a str, (&'a Schema, Option<String>)>,
     expressions: RefCell<HashMap<Sql, Value>>,
     reads: HashMap<super::SqlId, u8>,
@@ -1249,6 +1685,53 @@ fn lower_expression(value: &Sql, scope: &Scope<'_>) -> Result<Value> {
     }
 }
 
+fn role_step(roles: &Roles, shape: Shape, position: usize) -> Step {
+    if let Shape::Product { roles: Some(name), arity } = shape {
+        if let Some(fields) = roles.get(&name).filter(|fields| fields.len() == arity) {
+            if let Some(role) = fields.get(position) {
+                return Step::Role(role.clone());
+            }
+        }
+    }
+    Step::Position(position)
+}
+
+fn project_field(slots: &FlatValue, step: &Step) -> Value {
+    let field = slots.remap(|slot| {
+        (slot.path.first() == Some(step)).then(|| {
+            let mut slot = slot.clone();
+            slot.path.remove(0);
+            slot
+        })
+    });
+    if field.is_empty() { Value::Null } else { Value::Flat(field) }
+}
+
+fn product_field(slots: &FlatValue, roles: &Roles, position: usize) -> Result<Value> {
+    let mut paths = BTreeMap::<Step, Vec<Sql>>::new();
+    for (marker, present) in slots {
+        if !marker.path.is_empty() { continue; }
+        if let Part::Marker(shape @ Shape::Product { arity, .. }) = marker.kind {
+            if position < arity {
+                paths.entry(role_step(roles, shape, position)).or_default().push(present.clone());
+            }
+        }
+    }
+    if paths.len() <= 1 {
+        let step = paths.into_keys().next().unwrap_or(Step::Position(position));
+        return Ok(project_field(slots, &step));
+    }
+    let (conditions, mut fields): (Vec<_>, Vec<_>) = paths.into_iter().map(|(step, markers)| {
+        let condition = Sql::predicates(false, true, markers.iter().map(|marker| null_test(marker, true)));
+        (condition, project_field(slots, &step))
+    }).unzip();
+    fields.push(Value::Null);
+    Value::merge(fields, |mut values| {
+        let fallback = values.pop().unwrap();
+        scalar_case(conditions.iter().cloned().zip(values), fallback)
+    })
+}
+
 fn ordering(value: &Sql, scope: &Scope<'_>) -> Result<Vec<Sql>> {
     if let Expression::Value(ValueOp::Order { nulls_last }, args) = value.0.as_ref() {
         let terms = expression(&args[0], scope)?.terms();
@@ -1280,6 +1763,10 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
     match op {
         ValueOp::Null => Ok(Value::Null),
         ValueOp::TypedNull(physical) => scalar(Sql::value(op, []), physical),
+        ValueOp::TypedLayout(index) => Ok(TypeLayout::annotate(
+            scope.layouts.get(index, scope.roles).ok_or_else(|| invalid("missing logical slot layout"))?,
+            get(0)?,
+        )),
         ValueOp::Scalar {
             carrier: physical, ..
         } => Ok(match get(0)? {
@@ -1290,20 +1777,17 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
         ValueOp::WindowResult => Ok(match get(0)? {
             Value::Scalar(value, physical) => Value::Scalar(Sql::value(op, [value]), physical),
             Value::Flat(slots) => Value::Flat(
-                slots
+                FlatValue::new(slots
                     .into_iter()
                     .map(|(slot, value)| (slot, Sql::value(op, [value])))
-                    .collect(),
+                    .collect()),
             ),
             Value::Null => Value::Null,
         }),
         ValueOp::Product(shape) => {
-            let mut slots = BTreeMap::from([(Slot::marker(shape), Sql::bool(true))]);
+            let mut slots = FlatValue::new(BTreeMap::from([(Slot::marker(shape), Sql::bool(true))]));
             for (index, value) in all()?.into_iter().enumerate() {
-                for (mut slot, value) in value.flat() {
-                    slot.path.insert(0, index);
-                    slots.insert(slot, value);
-                }
+                slots.insert_under(&role_step(scope.roles, shape, index), value.into_flat());
             }
             Ok(Value::Flat(slots))
         }
@@ -1315,11 +1799,8 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             } else {
                 Sql::bool(true)
             };
-            let mut slots = BTreeMap::from([(Slot::marker(Shape::Identity(domain)), present)]);
-            for (mut slot, value) in value.flat() {
-                slot.path.insert(0, 0);
-                slots.insert(slot, value);
-            }
+            let mut slots = FlatValue::new(BTreeMap::from([(Slot::marker(Shape::Identity(domain)), present)]));
+            slots.insert_under(&Step::Position(0), value.into_flat());
             Ok(Value::Flat(slots))
         }
         ValueOp::ShapeMatches(shape) => {
@@ -1330,7 +1811,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                     if let Some(discriminator) = slots.get(&Slot::discriminator(&[])) {
                         let position = slots
                             .keys()
-                            .filter(|slot| slot.path.is_empty() && slot.kind != Part::Discriminator)
+                            .filter(|slot| slot.path.is_empty() && !slot.is_code())
                             .position(|slot| *slot == marker)
                             .expect("matched shape is one alternative");
                         coalesce(vec![
@@ -1366,21 +1847,11 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                     {
                         return Ok(Value::Flat(slots));
                     }
-                    let parts = slots
-                        .into_iter()
-                        .filter_map(|(mut slot, value)| {
-                            if slot.path.first() == Some(&position) {
-                                slot.path.remove(0);
-                                Some((slot, value))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<BTreeMap<_, _>>();
-                    if parts.is_empty() {
-                        return Ok(Value::Null);
+                    if identity {
+                        Ok(project_field(&slots, &Step::Position(position)))
+                    } else {
+                        product_field(&slots, scope.roles, position)
                     }
-                    Ok(Value::Flat(parts))
                 }
             }?;
             if carrier == PhysicalType::Variant {
@@ -1394,7 +1865,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                 scalar(value, PhysicalType::Variant)
             }
             Value::Null => Ok(Value::Null),
-            value => Ok(Value::Flat(value.flat())),
+            value => Ok(Value::Flat(value.into_flat())),
         },
         ValueOp::Case => {
             let (fallback, arms) = args
@@ -1555,7 +2026,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                     scalar_case([(condition, cast)], Sql::null()),
                 );
             }
-            Ok(Value::Flat(slots))
+            Ok(Value::Flat(FlatValue::new(slots)))
         }
         ValueOp::JsonScalar => {
             let text = get(1)?.scalar()?;
@@ -1595,8 +2066,14 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                 PhysicalType::Text,
             )
         }
-        ValueOp::Display(mask) => {
-            let format = |value: &Sql, physical| crate::sql::scalar::display(value, physical, mask);
+        ValueOp::Display { mask, promote_date } => {
+            let format = |value: &Sql, physical| -> Result<Sql> {
+                if promote_date && physical == PhysicalType::Date {
+                    let timestamp = widen_payload(value, PhysicalType::Date, PhysicalType::Timestamp)?;
+                    return Ok(scalar::display(&timestamp, PhysicalType::Timestamp, mask));
+                }
+                Ok(scalar::display(value, physical, mask))
+            };
             let sql = match get(0)? {
                 Value::Flat(slots) => {
                     let arms = slots
@@ -1608,9 +2085,9 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                             if !slot.path.is_empty() {
                                 return None;
                             }
-                            Some((null_test(value, true), format(value, physical)))
+                            Some(format(value, physical).map(|formatted| (null_test(value, true), formatted)))
                         })
-                        .collect::<Vec<_>>();
+                        .collect::<Result<Vec<_>>>()?;
                     if arms.is_empty() {
                         Sql::null()
                     } else {
@@ -1624,7 +2101,7 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
                     } else {
                         decoded_scalar(physical)?
                     };
-                    format(&value, physical)
+                    format(&value, physical)?
                 }
                 Value::Null => Sql::null(),
             };
@@ -1713,10 +2190,10 @@ fn operation(op: ValueOp, args: &[Sql], scope: &Scope<'_>) -> Result<Value> {
             } else {
                 Ok(match value {
                     Value::Flat(slots) => Value::Flat(
-                        slots
+                        FlatValue::new(slots
                             .into_iter()
                             .map(|(slot, value)| (slot, lag(value, None)))
-                            .collect(),
+                            .collect()),
                     ),
                     Value::Scalar(value, physical) => Value::Scalar(lag(value, None), physical),
                     Value::Null => Value::Null,
@@ -1778,6 +2255,8 @@ impl Tree {
 fn scope<'a>(
     inputs: impl Iterator<Item = (&'a From, bool)>,
     schemas: &'a HashMap<String, Schema>,
+    roles: &'a Roles,
+    layouts: &'a LayoutAnnotations<'a>,
 ) -> Scope<'a> {
     let relations = inputs
         .filter_map(|(input, may_be_absent)| {
@@ -1791,6 +2270,8 @@ fn scope<'a>(
         })
         .collect();
     Scope {
+        roles,
+        layouts,
         relations,
         expressions: RefCell::default(),
         reads: HashMap::new(),
@@ -1900,16 +2381,13 @@ fn lookup_parts(
     let mut result = left
         .into_iter()
         .zip(right)
-        .filter_map(|((slot, probe), (_, target))| {
-            if slot.is_some() && probe.is_nonnull_literal() && probe == target {
-                return None;
-            }
+        .map(|((slot, probe), (_, target))| {
             let root_discriminator = slot
                 .as_ref()
-                .is_some_and(|slot| slot.path.is_empty() && slot.kind == Part::Discriminator);
+                .is_some_and(|slot| slot.path.is_empty() && slot.is_code());
             let optional =
                 slot.is_some() && !root_discriminator && probe.nullable() && target.nullable();
-            Some((optional, probe, target))
+            (optional, probe, target)
         })
         .collect::<Vec<_>>();
     if let Some((probe, target)) = presence {
@@ -1932,7 +2410,6 @@ fn lookup_parts(
 #[derive(Default)]
 struct LookupStages {
     ctes: Vec<(String, Query)>,
-    by_query: HashMap<Query, String>,
     next: usize,
 }
 
@@ -1943,15 +2420,10 @@ impl LookupStages {
     }
 
     fn stage(&mut self, role: &str, select: Select) -> RelationRef {
-        let query = select.query();
-        let name = if let Some(name) = self.by_query.get(&query) {
-            name.clone()
-        } else {
-            let name = self.take_name(role);
-            self.by_query.insert(query.clone(), name.clone());
-            self.ctes.push((name.clone(), query));
-            name
-        };
+        // These projections belong to the already identified input or
+        // lookup rows. The flattened query is not their identity.
+        let name = self.take_name(role);
+        self.ctes.push((name.clone(), select.query()));
         RelationRef::Cte(name)
     }
 
@@ -1988,6 +2460,7 @@ impl LookupStages {
                 None => expression(&Sql::column_like(&alias, &key.column, &key.probe), scopes)?,
             };
             for (optional, probe, value) in lookup_parts(probe, value, key.null_safe)? {
+                let null_safe = key.null_safe || optional;
                 let column = if let Some(column) = value.as_column() {
                     column.name.clone()
                 } else {
@@ -2005,7 +2478,7 @@ impl LookupStages {
                 result.push(JoinKey {
                     probe,
                     column,
-                    null_safe: key.null_safe || optional,
+                    null_safe,
                 });
             }
         }
@@ -2170,6 +2643,8 @@ fn lower(
     query: &Query,
     schemas: &HashMap<String, Schema>,
     stages: &mut LookupStages,
+    roles: &Roles,
+    layouts: &LayoutAnnotations<'_>,
 ) -> Result<(Tree, Schema)> {
     match query.0.as_ref() {
         Node::Select(select) => {
@@ -2185,6 +2660,8 @@ fn lower(
                         )
                     })),
                 schemas,
+                roles,
+                layouts,
             );
             let mut output = select.clone();
             let mut expressions = Vec::new();
@@ -2192,20 +2669,18 @@ fn lower(
             for value in &expressions {
                 record_reads(value, &mut scopes.reads)?;
             }
+            output.joins.clear();
+            for join in &select.joins {
+                let join = match join {
+                    JoinClause::Cross(_) => join.clone(),
+                    JoinClause::Equal { target, keys, inner } => {
+                        stages.keys(keys.clone(), target.clone(), *inner, &scopes)?
+                    }
+                    JoinClause::Temporal { .. } => return Err(invalid("temporal lookup was not aligned")),
+                };
+                output.joins.push(join);
+            }
             let mut values = select_values(select.clone(), &scopes)?;
-            output.joins = select
-                .joins
-                .iter()
-                .map(|join| match join {
-                    JoinClause::Cross(_) => Ok(join.clone()),
-                    JoinClause::Equal {
-                        target,
-                        keys: parts,
-                        inner,
-                    } => stages.keys(parts.clone(), target.clone(), *inner, &scopes),
-                    JoinClause::Temporal { .. } => Err(invalid("temporal lookup was not aligned")),
-                })
-                .collect::<Result<_>>()?;
             for clause in &mut output.clauses {
                 let (values, split) = match clause {
                     Clause::Group(values) => (values, true),
@@ -2265,7 +2740,7 @@ fn lower(
             let mut children = Vec::new();
             let mut layout: Option<Schema> = None;
             for input in inputs {
-                let (node, columns) = lower(input, schemas, stages)?;
+                let (node, columns) = lower(input, schemas, stages, roles, layouts)?;
                 if let Some(layout) = &mut layout {
                     check_union_width(columns.len(), layout.len())?;
                     for ((_, accumulated), (_, layout)) in layout.iter_mut().zip(columns) {
@@ -2284,16 +2759,22 @@ fn lower(
 pub(super) fn normalize(
     ctes: &[(String, Query)],
     output: &Query,
+    roles: &Roles,
+    types: &[Arc<TypeLayout>],
 ) -> Result<(Vec<(String, Query)>, Query)> {
     let mut schemas = HashMap::new();
     let mut stages = LookupStages::default();
+    let layouts = LayoutAnnotations {
+        types,
+        slots: types.iter().map(|_| OnceCell::new()).collect(),
+    };
     for (name, input) in ctes {
-        let (tree, layout) = lower(input, &schemas, &mut stages)
+        let (tree, layout) = lower(input, &schemas, &mut stages, roles, &layouts)
             .map_err(|error| invalid(format!("relation {name}: {error}")))?;
         stages.ctes.push((name.clone(), tree.emit(&layout)?));
         schemas.insert(name.clone(), layout);
     }
-    let (tree, layout) = lower(output, &schemas, &mut stages)?;
+    let (tree, layout) = lower(output, &schemas, &mut stages, roles, &layouts)?;
     let mut layout = layout;
     for (_, column) in &mut layout {
         if let Layout::Flat(slots) = column {
@@ -2313,8 +2794,51 @@ pub(super) fn normalize(
                 physical: physical.unwrap_or(PhysicalType::Text),
                 nullable: true,
                 align_as: physical,
+                literal: None,
             });
         }
     }
     Ok((stages.ctes, tree.emit(&layout)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label_case(right_type: PhysicalType) -> BTreeMap<Slot, SlotLayout> {
+        let product = |tag: &str, carrier| TypeLayout::Product {
+            shape: Shape::Product { roles: Some(0), arity: 2 },
+            fields: vec![
+                Arc::new(TypeLayout::Scalar { carrier: PhysicalType::Text, literal: Some(Arc::new(Literal::Text(tag.into()))) }),
+                Arc::new(TypeLayout::Scalar { carrier, literal: None }),
+            ],
+        };
+        let roles = Roles::from([(0, vec![Arc::from("source"), Arc::from("key")])]);
+        TypeLayout::Union(vec![
+            Arc::new(product("integer", PhysicalType::Int)),
+            Arc::new(product("other", right_type)),
+        ]).slots(&roles)
+    }
+
+    #[test]
+    fn typed_payloads_witness_literal_labels() {
+        let layout = label_case(PhysicalType::Text);
+        let emitted = Layout::flat_columns(&layout);
+        assert!(layout.values().any(|slot| {
+            matches!(&slot.proof.labels, Some(LabelLayout::Witnesses(labels)) if labels.len() == 2)
+        }));
+        assert_eq!(emitted.len(), 2);
+        assert!(emitted.iter().all(|slot| matches!(slot.kind, Part::Leaf(_))));
+    }
+
+    #[test]
+    fn indistinguishable_payloads_keep_only_the_label_code() {
+        let layout = label_case(PhysicalType::Int);
+        let emitted = Layout::flat_columns(&layout);
+        assert!(layout.values().any(|slot| {
+            matches!(&slot.proof.labels, Some(LabelLayout::Codes(labels)) if labels.len() == 2)
+        }));
+        assert_eq!(emitted.len(), 2);
+        assert_eq!(emitted.iter().filter(|slot| slot.kind == Part::LabelCode).count(), 1);
+    }
 }

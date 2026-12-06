@@ -297,8 +297,15 @@ fn typed_union_parameters_compare_payloads_of_the_same_kind() {
             _ => None,
         }
     }
+    fn present(expression: &Expr) -> Option<(&str, &str)> {
+        match expression {
+            Expr::Nested(inner) => present(inner),
+            Expr::IsNotNull(payload) => column(payload),
+            _ => None,
+        }
+    }
     let statements = Parser::parse_sql(&SnowflakeDialect {}, sql).unwrap();
-    for (parameter, code) in [(":native_key", "2"), (":numeric_key", "1")] {
+    for parameter in [":native_key", ":numeric_key"] {
         let mut guarded = 0;
         let _: ControlFlow<()> = visit_expressions(&statements, |conjunction| {
             let Expr::BinaryOp {
@@ -309,21 +316,13 @@ fn typed_union_parameters_compare_payloads_of_the_same_kind() {
             else {
                 return ControlFlow::Continue(());
             };
-            if let (Some((kind_column, kind)), Some((payload_column, bind))) =
-                (equality(left), equality(right))
-            {
-                if let (Some((kind_source, kind_name)), Some((payload_source, payload_name))) =
-                    (column(kind_column), column(payload_column))
+            // A non-null typed leaf is its own witness of the kind.
+            if let Some((payload, bind)) = equality(right) {
+                if present(left).is_some_and(|present| column(payload) == Some(present))
+                    && matches!(bind, Expr::Value(value)
+                        if matches!(&value.value, SqlValue::Placeholder(value) if value == parameter))
                 {
-                    if kind_source == payload_source
-                        && kind_name != payload_name
-                        && matches!(kind, Expr::Value(value)
-                            if matches!(&value.value, SqlValue::Number(value,..) if value == code))
-                        && matches!(bind, Expr::Value(value)
-                            if matches!(&value.value, SqlValue::Placeholder(value) if value == parameter))
-                    {
-                        guarded += 1;
-                    }
+                    guarded += 1;
                 }
             }
             ControlFlow::Continue(())

@@ -115,6 +115,26 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
             })
         }
         Check::Integer => equal(raw.clone(), Expr::call("floor", vec![raw.clone()])),
+        Check::Parse(parser) => match parser {
+            crate::sets::TextParser::Integer => {
+                let parsed = Expr::call("to_number", vec![raw.clone()]);
+                equal(parsed.clone(), Expr::call("floor", vec![parsed]))
+            }
+            _ => {
+                let call = match parser {
+                    crate::sets::TextParser::Date => "try_date_text",
+                    crate::sets::TextParser::Number => "to_number",
+                    crate::sets::TextParser::Time => "try_timestamp_text",
+                    crate::sets::TextParser::TimeOfDay => "try_time_text",
+                    crate::sets::TextParser::Bool => "try_boolean_text",
+                    crate::sets::TextParser::Integer => unreachable!(),
+                };
+                node(Expression {
+                    meta: Metadata { negated: true, ..Default::default() },
+                    kind: ExpressionKind::NullCheck { value: Expr::call(call, vec![raw.clone()]) },
+                })
+            }
+        },
         Check::Modulo(step) => equal(
             Expr::call("mod", vec![raw.clone(), literal((*step).into())]),
             literal(0.into()),

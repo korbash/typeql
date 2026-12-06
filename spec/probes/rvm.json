@@ -1,0 +1,188 @@
+{
+  "m1_filter_promise_read_on_wider_one": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        "2026-02-03",
+        1
+      ],
+      [
+        null,
+        2
+      ],
+      [
+        null,
+        3
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 1,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "m2_filter_promise_read_on_wider_two": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        "2026-02-03",
+        "2026-01-01",
+        1
+      ],
+      [
+        null,
+        null,
+        2
+      ],
+      [
+        null,
+        null,
+        3
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 1,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "m3_filter_promise_own_rows_two": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        "2026-02-03",
+        "2026-01-01",
+        1
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 0,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "m4_filter_div_read_on_wider_two": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Number"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Number"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        3,
+        4,
+        1
+      ],
+      [
+        null,
+        null,
+        2
+      ],
+      [
+        null,
+        null,
+        3
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 1,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "m5_filter_promise_lookup_from_other": {
+    "status": "diagnostic",
+    "oracle": "manual",
+    "diagnostics": [
+      {
+        "line": 61,
+        "message": "no metric a",
+        "path": "project.lua"
+      },
+      {
+        "line": 62,
+        "message": "no metric b",
+        "path": "project.lua"
+      }
+    ]
+  }
+}

@@ -111,6 +111,22 @@ impl Graph {
                     },
                 )
             }
+            TextParse { target, argument_count } => {
+                let target = target
+                    .dimension()
+                    .filter(|_| argument_count == 1)
+                    .ok_or("tq.String expects one parse target type")?;
+                let target = self.declared_type(target.clone())?;
+                let Some(parser) = self
+                    .with_builtin_types(|types| Ok(crate::sets::TextParser::for_target(&target, types)))?
+                else {
+                    return Err(format!("tq.String has no text parser for {}", target.subject_name()?).into());
+                };
+                let dtype = parser.refinement();
+                let cell = type_cell_for(&dtype, &mut complete)?;
+                self.values.insert(site.reference.clone(), AddressValue::Cell(cell));
+                Ok(())
+            }
             Length { symbol_kind } => Err(format!(
                 "cannot take the Lua length of a symbolic {}",
                 symbol_kind.name()

@@ -149,6 +149,7 @@ impl Sql {
                 name: name.into(),
                 physical,
                 nullable: true,
+                literal: None,
             },
         ))
     }

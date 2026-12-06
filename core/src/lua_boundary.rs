@@ -348,6 +348,10 @@ pub(crate) enum SdkOperator {
         left: LuaArgument,
         right: LuaArgument,
     },
+    TextParse {
+        target: LuaArgument,
+        argument_count: usize,
+    },
     Length {
         symbol_kind: SymbolKind,
     },
@@ -395,6 +399,7 @@ impl SdkOperator {
             Self::Tuple { .. } => "tuple",
             Self::Image { .. } => "image",
             Self::SetOperation { .. } => "set operation",
+            Self::TextParse { .. } => "String",
             Self::Length { .. } => "Lua length",
             Self::UnsupportedOperator { .. } => "Lua operator",
             Self::UnpublishedDimension => "unpublished_dimension",

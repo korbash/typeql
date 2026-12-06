@@ -59,6 +59,11 @@ pub(super) struct Parts {
     pub(super) facts: Vec<Option<(crate::recoverability::Term, Type)>>,
 }
 
+pub(super) fn inverse_keys_overlap(stored: &Type, probe: &Type) -> Result<bool> {
+    let null = Type::builtin(BuiltinKind::Null);
+    Ok(!stored.without_null(&null)?.disjoint(&probe.without_null(&null)?)?)
+}
+
 /// Select by the result types of the key on each part. A product whose
 /// discriminator or payload cannot match the probe has no inverse there.
 pub(super) fn inverse_parts(
@@ -68,11 +73,23 @@ pub(super) fn inverse_parts(
     evaluator: &mut Evaluator,
     fetch: &mut dyn ReadCells,
 ) -> Result<Parts> {
-    let null = Type::builtin(BuiltinKind::Null);
-    let probe = probe.without_null(&null)?;
     select_parts(recovery, &[*key], evaluator, fetch, |dtype| {
-        dtype.without_null(&null)?.disjoint(&probe)
+        Ok(!inverse_keys_overlap(&dtype, probe)?)
     })
+}
+
+#[test]
+fn disjoint_key_types_exclude_a_part_before_its_join() {
+    use crate::datum::Datum;
+    let string = Type::builtin(BuiltinKind::String);
+    let left = string.literal(&Datum::String("left".into())).unwrap();
+    let right = string.literal(&Datum::String("right".into())).unwrap();
+    let null = Type::builtin(BuiltinKind::Null);
+    assert!(!inverse_keys_overlap(&left.union(&null).unwrap(), &right).unwrap());
+    // Components of an inhabited product may match through their nulls.
+    let left = left.union(&null).unwrap();
+    let right = right.union(&null).unwrap();
+    assert!(inverse_keys_overlap(&left.product(&string), &right.product(&string)).unwrap());
 }
 
 /// The parts of a recovered population that filters with `conditions` can

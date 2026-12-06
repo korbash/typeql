@@ -1,0 +1,164 @@
+{
+  "p11_branch_promise_two_cases": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "a": "2026-02-03",
+        "b": "2026-01-01",
+        "c": "2026-02-01"
+      },
+      {
+        "id": 2,
+        "a": null,
+        "b": null,
+        "c": null
+      },
+      {
+        "id": 3,
+        "a": null,
+        "b": null,
+        "c": null
+      }
+    ],
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "c",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 0,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "p13_branch_promise_div_two_cases": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "a": 3,
+        "b": 4
+      },
+      {
+        "id": 2,
+        "a": null,
+        "b": null
+      },
+      {
+        "id": 3,
+        "a": null,
+        "b": null
+      }
+    ],
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Number"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Number"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 0,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "exp_nested_union_case_12": {
+    "status": "ok",
+    "columns": [
+      {
+        "name": "id",
+        "type": "Integer",
+        "nullable": false
+      },
+      {
+        "name": "x",
+        "type": "String",
+        "nullable": false
+      }
+    ],
+    "rows": [
+      [
+        1,
+        "B"
+      ],
+      [
+        2,
+        "B"
+      ],
+      [
+        3,
+        "B"
+      ],
+      [
+        4,
+        "B"
+      ],
+      [
+        5,
+        "base"
+      ],
+      [
+        6,
+        "BASE"
+      ],
+      [
+        7,
+        "BASE"
+      ],
+      [
+        8,
+        "base"
+      ]
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 1,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  }
+}

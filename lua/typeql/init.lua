@@ -14,7 +14,7 @@ local M = {
   Any = dimensions.sets.any, Empty = dimensions.sets.empty,
 }
 
-for _, name in ipairs { "String", "Number", "Integer", "Bool", "Date", "DateTime", "Time", "TimeOfDay", "Second", "Minute", "Hour", "Day", "Week", "Month", "Quarter", "Year", "Duration", "Seconds", "Minutes", "Hours", "Days", "Weeks", "CalendarDuration", "Months", "Quarters", "Years", "Unit", "True", "False" } do
+for _, name in ipairs { "String", "Number", "Integer", "NonZeroNumber", "Bool", "Date", "DateTime", "Time", "TimeOfDay", "Second", "Minute", "Hour", "Day", "Week", "Month", "Quarter", "Year", "Duration", "Seconds", "Minutes", "Hours", "Days", "Weeks", "CalendarDuration", "Months", "Quarters", "Years", "Unit", "True", "False" } do
   M[name] = dimensions.sets[name]
 end
 for _, name in ipairs { "Seconds", "Minutes", "Hours", "Days", "Weeks", "Months", "Quarters", "Years" } do

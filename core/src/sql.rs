@@ -49,7 +49,7 @@ fn literal(value: &crate::datum::Datum) -> Result<Sql> {
     Ok(value.typed_nullable(physical, false))
 }
 
-fn scalar_display_text(value: &Sql, kinds: &[StorageKind]) -> Result<Sql> {
+fn scalar_display_text(value: &Sql, kinds: &[StorageKind], promote_date: bool) -> Result<Sql> {
     let mask = kinds.iter().fold(0, |mask, kind| {
         mask | match kind {
             StorageKind::Date => 1,
@@ -60,7 +60,7 @@ fn scalar_display_text(value: &Sql, kinds: &[StorageKind]) -> Result<Sql> {
             _ => 0,
         }
     });
-    Ok(Sql::value(ValueOp::Display(mask), [value.clone()]))
+    Ok(Sql::value(ValueOp::Display { mask, promote_date }, [value.clone()]))
 }
 
 fn decimal_operand(value: &Sql, source: Option<PhysicalType>) -> Result<Sql> {
@@ -166,7 +166,7 @@ fn catalog_value(column: &Column, value: &crate::datum::Datum) -> Result<Sql> {
             if let Some(utc) = crate::temporal::normalize_timestamp(text) {
                 return Ok(scalar::timestamp_literal(&utc));
             }
-            return Ok(scalar::timestamp_text(&literal(value)?, None));
+            return Ok(scalar::timestamp_text(&literal(value)?, None, scalar::CastMode::Checked));
         }
         return recover(&literal(value)?, PhysicalType::Text, target);
     }

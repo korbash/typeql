@@ -507,7 +507,11 @@ impl Term {
         self.contains_once(target, &mut HashSet::new())
     }
 
-    fn contains_once(&self, target: &Term, seen: &mut HashSet<*const Term>) -> bool {
+    fn contains_once(
+        &self,
+        target: &Term,
+        seen: &mut HashSet<*const Term>,
+    ) -> bool {
         if !seen.insert(self) {
             return false;
         }
@@ -530,7 +534,9 @@ impl Term {
                 contains(default)
                     || branches
                         .iter()
-                        .any(|(condition, value)| contains(condition) || contains(value))
+                        .any(|(condition, value)| {
+                            contains(condition) || contains(value)
+                        })
             }
             Term::Other { parts, .. } => parts.iter().any(|part| contains(part)),
         }

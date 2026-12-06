@@ -1076,6 +1076,10 @@ fn read_expression(
                         NamespaceMemberKind::Expression,
                         Some(types.owned(engine, store, &dtype.result)?.name),
                     ),
+                    StaticType::Set(_) if sdk && name == "String" => (
+                        NamespaceMemberKind::Dimension,
+                        Some("String or String(T) for a text parsing target".into()),
+                    ),
                     StaticType::Set(dtype) => (
                         NamespaceMemberKind::Dimension,
                         Some(types.describe_type(&dtype, None)?.name),

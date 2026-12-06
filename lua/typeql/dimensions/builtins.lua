@@ -1,9 +1,12 @@
 -- Public built-in sets. These declarations also feed type analysis and LSP.
 local M = {}
 function M.define(S)
-  S.String=S.builtin('String',{primitive='string'})
+  S.String=S.builtin('String',{primitive='string'},S.text_parse)
   S.Number=S.builtin('Number',{primitive='number'})
   S.Integer=S.refine('Integer',S.Number,{predicate='integer'})
+  S.NonZeroNumber=S.refine('NonZeroNumber',S.Number,{predicate='nonzero'})
+
+  -- The remaining primitive scalar sets have no parameterized form.
   S.Bool=S.builtin('Bool',{primitive='boolean'})
   S.Null=S.builtin('Null',{primitive='null'})
   S.Unit=S.builtin('Unit',{primitive='unit'})

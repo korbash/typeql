@@ -543,6 +543,10 @@ end
 function M.set_operation(operator,left,right)
   return node('sdk',{name='set_operation',operator=operator,left=argument(left),right=argument(right)},'Result')
 end
+function M.text_parse(...)
+  local target=...
+  return node('sdk',{name='text_parse',target=argument(target),argument_count=select('#',...)},'String')
+end
 function M.length(kind) return node('sdk',{name='length',symbol_kind=kind}) end
 function M.unsupported_operator(operator)
   return node('sdk',{name='unsupported_operator',operator=operator})

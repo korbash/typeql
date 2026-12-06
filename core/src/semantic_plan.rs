@@ -140,7 +140,7 @@ pub(crate) fn binary(
     let mut nullable = left.nullable || right.nullable;
     // `x / 0 = null`: the result includes Null unless the divisor is
     // proven nonzero (§3.4).
-    if operator == Operator::Divide && !nonzero(&right.value_type, types)? {
+    if operator == Operator::Divide && !nonzero(&right.value_type)? {
         nullable = true;
     }
     let returns = if let Some(plan) = &temporal {
@@ -226,8 +226,8 @@ pub(crate) fn binary(
 
 /// Whether no value of this type is zero. A union or another set without
 /// one scalar carrier is not proven nonzero.
-fn nonzero(dtype: &Type, types: &crate::temporal::Types) -> Result<bool, crate::CoreError> {
-    let value = dtype.without_null(types.require("Null")?)?;
+pub(crate) fn nonzero(dtype: &Type) -> Result<bool, crate::CoreError> {
+    let value = dtype.without_null(&Type::builtin(identity::BuiltinKind::Null))?;
     let carrier = match value.set_node() {
         Some(crate::sets::Node::Literal { primitive, .. }) => primitive.carrier(),
         _ => value.carrier(),

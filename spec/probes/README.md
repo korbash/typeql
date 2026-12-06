@@ -56,7 +56,8 @@ SQLite-данные берутся из `tables/<tables>.json`.
   `sql_demand_nodes` (узлы графа требований),
   `sql_region_steps` (операции над диаграммой областей, включая попадания в память),
   `sql_readiness_steps` (проверки готовности поисков),
-  `sql_plan_steps` (шаги бюджета SQL) и `sql_printed_nodes` (посещения узлов при печати),
+  `sql_plan_steps` (шаги бюджета SQL), `sql_printed_nodes` (посещения узлов при печати),
+  `sql_type_restrictions` (вычисления сужения типов при построении SQL, без попаданий в память),
   `recovery_pairs` (сравнения термов восстановления), `population_keys`
   (вычисления ключей популяций), `conjuncts` (обход конъюнкций планировщиком)
   и `matching_tests` (обход условий при типизации). `engine_steps`

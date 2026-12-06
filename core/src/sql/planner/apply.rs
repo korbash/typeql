@@ -3,21 +3,22 @@
 //! on those rows; on a fact found elsewhere, on the rows where it was found
 //! or, known only by its identity, on the rows a lookup of that identity
 //! finds.
-use super::scope::{Binding, RowsId};
-use super::value::{Shape, Value};
+use super::scope::{Binding, RowsId, Scope};
+use super::layout::{Access, Value};
 use super::{defect, unsupported, Planner, Result};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::Expr;
-use crate::sql::relation::{Lookup, ValueOp};
+use crate::sql::relation::Lookup;
 use crate::sql::Sql;
 use crate::storage::{CellFormula, CellId};
 use std::sync::Arc;
 
-#[derive(Clone)]
-pub(super) struct MetricRelation {
-    relation: crate::sql::relation::RelationRef,
-    value: Value,
-    key: Value,
+pub(super) struct MetricPart {
+    scope: Scope,
+    identity: Value,
+    name: String,
+    columns: Vec<Value>,
+    positions: std::collections::HashMap<CellId, usize>,
 }
 
 impl Planner<'_> {
@@ -42,7 +43,8 @@ impl Planner<'_> {
         match &value.value {
             Plan::Set { .. } => self.apply_on_set(function, &formula, &value, rows),
             Plan::Metric(_) => {
-                let fact = self.cell(receiver, rows)?;
+                let reading = self.input_rows(*receiver, rows)?;
+                let fact = self.cell(receiver, reading)?;
                 self.apply_on_fact(function, &fact, rows)
             }
             _ => defect("application on a value that is neither a set nor a metric"),
@@ -128,9 +130,16 @@ impl Planner<'_> {
             let mut predicates = Vec::new();
             if let Some(binding) = self.holder(&resolved, formula, &mut predicates, rows)? {
                 let held = self.bind(rows, &key, binding);
+                let guarded = if predicates.is_empty() || self.rows(held).pending_population_guard {
+                    held
+                } else {
+                    self.derive(held, "pending population guard".into(), |rows| {
+                        rows.pending_population_guard = true;
+                    })
+                };
                 let result = match self.grouped(function)? {
-                    true => self.aggregate(function, Some((formula, value)), held)?,
-                    false => self.cell(function, held)?,
+                    true => self.aggregate(function, Some((formula, value)), guarded)?,
+                    false => self.cell(function, guarded)?,
                 };
                 return self.where_holds(formula, &predicates, result, held);
             }
@@ -226,7 +235,7 @@ impl Planner<'_> {
                 // can read a known fact directly. Its domain still guards null
                 // and facts outside the union. Windows and aggregates retain
                 // their declaration population's relation.
-                if let Shape::Fact {
+                if let Access::Fact {
                     base: Some(base), ..
                 } = &fact.shape
                 {
@@ -262,19 +271,19 @@ impl Planner<'_> {
                 }
                 // One relation and one lookup for the entire union reference,
                 // rather than a separate relation/lookup for each alternative.
-                if !matches!(fact.shape, Shape::Choice(_)) || self.aggregate_depth(function)? > 0 {
+                if !matches!(fact.shape, Access::Routes(_)) || self.aggregate_depth(function)? > 0 {
                     return self.derived_metric(function, fact, &function_formula, &plan.source);
                 }
             }
         }
         match &fact.shape {
-            Shape::Choice(arms) => {
+            Access::Routes(arms) => {
                 let mut results = Vec::new();
-                for (when, arm) in arms.clone() {
+                for (when, arm) in arms.arms().iter().cloned() {
                     // An alternative that is no fact (a number among facts)
                     // has no value of the function.
                     let result = match arm.shape {
-                        Shape::Plain => Value::null(),
+                        Access::Plain => Value::null(),
                         _ => self.apply_on_fact(function, &arm, rows)?,
                     };
                     results.push((when, result));
@@ -282,7 +291,7 @@ impl Planner<'_> {
                 return Ok(self.choice(results, Value::null()));
             }
             // A fact of a base outside the function's domain gives null.
-            Shape::Fact {
+            Access::Fact {
                 base: Some(base), ..
             } => {
                 if let StaticType::Metric(metric) = self.fetch().read(function)?.1.r#type {
@@ -301,7 +310,7 @@ impl Planner<'_> {
             .ok_or_else(|| crate::CoreError::Internal("application of a non-metric".into()))?;
         // The rows where the fact was read or found hold the function's
         // population.
-        if let Shape::Fact {
+        if let Access::Fact {
             rows: Some(found), ..
         } = &fact.shape
         {
@@ -310,15 +319,7 @@ impl Planner<'_> {
             }
         }
         // Unit (a rolled cube role) is no fact of a declared base.
-        if fact.sql.is_literal_null()
-            || matches!(
-                fact.sql.0.as_ref(),
-                crate::sql::relation::Expression::Value(
-                    ValueOp::Product(crate::sql::relation::Shape::Unit),
-                    _
-                )
-            )
-        {
+        if fact.always_null() || fact.is_unit() {
             return Ok(Value::null());
         }
         // A population without storage of its own (a value type, a union of
@@ -344,14 +345,17 @@ impl Planner<'_> {
     fn bind_fact(&mut self, rows: RowsId, key: &str, fact: Value) -> RowsId {
         // Part and base assumptions describe the current row's fact, not
         // another fact found through a reference or a role of a product.
-        let same_fact = matches!(fact.shape, Shape::Fact { rows: Some(at), .. } if at == rows)
+        let same_fact = matches!(fact.shape, Access::Fact { rows: Some(at), .. } if at == rows)
             && !self.rows(rows).optional;
         let rows = if same_fact {
             rows
         } else {
             let rows = self.without_part(rows);
+            let rows = if self.rows(rows).premises.is_empty() { rows } else {
+                self.derive(rows, "symbolic premises".into(), |other| other.premises.clear())
+            };
             let domain = match &fact.shape {
-                Shape::Fact { base, .. } => base.clone(),
+                Access::Fact { base, .. } => base.clone(),
                 _ => None,
             };
             self.derive(rows, format!("symbolic-domain:{domain:?}"), |rows| {
@@ -368,9 +372,9 @@ impl Planner<'_> {
         })
     }
 
-    /// A metric is computed on its declaration population's
-    /// facts, then read on its full typed identity. This also enforces partial
-    /// applicability for filtered and overlapping unions.
+    /// Read a metric on the rows of each reachable part of its declaration
+    /// domain. The parts keep their own keys and share every requested
+    /// metric through the same lookup on those keys.
     fn derived_metric(
         &mut self,
         function: &CellId,
@@ -378,74 +382,83 @@ impl Planner<'_> {
         formula: &CellFormula,
         source: &Source,
     ) -> Result<Value> {
-        let definition = match self.metric_relations.get(function) {
-            Some(known) => known.clone(),
+        let population = self.population_key(source, formula)?;
+        let parts = match self.metric_populations.get(&population) {
+            Some(parts) => parts.clone(),
             None => {
-                let key = self.population_key(source, formula)?;
-                let mut inputs = Vec::new();
+                let mut parts = Vec::new();
                 for scope in self.rows_of(formula, source, &[])? {
-                    let identity = self.fact_of(&key, scope.rows)?;
-                    let value = self.cell(function, scope.rows)?;
-                    inputs.push((scope, identity, value));
+                    let identity = self.fact_of(&population, scope.rows)?;
+                    let name = self.cte_name("metric_part");
+                    parts.push(self.metric_parts.len());
+                    self.metric_parts.push(MetricPart {
+                        scope, identity, name, columns: Vec::new(), positions: Default::default(),
+                    });
                 }
-                let Some((_, identity, prototype)) = inputs.first() else {
-                    return Ok(Value::null());
-                };
-                let prototype = prototype.clone();
-                let identity = identity.clone();
-                let values = inputs
-                    .iter()
-                    .map(|(_, _, value)| value.clone())
-                    .collect::<Vec<_>>();
-                let identities = inputs
-                    .iter()
-                    .map(|(_, key, _)| key.clone())
-                    .collect::<Vec<_>>();
-                let tagged = super::value::alike_tagged(&identities);
-                let keys = self.alike(&identities);
-                let canonical_key = Value {
-                    sql: keys[0].clone(),
-                    shape: if tagged {
-                        Shape::Tagged
-                    } else {
-                        identity.shape
-                    },
-                };
-                let laid_values = self.alike(&values);
-                let mut selects = Vec::new();
-                for (((scope, _, _), key), value) in inputs.into_iter().zip(keys).zip(laid_values) {
-                    selects.push(
-                        self.select(vec![key.aliased("__key"), value.aliased("__metric")], scope)?,
-                    );
-                }
-                let definition = MetricRelation {
-                    relation: self
-                        .cte(&crate::sql::relation::Query::union(selects, true), "metric")?,
-                    value: prototype,
-                    key: canonical_key,
-                };
-                self.metric_relations.insert(*function, definition.clone());
-                definition
+                self.metric_populations.insert(population, parts.clone());
+                parts
             }
         };
-        // A single-base relation has that base in its schema, rather than a
-        // redundant runtime tag. Its payload keeps the target tuple layout.
-        let probe = if definition.key.tagged() {
-            self.tag(fact)
-        } else {
-            let probe = match definition.key.bases().first() {
-                Some(base) => self.payload(fact, base, definition.key.sql.physical()),
-                None => fact.sql.clone(),
+        let known_bases = fact.bases();
+        let mut found = Vec::new();
+        for part in parts {
+            let target = &self.metric_parts[part];
+            if !fact.can_name_part(self.rows(target.scope.rows).part.as_deref()) { continue; }
+            let identity = target.identity.clone();
+            let base = identity.bases().into_iter().next();
+            if base.as_ref().is_some_and(|base| !known_bases.is_empty() && !known_bases.contains(base)) {
+                continue;
+            }
+            let probe = if identity.tagged() {
+                self.tag(fact)
+            } else {
+                let probe = match base {
+                    Some(base) => self.payload(fact, &base, identity.sql.physical()),
+                    None => fact.sql.clone(),
+                };
+                self.meet(&Value::plain(probe), &Value::plain(identity.sql.clone())).0
             };
-            self.meet(
-                &Value::plain(probe),
-                &Value::plain(definition.key.sql.clone()),
-            )
-            .0
-        };
-        let lookup = Lookup::equal(definition.relation, probe, "__key", false, "metric_");
-        let column = Sql::found(&lookup, "__metric", definition.value.sql.physical());
-        Ok(super::value::reshaped(&definition.value, column))
+            if super::layout::always_null(&probe) { continue; }
+            let position = match self.metric_parts[part].positions.get(function).copied() {
+                Some(position) => position,
+                None => {
+                    let rows = self.metric_parts[part].scope.rows;
+                    let value = self.cell(function, rows)?;
+                    let part = &mut self.metric_parts[part];
+                    let position = part.columns.len();
+                    part.columns.push(value);
+                    part.positions.insert(*function, position);
+                    position
+                }
+            };
+            let part = &self.metric_parts[part];
+            let relation = crate::sql::relation::RelationRef::Cte(part.name.clone());
+            let lookup = Lookup::equal(relation, probe, "__key", false, "metric_");
+            let value = &part.columns[position];
+            let column = format!("__metric_{}", position + 1);
+            let read = Sql::found(&lookup, &column, value.sql.physical());
+            let present = Sql::found(&lookup, "__key", identity.sql.physical()).is_null(true);
+            found.push((present, super::layout::reshaped(value, read)));
+        }
+        Ok(match found.len() {
+            0 => Value::null(),
+            1 => found.pop().expect("one part").1,
+            _ => self.choice(found, Value::null()),
+        })
+    }
+
+    pub(super) fn finish_metric_parts(&mut self) -> Result<()> {
+        for part in std::mem::take(&mut self.metric_parts) {
+            if part.columns.is_empty() { continue; }
+            let mut projection = vec![part.identity.sql.aliased("__key")];
+            projection.extend(part.columns.into_iter().enumerate().map(|(index, column)| {
+                let sql = if column.tagged() { self.tag(&column) } else { column.sql };
+                sql.aliased(&format!("__metric_{}", index + 1))
+            }));
+            let query = self.select(projection, part.scope)?;
+            self.record_cte(part.name, query);
+        }
+        Ok(())
     }
 
     /// The rows `prototype` reached through `lookup`.
@@ -881,14 +894,14 @@ impl Planner<'_> {
         // A lookup's row-presence guard is a choice even for one base.
         // Validate the promised subset on each found fact before restoring
         // that guard; the choice must not bypass rule 4's membership check.
-        if let Shape::Choice(arms) = &value.shape {
+        if let Access::Routes(arms) = &value.shape {
             let mut checked = Vec::new();
-            for (when, arm) in arms.clone() {
+            for (when, arm) in arms.arms().iter().cloned() {
                 checked.push((when, self.within_promised(formula, arm)?));
             }
             return Ok(self.choice(checked, Value::null()));
         }
-        let Shape::Fact {
+        let Access::Fact {
             rows: Some(found), ..
         } = value.shape
         else {

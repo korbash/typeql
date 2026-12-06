@@ -72,9 +72,16 @@ impl Serialize for InspectSet<'_> {
                 map.serialize_entry("primitive", primitive)?;
                 map.serialize_entry("value", value)?;
             }
+            Node::Refinement { parent, predicate: Predicate::Text(parser) } => {
+                map.serialize_entry("parent", parent)?;
+                map.serialize_entry("predicate", "text_parse")?;
+                map.serialize_entry("target", parser.target())?;
+            }
             Node::Refinement { parent, predicate } => {
                 let (predicate, temporal, unit, step) = match predicate {
                     Predicate::Integer => ("integer", "", "", None),
+                    Predicate::NonZero => ("nonzero", "", "", None),
+                    Predicate::Text(_) => unreachable!(),
                     Predicate::Temporal { kind, unit, step } => (
                         "",
                         match kind {
@@ -799,6 +806,7 @@ impl Type {
                 return Ok(proved);
             }
         }
+        crate::interrupt::count_planning_work(crate::interrupt::WorkKind::SqlTypeRestrictions);
         let proved = restrict()?;
         if let Some(key) = key {
             PROOFS.with(|memo| {

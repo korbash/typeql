@@ -1,4 +1,14 @@
 {
+  "Unrelated reference CASE one_branch" : {"metric":"sql_translations","models":[[4,"nested_union_case/one_branch_4"],[8,"nested_union_case/one_branch_8"],[16,"nested_union_case/one_branch_16"],[32,"nested_union_case/one_branch_32"]],"limit":{"fixed":40,"per_step":8}},
+  "Unrelated reference CASE two_branches" : {"metric":"sql_translations","models":[[4,"nested_union_case/two_branches_4"],[8,"nested_union_case/two_branches_8"],[16,"nested_union_case/two_branches_16"],[32,"nested_union_case/two_branches_32"]],"limit":{"fixed":40,"per_step":8}},
+  "Nested reference joins": {"metric":"joins","models":[[8,"typed_layout/reference_8"],[16,"typed_layout/reference_16"],[32,"typed_layout/reference_32"],[64,"typed_layout/reference_64"]],"limit":{"fixed":2,"per_step":0}},
+  "Nested reference read_count": {"metric":"read_count","models":[[8,"typed_layout/reference_8"],[16,"typed_layout/reference_16"],[32,"typed_layout/reference_32"],[64,"typed_layout/reference_64"]],"limit":{"fixed":3,"per_step":0}},
+  "Nested reference sql_plan_steps": {"metric":"sql_plan_steps","models":[[8,"typed_layout/reference_8"],[16,"typed_layout/reference_16"],[32,"typed_layout/reference_32"],[64,"typed_layout/reference_64"]],"limit":{"fixed":900,"per_step":200}},
+  "Nested reference sql_translations": {"metric":"sql_translations","models":[[8,"typed_layout/reference_8"],[16,"typed_layout/reference_16"],[32,"typed_layout/reference_32"],[64,"typed_layout/reference_64"]],"limit":{"fixed":160,"per_step":12}},
+  "Nested membership joins": {"metric":"joins","models":[[8,"typed_layout/membership_8"],[16,"typed_layout/membership_16"],[32,"typed_layout/membership_32"],[64,"typed_layout/membership_64"]],"limit":{"fixed":2,"per_step":0}},
+  "Nested membership read_count": {"metric":"read_count","models":[[8,"typed_layout/membership_8"],[16,"typed_layout/membership_16"],[32,"typed_layout/membership_32"],[64,"typed_layout/membership_64"]],"limit":{"fixed":3,"per_step":0}},
+  "Nested membership sql_plan_steps": {"metric":"sql_plan_steps","models":[[8,"typed_layout/membership_8"],[16,"typed_layout/membership_16"],[32,"typed_layout/membership_32"],[64,"typed_layout/membership_64"]],"limit":{"fixed":900,"per_step":200}},
+  "Nested membership sql_translations": {"metric":"sql_translations","models":[[8,"typed_layout/membership_8"],[16,"typed_layout/membership_16"],[32,"typed_layout/membership_32"],[64,"typed_layout/membership_64"]],"limit":{"fixed":160,"per_step":12}},
   "Row identity group joins": {"metric":"joins","models":[[4,"row_identity/group_4"],[8,"row_identity/group_8"],[16,"row_identity/group_16"],[32,"row_identity/group_32"]],"limit":{"fixed":0,"per_step":1}},
   "Row identity group read_count": {"metric":"read_count","models":[[4,"row_identity/group_4"],[8,"row_identity/group_8"],[16,"row_identity/group_16"],[32,"row_identity/group_32"]],"limit":{"fixed":1,"per_step":0}},
   "Row identity group sql_plan_steps": {"metric":"sql_plan_steps","models":[[4,"row_identity/group_4"],[8,"row_identity/group_8"],[16,"row_identity/group_16"],[32,"row_identity/group_32"]],"limit":{"fixed":3000,"per_step":1500}},
@@ -230,8 +240,8 @@
   "SQL sharing tuple sql_nodes": {"metric":"sql_nodes","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":192,"per_step":39}},
   "SQL sharing tuple sql_demand_nodes": {"metric":"sql_demand_nodes","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":16,"per_step":0}},
   "SQL sharing tuple engine_steps": {"metric":"engine_steps","models":[[8,"sql_sharing/grow_tuple_8"],[16,"sql_sharing/grow_tuple_16"],[32,"sql_sharing/grow_tuple_32"],[64,"sql_sharing/grow_tuple_64"]],"limit":{"fixed":1300,"per_step":600}},
-  "SQL interner over nested reference choices": {"metric":"sql_intern_requests","models":[[8,"rv/g_reference_8"],[12,"rv/g_reference_12"],[16,"rv/g_reference_16"]],"nonlinear_debt":"Этап 3. Shape::Choice повторно строит уже интернированные узлы при чтении вложенных альтернатив."},
-  "SQL interner over nested union membership": {"metric":"sql_intern_requests","models":[[8,"rv/g_membership_8"],[12,"rv/g_membership_12"],[16,"rv/g_membership_16"]],"nonlinear_debt":"Этап 3. Shape::Choice повторно строит уже интернированные узлы при чтении вложенных альтернатив."},
+  "SQL interner over nested reference choices": {"metric":"sql_intern_requests","models":[[8,"rv/g_reference_8"],[12,"rv/g_reference_12"],[16,"rv/g_reference_16"]]},
+  "SQL interner over nested union membership": {"metric":"sql_intern_requests","models":[[8,"rv/g_membership_8"],[12,"rv/g_membership_12"],[16,"rv/g_membership_16"]]},
   "Same predicate in nested choose words": {"metric":"words","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":900,"per_step":36}},
   "Same predicate in nested choose nodes": {"metric":"nodes","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":540,"per_step":30}},
   "Same predicate in nested choose sql_nodes": {"metric":"sql_nodes","models":[[6,"pb/x06_choose_same_cond_6"],[8,"pb/x06_choose_same_cond_8"],[12,"pb/x06_choose_same_cond_12"]],"limit":{"fixed":720,"per_step":36}},
@@ -290,5 +300,15 @@
       [20,"corpus/bu02"]
     ],
     "per_output": 512
-  }
+  },
+  "Retested references k4": {"metric":"sql_translations","models":[[16,"typed_inputs/k4_16"],[32,"typed_inputs/k4_32"],[64,"typed_inputs/k4_64"]],"limit":{"fixed":58,"per_step":4}},
+  "Retested references k8": {"metric":"sql_translations","models":[[16,"typed_inputs/k8_16"],[32,"typed_inputs/k8_32"],[64,"typed_inputs/k8_64"]],"limit":{"fixed":78,"per_step":4}},
+  "Retested references review reproduction": {"metric":"sql_translations","models":[[16,"review_d2_min/exp_retested_refs_k8_n16"],[24,"review_d2_min/exp_retested_refs_k8_n24"]],"limit":{"fixed":78,"per_step":4}},
+  "Retested references k16": {"metric":"sql_translations","models":[[16,"typed_inputs/k16_16"],[32,"typed_inputs/k16_32"],[64,"typed_inputs/k16_64"]],"limit":{"fixed":118,"per_step":4}},
+  "Retested references to three roots": {"metric":"sql_translations","models":[[16,"typed_inputs/three_roots_16"],[32,"typed_inputs/three_roots_32"],[64,"typed_inputs/three_roots_64"]],"limit":{"fixed":110,"per_step":4}},
+  "Retested reference in both arms": {"metric":"sql_translations","models":[[64,"rvl/nc3_64"],[128,"rvl/nc3_128"],[256,"rvl/nc3_256"]],"limit":{"fixed":64,"per_step":3}},
+  "Read a tested reference in the arm": {"metric":"sql_translations","models":[[2,"rva/a1_2"],[4,"rva/a1_4"],[8,"rva/a1_8"],[16,"rva/a1_16"],[32,"rva/a1_32"]],"limit":{"fixed":100,"per_step":5}},
+  "Window CASE translation": {"metric":"sql_translations","models":[[2,"rva/a5_2"],[4,"rva/a5_4"],[8,"rva/a5_8"],[16,"rva/a5_16"]],"limit":{"fixed":145,"per_step":8}},
+  "Window CASE plan work": {"metric":"sql_plan_steps","models":[[8,"rva/a5_8"],[16,"rva/a5_16"]],"limit":{"fixed":7900,"per_step":1200}},
+  "Repeated tuple CASE restrictions": {"metric":"sql_type_restrictions","models":[[8,"case_restrictions/readers_8"],[16,"case_restrictions/readers_16"],[32,"case_restrictions/readers_32"]],"limit":{"fixed":420,"per_step":0}}
 }

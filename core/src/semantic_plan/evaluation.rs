@@ -21,7 +21,7 @@ mod application;
 mod basic;
 mod case;
 pub(crate) use case::{
-    current_fact_input, same_fact_population, Assumption, FilterBound, PartPopulation,
+    current_fact_input, projection_relative_to, same_fact_population, Assumption, FilterBound, PartPopulation,
     PredicateProof,
 };
 mod declarations;

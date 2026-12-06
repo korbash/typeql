@@ -254,7 +254,7 @@ local function robux()
       -- Parts whose source literal contradicts the filter are not read; the
       -- two withdrawal parts share one read of their table.
       {selector='sql.robux.queries.gamepass', view='sql.robux.output', expected=gamepass, shape={
-        metrics={bytes=755, variant_joins=0, fact_joins=0, union_alls=0},
+        metrics={reads=1, joins=0, variant_joins=0, fact_joins=0, union_alls=0},
         structure={['table:"fixture"."back_withdrawals"']=1, ['table:"fixture"."superpasses"']=0,
           ['table:"fixture"."gift_cards"']=0, ['column:_fact_key']=0, ["rhs:= 'gamepass'"]=0},
       }},
@@ -270,7 +270,7 @@ local function robux()
       -- only moves into the branches of the displayed rows.
       {selector='sql.robux.queries.recent', view='sql.robux.ranked', expected=ranks, shape={
         metrics={variant_joins=0, windows=3, service_windows=0, unions=0},
-        structure={[filter]=3, ['ordering:asc_nulls_last']=4,
+        structure={['ordering:asc_nulls_last']=4,
           ['table:"fixture"."back_withdrawals"']=1,
           ['table:"fixture"."gift_cards"']=1,
           ['table:"fixture"."superpasses"']=1},

@@ -1,0 +1,427 @@
+{
+  "exp_retested_refs_k8_n16": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "String"
+      }
+    ],
+    "rows": [
+      [
+        1,
+        "Ada"
+      ],
+      [
+        2,
+        "Ben"
+      ],
+      [
+        3,
+        "b"
+      ],
+      [
+        4,
+        "Cy"
+      ],
+      [
+        5,
+        "base"
+      ],
+      [
+        6,
+        "Ada"
+      ],
+      [
+        7,
+        "Dee"
+      ],
+      [
+        8,
+        "Ben"
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "exp_retested_refs_k8_n24": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "String"
+      }
+    ],
+    "rows": [
+      [
+        1,
+        "Ada"
+      ],
+      [
+        2,
+        "Ben"
+      ],
+      [
+        3,
+        "b"
+      ],
+      [
+        4,
+        "Cy"
+      ],
+      [
+        5,
+        "base"
+      ],
+      [
+        6,
+        "Ada"
+      ],
+      [
+        7,
+        "Dee"
+      ],
+      [
+        8,
+        "Ben"
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "m2_filter_promise_read_on_wider_two": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Day"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        "2026-02-03",
+        "2026-01-01",
+        1
+      ],
+      [
+        null,
+        null,
+        2
+      ],
+      [
+        null,
+        null,
+        3
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 1,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "m4_filter_div_read_on_wider_two": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Number"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Number"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        3,
+        4,
+        1
+      ],
+      [
+        null,
+        null,
+        2
+      ],
+      [
+        null,
+        null,
+        3
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:e57706464041": 1
+      },
+      "joins": 1,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "x1_tuple_union_role_count": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "k",
+        "nullable": true,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        1,
+        1
+      ],
+      [
+        2,
+        1
+      ],
+      [
+        3,
+        1
+      ],
+      [
+        4,
+        1
+      ],
+      [
+        5,
+        1
+      ],
+      [
+        6,
+        1
+      ],
+      [
+        7,
+        1
+      ],
+      [
+        8,
+        1
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 3,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "x3_tuple_union_role_image": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "a",
+        "nullable": true,
+        "type": "Integer"
+      },
+      {
+        "name": "b",
+        "nullable": true,
+        "type": "Integer"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        1,
+        1,
+        1
+      ],
+      [
+        2,
+        1,
+        1
+      ],
+      [
+        2,
+        1,
+        1
+      ],
+      [
+        3,
+        2,
+        1
+      ],
+      [
+        4,
+        8,
+        1
+      ],
+      [
+        null,
+        -2,
+        1
+      ],
+      [
+        null,
+        2,
+        1
+      ],
+      [
+        null,
+        3,
+        1
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "x4_tuple_union_role_eq": {
+    "status": "ok",
+    "oracle": "manual",
+    "columns": [
+      {
+        "name": "e",
+        "nullable": true,
+        "type": "Bool"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "isq",
+        "nullable": false,
+        "type": "Bool"
+      }
+    ],
+    "rows": [
+      [
+        false,
+        1,
+        false
+      ],
+      [
+        false,
+        2,
+        false
+      ],
+      [
+        false,
+        3,
+        false
+      ],
+      [
+        false,
+        4,
+        false
+      ],
+      [
+        true,
+        5,
+        false
+      ],
+      [
+        true,
+        6,
+        true
+      ],
+      [
+        true,
+        7,
+        false
+      ],
+      [
+        true,
+        8,
+        true
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  }
+}

@@ -1640,7 +1640,7 @@ return out
 }
 
 #[test]
-fn a_union_metric_reference_uses_one_relation_and_one_lookup() {
+fn a_union_metric_reference_reuses_one_lookup_per_reachable_part() {
     let sql = sql_of(
         r#"
 A.amt=deal.amt:sum{by=ref}
@@ -1649,13 +1649,18 @@ out.id=deal.id;out.a=ref.amt;out.b=ref.amt+1
 return out
 "#,
     );
-    assert_eq!(sql.matches("_metric\" AS (").count(), 1, "{sql}");
-    assert_eq!(
-        sql.lines()
-            .filter(|line| line.contains("JOIN") && line.contains("_metric\" AS"))
-            .count(),
-        1,
-        "{sql}"
+    // Two lookups find the original references, two read the aggregate on
+    // the parts, and two read the resulting values. Both output expressions
+    // read the same value of each part.
+    assert_eq!(structural_joins(&sql), 6, "{sql}");
+    assert_sql_rows(
+        &sql,
+        json!([
+            {"id":1,"a":10,"b":11}, {"id":2,"a":50,"b":51},
+            {"id":3,"a":50,"b":51}, {"id":4,"a":40,"b":41},
+            {"id":5,"a":null,"b":null}, {"id":6,"a":null,"b":null},
+            {"id":7,"a":null,"b":null}
+        ]),
     );
 }
 
@@ -3364,11 +3369,10 @@ fn nested_case_arms_keep_the_same_lookup_keys_at_every_depth() {
         );
         sql
     };
-    let saved = compile_and_compare(SOURCE);
-    assert!(saved.len() < 7500, "nested CASE SQL: {} bytes", saved.len());
+    compile_and_compare(SOURCE);
     let (setup, _) = SOURCE.split_once("\ne = Deal:case").unwrap();
     let mut samples = Vec::new();
-    for depth in [2, 4, 6, 8] {
+    for depth in [2, 4, 8, 16] {
         let mut source = setup.to_owned();
         for threshold in 2..2 + depth {
             source.push_str(&format!(

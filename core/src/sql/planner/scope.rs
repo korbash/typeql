@@ -59,10 +59,30 @@ pub(super) enum LookupTarget {
     Joined { binding: String, target: CellId, identity: CellId },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// Identities of row relations built directly by a consumer. The expressions
+/// in a key are access operands on already identified rows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum CteRows {
+    Unit,
+    Observation { stage: usize, column: usize },
+    SetParameter { name: String, carrier: PhysicalType },
+    Members { population: String, rows: RowsId, key: Sql },
+    TopInput { population: String, values: Vec<(RowsId, Sql, Sql)> },
+    Top { input: Box<Self>, limit: u64 },
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct TranslationKey {
     pub cell: CellId,
     pub context: TranslationRows,
+    pub inputs: Arc<[(CellId, NarrowedRead)]>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct NarrowedRead {
+    pub value: Option<crate::semantic_plan::Type>,
+    /// A recovered reference's identity has its own typed representation.
+    pub identity: Option<crate::semantic_plan::Type>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +105,13 @@ pub(super) struct Rows {
     pub bindings: Bindings,
     /// Found by a lookup: a fact may be missing, so every column is nullable.
     pub optional: bool,
+    /// A target narrowed by a population filter. The probe alone does not
+    /// establish that the lookup finds a fact of that population.
+    pub lookup_filter: bool,
+    /// These rows still need the membership guard of the population a
+    /// metric declares itself on. A type proved on that population cannot
+    /// establish unconditional totality before the guard.
+    pub pending_population_guard: bool,
     /// The property that identifies a fact of the rows.
     pub identity: Option<String>,
     /// The base of the facts of the rows.
@@ -100,6 +127,12 @@ pub(super) struct Rows {
     pub before_window: bool,
     /// The part of a recovered union the facts belong to.
     pub part: Option<Arc<Part>>,
+    /// Predicates in force at this reading position, in evaluation order.
+    pub premises: Vec<Arc<Premise>>,
+    /// The same bound rows before the current chain of CASE decisions.
+    pub branch_start: Option<RowsId>,
+    pub branch_types: Arc<[(crate::recoverability::Term, crate::semantic_plan::Type)]>,
+    pub impossible: bool,
     /// The groups whose aggregates are computed on these rows (a stage).
     pub stage: Option<usize>,
     /// Population of the explicit symbolic fact being evaluated here. This
@@ -133,11 +166,11 @@ pub(super) enum Binding {
     /// (components, bases) the fact read back keeps.
     Value {
         physical: PhysicalType,
-        group: Option<Arc<super::value::Value>>,
+        group: Option<Arc<super::layout::Value>>,
     },
     /// A symbolic fact bound to its population: a tuple for a product, or
     /// a fact passed to a pointwise formula of a derived population.
-    Product { fact: super::value::Value },
+    Product { fact: super::layout::Value },
 }
 
 /// The select a population becomes: its rows, the joins that produce them
@@ -163,7 +196,7 @@ pub(super) struct Union {
     pub rows: RowsId,
     pub parts: Vec<Scope>,
     /// The group key of the stage in each part (none without a key).
-    pub groups: Vec<super::value::Value>,
+    pub groups: Vec<super::layout::Value>,
     /// The values of each column, one per part.
     pub columns: Vec<Vec<Sql>>,
     pub column_positions: std::collections::HashMap<Vec<Sql>, usize>,
@@ -171,6 +204,15 @@ pub(super) struct Union {
 
 /// The facts of the rows belong to one part of a recovered union: the
 /// values of the discriminator on them and the part's population.
+/// A predicate is a fact only on the rows and stage where it was decided.
+/// The row address includes the stage and the access path.
+pub(super) struct Premise {
+    pub predicate: CellId,
+    pub accepted: bool,
+    pub branch: bool,
+    pub about: crate::semantic_plan::evaluation::Assumption,
+}
+
 #[derive(Clone)]
 pub(super) struct Part {
     pub facts: Option<(crate::recoverability::Term, crate::semantic_plan::Type)>,
@@ -182,7 +224,7 @@ impl Union {
     /// is `values`.
     pub fn column(&mut self, rows: &Rows, values: Vec<Sql>) -> super::Result<Sql> {
         // A value that reads no row is the same in every part.
-        if values.iter().all(|value| *value == values[0]) && super::value::constant(&values[0]) {
+        if values.iter().all(|value| *value == values[0]) && super::layout::constant(&values[0]) {
             return Ok(values[0].clone());
         }
         // Values of different kinds meet in the layout of their union: in
@@ -191,7 +233,7 @@ impl Union {
         // observed carrier before deciding whether the layout is compound.
         let kinds = values
             .iter()
-            .filter(|value| !super::value::always_null(value))
+            .filter(|value| !super::layout::always_null(value))
             .map(Sql::physical)
             .collect::<std::collections::BTreeSet<_>>();
         let carrier = kinds.iter().next().copied();
@@ -199,7 +241,7 @@ impl Union {
             .into_iter()
             .map(|value| {
                 let value = match carrier {
-                    Some(kind) if super::value::always_null(&value) => {
+                    Some(kind) if super::layout::always_null(&value) => {
                         crate::sql::scalar::typed_null(kind)
                     }
                     _ => value,
@@ -244,12 +286,18 @@ impl Rows {
             access: Access::Alias(alias.to_owned()),
             bindings: bindings.into_iter().collect(),
             optional: false,
+            lookup_filter: false,
+            pending_population_guard: false,
             identity: None,
             domain: None,
             fact_value: Vec::new(),
             whole: None,
             before_window: false,
             part: None,
+            premises: Vec::new(),
+            branch_start: None,
+            branch_types: Arc::from([]),
+            impossible: false,
             stage: None,
             symbolic_population: None,
         }

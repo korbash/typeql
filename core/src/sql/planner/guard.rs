@@ -4,7 +4,7 @@
 //! the parts of it that the relational passes move out of the expression
 //! (the keys of lookups, which become join keys) the condition of that
 //! branch. Translation itself never depends on a guard.
-use super::value::Value;
+use super::layout::Value;
 use crate::sql::relation::{Expression, Guard, GuardTest, Lookup, ValueOp};
 use crate::sql::Sql;
 use std::sync::Arc;
@@ -12,25 +12,7 @@ use std::sync::Arc;
 /// `value` evaluated only where `condition` holds: each lookup whose key may
 /// fail looks up the key only there (null elsewhere, finding no row).
 pub(super) fn guarded(value: Value, condition: &Sql) -> Value {
-    let shape = match value.shape {
-        super::value::Shape::Tuple(layout, parts) => super::value::Shape::Tuple(
-            layout,
-            parts
-                .into_iter()
-                .map(|part| guarded(part, condition))
-                .collect(),
-        ),
-        super::value::Shape::Choice(arms) => super::value::Shape::Choice(
-            arms.into_iter()
-                .map(|(when, arm)| (guard_sql(&when, condition), guarded(arm, condition)))
-                .collect(),
-        ),
-        shape => shape,
-    };
-    Value {
-        sql: guard_sql(&value.sql, condition),
-        shape,
-    }
+    value.guard_lookups(condition)
 }
 
 pub(super) fn guard_sql(sql: &Sql, condition: &Sql) -> Sql {

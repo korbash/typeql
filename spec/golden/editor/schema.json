@@ -162,6 +162,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -192,7 +198,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -660,6 +666,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -690,7 +702,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -1386,6 +1398,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -1416,7 +1434,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -1925,6 +1943,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -1955,7 +1979,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2543,6 +2567,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -2573,7 +2603,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -3309,6 +3339,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -3339,7 +3375,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4555,6 +4591,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -4585,7 +4627,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4763,6 +4805,12 @@
       {
         "isIncomplete": false,
         "items": [
+          {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
           {
             "detail": "Number",
             "kind": 7,
@@ -5302,6 +5350,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -5332,7 +5386,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5523,7 +5577,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5540,7 +5594,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5557,7 +5611,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5574,7 +5628,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5591,7 +5645,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5608,7 +5662,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6061,6 +6115,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -6091,7 +6151,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6282,7 +6342,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6299,7 +6359,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6316,7 +6376,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6333,7 +6393,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6350,7 +6410,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6367,7 +6427,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6695,7 +6755,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Day`\n\nDeclared at [`Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Day`\n\nDeclared at [`Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Binding:** [`typeql.Date`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6820,6 +6880,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -6850,7 +6916,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7587,6 +7653,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -7617,7 +7689,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7808,7 +7880,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7825,7 +7897,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7842,7 +7914,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7859,7 +7931,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7876,7 +7948,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7893,7 +7965,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -8221,7 +8293,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Bool`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Bool`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -8346,6 +8418,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -8376,7 +8454,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -9357,6 +9435,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -9387,7 +9471,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -12339,6 +12423,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -12369,7 +12459,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -12547,6 +12637,12 @@
       {
         "isIncomplete": false,
         "items": [
+          {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
           {
             "detail": "Number",
             "kind": 7,
@@ -13408,6 +13504,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -13438,7 +13540,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -13616,6 +13718,12 @@
       {
         "isIncomplete": false,
         "items": [
+          {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
           {
             "detail": "Number",
             "kind": 7,

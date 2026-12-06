@@ -34,10 +34,18 @@ fn conversion_modes_match_the_result_contract() {
     assert!(guarded.nullable());
     assert!(guarded.may_raise());
 
-    let parsed = parse_number(&text, None).unwrap();
+    let parsed = parse_number(&text, None, CastMode::Try).unwrap();
     assert_eq!(parsed.physical(), Decimal);
     assert!(parsed.nullable());
     assert!(!parsed.may_raise());
+
+    let promised = parse_number(&text, None, CastMode::Proven).unwrap();
+    assert_eq!(promised.physical(), Decimal);
+    assert!(!promised.nullable());
+    assert!(!promised.may_raise());
+    assert!(parse_number(&text, None, CastMode::Checked).unwrap().may_raise());
+    assert!(!named_physical_conversion("to_date", &[text.clone()], true).unwrap().may_raise());
+    assert!(named_physical_conversion("to_date", &[text], false).unwrap().may_raise());
 
     let date = Sql::column("row", "date", Date, false);
     let error = model_cast(&date, Date, Time, None).unwrap_err();
@@ -65,6 +73,8 @@ fn arithmetic_placement_uses_the_same_rule_before_and_after_lowering() {
             assert_eq!(native.row_may_raise(), may_raise, "{op:?} on {physical:?}");
         }
         let division = Sql::binary(Operator::Divide, value.clone(), value.clone(), true);
+        assert!(!Sql::binary(Operator::Divide, value.clone(), Sql::int(2), true).row_may_raise());
+        assert!(!Sql::compare(crate::sql::relation::Binary::NonzeroDivision, value.clone(), value.clone(), true).row_may_raise());
         let sum = Sql::binary(Operator::Add, value, division, true);
         assert!(sum.row_may_raise());
     }

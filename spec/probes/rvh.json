@@ -1,0 +1,2057 @@
+{
+  "nc2_4": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "B"
+      },
+      {
+        "id": 2,
+        "x": "B"
+      },
+      {
+        "id": 3,
+        "x": "b"
+      },
+      {
+        "id": 4,
+        "x": "B"
+      },
+      {
+        "id": 5,
+        "x": "base"
+      },
+      {
+        "id": 6,
+        "x": "base"
+      },
+      {
+        "id": 7,
+        "x": "base"
+      },
+      {
+        "id": 8,
+        "x": "base"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc2_8": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "b"
+      },
+      {
+        "id": 2,
+        "x": "b"
+      },
+      {
+        "id": 3,
+        "x": "b"
+      },
+      {
+        "id": 4,
+        "x": "b"
+      },
+      {
+        "id": 5,
+        "x": "base"
+      },
+      {
+        "id": 6,
+        "x": "base"
+      },
+      {
+        "id": 7,
+        "x": "BASE"
+      },
+      {
+        "id": 8,
+        "x": "base"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc2_16": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "b"
+      },
+      {
+        "id": 2,
+        "x": "b"
+      },
+      {
+        "id": 3,
+        "x": "b"
+      },
+      {
+        "id": 4,
+        "x": "b"
+      },
+      {
+        "id": 5,
+        "x": "base"
+      },
+      {
+        "id": 6,
+        "x": "base"
+      },
+      {
+        "id": 7,
+        "x": "BASE"
+      },
+      {
+        "id": 8,
+        "x": "base"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc2_32": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "b"
+      },
+      {
+        "id": 2,
+        "x": "b"
+      },
+      {
+        "id": 3,
+        "x": "b"
+      },
+      {
+        "id": 4,
+        "x": "b"
+      },
+      {
+        "id": 5,
+        "x": "base"
+      },
+      {
+        "id": 6,
+        "x": "base"
+      },
+      {
+        "id": 7,
+        "x": "BASE"
+      },
+      {
+        "id": 8,
+        "x": "base"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc2_64": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "b"
+      },
+      {
+        "id": 2,
+        "x": "b"
+      },
+      {
+        "id": 3,
+        "x": "b"
+      },
+      {
+        "id": 4,
+        "x": "b"
+      },
+      {
+        "id": 5,
+        "x": "base"
+      },
+      {
+        "id": 6,
+        "x": "base"
+      },
+      {
+        "id": 7,
+        "x": "BASE"
+      },
+      {
+        "id": 8,
+        "x": "base"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc3_4": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "z"
+      },
+      {
+        "id": 4,
+        "x": "cy"
+      },
+      {
+        "id": 5,
+        "x": "z"
+      },
+      {
+        "id": 6,
+        "x": "q4"
+      },
+      {
+        "id": 7,
+        "x": "z"
+      },
+      {
+        "id": 8,
+        "x": "Q2"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc3_8": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "z"
+      },
+      {
+        "id": 4,
+        "x": "cy"
+      },
+      {
+        "id": 5,
+        "x": "z"
+      },
+      {
+        "id": 6,
+        "x": "q4"
+      },
+      {
+        "id": 7,
+        "x": "z"
+      },
+      {
+        "id": 8,
+        "x": "Q2"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc3_16": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "z"
+      },
+      {
+        "id": 4,
+        "x": "cy"
+      },
+      {
+        "id": 5,
+        "x": "z"
+      },
+      {
+        "id": 6,
+        "x": "q4"
+      },
+      {
+        "id": 7,
+        "x": "z"
+      },
+      {
+        "id": 8,
+        "x": "Q2"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc3_32": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "z"
+      },
+      {
+        "id": 4,
+        "x": "cy"
+      },
+      {
+        "id": 5,
+        "x": "z"
+      },
+      {
+        "id": 6,
+        "x": "q4"
+      },
+      {
+        "id": 7,
+        "x": "z"
+      },
+      {
+        "id": 8,
+        "x": "Q2"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc3_64": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "z"
+      },
+      {
+        "id": 4,
+        "x": "cy"
+      },
+      {
+        "id": 5,
+        "x": "z"
+      },
+      {
+        "id": 6,
+        "x": "q4"
+      },
+      {
+        "id": 7,
+        "x": "z"
+      },
+      {
+        "id": 8,
+        "x": "Q2"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc_4": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "q"
+      },
+      {
+        "id": 4,
+        "x": "Q"
+      },
+      {
+        "id": 5,
+        "x": "q"
+      },
+      {
+        "id": 6,
+        "x": "Q"
+      },
+      {
+        "id": 7,
+        "x": "Q"
+      },
+      {
+        "id": 8,
+        "x": "Q"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc_8": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "q"
+      },
+      {
+        "id": 4,
+        "x": "Q"
+      },
+      {
+        "id": 5,
+        "x": "q"
+      },
+      {
+        "id": 6,
+        "x": "Q"
+      },
+      {
+        "id": 7,
+        "x": "Q"
+      },
+      {
+        "id": 8,
+        "x": "Q"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc_16": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "q"
+      },
+      {
+        "id": 4,
+        "x": "Q"
+      },
+      {
+        "id": 5,
+        "x": "q"
+      },
+      {
+        "id": 6,
+        "x": "Q"
+      },
+      {
+        "id": 7,
+        "x": "Q"
+      },
+      {
+        "id": 8,
+        "x": "Q"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc_32": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "q"
+      },
+      {
+        "id": 4,
+        "x": "Q"
+      },
+      {
+        "id": 5,
+        "x": "q"
+      },
+      {
+        "id": 6,
+        "x": "Q"
+      },
+      {
+        "id": 7,
+        "x": "Q"
+      },
+      {
+        "id": 8,
+        "x": "Q"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "nc_64": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "x": "ada"
+      },
+      {
+        "id": 2,
+        "x": "ben"
+      },
+      {
+        "id": 3,
+        "x": "q"
+      },
+      {
+        "id": 4,
+        "x": "Q"
+      },
+      {
+        "id": 5,
+        "x": "q"
+      },
+      {
+        "id": 6,
+        "x": "Q"
+      },
+      {
+        "id": 7,
+        "x": "Q"
+      },
+      {
+        "id": 8,
+        "x": "Q"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "rc_4": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "n": "Ben",
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 2,
+        "n": "Ada",
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 3,
+        "n": "Ada",
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 4,
+        "n": "Cy",
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 5,
+        "n": null,
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 6,
+        "n": "Ada",
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 7,
+        "n": "Dee",
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 8,
+        "n": "Ben",
+        "l": null,
+        "m": false
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "l",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 3,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "rc_8": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 2,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 3,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 4,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 5,
+        "n": null,
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 6,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 7,
+        "n": null,
+        "l": "q3",
+        "m": true
+      },
+      {
+        "id": 8,
+        "n": "Ben",
+        "l": null,
+        "m": false
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "l",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 3,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "rc_16": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 2,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 3,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 4,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 5,
+        "n": null,
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 6,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 7,
+        "n": null,
+        "l": "q3",
+        "m": true
+      },
+      {
+        "id": 8,
+        "n": "Ben",
+        "l": null,
+        "m": false
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "l",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 3,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "rc_32": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 2,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 3,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 4,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 5,
+        "n": null,
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 6,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 7,
+        "n": null,
+        "l": "q3",
+        "m": true
+      },
+      {
+        "id": 8,
+        "n": "Ben",
+        "l": null,
+        "m": false
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "l",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 3,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "rc_64": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 2,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 3,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 4,
+        "n": null,
+        "l": "q2",
+        "m": true
+      },
+      {
+        "id": 5,
+        "n": null,
+        "l": null,
+        "m": false
+      },
+      {
+        "id": 6,
+        "n": null,
+        "l": "q1",
+        "m": true
+      },
+      {
+        "id": 7,
+        "n": null,
+        "l": "q3",
+        "m": true
+      },
+      {
+        "id": 8,
+        "n": "Ben",
+        "l": null,
+        "m": false
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "l",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:4c0e3e234626": 1,
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 3,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  },
+  "parts_4": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 2,
+        "m": true,
+        "n": "Ben"
+      },
+      {
+        "id": 3,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 4,
+        "m": true,
+        "n": "Cy"
+      },
+      {
+        "id": 5,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 6,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 7,
+        "m": true,
+        "n": "Dee"
+      },
+      {
+        "id": 8,
+        "m": true,
+        "n": "Ben"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "parts_8": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 2,
+        "m": true,
+        "n": "Ben"
+      },
+      {
+        "id": 3,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 4,
+        "m": true,
+        "n": "Cy"
+      },
+      {
+        "id": 5,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 6,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 7,
+        "m": true,
+        "n": "Dee"
+      },
+      {
+        "id": 8,
+        "m": true,
+        "n": "Ben"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "parts_16": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 2,
+        "m": true,
+        "n": "Ben"
+      },
+      {
+        "id": 3,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 4,
+        "m": true,
+        "n": "Cy"
+      },
+      {
+        "id": 5,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 6,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 7,
+        "m": true,
+        "n": "Dee"
+      },
+      {
+        "id": 8,
+        "m": true,
+        "n": "Ben"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "parts_32": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 2,
+        "m": true,
+        "n": "Ben"
+      },
+      {
+        "id": 3,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 4,
+        "m": true,
+        "n": "Cy"
+      },
+      {
+        "id": 5,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 6,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 7,
+        "m": true,
+        "n": "Dee"
+      },
+      {
+        "id": 8,
+        "m": true,
+        "n": "Ben"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "parts_64": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 2,
+        "m": true,
+        "n": "Ben"
+      },
+      {
+        "id": 3,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 4,
+        "m": true,
+        "n": "Cy"
+      },
+      {
+        "id": 5,
+        "m": false,
+        "n": null
+      },
+      {
+        "id": 6,
+        "m": true,
+        "n": "Ada"
+      },
+      {
+        "id": 7,
+        "m": true,
+        "n": "Dee"
+      },
+      {
+        "id": 8,
+        "m": true,
+        "n": "Ben"
+      }
+    ],
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "m",
+        "nullable": false,
+        "type": "Bool"
+      },
+      {
+        "name": "n",
+        "nullable": true,
+        "type": "String"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 2
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "fchain_4": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 2,
+        "bn": "Ben",
+        "s": 23
+      },
+      {
+        "id": 3,
+        "bn": null,
+        "s": 8
+      },
+      {
+        "id": 5,
+        "bn": null,
+        "s": null
+      },
+      {
+        "id": 6,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 7,
+        "bn": "Dee",
+        "s": -2
+      },
+      {
+        "id": 8,
+        "bn": "Ben",
+        "s": 8
+      }
+    ],
+    "columns": [
+      {
+        "name": "bn",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "s",
+        "nullable": true,
+        "type": "Integer"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "fchain_8": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 2,
+        "bn": "Ben",
+        "s": 23
+      },
+      {
+        "id": 3,
+        "bn": null,
+        "s": 8
+      },
+      {
+        "id": 5,
+        "bn": null,
+        "s": null
+      },
+      {
+        "id": 6,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 7,
+        "bn": "Dee",
+        "s": -2
+      },
+      {
+        "id": 8,
+        "bn": "Ben",
+        "s": 8
+      }
+    ],
+    "columns": [
+      {
+        "name": "bn",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "s",
+        "nullable": true,
+        "type": "Integer"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "fchain_16": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 2,
+        "bn": "Ben",
+        "s": 23
+      },
+      {
+        "id": 3,
+        "bn": null,
+        "s": 8
+      },
+      {
+        "id": 5,
+        "bn": null,
+        "s": null
+      },
+      {
+        "id": 6,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 7,
+        "bn": "Dee",
+        "s": -2
+      },
+      {
+        "id": 8,
+        "bn": "Ben",
+        "s": 8
+      }
+    ],
+    "columns": [
+      {
+        "name": "bn",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "s",
+        "nullable": true,
+        "type": "Integer"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "fchain_32": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 2,
+        "bn": "Ben",
+        "s": 23
+      },
+      {
+        "id": 3,
+        "bn": null,
+        "s": 8
+      },
+      {
+        "id": 5,
+        "bn": null,
+        "s": null
+      },
+      {
+        "id": 6,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 7,
+        "bn": "Dee",
+        "s": -2
+      },
+      {
+        "id": 8,
+        "bn": "Ben",
+        "s": 8
+      }
+    ],
+    "columns": [
+      {
+        "name": "bn",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "s",
+        "nullable": true,
+        "type": "Integer"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  },
+  "fchain_64": {
+    "status": "ok",
+    "rows": [
+      {
+        "id": 1,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 2,
+        "bn": "Ben",
+        "s": 23
+      },
+      {
+        "id": 3,
+        "bn": null,
+        "s": 8
+      },
+      {
+        "id": 5,
+        "bn": null,
+        "s": null
+      },
+      {
+        "id": 6,
+        "bn": "Ada",
+        "s": 23
+      },
+      {
+        "id": 7,
+        "bn": "Dee",
+        "s": -2
+      },
+      {
+        "id": 8,
+        "bn": "Ben",
+        "s": 8
+      }
+    ],
+    "columns": [
+      {
+        "name": "bn",
+        "nullable": true,
+        "type": "String"
+      },
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "s",
+        "nullable": true,
+        "type": "Integer"
+      }
+    ],
+    "oracle": "manual",
+    "metrics": {
+      "reads": {
+        "inline:6c665c451ce7": 1,
+        "inline:855dbe478b00": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 1,
+      "windows": 0
+    }
+  }
+}

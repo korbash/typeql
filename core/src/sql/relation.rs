@@ -73,14 +73,20 @@ fn intern<T>(f: impl FnOnce(&mut Interned) -> T) -> T {
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Properties {
     physical: PhysicalType,
     nullable: bool,
-    may_raise: bool,
     row_dependent: bool,
-    local_failure: bool,
-    fallible_lookup: bool,
+    failure: FailureProfile,
+    literal: Option<Arc<Literal>>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FailureProfile {
+    any: bool,
+    local: bool,
+    lookup: bool,
 }
 
 impl PartialEq for Sql {
@@ -149,6 +155,8 @@ pub(super) enum ValueOp {
         nullable: bool,
     },
     WindowResult,
+    /// Selects the slot plan interned for the logical type at this read.
+    TypedLayout(usize),
     Product(Shape),
     Identity(usize),
     ShapeMatches(Shape),
@@ -174,7 +182,7 @@ pub(super) enum ValueOp {
     IsUnit,
     IsProduct,
     TypeName,
-    Display(u8),
+    Display { mask: u8, promote_date: bool },
     /// Encode the typed carrier (operand 0) using its shared text (operand 1).
     /// Preserve SQL null as JSON null, and numeric/Boolean JSON kinds.
     JsonScalar,
@@ -202,6 +210,7 @@ pub(super) struct ColumnRef {
     pub(super) name: String,
     pub(super) physical: PhysicalType,
     pub(super) nullable: bool,
+    pub(super) literal: Option<Arc<Literal>>,
 }
 
 impl PartialEq for ColumnRef {
@@ -232,7 +241,7 @@ impl Ord for ColumnRef {
 
 impl ColumnRef {
     pub(super) fn at(&self, relation: &str, name: &str) -> Sql {
-        Sql::column(relation, name, self.physical, self.nullable)
+        Sql::column_in_range(relation, name, self.physical, self.nullable, self.literal.clone())
     }
 }
 
@@ -254,56 +263,42 @@ impl Expression {
         }
     }
 
-    fn may_raise(&self) -> bool {
-        match self {
-            Self::Native(op, children) => {
-                let own = op.may_raise(children);
-                own || children.iter().any(Sql::may_raise)
+    /// Classify each operation once. Its callers can ask whether anything
+    /// can fail, or whether the failure belongs to these rows or a lookup.
+    fn failure(&self, row_dependent: bool) -> FailureProfile {
+        let (own, children, local) = match self {
+            Self::Native(op, parts) => (op.may_raise(parts), parts.as_slice(), parts.len()),
+            Self::Value(op, parts) => {
+                let guard = matches!(op, ValueOp::Cast(_) | ValueOp::LookupDemand) && parts.len() == 2;
+                (op.may_raise(parts), parts.as_slice(), if guard { 1 } else { parts.len() })
             }
-            Self::Value(op, children) => {
-                op.may_raise() || children.iter().any(Sql::may_raise)
-            }
-            Self::Alias { value, .. } | Self::GroupAggregate(value) => {
-                value.may_raise()
-            }
-            Self::Found(lookup, _) => lookup.may_raise(),
-            Self::Column(_)
-            | Self::Literal(_)
-            | Self::Parameter { .. }
-            | Self::AllColumns(_)
-            | Self::FlattenValue => false,
-        }
-    }
-
-    fn local_failure(&self, row_dependent: bool) -> bool {
-        let (own, children) = match self {
-            Self::Native(op, parts) => (op.may_raise(parts), parts),
-            Self::Value(ValueOp::Cast(_), parts) if parts.len() == 2 => {
-                return parts[0].local_failure();
-            }
-            Self::Value(ValueOp::LookupDemand, parts) => return parts[0].local_failure(),
-            Self::Value(op, parts) => (op.may_raise(), parts),
-            Self::Alias { value, .. } | Self::GroupAggregate(value) => {
-                return value.local_failure();
-            }
-            // Reading a joined column cannot fail. Evaluate its key at the
-            // lookup's own site, even when this column is used by another key.
-            _ => return false,
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => return value.2.failure,
+            Self::Found(lookup, _) => return FailureProfile {
+                any: lookup.may_raise(), local: false, lookup: lookup.has_fallible_probe(),
+            },
+            _ => return FailureProfile::default(),
         };
-        (own && row_dependent) || children.iter().any(Sql::local_failure)
+        let guarded = local != children.len();
+        let mut profile = FailureProfile { any: own, local: own && row_dependent && !guarded, lookup: false };
+        for (index, child) in children.iter().enumerate() {
+            profile.any |= child.2.failure.any;
+            profile.lookup |= child.2.failure.lookup;
+            profile.local |= index < local && child.2.failure.local;
+        }
+        profile
     }
 
-    fn fallible_lookup(&self) -> bool {
-        match self {
-            Self::Found(lookup, _) => lookup.has_fallible_probe(),
-            Self::Alias { value, .. } | Self::GroupAggregate(value) => {
-                value.has_fallible_lookup()
-            }
-            Self::Native(_, parts) | Self::Value(_, parts) => {
-                parts.iter().any(Sql::has_fallible_lookup)
-            }
-            _ => false,
-        }
+    /// Direct literal or a constant carried from a typed column.
+    fn known_literal(&self, carrier: PhysicalType) -> Option<Arc<Literal>> {
+        let literal = match self {
+            Self::Literal(literal) => Some(Arc::new(literal.clone())),
+            Self::Column(column) => column.literal.clone(),
+            Self::Alias { value, .. } | Self::GroupAggregate(value) => value.2.literal.clone(),
+            Self::Value(ValueOp::Scalar { .. }, operands)
+            | Self::Native(NativeOp::Parenthesized, operands) => operands[0].2.literal.clone(),
+            _ => None,
+        };
+        literal.filter(|literal| literal.physical() == carrier)
     }
 
     fn properties(&self) -> (PhysicalType, bool) {
@@ -326,9 +321,9 @@ impl Expression {
 }
 
 impl ValueOp {
-    fn may_raise(self) -> bool {
+    fn may_raise(self, args: &[Sql]) -> bool {
         match self {
-            Self::Arithmetic(op) => Binary::Operator(op).may_raise(),
+            Self::Arithmetic(op) => Binary::Operator(op).may_raise(args),
             Self::Cast(cast) => cast.may_raise(),
             _ => false,
         }
@@ -377,10 +372,10 @@ impl ValueOp {
                 };
                 (binary.physical(args), binary.nullable(args))
             }
-            Self::TypeName | Self::Display(_) => (P::Text, any_null()),
+            Self::TypeName | Self::Display { .. } => (P::Text, any_null()),
             Self::JsonScalar => (P::Text, false),
             Self::Count | Self::DistinctCount => (P::Int, true),
-            Self::Order { .. } | Self::WindowResult | Self::LookupDemand => {
+            Self::Order { .. } | Self::WindowResult | Self::LookupDemand | Self::TypedLayout(_) => {
                 (args[0].physical(), args[0].nullable())
             }
             Self::Window {
@@ -403,14 +398,13 @@ impl ValueOp {
 }
 
 impl Sql {
-    pub(super) fn contains_node(&self, node: &Self) -> bool {
-        self.contains(|expression| expression == node.0.as_ref())
-    }
-
     fn new(expression: Expression) -> Self {
         crate::interrupt::count_work(crate::interrupt::WorkKind::SqlInternRequests);
         let mut hash = DefaultHasher::new();
         expression.hash(&mut hash);
+        if let Expression::Column(ColumnRef { literal: Some(literal), .. }) = &expression {
+            literal.hash(&mut hash);
+        }
         let fingerprint = hash.finish();
         let (physical, nullable) = expression.properties();
         intern(|table| {
@@ -418,6 +412,10 @@ impl Sql {
             if let Some(known) = entries.iter().find(|known| {
                 known.physical() == physical
                     && known.nullable() == nullable
+                    && match (&expression, known.0.as_ref()) {
+                        (Expression::Column(left), Expression::Column(right)) => left.literal == right.literal,
+                        _ => true,
+                    }
                     && *known.0 == expression
             }) {
                 return known.clone();
@@ -427,10 +425,9 @@ impl Sql {
             let properties = Properties {
                 physical,
                 nullable,
-                may_raise: expression.may_raise(),
                 row_dependent,
-                local_failure: expression.local_failure(row_dependent),
-                fallible_lookup: expression.fallible_lookup(),
+                failure: expression.failure(row_dependent),
+                literal: expression.known_literal(physical),
             };
             let id = SqlId {
                 fingerprint,
@@ -447,8 +444,12 @@ impl Sql {
         self.2.physical
     }
 
+    pub(super) fn known_literal(&self) -> Option<&Arc<Literal>> {
+        self.2.literal.as_ref()
+    }
+
     pub(super) fn may_raise(&self) -> bool {
-        self.2.may_raise
+        self.2.failure.any
     }
 
     pub(super) fn row_dependent(&self) -> bool {
@@ -456,11 +457,11 @@ impl Sql {
     }
 
     pub(super) fn local_failure(&self) -> bool {
-        self.2.local_failure
+        self.2.failure.local
     }
 
     pub(super) fn has_fallible_lookup(&self) -> bool {
-        self.2.fallible_lookup
+        self.2.failure.lookup
     }
 
     /// Failures of operations on this row or of probes that this value reads.
@@ -532,6 +533,14 @@ impl Sql {
             Expression::Value(ValueOp::Scalar { .. }, operands) => operands[0].constant(),
             Expression::Literal(literal) => Some(literal),
             _ => None,
+        }
+    }
+
+    pub(super) fn nonzero_literal(&self) -> bool {
+        match self.constant() {
+            Some(Literal::Integer(value)) => *value != 0,
+            Some(Literal::Decimal(bits)) => f64::from_bits(*bits) != 0.0,
+            _ => false,
         }
     }
 
@@ -800,11 +809,22 @@ impl Sql {
         physical: PhysicalType,
         nullable: bool,
     ) -> Self {
+        Self::column_in_range(relation, name, physical, nullable, None)
+    }
+
+    pub(super) fn column_in_range(
+        relation: &str,
+        name: &str,
+        physical: PhysicalType,
+        nullable: bool,
+        literal: Option<Arc<Literal>>,
+    ) -> Self {
         Self::new(Expression::Column(ColumnRef {
             relation: relation.into(),
             name: name.into(),
             physical,
             nullable,
+            literal,
         }))
     }
 
@@ -1003,6 +1023,7 @@ impl std::convert::From<&Sql> for Sql {
 
 #[path = "flat.rs"]
 mod flat;
+pub(super) use flat::TypeLayout;
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Guard {
@@ -1164,6 +1185,7 @@ impl JoinClause {
                             name: key.column.clone(),
                             physical: key.probe.physical(),
                             nullable: key.null_safe,
+                            literal: None,
                         });
                     }
                 }
@@ -1898,138 +1920,6 @@ fn simplify_sources(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, 
     (result, rewrite(output, &forward))
 }
 
-/// A fixed component of both lookup keys cannot distinguish rows.
-fn remove_constant_join_keys(
-    ctes: Vec<(String, Query)>,
-    output: Query,
-) -> (Vec<(String, Query)>, Query) {
-    type Constants = HashMap<String, Sql>;
-
-    fn constants(query: &Query) -> Constants {
-        match query.0.as_ref() {
-            Node::Select(select) => select
-                .projection
-                .iter()
-                .filter_map(|projection| {
-                    let Expression::Alias { name, value } = projection.0.as_ref() else {
-                        return None;
-                    };
-                    value.static_term().then(|| (name.clone(), value.clone()))
-                })
-                .collect(),
-            Node::Union { inputs, .. } => {
-                let Some((first, remaining)) = inputs.split_first() else {
-                    return Constants::new();
-                };
-                let mut common = constants(first);
-                for input in remaining {
-                    let terms = constants(input);
-                    common.retain(|name, value| terms.get(name) == Some(value));
-                }
-                common
-            }
-        }
-    }
-
-    fn rewrite(query: Query, catalog: &HashMap<String, Constants>) -> Query {
-        let mut select = match query.0.as_ref() {
-            Node::Union { inputs, all } => {
-                return Query::union(
-                    inputs
-                        .iter()
-                        .cloned()
-                        .map(|input| rewrite(input, catalog))
-                        .collect(),
-                    *all,
-                );
-            }
-            Node::Select(select) => select.clone(),
-        };
-        fn known<'a>(
-            from: &From,
-            catalog: &'a HashMap<String, Constants>,
-        ) -> Option<&'a Constants> {
-            match &from.relation {
-                RelationRef::Cte(name) => catalog.get(name),
-                _ => None,
-            }
-        }
-        let mut scope = HashMap::new();
-        if let Some(from) = &select.from {
-            if let (Some(alias), Some(values)) = (&from.alias, known(from, catalog)) {
-                scope.insert(alias.clone(), values);
-            }
-        }
-        for join in &mut select.joins {
-            if let JoinClause::Equal {
-                target,
-                keys,
-                inner,
-            } = join
-            {
-                if let Some(values) = known(target, catalog) {
-                    let mut necessary = keys
-                        .iter()
-                        .filter(|key| {
-                            let Some(probe) = key.probe.as_column() else {
-                                return true;
-                            };
-                            let Some(constant) = scope
-                                .get(&probe.relation)
-                                .and_then(|values| values.get(&probe.name))
-                            else {
-                                return true;
-                            };
-                            let equal = values.get(&key.column) == Some(constant);
-                            !(equal && (key.null_safe || constant.is_nonnull_literal()))
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    if !necessary.is_empty() {
-                        std::mem::swap(keys, &mut necessary);
-                    }
-                    // A failed optional lookup produces NULL for every column.
-                    if *inner {
-                        if let Some(alias) = &target.alias {
-                            scope.insert(alias.clone(), values);
-                        }
-                    }
-                }
-            } else if let JoinClause::Cross(target) = join {
-                if let (Some(alias), Some(values)) = (&target.alias, known(target, catalog)) {
-                    scope.insert(alias.clone(), values);
-                }
-            }
-        }
-        // Projection of a fixed input stays fixed, even through a grouping
-        // stage. Keep group keys and join probes as column references.
-        for projection in &mut select.projection {
-            if let Expression::Alias { name, value } = projection.0.as_ref() {
-                if let Some(reference) = value.as_column() {
-                    if let Some(value) = scope
-                        .get(&reference.relation)
-                        .and_then(|values| values.get(&reference.name))
-                    {
-                        *projection = value.clone().aliased(name);
-                    }
-                }
-            }
-        }
-        select.query()
-    }
-
-    let mut catalog = HashMap::new();
-    let ctes = ctes
-        .into_iter()
-        .map(|(name, input)| {
-            let input = rewrite(input, &catalog);
-            catalog.insert(name.clone(), constants(&input));
-            (name, input)
-        })
-        .collect();
-    (ctes, rewrite(output, &catalog))
-}
-
 /// A grouped image and measures can read one grouped relation. If a
 /// lookup on that relation uses the current row's own key, its match exists.
 fn reuse_input_lookup(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
@@ -2747,12 +2637,16 @@ fn combine_grouping_sets(
     (normalized, output)
 }
 
+#[cfg(test)]
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
-    let (ctes, query) = flat::normalize(ctes, query)?;
+    print_with_roles(ctes, query, &flat::Roles::new(), &[])
+}
+
+pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &flat::Roles, layouts: &[Arc<flat::TypeLayout>]) -> Result<String> {
+    let (ctes, query) = flat::normalize(ctes, query, roles, layouts)?;
     let (ctes, query) = share_projection_columns(ctes, query);
     let (ctes, query) = merge_projections(ctes, query);
     let (ctes, query) = simplify_sources(ctes, query);
-    let (ctes, query) = remove_constant_join_keys(ctes, query);
     let (ctes, query) = reuse_input_lookup(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
     let (ctes, query) = share::share_physical_expressions(ctes, query)?;

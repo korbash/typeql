@@ -82,6 +82,7 @@ pub enum WorkKind {
     SqlPlanSteps,
     SqlPrintedNodes,
     SqlTranslations,
+    SqlTypeRestrictions,
     UnreadCteColumns,
     RecoveryPairs,
     PopulationKeys,
@@ -124,6 +125,12 @@ impl WorkCounters {
 
 pub(crate) fn count_work(kind: WorkKind) {
     count_work_units(kind, 1);
+}
+
+pub(crate) fn count_planning_work(kind: WorkKind) {
+    if PLAN_REMAINING.get().is_some() {
+        count_work(kind);
+    }
 }
 
 pub(crate) fn count_work_units(kind: WorkKind, units: u64) {

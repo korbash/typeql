@@ -22,7 +22,7 @@ mod rows;
 mod scope;
 mod stages;
 mod stored;
-mod value;
+mod layout;
 mod values;
 
 use super::relation::{From, Query, Select};
@@ -30,9 +30,9 @@ use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType,
 use crate::semantic_plan::values::Completed;
 use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
 use crate::lua_boundary::DeclarationLocation;
-use scope::{LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
+use scope::{CteRows, LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use value::Value;
+use layout::Value;
 
 pub(crate) struct DisplayedPopulation {
     pub name: String,
@@ -116,8 +116,10 @@ pub(crate) fn compile(
     diagnostic_path: Option<&str>,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     super::relation::with_interning(|| {
-        compile_view(store, root, columns, places, population_place, diagnostic_path)
-            .map_err(Failure::into_error)
+        crate::semantic_plan::Type::with_proof_memo(|| {
+            compile_view(store, root, columns, places, population_place, diagnostic_path)
+                .map_err(Failure::into_error)
+        })
     })
 }
 
@@ -147,7 +149,7 @@ fn compile_view(
         },
         reads: rows::Reads::default(),
         ctes: Vec::new(),
-        named_ctes: HashMap::new(),
+        cte_rows: HashMap::new(),
         names: 0,
         aliases: 0,
         evaluator: crate::module_graph::cell_evaluator()?,
@@ -169,17 +171,35 @@ fn compile_view(
         found_rows: HashMap::new(),
         lookup_targets: HashMap::new(),
         row_inputs: HashMap::new(),
-        metric_relations: HashMap::new(),
+        metric_populations: HashMap::new(),
+        metric_parts: Vec::new(),
         recovered: HashMap::new(),
         values: HashMap::new(),
+        translation_keys: HashMap::new(),
+        narrowed_inputs: HashMap::new(),
+        branch_rows: HashMap::new(),
+        direct_inputs: HashMap::new(),
+        cell_types: HashMap::new(),
+        types_on_rows: HashMap::new(),
+        key_ranges: HashMap::new(),
         cell_rows: HashMap::new(),
         assumed_types: HashMap::new(),
+        premise_types: HashMap::new(),
+        branch_bounds: HashMap::new(),
+        read_kinds: HashMap::new(),
+        type_slots: HashMap::new(),
+        layouts: Vec::new(),
     };
     let (mut query, result_columns) = planner.display(root, columns, places, population_place)?;
     let ctes = planner.finish(&mut query)?;
+    let roles = planner.shapes.iter().filter_map(|(shape, id)| match shape {
+        crate::formula::ValueShape::Roles(fields) => Some((*id,
+            fields.iter().map(|field| std::sync::Arc::<str>::from(field.as_str())).collect())),
+        _ => None,
+    }).collect();
     Ok(CompiledQuery {
         dialect: "snowflake".into(),
-        sql: super::relation::print(&ctes, &query)?,
+        sql: super::relation::print_with_roles(&ctes, &query, &roles, &planner.layouts)?,
         parameters: std::mem::take(&mut planner.parameters),
         result_columns,
     })
@@ -213,7 +233,7 @@ pub(super) struct Planner<'a> {
     fetch: CellOverlay<'a>,
     reads: rows::Reads,
     ctes: Vec<(String, Query)>,
-    named_ctes: HashMap<Query, String>,
+    cte_rows: HashMap<CteRows, String>,
     /// Numbers the CTEs in creation order.
     names: usize,
     aliases: usize,
@@ -251,13 +271,26 @@ pub(super) struct Planner<'a> {
     /// The rows of each recovered population, interned by its key (their
     /// relation is read once per query).
     recovered: HashMap<String, RowsId>,
-    /// One relation per metric, keyed by its immutable formula. Keys always
-    /// use full typed identity, independently of a particular lookup probe.
-    metric_relations: HashMap<CellId, apply::MetricRelation>,
+    /// The rows of a lookup population keep a relation per part. Each
+    /// relation supplies all the metrics read by that lookup path.
+    metric_populations: HashMap<String, Vec<usize>>,
+    metric_parts: Vec<apply::MetricPart>,
     /// The translation of each cell on each rows.
     values: HashMap<TranslationKey, Value>,
+    translation_keys: HashMap<(CellId, RowsId), TranslationKey>,
+    narrowed_inputs: HashMap<(CellId, RowsId), Option<scope::NarrowedRead>>,
+    branch_rows: HashMap<(RowsId, Vec<(CellId, bool)>), RowsId>,
+    direct_inputs: HashMap<CellId, std::sync::Arc<[CellId]>>,
+    cell_types: HashMap<CellId, Option<crate::semantic_plan::Type>>,
+    types_on_rows: HashMap<(CellId, RowsId), crate::semantic_plan::Type>,
+    key_ranges: HashMap<(CellId, RowsId), crate::semantic_plan::Type>,
     cell_rows: HashMap<CellId, values::CellRows>,
     assumed_types: HashMap<(CellId, *const scope::Part), Option<crate::semantic_plan::Type>>,
+    premise_types: HashMap<(CellId, CellId, bool, Option<*const scope::Part>), Option<crate::semantic_plan::Type>>,
+    branch_bounds: HashMap<(CellId, bool), Option<parts::PredicateBound>>,
+    read_kinds: HashMap<crate::semantic_plan::Type, Option<layout::ReadKind>>,
+    type_slots: HashMap<crate::semantic_plan::Type, usize>,
+    layouts: Vec<std::sync::Arc<super::relation::TypeLayout>>,
 }
 
 impl Planner<'_> {
@@ -308,23 +341,32 @@ impl Planner<'_> {
         Ok(self.name_cte(query, hint))
     }
 
-    /// Relational operators create stages after joining their lookups.
-    fn name_cte(&mut self, query: &Query, hint: &str) -> super::relation::RelationRef {
-        if let Some(name) = self.named_ctes.get(query) {
+    /// An owner may register a relation once by its row operation and input.
+    fn row_cte(&mut self, rows: CteRows, query: &Query, hint: &str) -> super::relation::RelationRef {
+        if let Some(name) = self.cte_rows.get(&rows) {
             return super::relation::RelationRef::Cte(name.clone());
         }
+        let name = self.cte_name(hint);
+        self.record_cte(name.clone(), query.clone());
+        self.cte_rows.insert(rows, name.clone());
+        super::relation::RelationRef::Cte(name)
+    }
+
+    /// Relations whose definition already has an owner, such as a late
+    /// lookup-key projection, need only a fresh name.
+    fn name_cte(&mut self, query: &Query, hint: &str) -> super::relation::RelationRef {
         let name = self.cte_name(hint);
         self.record_cte(name.clone(), query.clone());
         super::relation::RelationRef::Cte(name)
     }
 
     fn record_cte(&mut self, name: String, query: Query) {
-        self.named_ctes.entry(query.clone()).or_insert_with(|| name.clone());
         self.ctes.push((name, query));
     }
 
     fn record_target(&mut self, key: LookupTarget, query: Query, mut rows: Rows, hint: &str) -> RowsId {
         let name = self.cte_name(hint);
+        rows.lookup_filter |= matches!(key, LookupTarget::Filtered { .. });
         rows.relation = super::relation::RelationRef::Cte(name.clone());
         self.ctes.push((name, query));
         let id = self.add_rows(rows);
@@ -408,6 +450,30 @@ impl Planner<'_> {
         }
         let mut rows = self.rows[id].clone();
         change(&mut rows);
+        if let Some(base) = rows.branch_start {
+            let first = self.rows(base).premises.len();
+            if rows.premises.len() <= first {
+                rows.branch_start = None;
+                rows.branch_types = std::sync::Arc::from([]);
+                rows.impossible = false;
+            } else {
+                let base_key = (base, key.1.clone(), key.2.clone());
+                let base = match self.derived.get(&base_key) {
+                    Some(base) => *base,
+                    None => {
+                        let mut base = rows.clone();
+                        base.premises.truncate(first);
+                        base.branch_start = None;
+                        base.branch_types = std::sync::Arc::from([]);
+                        base.impossible = false;
+                        let base = self.add_rows(base);
+                        self.derived.insert(base_key, base);
+                        base
+                    }
+                };
+                rows.branch_start = Some(base);
+            }
+        }
         let derived = self.add_rows(rows);
         self.derived.insert(key, derived);
         derived
@@ -579,11 +645,16 @@ impl Planner<'_> {
             let kinds = parts
                 .iter()
                 .map(|(projection, _)| &projection[index])
-                .filter(|value| !value::always_null(value))
+                .filter(|value| !layout::always_null(value))
                 .map(|value| value.physical())
                 .collect::<HashSet<_>>();
             let physical = match kinds.len() {
-                0 => super::scalar::PhysicalType::Text,
+                0 => parts.iter().filter_map(|(projection, _)| {
+                    let value = &projection[index];
+                    (!value.is_untyped_null()).then(|| value.physical())
+                }).reduce(PhysicalType::common)
+                    .filter(|kind| *kind != PhysicalType::Variant)
+                    .unwrap_or(PhysicalType::Text),
                 1 => *kinds.iter().next().expect("one kind"),
                 _ => {
                     let common = kinds
@@ -595,7 +666,7 @@ impl Planner<'_> {
                         // Integers among fixed point numbers are numbers.
                         for (projection, _) in &mut parts {
                             let value = projection[index].clone();
-                            if !value::always_null(&value) && value.physical() != common {
+                            if !layout::always_null(&value) && value.physical() != common {
                                 projection[index] =
                                     super::scalar::widen(&value, value.physical(), common)?;
                             }
@@ -604,7 +675,7 @@ impl Planner<'_> {
                     } else {
                         for (projection, _) in &mut parts {
                             let value = projection[index].clone();
-                            if !value::always_null(&value)
+                            if !layout::always_null(&value)
                                 && value.physical() != super::scalar::PhysicalType::Text
                             {
                                 projection[index] = display::text_of(value)?;
@@ -652,7 +723,7 @@ impl Planner<'_> {
                 .zip(columns)
                 .map(|((value, (physical, _)), (name, _))| {
                     let value =
-                        if several && value::always_null(&value) && value.physical() != *physical {
+                        if several && layout::always_null(&value) && value.physical() != *physical {
                             super::scalar::typed_null(*physical)
                         } else {
                             value
@@ -717,7 +788,6 @@ impl Planner<'_> {
             None => self.displayed_fact(root, rows),
             Some((formula, value)) => {
                 let mut dtype = value_type(value)?.clone();
-                let shown = self.metric(formula, value, rows)?;
                 // Only a choice between alternatives is shown by the one the
                 // part takes.
                 let null = crate::semantic_plan::Type::builtin(
@@ -753,6 +823,7 @@ impl Planner<'_> {
                         dtype = narrowed;
                     }
                 }
+                let shown = self.metric_as(formula, value, rows, &dtype)?;
                 self.displayed(shown, &dtype, rows)
             }
         }?;
@@ -787,7 +858,6 @@ impl Planner<'_> {
         mut scope: Scope,
         clauses: Vec<super::relation::Clause>,
     ) -> Result<Query> {
-        Self::share_population_guard(&select.projection, &mut scope);
         scope
             .read_conditions
             .append(&mut scope.local_read_conditions);
@@ -795,11 +865,6 @@ impl Planner<'_> {
         let Some(alias) = rows.alias().map(str::to_owned) else {
             return defect("a select over found rows");
         };
-        let read_guard = Self::read_condition(&scope).and_then(|guard| {
-            select.projection.iter().chain(&scope.conditions).chain(
-                clauses.iter().flat_map(super::relation::Clause::expressions),
-            ).any(|value| value.contains_node(&guard)).then_some(guard)
-        });
         let filtered = match rows.bindings.iter().find_map(|(_, binding)| match binding {
             scope::Binding::Read { binding } if !scope.read_conditions.is_empty() => {
                 Some(binding.clone())
@@ -811,18 +876,14 @@ impl Planner<'_> {
                 &rows.relation,
                 &alias,
                 scope.read_conditions.clone(),
-                read_guard.is_some(),
             )?,
             None => None,
         };
-        let (relation, guard_column) = match filtered {
-            Some((relation, guard_column)) => {
-                scope.read_conditions.clear();
-                (relation, guard_column)
-            }
+        let relation = match filtered {
+            Some(relation) => relation,
             None => {
                 scope.conditions.append(&mut scope.read_conditions);
-                (rows.relation.clone(), None)
+                rows.relation.clone()
             }
         };
         let relation = self.row_input(scope.rows, relation, &alias);
@@ -836,15 +897,6 @@ impl Planner<'_> {
                 )));
         }
         select.clauses.extend(clauses);
-        if let (Some(guard), Some(column)) = (&read_guard, guard_column) {
-            select.expressions_mut(|value| {
-                *value = value.rewrite(&mut |candidate| {
-                    (candidate == guard).then(|| {
-                        Sql::column(&alias, &column, super::scalar::PhysicalType::Bool, true)
-                    })
-                });
-            });
-        }
         Ok(select.query())
     }
 
@@ -904,10 +956,10 @@ impl Planner<'_> {
         &mut self,
         root: &mut Query,
     ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
+        self.finish_metric_parts().map_err(Failure::into_error)?;
         self.finish_stages(root).map_err(Failure::into_error)?;
         self.use_live_windows(root);
         let raw = dependency_order(std::mem::take(&mut self.ctes))?;
-        self.named_ctes.clear();
         *root = self.lower_rows(raw, root).map_err(Failure::into_error)?;
         let stages = dependency_order(std::mem::take(&mut self.ctes))?;
         let reads = std::cell::RefCell::new(HashSet::new());

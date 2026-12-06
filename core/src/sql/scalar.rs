@@ -141,6 +141,7 @@ pub(in crate::sql) enum CastMode {
     Checked,
     GuardedChecked,
     Try,
+    Proven,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -210,7 +211,7 @@ impl Cast {
     pub(in crate::sql) fn may_raise(self) -> bool {
         // Extracting the civil date or clock time of a valid timestamp
         // loses information, but does not reject the input.
-        self.mode != CastMode::Try
+        !matches!(self.mode, CastMode::Try | CastMode::Proven)
             && !matches!((self.source, self.target),
                 (PhysicalType::Timestamp, PhysicalType::Date | PhysicalType::Time))
             && (may_reject(self.source, self.target)
@@ -349,7 +350,7 @@ fn checked_function(
     cast_function(flavor, target, CastMode::Checked, args)
 }
 
-pub(super) fn named_physical_conversion(name: &str, args: &[Sql]) -> Option<Sql> {
+pub(super) fn named_physical_conversion(name: &str, args: &[Sql], proven: bool) -> Option<Sql> {
     let (flavor, target) = match name {
         "to_date" => (CastFlavor::Date, PhysicalType::Date),
         "to_time" => (CastFlavor::Time, PhysicalType::Time),
@@ -357,7 +358,8 @@ pub(super) fn named_physical_conversion(name: &str, args: &[Sql]) -> Option<Sql>
         "to_timestamp_tz" => (CastFlavor::Timestamp, PhysicalType::Timestamp),
         _ => return None,
     };
-    Some(checked_function(flavor, target, args.iter().cloned()))
+    let mode = if proven { CastMode::Proven } else { CastMode::Checked };
+    Some(cast_function(flavor, target, mode, args.iter().cloned()))
 }
 
 pub(super) fn render_text(value: &Sql) -> Sql {
@@ -396,6 +398,10 @@ pub(super) fn model_cast(
         _ => guard.map_or(CastPolicy::Checked, CastPolicy::Guarded),
     };
     convert(value, source, target, policy)
+}
+
+pub(super) fn proven_text_cast(value: &Sql, target: PhysicalType) -> Sql {
+    cast_scalar(value, PhysicalType::Text, target, CastMode::Proven)
 }
 
 pub(super) fn refine(
@@ -487,9 +493,11 @@ pub(super) fn timestamp_literal(utc: &str) -> Sql {
     datetime_function([Sql::text(utc)])
 }
 
-pub(super) fn timestamp_text(value: &Sql, format: Option<&Sql>) -> Sql {
+pub(super) fn timestamp_text(value: &Sql, format: Option<&Sql>, mode: CastMode) -> Sql {
     let contains = |text: &Sql, probe| Sql::call(Call::Contains, [text.clone(), Sql::text(probe)]);
-    let timestamp = |value: Sql, format| datetime_function([value].into_iter().chain(format));
+    let timestamp = |value: Sql, format| cast_function(
+        CastFlavor::Timestamp, PhysicalType::Timestamp, mode, [value].into_iter().chain(format),
+    );
     let suffix = |value: &Sql, text| binary(Operator::Concat, value, Sql::text(text));
     if let Some(format) = format {
         let has_offset = contains(&Sql::call(Call::Upper, [format.clone()]), "TZH");
@@ -665,7 +673,31 @@ pub(super) fn temporal_fill(target: PhysicalType, value: &'static str) -> Sql {
     )
 }
 
-pub(super) fn parse_number(value: &Sql, format: Option<&Sql>) -> Result<Sql> {
+pub(super) fn try_text(value: &Sql, parser: crate::sets::TextParser) -> Result<Sql> {
+    use crate::sets::TextParser;
+    use super::relation::{Binary, Call, FormatMask};
+    Ok(match parser {
+        TextParser::Date => {
+            let parsed = cast_function(CastFlavor::Date, PhysicalType::Date, CastMode::Try,
+                [value.clone(), Sql::text("YYYY-MM-DD")]);
+            let canonical = Sql::call(Call::ToCharFixed(FormatMask::Date), [parsed.clone()]);
+            Sql::case([(Sql::compare(Binary::Operator(Operator::Equal), canonical, value, false), parsed)], Sql::null())
+        }
+        TextParser::Time => timestamp_text(value, None, CastMode::Try),
+        TextParser::TimeOfDay => cast_function(
+            CastFlavor::Time, PhysicalType::Time, CastMode::Try, [value.clone()],
+        ),
+        TextParser::Bool => cast_scalar(value, PhysicalType::Text, PhysicalType::Bool, CastMode::Try),
+        TextParser::Number | TextParser::Integer => {
+            return Err(crate::CoreError::Internal("numeric text uses its own SQL conversion".into()));
+        }
+    })
+}
+
+pub(super) fn parse_number(value: &Sql, format: Option<&Sql>, mode: CastMode) -> Result<Sql> {
+    if mode != CastMode::Try {
+        return Ok(cast_function(CastFlavor::Decimal, PhysicalType::Decimal, mode, [value.clone()]));
+    }
     if let Some(format) = format {
         Ok(cast_function(
             CastFlavor::Decimal,

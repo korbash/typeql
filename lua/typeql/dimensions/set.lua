@@ -29,8 +29,11 @@ local function builtin_definition()
 end
 M.empty=symbol{name='Empty',input={['$typeql_bound']='Empty'}}
 M.any=symbol{name='Any',input={['$typeql_bound']='Any'}}
-function M.builtin(name)
-  return symbol{name=name,definition=builtin_definition(),input={['$typeql_builtin']=name}}
+function M.builtin(name,_options,on_call)
+  return symbol({name=name,definition=builtin_definition(),input={['$typeql_builtin']=name}},on_call)
+end
+function M.text_parse(_, ...)
+  return require('typeql.runtime.declarations').text_parse(...)
 end
 function M.refine(name,parent,options)
   local input={['$typeql_refinement']=state(parent).input,predicate=options.predicate,

@@ -146,8 +146,8 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     assert_eq!(
         first["attempt"]["write_tables"],
         json!({
-            "cells.formulas": 89, "cells.refcount": 89, "cells.results": 89, "cells.users": 176,
-            "files": 24, "meta": 2, "modules": 3, "names": 68, "names.users": 59,
+            "cells.formulas": 90, "cells.refcount": 90, "cells.results": 90, "cells.users": 178,
+            "files": 24, "meta": 2, "modules": 3, "names": 69, "names.users": 59,
             "regions": 16, "regions.by_file": 23, "scopes": 3
         })
     );
@@ -157,7 +157,8 @@ fn temporal_saved_provider_body_unit_and_type_changes_update_owned_plans_and_hov
     // The cold build no longer loads the separate dimensions/schema Lua module.
     // Parked `core` of the consumer: +3 rows; re-executed declarations no
     // longer rewrite Names for a new run-local node (review 8, H).
-    counters(&first, 3, 120, 641, 0);
+    // NonZeroNumber is registered on the cold build; text targets are literals.
+    counters(&first, 3, 121, 647, 0);
     counters(&body, 1, 21, 250, 21);
     counters(&unit, 1, 7, 95, 7);
     counters(&failed, 1, 7, 101, 7);

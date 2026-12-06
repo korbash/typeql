@@ -358,6 +358,8 @@ impl VisitorMut for Translate {
                     *e = expr(&format!("TO_DATE({inner})"));
                 } else if data_type.to_string() == "DECFLOAT" {
                     *e = expr(&format!("TO_DECFLOAT({inner})"));
+                } else if data_type.to_string() == "BOOLEAN" && trying {
+                    *e = expr(&format!("TRY_TO_BOOLEAN({inner})"));
                 } else if data_type.to_string().replace(' ', "") == "NUMBER(38,0)" {
                     let function = if trying {
                         "TYPEQL_TRY_INTEGER"
@@ -787,6 +789,9 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             )
         }
         "TO_TIMESTAMP_TZ" => stamp(date(0)?.with_timezone(&Utc).fixed_offset()),
+        "TRY_TO_TIMESTAMP_TZ" => date(0).ok().map_or(Json::Null, |value| {
+            stamp(value.with_timezone(&Utc).fixed_offset())
+        }),
         "DATE_PART" if text(0)?.eq_ignore_ascii_case("epoch_nanosecond") => {
             let timestamp = date(1)?;
             let epoch = i128::from(timestamp.timestamp()) * 1_000_000_000
@@ -795,6 +800,37 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         }
         "TO_DATE" => {
             json!({"__snowflake_scalar": "DATE", "text": date(0)?.date_naive().to_string()})
+        }
+        "TRY_TO_DATE" => date(0).ok().map_or(Json::Null, |stamp| {
+            json!({"__snowflake_scalar": "DATE", "text": stamp.date_naive().to_string()})
+        }),
+        "TO_TIME" | "TRY_TO_TIME" => {
+            let value = text(0)?.trim();
+            let parsed = chrono::NaiveTime::parse_from_str(value, "%H:%M:%S%.f")
+                .or_else(|_| chrono::NaiveTime::parse_from_str(value, "%H:%M"));
+            match parsed {
+                Ok(time) => json!(time.format("%H:%M:%S%.f").to_string()),
+                Err(_) if name == "TRY_TO_TIME" => Json::Null,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        "TO_BOOLEAN" | "TRY_TO_BOOLEAN" => {
+            let parsed = if let Some(value) = a[0].as_bool() {
+                Some(value)
+            } else if let Some(value) = a[0].as_f64() {
+                Some(value != 0.)
+            } else {
+                match text(0)?.to_ascii_lowercase().as_str() {
+                    "true" | "t" | "yes" | "y" | "on" | "1" => Some(true),
+                    "false" | "f" | "no" | "n" | "off" | "0" => Some(false),
+                    _ => None,
+                }
+            };
+            match parsed {
+                Some(value) => json!(value),
+                None if name == "TRY_TO_BOOLEAN" => Json::Null,
+                None => return Err("invalid Boolean text".into()),
+            }
         }
         "TO_VARCHAR" | "TO_CHAR" => {
             if a.len() == 2 {
@@ -916,8 +952,14 @@ fn register(db: &Connection) {
         ("TO_NUMBER", 3),
         ("TYPEQL_FIXED_NUMBER", 3),
         ("TO_TIMESTAMP_TZ", -1),
+        ("TRY_TO_TIMESTAMP_TZ", -1),
         ("DATE_PART", 2),
         ("TO_DATE", 1),
+        ("TRY_TO_DATE", 2),
+        ("TO_TIME", -1),
+        ("TRY_TO_TIME", 1),
+        ("TO_BOOLEAN", 1),
+        ("TRY_TO_BOOLEAN", 1),
         ("TO_VARCHAR", -1),
         ("TO_CHAR", 2),
         ("CONVERT_TIMEZONE", 2),
@@ -2125,6 +2167,7 @@ impl ProbeQuery {
             "aggregations": profile.occurrences("stage:aggregate"),
             "windows": profile.windows,
             "grouping_sets": profile.occurrences("clause:grouping_sets"),
+            "row_deduplication": profile.occurrences("clause:distinct") + profile.unions,
             "ctes": profile.ctes,
         });
         if count_growth_nodes {

@@ -3,8 +3,8 @@
 //! with a window computed over all of them. A stage is one CTE per grouped
 //! population; a fact reads a column of it by a lookup on its group (or its
 //! identity).
-use super::scope::{Binding, Rows, RowsId, Scope, StageKey, Union};
-use super::value::{always_null, Shape, Value};
+use super::scope::{Binding, CteRows, Rows, RowsId, Scope, StageKey, Union};
+use super::layout::{always_null, Access, Value};
 use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
@@ -99,38 +99,6 @@ impl Planner<'_> {
         }
         let guard = Sql::predicates(true, false, parts);
         Some(guard)
-    }
-
-    pub(super) fn read_condition(scope: &Scope) -> Option<Sql> {
-        (scope.has_read_conditions()).then(|| {
-            Sql::predicates(
-                true,
-                false,
-                scope
-                    .read_conditions
-                    .iter()
-                    .chain(&scope.local_read_conditions)
-                    .cloned(),
-            )
-        })
-    }
-
-    pub(super) fn share_population_guard(projection: &[Sql], scope: &mut Scope) {
-        if scope.conditions.is_empty() {
-            return;
-        }
-        let Some(guard) = Self::population_condition(scope) else {
-            return;
-        };
-        if projection.iter().any(|value| value.contains_node(&guard)) {
-            scope.conditions.retain(|condition| {
-                Some(condition) == scope.first_fallible_filter.as_ref()
-                    || !condition.row_may_raise()
-            });
-            if !scope.conditions.contains(&guard) {
-                scope.conditions.push(guard);
-            }
-        }
     }
 
     /// An aggregate `function` on the current fact of `rows` (or on the key
@@ -426,7 +394,7 @@ impl Planner<'_> {
                     }
                     Some(match image {
                         true => group,
-                        false => stored_key(group, &mut scope),
+                        false => self.stored_group_key(group, &mut scope),
                     })
                 }
                 None => None,
@@ -477,7 +445,7 @@ impl Planner<'_> {
     /// The column of a union of parts whose value in each part is `values`:
     /// laid out alike, the facts of several bases carrying their bases.
     fn union_value(&mut self, union: &mut Union, values: &[Value]) -> Result<Value> {
-        let tagged = super::value::alike_tagged(values);
+        let tagged = super::layout::alike_tagged(values);
         let sqls = self.alike(values);
         let column = union.column(&self.rows[union.rows], sqls)?;
         let base = match values
@@ -493,7 +461,7 @@ impl Planner<'_> {
         Ok(match (tagged, base) {
             (true, _) => Value {
                 sql: column,
-                shape: Shape::Tagged,
+                shape: Access::EncodedIdentity,
             },
             (false, Some(base)) => Value::fact(column, Some(base), None),
             (false, None) => Value::plain(column),
@@ -539,6 +507,7 @@ impl Planner<'_> {
                 self.candidate_operand(formula, metric, &scope)?
             }
         };
+        let constructed = value.is_present_product();
         let value = match value.tagged() {
             true => self.tag(&value),
             false => value.sql,
@@ -565,10 +534,6 @@ impl Planner<'_> {
                 // A constructed tuple has a presence marker even when
                 // every field is null. Do not retain stages producing its
                 // unused fields until physical lowering discovers that.
-                let constructed = matches!(
-                    value.0.as_ref(),
-                    crate::sql::relation::Expression::Value(ValueOp::Product(_), _)
-                );
                 let observation = if constructed && !value.row_may_raise() {
                     Sql::int(1)
                 } else {
@@ -747,7 +712,7 @@ impl Planner<'_> {
             )
         };
         Ok(match template {
-            Some(value) => super::value::reshaped(&value, sql),
+            Some(value) => super::layout::reshaped(&value, sql),
             None => Value::plain(sql),
         })
     }
@@ -763,11 +728,20 @@ impl Planner<'_> {
         key: &str,
         rows: RowsId,
     ) -> Result<Value> {
-        // A window node is read in its checked source's application context.
-        // Losing that binding is a placement defect, not an unsupported window.
-        if self.rows(rows).binding(key).is_none() {
-            return defect("a window over a population the rows do not hold");
-        }
+        // A reader may hold the fact of the input of a filter. The join to
+        // the window stage tests membership of the filtered population and
+        // returns null for facts absent from it.
+        let rows = if self.rows(rows).binding(key).is_some() {
+            rows
+        } else {
+            let source = crate::semantic_plan::values::resolve_source(
+                population, formula, self.fetch(),
+            )?;
+            let Some(binding) = self.holder(&source, formula, &mut Vec::new(), rows)? else {
+                return defect("a window over a population the rows do not hold");
+            };
+            self.bind(rows, key, binding)
+        };
         let mut depth = 0;
         Expr::Node(Box::new(node.clone())).visit_inputs(&mut |input| {
             depth = depth.max(
@@ -873,7 +847,7 @@ impl Planner<'_> {
             false,
             "window_",
         );
-        Ok(super::value::reshaped(
+        Ok(super::layout::reshaped(
             &window,
             Sql::found(&lookup, &column, physical).typed_nullable(physical, true),
         ))
@@ -913,6 +887,12 @@ impl Planner<'_> {
         values.push(probe.clone());
         let mut laid = self.alike(&values);
         let probe_sql = laid.pop().expect("probe");
+        let identity = CteRows::TopInput {
+            population: self.population_key(source, formula)?,
+            values: inputs.iter().zip(&laid).zip(&weights)
+                .map(|((scope, candidate), weight)| (scope.rows, candidate.clone(), weight.clone()))
+                .collect(),
+        };
         let weighed = weights
             .first()
             .map(Sql::physical)
@@ -934,10 +914,11 @@ impl Planner<'_> {
                     )?);
                 }
                 let physical = probe_sql.physical();
-                let relation = self.cte(
+                let relation = self.row_cte(
+                    identity.clone(),
                     &crate::sql::relation::Query::union(selects, true),
                     "top_input",
-                )?;
+                );
                 let alias = self.alias("q");
                 let rows = self.add_rows(Rows::new(relation, &alias, Vec::new()));
                 let candidate = match physical {
@@ -965,7 +946,9 @@ impl Planner<'_> {
             crate::sql::relation::Clause::Limit(*limit),
         ];
         let query = self.select_from(select, scope, clauses)?;
-        let candidates = self.cte(&query, "top")?;
+        let candidates = self.row_cte(
+            CteRows::Top { input: Box::new(identity), limit: *limit }, &query, "top",
+        );
         let lookup = Lookup::equal(candidates, probe_sql.clone(), "__value_1", false, "top_");
         let matched = Sql::found(&lookup, "__value_1", probe_sql.physical());
         let other = self.expr(formula, other, rows)?;
@@ -1103,11 +1086,21 @@ impl Planner<'_> {
         }
         Ok(())
     }
+    /// An unrestricted key lookup may group by the probe. Any group that
+    /// has no corresponding fact remains inaccessible to readers. Filtered
+    /// targets and recovered parts must keep the presence test.
+    fn stored_group_key(&self, group: Value, scope: &mut Scope) -> Value {
+        let Access::Fact { rows: Some(target), .. } = &group.shape else {
+            return group;
+        };
+        let target = self.rows(*target);
+        if target.lookup_filter || target.part.is_some() {
+            return group;
+        }
+        stored_key(group, scope)
+    }
 }
 
-/// A group key that is a reference found by a lookup groups by the stored
-/// key the lookup probes: the facts the stage is joined to are exactly the
-/// found ones, so a key without a fact matches none of them.
 fn stored_key(group: Value, scope: &mut Scope) -> Value {
     use crate::sql::relation::Expression;
     let found = match group.sql.0.as_ref() {
@@ -1131,5 +1124,5 @@ fn stored_key(group: Value, scope: &mut Scope) -> Value {
     for condition in &mut scope.conditions {
         *condition = condition.rewrite(&mut |node| (*node == replaced).then(|| probe.clone()));
     }
-    super::value::reshaped(&group, probe)
+    super::layout::reshaped(&group, probe)
 }

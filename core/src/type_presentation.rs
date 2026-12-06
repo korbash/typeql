@@ -234,6 +234,10 @@ fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
             predicate: Predicate::Integer,
             ..
         }) => "Integer".into(),
+        Some(Node::Refinement { predicate: Predicate::NonZero, .. }) => "NonZeroNumber".into(),
+        Some(Node::Refinement { predicate: Predicate::Text(parser), .. }) => {
+            format!("String({})", parser.target())
+        }
         Some(Node::Refinement {
             predicate:
                 Predicate::Temporal {

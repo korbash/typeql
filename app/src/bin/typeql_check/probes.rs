@@ -16,7 +16,7 @@ use std::{
 use typeql_core::interrupt::{WorkCounters, WorkKind};
 use typeql_lsp::{cli::probe_project, workspace::Workspace};
 
-const WORK_METRICS: [(&str, WorkKind); 13] = [
+const WORK_METRICS: [(&str, WorkKind); 14] = [
     ("sql_nodes", WorkKind::SqlNodes),
     ("sql_intern_requests", WorkKind::SqlInternRequests),
     ("sql_demand_nodes", WorkKind::SqlDemandNodes),
@@ -25,6 +25,7 @@ const WORK_METRICS: [(&str, WorkKind); 13] = [
     ("sql_plan_steps", WorkKind::SqlPlanSteps),
     ("sql_printed_nodes", WorkKind::SqlPrintedNodes),
     ("sql_translations", WorkKind::SqlTranslations),
+    ("sql_type_restrictions", WorkKind::SqlTypeRestrictions),
     ("recovery_pairs", WorkKind::RecoveryPairs),
     ("population_keys", WorkKind::PopulationKeys),
     ("conjuncts", WorkKind::Conjuncts),
@@ -747,6 +748,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let case = &cases[*index];
         let id = case.id();
         if !observe_only {
+            if actual["metrics"]["row_deduplication"].as_u64().unwrap_or(0) > 0 {
+                failures += 1;
+                eprintln!("{id}: row-level DISTINCT or UNION without ALL");
+            }
             if let Some(debt) = case.expected.get("known_debt") {
                 debts += 1;
                 if let Err(error) = compare_debt(&case.expected, debt, actual) {

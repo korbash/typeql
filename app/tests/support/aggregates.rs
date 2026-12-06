@@ -140,7 +140,8 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // Pair is explicitly exported, so its name participates in domain rekeying.
     // Namespace reads also subscribe to a function appearing at the same key.
     // The final wave bypasses transient recipes before providers settle.
-    counters(&first, 3, 132, 659, 0);
+    // NonZeroNumber is registered on the cold build; text targets are literals.
+    counters(&first, 3, 133, 665, 0);
     counters(&changed, 1, 30, 376, 29);
     counters(&changed_key, 1, 39, 509, 36);
     counters(&failed, 1, 30, 411, 30);

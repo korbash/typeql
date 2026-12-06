@@ -48,6 +48,9 @@ Key rules:
   `tq.is_dimension`, `tq.is_metric`, and the methods `nest`, `assign`, `drop`,
   `describe`, `alias`. Use `tq.namespace` and the methods `x:defined()`,
   `x:as_type(T)`, `a:literal(v, T)`, `x:to_second()`…`x:to_year()`.
+- `tq.String(T)` denotes strings that can be parsed as a supported target type
+  such as `tq.Date`, `tq.Number`, `tq.Integer` or `tq.Time`.
+  `tq.String` is the unrestricted string type. `tq.NonZeroNumber` is a separate promise.
 - A cube is a Lua factory built from grouping, aggregates and `tq.one_of`. Each rolled role has type `T | Unit`. `tq.unit` is the typed ALL marker; the built-in display value is the string `"all"`. Preserve roles, level and typed keys (including the actual string `"all"` and real Unit-valued keys). The full grand-total row survives empty input. Ordinary no-key aggregation uses Unit. See semantics §6 and architecture §3.11.
 - `tq.use(ns, {only, hide, rename, prefix, suffix})` is file-top-level only and
   returns the namespace for explicit access to non-metric objects. Options affect

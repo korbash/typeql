@@ -174,6 +174,7 @@ pub(crate) enum Check {
         right: Box<Check>,
     },
     Integer,
+    Parse(crate::sets::TextParser),
     Modulo(f64),
     UtcAlignment(Option<String>),
     Lookup(Type),
@@ -425,6 +426,19 @@ pub(crate) fn symbolic(
         return Ok(Check::Integer);
     }
     if !population {
+        use crate::sets::Predicate;
+        match target.predicate() {
+            Some(Predicate::NonZero) if clean.subtype(types.require("Number")?)? => {
+                return Ok(Check::Guarded(
+                    Box::new(Check::Null { negated: true }),
+                    Box::new(Check::Not(Box::new(Check::Equal(Datum::Integer(0))))),
+                ));
+            }
+            Some(Predicate::Text(parser)) if clean.subtype(types.require("String")?)? => {
+                return Ok(Check::Parse(parser));
+            }
+            _ => {}
+        }
         if let (Some(target_time), Some(input_time)) = (
             crate::temporal::info(target, types)?,
             crate::temporal::info(dtype, types)?,

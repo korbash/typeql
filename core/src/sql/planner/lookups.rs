@@ -3,13 +3,13 @@
 //! historical value of `asof`, and membership in a population or a set
 //! parameter. Each is a lookup node (`relation::Lookup`); equal lookups are
 //! one join.
-use super::scope::{Binding, LookupTarget, RowsId, Scope};
-use super::value::{always_null, Value};
+use super::scope::{Binding, CteRows, LookupTarget, RowsId, Scope};
+use super::layout::{lookup_keys, projected_keys, LookupKeys, Value};
 use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
-use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
+use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
-use crate::sql::relation::{JoinKey, Lookup, LookupKind, ValueOp};
+use crate::sql::relation::{Clause, Lookup, LookupKind, Select};
 use crate::sql::{scalar, scalar::PhysicalType, ParameterRole, Sql};
 use crate::storage::{CellFormula, CellId};
 use std::sync::Arc;
@@ -25,43 +25,47 @@ impl Planner<'_> {
         lookup: &crate::semantic_plan::Lookup,
         rows: RowsId,
     ) -> Result<Value> {
-        let probe = match lookup {
-            crate::semantic_plan::Lookup::Inverse => self.cell(receiver, rows)?,
-            crate::semantic_plan::Lookup::DiscriminatedInverse { selected } => {
-                Value::plain(self.discriminated_probe(function, receiver, selected, rows)?)
-            }
-            crate::semantic_plan::Lookup::Asof { next } => {
-                return self.asof(function, receiver, *next, rows)
-            }
-        };
+        use crate::semantic_plan::Lookup as Operation;
+        if let Operation::Asof { next } = lookup {
+            return self.asof(function, receiver, *next, rows);
+        }
         let (formula, value) = self.fetch().read(function)?;
         let Plan::Metric(plan) = &value.value else {
             return defect("inverse of a non-metric");
         };
         let key = self.population_key(&plan.source, &formula)?;
+        let recovery = self.store.selected_recovery(&key)?;
+        let Some(stored_type) = self.declared_value_type(function)? else {
+            return defect("an inverse key without a value type");
+        };
+        let probe_type = if matches!(lookup, Operation::Inverse) {
+            let Some(declared) = self.declared_value_type(receiver)? else {
+                return defect("an inverse probe without a value type");
+            };
+            if recovery.as_ref().is_some_and(|(_, recovery)| !recovery.parts.is_empty()) {
+                self.inverse_key_range(receiver, rows)?
+            } else {
+                declared
+            }
+        } else {
+            stored_type.clone()
+        };
+        if !super::reads::inverse_keys_overlap(&stored_type, &probe_type)? {
+            return Ok(Value::null());
+        }
+        let probe = match lookup {
+            Operation::Inverse => {
+                let reading = self.input_rows(*receiver, rows)?;
+                self.cell(receiver, reading)?
+            }
+            Operation::DiscriminatedInverse { selected } =>
+                Value::plain(self.discriminated_probe(function, receiver, selected, rows)?),
+            Operation::Asof { .. } => unreachable!(),
+        };
         // The rows of the population, or of each part of a recovered union:
         // a part found by the key is joined on the key's columns.
-        let targets = match self.store.selected_recovery(&key)? {
+        let targets = match recovery {
             Some((_, recovery)) if !recovery.parts.is_empty() => {
-                let probe_type = match lookup {
-                    crate::semantic_plan::Lookup::DiscriminatedInverse { .. } => {
-                        self.fetch().read(function)?.1.r#type
-                    }
-                    _ => self.fetch().read(receiver)?.1.r#type,
-                };
-                let probe_type = match probe_type {
-                    StaticType::Metric(metric) => metric.result,
-                    StaticType::Literal(dtype) | StaticType::Set(dtype) => dtype,
-                    _ => return defect("an inverse probe without a value type"),
-                };
-                let probe_type = match self.rows(rows).part.clone() {
-                    Some(part) if matches!(lookup, crate::semantic_plan::Lookup::Inverse) => self
-                        .assuming(&[*receiver], &part)?
-                        .pop()
-                        .flatten()
-                        .unwrap_or(probe_type),
-                    _ => probe_type,
-                };
                 let parts = super::reads::inverse_parts(
                     &recovery,
                     function,
@@ -78,21 +82,43 @@ impl Planner<'_> {
                 }
                 targets
             }
-            Some(_) => vec![self.recovered_rows(&key)?],
+            Some(_) => {
+                let target = self.recovered_rows(&key)?;
+                let source = crate::semantic_plan::values::resolve_source(
+                    &plan.source, &formula, self.fetch(),
+                )?;
+                let target = if source.dynamic_population(true) {
+                    self.derive(target, "restricted-lookup".into(), |rows| {
+                        rows.lookup_filter = true;
+                    })
+                } else {
+                    target
+                };
+                vec![target]
+            }
             // An image is looked up in its own rows by the columns of its key.
-            None => self
-                .rows_of(&formula, &plan.source, &[])?
-                .into_iter()
-                .map(|scope| self.lookup_target(scope))
-                .collect::<Result<Vec<_>>>()?,
+            None => {
+                let mut targets = Vec::new();
+                for scope in self.rows_of(&formula, &plan.source, &[])? {
+                    if self.rows(scope.rows).part.is_some() && matches!(lookup, Operation::Inverse) {
+                        let probe_type = self.inverse_key_range(receiver, rows)?;
+                        let stored_type = self.type_on_rows(function, stored_type.clone(), scope.rows)?;
+                        if !super::reads::inverse_keys_overlap(&stored_type, &probe_type)? {
+                            continue;
+                        }
+                    }
+                    targets.push(self.lookup_target(scope)?);
+                }
+                targets
+            }
         };
         let mut found = Vec::new();
         for target in targets {
             let stored = self.cell(function, target)?;
-            let (target, stored) = self.keyed(target, &stored.sql)?;
+            let (target, stored) = self.keyed(target, &stored)?;
             let probe = match probe.tagged() {
-                true => self.tag(&probe),
-                false => probe.sql.clone(),
+                true => Value { sql: self.tag(&probe), shape: probe.shape.clone() },
+                false => probe.clone(),
             };
             let Some(LookupKeys { keys, tests, witness }) = lookup_keys(&stored, &probe)? else {
                 // The key never names a fact of these rows.
@@ -127,6 +153,101 @@ impl Planner<'_> {
             1 => found.pop().expect("one fact").1,
             _ => self.choice(found, Value::null()),
         })
+    }
+
+    /// A recovered reference can retain its nominal type while its identity
+    /// narrows to the type of the key supplied by a direct inverse read.
+    pub(super) fn narrowed_identity_type(
+        &mut self,
+        cell: CellId,
+        base: RowsId,
+        rows: RowsId,
+    ) -> Result<Option<crate::semantic_plan::Type>> {
+        let (_, completed) = self.fetch().read(&cell)?;
+        let Plan::Metric(metric) = &completed.value else { return Ok(None); };
+        let Expr::Lookup { function, receiver, lookup: crate::semantic_plan::Lookup::Inverse } =
+            &metric.expression else { return Ok(None); };
+        let (formula, value) = self.fetch().read(function)?;
+        let Plan::Metric(key) = &value.value else { return Ok(None); };
+        let population = self.population_key(&key.source, &formula)?;
+        let Some((_, recovery)) = self.store.selected_recovery(&population)? else { return Ok(None); };
+        if recovery.parts.is_empty() { return Ok(None); }
+        let current = self.inverse_key_range(receiver, rows)?;
+        let original = self.inverse_key_range(receiver, base)?;
+        Ok((current != original).then_some(current))
+    }
+
+    /// The logical value range of a probe before it chooses recovery parts.
+    /// An explicitly typed literal still has one value, and a product
+    /// carries the ranges of its role values even when the declared type of
+    /// a role is wider.
+    fn inverse_key_range(&mut self, cell: &CellId, rows: RowsId) -> Result<crate::semantic_plan::Type> {
+        if let Some(known) = self.key_ranges.get(&(*cell, rows)) { return Ok(known.clone()); }
+        let Some(declared) = self.declared_value_type(cell)? else {
+            return defect("an inverse probe without a value type");
+        };
+        let dtype = self.type_on_rows(cell, declared, rows)?;
+        if dtype.is_empty()? { return Ok(dtype); }
+        let (_, completed) = self.fetch().read(cell)?;
+        let range = match &completed.value {
+            Plan::Metric(metric) => self.probe_expression_range(&metric.expression, dtype, rows)?,
+            Plan::Literal { expression } => self.probe_expression_range(expression, dtype, rows)?,
+            _ => dtype,
+        };
+        let term = crate::recoverability::term(cell, &mut self.fetch)?;
+        let range = self.probe_term_range(&term, range, rows)?;
+        self.key_ranges.insert((*cell, rows), range.clone());
+        Ok(range)
+    }
+
+    fn probe_term_range(
+        &self,
+        term: &crate::recoverability::Term,
+        dtype: crate::semantic_plan::Type,
+        rows: RowsId,
+    ) -> Result<crate::semantic_plan::Type> {
+        use crate::recoverability::Term;
+        use crate::semantic_plan::{identity::BuiltinKind, Type};
+        let null = Type::builtin(BuiltinKind::Null);
+        let mut dtype = self.type_in_branch(term, dtype, rows)?;
+        if let Term::Tuple(fields) = term {
+            for (name, field) in fields {
+                let Some(projected) = dtype.role_projection(name, &null)? else { continue; };
+                let range = self.probe_term_range(field, projected.dtype, rows)?;
+                dtype = dtype.restrict_projection(std::slice::from_ref(name), &range, &null)?;
+            }
+        }
+        Ok(dtype)
+    }
+
+    fn probe_expression_range(
+        &mut self,
+        expression: &Expr,
+        mut dtype: crate::semantic_plan::Type,
+        rows: RowsId,
+    ) -> Result<crate::semantic_plan::Type> {
+        use crate::semantic_plan::{identity::BuiltinKind, Type};
+        let null = Type::builtin(BuiltinKind::Null);
+        match expression {
+            Expr::Input(cell) => Ok(dtype.restrict(&self.inverse_key_range(cell, rows)?)?),
+            Expr::Node(node) => {
+                match &node.kind {
+                    ExpressionKind::Literal { value } => Ok(dtype.literal(value)?),
+                    ExpressionKind::Null {} => Ok(null),
+                    _ => {
+                        if let Some(fields) = &node.meta.named_fields {
+                            for field in fields {
+                                let Some(projected) = dtype.role_projection(&field.name, &null)? else { continue; };
+                                let range = self.probe_expression_range(&field.value, projected.dtype, rows)?;
+                                dtype = dtype.restrict_projection(std::slice::from_ref(&field.name), &range, &null)?;
+                            }
+                        }
+                        Ok(dtype)
+                    }
+                }
+            }
+            _ => Ok(dtype),
+        }
     }
 
     fn present_rows(&mut self, rows: RowsId) -> Result<RowsId> {
@@ -178,33 +299,14 @@ impl Planner<'_> {
     /// The rows of a lookup with each computed component of the key they
     /// are found by (a decoded property) projected as a column of theirs,
     /// so the lookup joins on columns.
-    fn keyed(&mut self, rows: RowsId, target: &Sql) -> Result<(RowsId, Sql)> {
-        fn columns(
-            value: &Sql,
-            at: &dyn Fn(&str, &Sql) -> Sql,
-            computed: &mut Vec<(String, Sql)>,
-        ) -> Sql {
-            use crate::sql::relation::Expression;
-            if let Expression::Value(ValueOp::Product(shape), parts) = value.0.as_ref() {
-                return Sql::value(
-                    ValueOp::Product(*shape),
-                    parts.iter().map(|part| columns(part, at, computed)),
-                );
-            }
-            if value.as_column().is_some() || value.constant().is_some() {
-                return value.clone();
-            }
-            let name = format!("__typeql_key_{}", computed.len() + 1);
-            computed.push((name.clone(), value.clone()));
-            at(&name, value)
-        }
-        let key = LookupTarget::ComputedKey { rows, value: target.clone() };
+    fn keyed(&mut self, rows: RowsId, target: &Value) -> Result<(RowsId, Value)> {
+        let key = LookupTarget::ComputedKey { rows, value: target.sql.clone() };
         let current = self.rows(rows).clone();
         let Some(alias) = current.alias().map(str::to_owned) else {
             return Ok((rows, target.clone()));
         };
         let mut computed = Vec::new();
-        let target = columns(
+        let target = projected_keys(
             target,
             &|name, value| Sql::column(&alias, name, value.physical(), true),
             &mut computed,
@@ -291,7 +393,11 @@ impl Planner<'_> {
                 .aliased("__value"),
         ]);
         observations.from = Some(crate::sql::relation::From::aliased(stage, alias));
-        let target = self.cte(&observations.query(), "observed")?;
+        let target = self.row_cte(
+            CteRows::Observation { stage: index, column },
+            &observations.query(),
+            "observed",
+        );
         let lookup = Arc::new(Lookup {
             relation: target,
             kind: LookupKind::Temporal { probe, next },
@@ -324,8 +430,8 @@ impl Planner<'_> {
             .or(node.meta.physical_type)
             .ok_or_else(|| crate::CoreError::Internal("set parameter has no SQL carrier".into()))?;
         let member = scalar::recover(&Sql::flatten_value(), PhysicalType::Variant, target)?;
-        let mut set = crate::sql::relation::Select::new(vec![member.aliased("__value")]);
-        set.distinct = true;
+        let mut set = Select::new(vec![member.clone().aliased("__value")]);
+        set.clauses.push(Clause::Group(vec![member]));
         set.inline = true;
         let json = Sql::parameter(
             name,
@@ -335,7 +441,11 @@ impl Planner<'_> {
         set.from = Some(crate::sql::relation::From::plain(
             crate::sql::relation::RelationRef::Flatten(json),
         ));
-        let set = self.cte(&set.query(), "members")?;
+        let set = self.row_cte(
+            CteRows::SetParameter { name: name.to_owned(), carrier: target },
+            &set.query(),
+            "members",
+        );
         let probe = self.expr(formula, probe, rows)?.sql;
         let lookup = Lookup::equal(set, probe.clone(), "__value", false, "member_");
         let matched = Sql::found(&lookup, "__value", probe.physical());
@@ -368,13 +478,13 @@ impl Planner<'_> {
         // when it is found.
         if self.fact_identity(formula, candidate)? {
             let key = self.population_key(candidate_source, formula)?;
-            if let super::value::Shape::Fact { rows: Some(at), .. } = &found.shape {
+            if let super::layout::Access::Fact { rows: Some(at), .. } = &found.shape {
                 if self.rows(*at).optional && self.rows(*at).binding(&key).is_some() {
                     return Ok(found.sql.is_null(true));
                 }
             }
             // A known base decides membership without enumerating that base.
-            if let super::value::Shape::Fact {
+            if let super::layout::Access::Fact {
                 base: Some(base), ..
             } = &found.shape
             {
@@ -406,215 +516,43 @@ impl Planner<'_> {
         candidate: &Expr,
         source: &Source,
     ) -> Result<Sql> {
-        let mut candidates = Vec::new();
-        for scope in self.rows_of(formula, source, &[])? {
-            let member = self.expr(formula, candidate, scope.rows)?;
-            candidates.push((member, scope));
-        }
-        // The members and the probe are laid out alike.
-        let mut values = candidates
-            .iter()
-            .map(|(member, _)| member.clone())
-            .collect::<Vec<_>>();
-        values.push(probe.clone());
-        let mut laid = self.alike(&values);
-        let probe_sql = laid.pop().expect("the probe");
-        let mut parts = Vec::new();
-        for ((_, mut scope), member) in candidates.into_iter().zip(laid) {
-            scope.conditions.push(member.clone().is_null(true));
-            parts.push((vec![member.aliased("__value_1")], scope));
-        }
-        // One select of the distinct members, or the distinct members of the
-        // union of the parts' selects.
-        let relation = if parts.len() == 1 {
-            let (projection, scope) = parts.pop().expect("one part");
-            let mut select = crate::sql::relation::Select::new(projection);
-            select.distinct = true;
-            let query = self.select_from(select, scope, Vec::new())?;
-            self.cte(&query, "members")?
-        } else {
-            let mut selects = Vec::new();
-            for (projection, scope) in parts {
-                selects.push(self.select(projection, scope)?);
+        let population = self.population_key(source, formula)?;
+        let unique = self.fact_identity(formula, candidate)?;
+        let probe_bases = probe.bases();
+        let mut matches = Vec::new();
+        for mut scope in self.rows_of(formula, source, &[])? {
+            if unique && !probe.can_name_part(self.rows(scope.rows).part.as_deref()) {
+                continue;
             }
-            self.cte(
-                &crate::sql::relation::Query::union(selects, false),
-                "members",
-            )?
-        };
-        let lookup = Lookup::equal(relation, probe_sql.clone(), "__value_1", false, "member_");
-        let matched = Sql::found(&lookup, "__value_1", probe_sql.physical());
+            let member = self.expr(formula, candidate, scope.rows)?;
+            if let super::layout::Access::Fact { rows: Some(member_rows), .. } = &member.shape {
+                if !probe.can_name_part(self.rows(*member_rows).part.as_deref()) { continue; }
+            }
+            let member_bases = member.bases();
+            if !probe_bases.is_empty() && !member_bases.is_empty()
+                && !member_bases.iter().any(|base| probe_bases.contains(base))
+            {
+                continue;
+            }
+            let (probe, member) = self.meet(probe, &member);
+            scope.conditions.push(member.clone().is_null(true));
+            let identity = CteRows::Members {
+                population: population.clone(),
+                rows: scope.rows,
+                key: member.clone(),
+            };
+            let select = Select::new(vec![member.clone().aliased("__value_1")]);
+            let clauses = if unique { Vec::new() } else { vec![Clause::Group(vec![member])] };
+            let query = self.select_from(select, scope, clauses)?;
+            let relation = self.row_cte(identity, &query, "members");
+            let carrier = probe.physical();
+            let lookup = Lookup::equal(relation, probe, "__value_1", false, "member_");
+            let matched = Sql::found(&lookup, "__value_1", carrier);
+            matches.push(matched.is_null(true));
+        }
         Ok(Sql::case(
-            [(probe_sql.is_null(false), Sql::null())],
-            matched.is_null(true),
+            [(super::layout::missing(probe, false), Sql::null())],
+            Sql::predicates(false, true, matches),
         ))
     }
-}
-
-/// The join keys of a lookup of `probe` on the stored key `target`: one
-/// column, or a tuple matched component by component. A component the
-/// target holds as a literal is a condition on the probe; `None` when a
-/// literal component never matches.
-struct LookupKeys {
-    keys: Vec<JoinKey>,
-    tests: Vec<Sql>,
-    witness: Option<(String, PhysicalType)>,
-}
-
-fn lookup_keys(target: &Sql, probe: &Sql) -> Result<Option<LookupKeys>> {
-    use crate::sql::relation::{Expression, Shape};
-
-    fn parts(value: &Sql) -> Option<(Shape, Vec<Sql>)> {
-        match value.0.as_ref() {
-            Expression::Value(ValueOp::Product(shape), parts) => Some((*shape, parts.clone())),
-            Expression::Value(ValueOp::Scalar { .. }, inner) => parts(&inner[0]),
-            Expression::Value(ValueOp::Case, arms) if arms.len() == 3 && always_null(&arms[2]) => {
-                let (shape, components) = parts(&arms[1])?;
-                Some((
-                    shape,
-                    components
-                        .into_iter()
-                        .map(|part| Sql::case([(arms[0].clone(), part)], Sql::null()))
-                        .collect(),
-                ))
-            }
-            _ => None,
-        }
-    }
-
-    fn align(
-        target: &Sql,
-        probe: &Sql,
-        leaves: &mut Vec<(Sql, Sql)>,
-        conditions: &mut Vec<Sql>,
-    ) -> bool {
-        let Some((shape, components)) = parts(target) else {
-            leaves.push((target.clone(), probe.clone()));
-            return true;
-        };
-        let values = if let Some((_, values)) = parts(probe) {
-            if components.len() != values.len() {
-                return false;
-            }
-            values
-        } else if probe.physical() == PhysicalType::Variant {
-            // A stored product column is decoded by position. Its
-            // logical roles were checked before the key reaches SQL.
-            let present = Sql::value(ValueOp::ShapeMatches(shape), [probe.clone()]);
-            let present = match shape {
-                Shape::Product { roles: Some(_), arity } => {
-                    let positional = Shape::Product { roles: None, arity };
-                    Sql::predicates(false, true, [
-                        present,
-                        Sql::value(ValueOp::ShapeMatches(positional), [probe.clone()]),
-                    ])
-                }
-                _ => present,
-            };
-            conditions.push(present);
-            (0..components.len())
-                .map(|position| {
-                    Sql::value(
-                        ValueOp::Field { position, carrier: PhysicalType::Variant },
-                        [probe.clone()],
-                    )
-                })
-                .collect()
-        } else {
-            return false;
-        };
-        components
-            .iter()
-            .zip(values)
-            .all(|(stored, value)| align(stored, &value, leaves, conditions))
-    }
-
-    let tuple = parts(target).is_some();
-    if !tuple && target.as_column().is_none() {
-        return super::unsupported("an inverse of a computed key");
-    }
-    let mut pairs = Vec::new();
-    let mut keys = Vec::new();
-    let mut conditions = Vec::new();
-    if !align(target, probe, &mut pairs, &mut conditions) {
-        return Ok(None);
-    }
-    for (stored, value) in pairs {
-        if let Some(literal) = stored.constant() {
-            match value.constant() {
-                Some(other) if other == literal => {}
-                Some(_) => return Ok(None),
-                None => conditions.push(Sql::value(ValueOp::Equal(false), [value, stored.clone()])),
-            }
-            continue;
-        }
-        let Some(column) = stored.as_column().cloned() else {
-            return defect("an inverse of a computed key component");
-        };
-        // An exact conversion to the stored kind; otherwise SQL compares the
-        // values as they are.
-        let value = if tuple
-            && value.physical() == PhysicalType::Variant
-            && column.physical != PhysicalType::Variant
-        {
-            // Comparing an Integer column with a Number payload widens
-            // the column. Converting the payload to Integer could round it.
-            let carrier = if column.physical == PhysicalType::Int {
-                PhysicalType::Decimal
-            } else {
-                column.physical
-            };
-            let selected = scalar::refine(&value, PhysicalType::Variant, carrier, None)?;
-            // The carrier projection is null on a different alternative
-            // as well as on null itself. Keep those cases distinct when
-            // a null component could match the stored key.
-            if column.nullable {
-                conditions.push(Sql::predicates(
-                    false,
-                    true,
-                    [value.is_null(false), selected.clone().is_null(true)],
-                ));
-            }
-            selected
-        } else if value.physical() == column.physical || value.is_literal_null() {
-            value
-        } else {
-            match (
-                value.physical().conversion(column.physical),
-                column.physical.conversion(value.physical()),
-            ) {
-                (scalar::Conversion::Exact, _) => {
-                    scalar::widen(&value, value.physical(), column.physical)?
-                }
-                // The relational equality widens the stored side instead.
-                (_, scalar::Conversion::Exact) => value,
-                _ => return Ok(None),
-            }
-        };
-        let null_safe = tuple && column.nullable && value.nullable();
-        keys.push((value, column.name, null_safe, column.physical));
-    }
-    if keys.is_empty() {
-        return super::unsupported("an inverse of a key without stored columns");
-    }
-    // Components of a tuple compare null-safely (a tuple with a null
-    // component is still a fact).
-    let multi_column = keys.len() > 1;
-    let witness = keys
-        .iter()
-        .find(|(probe, _, null_safe, _)| !(*null_safe || multi_column) || !probe.nullable())
-        .map(|(_, column, _, carrier)| (column.clone(), *carrier));
-    let keys = keys
-        .into_iter()
-        .map(|(value, column, null_safe, _)| JoinKey {
-            probe: value,
-            column,
-            null_safe: null_safe || multi_column,
-        })
-        .collect();
-    Ok(Some(LookupKeys {
-        keys,
-        tests: conditions,
-        witness,
-    }))
 }

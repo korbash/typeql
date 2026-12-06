@@ -463,6 +463,7 @@ pub(crate) enum SqlSyntax {
     IsProduct,
     Cast(crate::model::PhysicalType),
     Number,
+    TryText(crate::sets::TextParser),
     Timestamp,
     ConvertTimezone,
     Tuple,
@@ -630,6 +631,10 @@ builtins! {
         CastTime => "cast_time", "TimeOfDay", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Time);
         CastTimestamp => "cast_timestamp", "Time", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Timestamp);
         ToDate => "to_date", "Date", 1, 2, SqlSyntax::Conversion;
+        TryDateText => "try_date_text", "Date", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Date);
+        TryTimeText => "try_time_text", "TimeOfDay", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::TimeOfDay);
+        TryTimestampText => "try_timestamp_text", "Time", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Time);
+        TryBooleanText => "try_boolean_text", "Bool", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Bool);
         ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Conversion;
         ToDouble => "to_double", "Number", 1, 1, SqlSyntax::Conversion;
         ToTimestampTz => "to_timestamp_tz", "Time", 1, 1, SqlSyntax::Conversion;

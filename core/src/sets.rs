@@ -48,16 +48,112 @@ pub(crate) enum Predicate {
         unit: Option<Unit>,
         step: Option<f64>,
     },
+    NonZero,
+    Text(TextParser),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub(crate) enum TextParser {
+    Date,
+    Number,
+    Integer,
+    Time,
+    TimeOfDay,
+    Bool,
+}
+
+impl TextParser {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Date, Self::Number, Self::Integer, Self::Time, Self::TimeOfDay, Self::Bool,
+    ];
+
+    pub(crate) fn target(self) -> &'static str {
+        match self {
+            Self::Date => "Date",
+            Self::Number => "Number",
+            Self::Integer => "Integer",
+            Self::Time => "Time",
+            Self::TimeOfDay => "TimeOfDay",
+            Self::Bool => "Bool",
+        }
+    }
+
+    pub(crate) fn for_target(
+        target: &crate::semantic_plan::Type,
+        types: &crate::temporal::Types,
+    ) -> Option<Self> {
+        Self::ALL.into_iter().find(|parser| types.get(parser.target()) == Some(target))
+    }
+
+    pub(crate) fn refinement(self) -> crate::semantic_plan::Type {
+        use crate::semantic_plan::{identity::BuiltinKind, Type};
+        let parent = match self {
+            Self::Integer => Self::Number.refinement(),
+            _ => Type::builtin(BuiltinKind::String),
+        };
+        Type::refined(parent, Predicate::Text(self))
+    }
+
+    fn accepts(self, text: &str) -> bool {
+        match self {
+            Self::Date => {
+                text.len() == 10
+                    && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                        .is_ok_and(|date| date.format("%Y-%m-%d").to_string() == text)
+            }
+            Self::Number | Self::Integer => {
+                let text = text.trim();
+                text.parse::<f64>().is_ok_and(f64::is_finite)
+                    && (self == Self::Number || decimal_is_integral(text))
+            }
+            Self::Time => crate::temporal::normalize_timestamp(text.trim()).is_some(),
+            Self::TimeOfDay => {
+                use chrono::{NaiveTime, Timelike};
+                let text = text.trim();
+                NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
+                    .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
+                    .is_ok_and(|time| time.nanosecond() < 1_000_000_000)
+            }
+            Self::Bool => matches!(
+                text.to_ascii_lowercase().as_str(),
+                "true" | "t" | "yes" | "y" | "on" | "1" | "false" | "f" | "no" | "n" | "off" | "0"
+            ),
+        }
+    }
+}
+
+fn decimal_is_integral(text: &str) -> bool {
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+    let integral_digits = mantissa.bytes().rev().filter(u8::is_ascii_digit);
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return integral_digits.clone().all(|digit| digit == b'0');
+    };
+    let fraction = mantissa.split_once('.').map_or(0, |(_, digits)| digits.len());
+    let fractional_places = (fraction as i64 - i64::from(exponent)).max(0);
+    integral_digits.take(fractional_places as usize).all(|digit| digit == b'0')
+}
+
+#[test]
+fn integer_text_membership_keeps_the_decimal_fraction() {
+    assert!(TextParser::Integer.accepts("-20.0"));
+    assert!(TextParser::Integer.accepts("2e3"));
+    assert!(TextParser::Integer.accepts("1.2e1"));
+    assert!(!TextParser::Integer.accepts("9007199254740992.1"));
+    assert!(!TextParser::Integer.accepts("1e-500"));
 }
 
 impl std::hash::Hash for Predicate {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
-        if let Self::Temporal { kind, unit, step } = self {
-            kind.hash(state);
-            unit.hash(state);
-            step.map(|step| if step == 0. { 0 } else { step.to_bits() })
-                .hash(state);
+        match self {
+            Self::Temporal { kind, unit, step } => {
+                kind.hash(state);
+                unit.hash(state);
+                step.map(|step| if step == 0. { 0 } else { step.to_bits() })
+                    .hash(state);
+            }
+            Self::Text(parser) => parser.hash(state),
+            _ => {}
         }
     }
 }
@@ -71,8 +167,10 @@ impl Predicate {
         unit: Option<&str>,
         step: Option<f64>,
     ) -> Result<Self> {
-        if predicate == Some("integer") {
-            return Ok(Self::Integer);
+        match predicate {
+            Some("integer") => return Ok(Self::Integer),
+            Some("nonzero") => return Ok(Self::NonZero),
+            _ => {}
         }
         let kind = match temporal {
             Some("instant") => Kind::Instant,
@@ -153,6 +251,8 @@ impl<T> Node<T> {
 
 pub(crate) fn accepts(predicate: Predicate, number: Option<f64>, text: Option<&str>) -> bool {
     let unit = match predicate {
+        Predicate::NonZero => return number.is_some_and(|value| value.is_finite() && value != 0.0),
+        Predicate::Text(parser) => return text.is_some_and(|value| parser.accepts(value)),
         Predicate::Integer => {
             return number.is_some_and(|value| value.is_finite() && value.fract() == 0.);
         }

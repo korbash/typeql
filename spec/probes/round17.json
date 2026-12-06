@@ -57,7 +57,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i02_cube_fact_role": {
     "status": "ok",
@@ -249,17 +249,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 5,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i04_image_of_image": {
     "status": "ok",
@@ -299,7 +289,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i05_show_fact_ref": {
     "status": "ok",
@@ -589,7 +579,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i08_published_image_fields": {
     "status": "ok",
@@ -639,7 +629,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i09_union_id_image": {
     "status": "ok",
@@ -1090,7 +1080,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {"joins":6,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP3\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_INT2\"":1,"\"fixture\".\"T_PAIRI\"":1,"\"fixture\".\"T_STR\"":1}}
+    "metrics": {"joins":10,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP3\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_INT2\"":1,"\"fixture\".\"T_PAIRI\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i12_relation_then_aggregate": {
     "status": "ok",
@@ -1140,7 +1130,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
+    "metrics": {"joins":8,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i13_dyn_tag_map_image": {
     "status": "ok",
@@ -1180,16 +1170,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 4,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_INT2\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":6,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_INT2\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i14_group_by_union_id": {
     "status": "ok",
@@ -2144,15 +2125,7 @@
         5
       ]
     ],
-    "metrics": {
-      "joins": 3,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:517c91726d71": 2,
-        "inline:63035df5462c": 1,
-        "inline:a1bcc3995fdc": 2
-      }
-    }
+    "metrics": {"joins":4,"grouping_sets":0,"reads":{"inline:517c91726d71":2,"inline:63035df5462c":1,"inline:a1bcc3995fdc":2}}
   },
   "k03d_show_fact_int_number": {
     "status": "ok",
@@ -2610,7 +2583,7 @@
         11
       ]
     ],
-    "metrics": {"joins":3,"grouping_sets":0,"reads":{"inline:63035df5462c":1,"inline:96b7db079073":1,"inline:d69ee10d41d4":1}}
+    "metrics": {"joins":4,"grouping_sets":0,"reads":{"inline:63035df5462c":1,"inline:96b7db079073":1,"inline:d69ee10d41d4":1}}
   },
   "k08_union_component_ref_value": {
     "status": "ok",

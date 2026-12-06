@@ -666,7 +666,7 @@ pub(in crate::sql) fn temporal_lookup(
         Sql::bool(true).aliased("__probe"),
     ]);
     probes.from = Some(From::aliased(input, "p"));
-    probes.distinct = true;
+    probes.clauses.push(Clause::Group(vec![probe.clone()]));
     probes
         .clauses
         .push(Clause::Where(vec![probe.is_null(true)]));

@@ -1,7 +1,7 @@
 //! Populations as rows: a recovered population is read from the table or
 //! catalog its recovery selects; its filters are conditions on the rows.
-use super::scope::{Binding, PopulationRows, ProductRole, Rows, RowsId, Scope};
-use super::value::Value;
+use super::scope::{Binding, CteRows, PopulationRows, ProductRole, Rows, RowsId, Scope};
+use super::layout::Value;
 use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
 use crate::model::{Column, StorageKind};
@@ -266,7 +266,7 @@ impl Planner<'_> {
                     scope.first_fallible_filter = Some(condition.clone());
                 } else {
                     condition = self
-                        .on_population(super::value::Value::plain(condition), &scope)
+                        .on_population(super::layout::Value::plain(condition), &scope)
                         .sql;
                     // The latest guarded result subsumes earlier fallible tests.
                     // Total conjuncts remain independent scan predicates.
@@ -301,6 +301,11 @@ impl Planner<'_> {
             }
         }
         scope.rows = self.filtered(scope.rows);
+        scope.rows = self.premise(scope.rows, predicate, true)?;
+        for (_, conjunct) in &conjuncts {
+            if matches!(predicate, Expr::Input(original) if matches!(conjunct, Expr::Input(term) if original == term)) { continue; }
+            scope.rows = self.premise(scope.rows, conjunct, true)?;
+        }
         Ok(scope)
     }
 
@@ -369,16 +374,7 @@ impl Planner<'_> {
                         combined
                     }
                 };
-                let fact = Value {
-                    sql: Sql::value(
-                        crate::sql::relation::ValueOp::Product(layout),
-                        [left_fact.sql.clone(), right_fact.sql.clone()],
-                    ),
-                    shape: super::value::Shape::Tuple(
-                        layout,
-                        vec![left_fact.clone(), right_fact.clone()],
-                    ),
-                };
+                let fact = self.construct_product(layout, vec![left_fact.clone(), right_fact.clone()]);
                 combined.rows = self.bind(combined.rows, key, Binding::Product { fact });
                 scopes.push(combined);
             }
@@ -426,11 +422,7 @@ impl Planner<'_> {
         }
         .population_key()?;
         if side_key == unit || side_key == nominal_unit {
-            let fact = Sql::value(
-                crate::sql::relation::ValueOp::Product(crate::sql::relation::Shape::Unit),
-                [],
-            );
-            return Ok(vec![(None, Value::plain(fact))]);
+            return Ok(vec![(None, Value::unit())]);
         }
         let mut sides = Vec::new();
         self.product_path.push(ProductRole {
@@ -801,21 +793,26 @@ impl Planner<'_> {
         let physical = laid[0].physical();
         // The fact read back keeps the shape the members share: the tagged
         // layout of facts of several bases, else the shape of a member.
-        let template = match super::value::alike_tagged(&facts) {
+        let template = match super::layout::alike_tagged(&facts) {
             true => Value {
                 sql: laid[0].clone(),
-                shape: super::value::Shape::Tagged,
+                shape: super::layout::Access::EncodedIdentity,
             },
             false => Value {
                 sql: laid[0].clone(),
-                shape: facts[0].shape.clone(),
+                shape: facts[0].clone().without_part_proof().shape,
             },
         };
         let mut selects = Vec::new();
         for ((scope, _), fact) in inputs.into_iter().zip(laid) {
             selects.push(self.select(vec![fact.aliased("value")], scope)?);
         }
-        let relation = self.cte(&Query::union(selects, false), "facts")?;
+        let inputs = self.cte(&Query::union(selects, true), "fact_inputs")?;
+        let fact = Sql::column("f", "value", physical, true);
+        let mut unique = Select::new(vec![fact.clone().aliased("value")]);
+        unique.from = Some(From::aliased(inputs, "f"));
+        unique.clauses.push(Clause::Group(vec![fact]));
+        let relation = self.cte(&unique.query(), "facts")?;
         let alias = self.alias("q");
         let mut rows = Rows::new(
             relation,
@@ -917,7 +914,7 @@ impl Planner<'_> {
                 .is_some_and(|column| Some(column.relation.as_str()) == alias.as_deref())
                 && value.physical() == PhysicalType::Timestamp
         };
-        let free = super::value::constant;
+        let free = super::layout::constant;
         let read = current
             .bindings
             .iter()
@@ -973,7 +970,7 @@ impl Planner<'_> {
     /// The one row of the Unit population.
     fn unit(&mut self, key: String) -> Scope {
         let row = Select::new(vec![Sql::bool(true).aliased("value")]);
-        let relation = self.name_cte(&row.query(), "unit");
+        let relation = self.row_cte(CteRows::Unit, &row.query(), "unit");
         let alias = self.alias("q");
         let rows = Rows::new(
             relation,
@@ -1262,8 +1259,7 @@ impl Planner<'_> {
         source: &RelationRef,
         alias: &str,
         predicates: Vec<Sql>,
-        project_guard: bool,
-    ) -> Result<Option<(RelationRef, Option<String>)>> {
+    ) -> Result<Option<RelationRef>> {
         let read =
             self.reads.reads.get(binding).ok_or_else(|| {
                 crate::CoreError::Internal("filter of an unregistered read".into())
@@ -1293,26 +1289,11 @@ impl Planner<'_> {
                 predicate
             })
             .collect();
-        let guard = project_guard.then(|| {
-            let mut column = "__typeql_read_guard".to_owned();
-            while read.members.contains_key(&column) {
-                column.push('_');
-            }
-            column
-        });
-        if let Some((name, _, existing)) = read
-            .variants
-            .iter_mut()
-            .find(|(_, conditions, _)| conditions == &predicates)
-        {
-            if existing.is_none() {
-                *existing = guard.clone();
-            }
-            return Ok(Some((RelationRef::Cte(name.clone()), guard)));
+        if let Some((name, _)) = read.variants.iter().find(|(_, conditions)| conditions == &predicates) {
+            return Ok(Some(RelationRef::Cte(name.clone())));
         }
-        read.variants
-            .push((name.clone(), predicates, guard.clone()));
-        Ok(Some((RelationRef::Cte(name), guard)))
+        read.variants.push((name.clone(), predicates));
+        Ok(Some(RelationRef::Cte(name)))
     }
 
     /// The stored value of a column as it is, without reading its kinds.
@@ -1375,7 +1356,7 @@ struct Read {
     raw: std::collections::BTreeSet<String>,
     /// Reads of the same table with predicates in the scan: name and
     /// predicates over the table's columns.
-    variants: Vec<(String, Vec<Sql>, Option<String>)>,
+    variants: Vec<(String, Vec<Sql>)>,
 }
 
 enum ReadStorage {
@@ -1401,7 +1382,7 @@ impl Reads {
                 let variants = read
                     .variants
                     .iter()
-                    .filter(|(name, _, _)| used.contains(name))
+                    .filter(|(name, _)| used.contains(name))
                     .collect::<Vec<_>>();
                 let unfiltered = used.contains(&read.name);
                 let mut ctes = Vec::new();
@@ -1421,13 +1402,13 @@ impl Reads {
                                 .cloned(),
                         );
                     }
-                    let base = read.query(&common, None)?;
+                    let base = read.query(&common)?;
                     if !variants.is_empty() {
                         forwarded = base.forward_projection(alias)?;
                     }
                     ctes.push((read.name.clone(), base));
                 }
-                for (name, predicates, guard) in variants {
+                for (name, predicates) in variants {
                     let input = if share {
                         let raw = match &read.storage {
                             ReadStorage::Table(table) => crate::sql::table_alias(table),
@@ -1450,35 +1431,14 @@ impl Reads {
                         let mut select = Select::new(forwarded.clone());
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
-                        if let Some(guard) = guard {
-                            let predicate = if residual.is_empty() {
-                                Sql::bool(true)
-                            } else {
-                                Sql::predicates(true, false, residual)
-                            };
-                            select.projection.push(predicate.aliased(guard));
-                        } else if !residual.is_empty() {
+                        if !residual.is_empty() {
                             select.clauses.push(Clause::Where(residual));
                         }
                         select.query()
                     } else {
-                        read.query(predicates, guard.as_deref())?
+                        read.query(predicates)?
                     };
-                    if let Some(guard) = guard {
-                        let input_name = format!("{name}_guard");
-                        ctes.push((input_name.clone(), input));
-                        let mut filtered = Select::new(vec![Sql::all_columns("scan")]);
-                        filtered.from = Some(From::aliased(RelationRef::Cte(input_name), "scan"));
-                        filtered.clauses.push(Clause::Where(vec![Sql::column(
-                            "scan",
-                            guard,
-                            PhysicalType::Bool,
-                            true,
-                        )]));
-                        ctes.push((name.clone(), filtered.query()));
-                    } else {
-                        ctes.push((name.clone(), input));
-                    }
+                    ctes.push((name.clone(), input));
                 }
                 Ok(ctes)
             })
@@ -1488,7 +1448,7 @@ impl Reads {
 }
 
 #[test]
-fn shared_scan_guard_forwards_columns_through_its_value_stage() {
+fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
     use crate::formula::Operator;
 
     let members = ["id", "amount"]
@@ -1523,7 +1483,6 @@ fn shared_scan_guard_forwards_columns_through_its_value_stage() {
                 variants: vec![(
                     "filtered".into(),
                     vec![positive, small],
-                    Some("guard".into()),
                 )],
             },
         )]),
@@ -1568,7 +1527,6 @@ impl Read {
     fn query(
         &self,
         predicates: &[Sql],
-        guard: Option<&str>,
     ) -> std::result::Result<Query, crate::CoreError> {
         let demanded = self
             .demanded
@@ -1592,10 +1550,6 @@ impl Read {
                 projection.extend(self.stored(&raw)?);
                 if projection.is_empty() {
                     projection.push(Sql::int(1).aliased("__row"));
-                }
-                if let Some(guard) = guard {
-                    projection
-                        .push(Sql::predicates(true, false, predicates.to_vec()).aliased(guard));
                 }
                 let mut select = Select::new(projection);
                 select.from = Some(From::aliased(RelationRef::Table(table.clone()), &alias));

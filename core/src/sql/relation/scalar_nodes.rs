@@ -164,13 +164,16 @@ pub(in crate::sql) enum Unary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::sql) enum Binary {
     Operator(Operator),
+    NonzeroDivision,
     NullSafe,
 }
 
 impl Binary {
-    pub(in crate::sql) fn may_raise(self) -> bool {
-        // Placement does not account for overflow of addition, subtraction or multiplication.
+    pub(in crate::sql) fn may_raise(self, args: &[Sql]) -> bool {
+        // Placement does not account for numeric overflow. A raw divisor
+        // that is known nonzero (by type or literal) cannot reject a row.
         matches!(self, Self::Operator(Operator::Divide | Operator::Modulo))
+            && !args.get(1).is_some_and(Sql::nonzero_literal)
     }
 }
 
@@ -228,7 +231,7 @@ impl NativeOp {
                 if matches!(args, [zone, time]
                     if matches!(zone.constant(), Some(Literal::Text(zone)) if zone == "UTC")
                         && matches!(time.physical(), P::Date | P::Timestamp)) => false,
-            Self::Binary { op, .. } => op.may_raise(),
+            Self::Binary { op, .. } => op.may_raise(args),
             Self::Call(call) => match call {
                 // Typed numeric ABS preserves the range of Snowflake NUMBER
                 // (symmetric +/- 10^p-1) and floating point values.
@@ -260,9 +263,8 @@ impl NativeOp {
                 | Call::Trim
                 | Call::Typeof
                 | Call::Upper => false,
-                // Snowflake documents range errors for rounding, including
-                // FLOOR/CEIL; MOD can divide by zero. Keep their guards.
-                Call::Floor | Call::Ceil | Call::Round | Call::Mod => true,
+                Call::Floor | Call::Ceil | Call::Round => false,
+                Call::Mod => Binary::Operator(Operator::Modulo).may_raise(args),
                 // An unclassified operation is fallible; new calls cannot be
                 // moved across evaluation guards without an explicit decision.
                 _ => true,
@@ -276,11 +278,7 @@ impl NativeOp {
             | Self::Coalesce
             | Self::Window { .. }
             | Self::Order { .. } => false,
-            Self::Unary { op: Unary::Not, .. } => false,
-            Self::Unary {
-                op: Unary::Negative,
-                ..
-            } => true,
+            Self::Unary { .. } => false,
         }
     }
 
@@ -300,6 +298,7 @@ impl NativeOp {
             | Self::Parenthesized
             | Self::Window { .. }
             | Self::Order { .. } => args[0].physical(),
+            Self::Binary { op: Binary::NonzeroDivision, .. } => P::Decimal,
             Self::Binary {
                 op: Binary::Operator(op),
                 ..

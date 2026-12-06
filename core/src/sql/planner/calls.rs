@@ -1,16 +1,28 @@
 //! Scalar calls of a formula: the operation table (`operations::SqlCall`)
 //! names the call and chooses its SQL syntax; the physical type of every
 //! operand comes from its translated node.
-use super::scope::RowsId;
+use super::{parts::OperandProof, scope::RowsId};
 use super::{defect, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
 use crate::operations::{SqlCall, SqlSyntax};
 use crate::semantic_plan::Expr;
+use crate::sets::TextParser;
 use crate::sql::relation::{Call, ValueOp};
 use crate::sql::{scalar, scalar::PhysicalType, Sql};
 use crate::storage::CellFormula;
 
 impl Planner<'_> {
+    fn text_promise(&mut self, operands: &[Expr], parser: TextParser, rows: RowsId) -> Result<OperandProof> {
+        use crate::semantic_plan::{Type, identity::BuiltinKind};
+        let [operand] = operands else {
+            return Ok(OperandProof::Unknown);
+        };
+        let promise = parser.refinement();
+        self.operand_proof(operand, rows, |dtype| {
+            dtype.without_null(&Type::builtin(BuiltinKind::Null))?.subtype(&promise)
+        })
+    }
+
     pub(super) fn call(
         &mut self,
         formula: &CellFormula,
@@ -65,17 +77,30 @@ impl Planner<'_> {
                 let source = arg(0)?.physical();
                 if target == PhysicalType::Text && source == PhysicalType::Date {
                     super::display::text_of(arg(0)?.clone())?
+                } else if (source, target) == (PhysicalType::Text, PhysicalType::Bool)
+                    && self.text_promise(operands, TextParser::Bool, rows)? == OperandProof::Declared
+                {
+                    scalar::proven_text_cast(arg(0)?, target)
                 } else {
                     scalar::model_cast(arg(0)?, source, target, None)?
                 }
             }
             SqlSyntax::Conversion => {
-                scalar::named_physical_conversion(name, &args).ok_or_else(|| {
+                let parser = match name {
+                    "to_date" => Some(TextParser::Date),
+                    "to_time" => Some(TextParser::TimeOfDay),
+                    _ => None,
+                };
+                let proven = match parser {
+                    Some(parser) => self.text_promise(operands, parser, rows)? == OperandProof::Declared,
+                    None => false,
+                };
+                scalar::named_physical_conversion(name, &args, proven).ok_or_else(|| {
                     crate::CoreError::Internal("conversion outside the conversion table".into())
                 })?
             }
             SqlSyntax::NumberText => {
-                crate::sql::scalar_display_text(arg(0)?, &[crate::model::StorageKind::Number])?
+                crate::sql::scalar_display_text(arg(0)?, &[crate::model::StorageKind::Number], false)?
             }
             // The text of a value read from a mixed (VARIANT) carrier.
             SqlSyntax::Text => match arg(0)?.physical() {
@@ -86,7 +111,17 @@ impl Planner<'_> {
             SqlSyntax::Variant => Sql::value(ValueOp::Variant, [arg(0)?.clone()]),
             SqlSyntax::TypeName => arg(0)?.clone().type_name(),
             SqlSyntax::IsProduct => Sql::value(ValueOp::IsProduct, [arg(0)?.clone()]),
-            SqlSyntax::Number => scalar::parse_number(arg(0)?, args.get(1))?,
+            SqlSyntax::Number => {
+                use scalar::CastMode;
+                let proof = self.text_promise(operands, TextParser::Number, rows)?;
+                let mode = match proof {
+                    OperandProof::Declared => CastMode::Proven,
+                    OperandProof::OnRows => CastMode::Checked,
+                    OperandProof::Unknown => CastMode::Try,
+                };
+                scalar::parse_number(arg(0)?, args.get(1), mode)?
+            }
+            SqlSyntax::TryText(parser) => scalar::try_text(arg(0)?, parser)?,
             SqlSyntax::Timestamp => {
                 if operands.len() == 1 {
                     if let Some(utc) = literal(0)
@@ -97,7 +132,12 @@ impl Planner<'_> {
                         return Ok(scalar::timestamp_literal(&utc));
                     }
                 }
-                scalar::timestamp_text(arg(0)?, args.get(1))
+                let mode = if self.text_promise(operands, TextParser::Time, rows)? == OperandProof::Declared {
+                    scalar::CastMode::Proven
+                } else {
+                    scalar::CastMode::Checked
+                };
+                scalar::timestamp_text(arg(0)?, args.get(1), mode)
             }
             SqlSyntax::ConvertTimezone => {
                 Sql::call(Call::ConvertTimezone, [arg(1)?.clone(), arg(0)?.clone()])

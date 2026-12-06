@@ -165,6 +165,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -195,7 +201,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -675,6 +681,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -705,7 +717,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -1216,6 +1228,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -1246,7 +1264,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2009,6 +2027,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -2039,7 +2063,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2230,7 +2254,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2247,7 +2271,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2264,7 +2288,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2281,7 +2305,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2298,7 +2322,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2315,7 +2339,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -2475,6 +2499,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -2505,7 +2535,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -3423,6 +3453,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -3453,7 +3489,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -3981,6 +4017,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -4011,7 +4053,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4202,7 +4244,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4219,7 +4261,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4236,7 +4278,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4253,7 +4295,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4270,7 +4312,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4287,7 +4329,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4534,6 +4576,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -4564,7 +4612,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -4742,6 +4790,12 @@
       {
         "isIncomplete": false,
         "items": [
+          {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
           {
             "detail": "Number",
             "kind": 7,
@@ -4950,7 +5004,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Bool`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Bool`\n\nDeclared at [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Binding:** [`typeql.Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5075,6 +5129,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -5105,7 +5165,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5457,7 +5517,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Time`\n\nDeclared at [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Binding:** [`typeql.Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Time`\n\nDeclared at [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -5582,6 +5642,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -5612,7 +5678,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -5994,7 +6060,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Hours`\n\nDeclared at [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\n**Binding:** [`typeql.Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Hours`\n\nDeclared at [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\n**Binding:** [`typeql.Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `avg()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6119,6 +6185,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -6149,7 +6221,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -6542,7 +6614,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Time`\n\nDeclared at [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Binding:** [`typeql.Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Time`\n\nDeclared at [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -6667,6 +6739,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -6697,7 +6775,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7134,6 +7212,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -7164,7 +7248,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -7644,6 +7728,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -7674,7 +7764,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -8142,6 +8232,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -8172,7 +8268,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -8562,6 +8658,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -8592,7 +8694,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -9185,6 +9287,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -9215,7 +9323,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -9976,6 +10084,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -10006,7 +10120,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -10790,6 +10904,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -10820,7 +10940,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -12535,6 +12655,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -12565,7 +12691,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -12965,6 +13091,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -12995,7 +13127,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -13465,6 +13597,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -13495,7 +13633,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -13965,6 +14103,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -13995,7 +14139,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -14429,6 +14573,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -14459,7 +14609,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -17906,7 +18056,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`stored.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`stored.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -18367,7 +18517,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\nDeclared at [`stored.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\nDeclared at [`stored.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -19998,6 +20148,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -20028,7 +20184,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -21408,6 +21564,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -21438,7 +21600,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -23183,6 +23345,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -23213,7 +23381,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -24980,6 +25148,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -25010,7 +25184,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -26102,6 +26276,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -26132,7 +26312,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -27347,6 +27527,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -27377,7 +27563,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -29238,6 +29424,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -29268,7 +29460,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -30705,6 +30897,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -30735,7 +30933,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -32367,6 +32565,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -32397,7 +32601,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -33666,6 +33870,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -33696,7 +33906,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -36857,6 +37067,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -36887,7 +37103,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -39785,7 +40001,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -39829,7 +40045,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -40578,7 +40794,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -40622,7 +40838,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -42402,6 +42618,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -42432,7 +42654,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -43209,7 +43431,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Second`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Second`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`second`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.second`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Second`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Second`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`second`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.second`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -43550,7 +43772,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -44361,7 +44583,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`minute`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.minute`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`minute`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.minute`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -44712,7 +44934,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -45523,7 +45745,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -45800,7 +46022,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -45844,7 +46066,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`day`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.day`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`day`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Binding:** [`builtin_query.temporal.day`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L59)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -46100,7 +46322,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Day`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -46144,7 +46366,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Week`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Week`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`week`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.week`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Week`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Week`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`week`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.week`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -46453,7 +46675,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -47224,7 +47446,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -47554,7 +47776,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -48348,7 +48570,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Quarter`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Quarter`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`quarter`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.quarter`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Quarter`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Quarter`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`quarter`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.quarter`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -48710,7 +48932,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -49532,7 +49754,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Year`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Year`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`year`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.year`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_number()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Year`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Year`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`year`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Binding:** [`builtin_query.temporal.year`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L60)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_number()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -49831,7 +50053,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -50602,7 +50824,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`next_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Binding:** [`builtin_query.temporal.next_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`next_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Binding:** [`builtin_query.temporal.next_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -51034,7 +51256,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -51193,6 +51415,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -51223,7 +51451,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -51508,7 +51736,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`finer`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Binding:** [`builtin_query.temporal.finer`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Minute`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`finer`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Binding:** [`builtin_query.temporal.finer`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -51806,7 +52034,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -51965,6 +52193,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -51995,7 +52229,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -52320,7 +52554,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`next_month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Binding:** [`builtin_query.temporal.next_month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Month`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\nDeclared at [`next_month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Binding:** [`builtin_query.temporal.next_month`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L61)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -52795,7 +53029,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -53704,6 +53938,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -53734,7 +53974,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -54519,7 +54759,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\nDeclared at [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\nDeclared at [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -54728,7 +54968,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L36)\n\nDeclared at [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hours`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L39)\n\nDeclared at [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`abs()`, `ceil()`, `floor()`, `round()`, `to_datetime()`, `to_string()`\n\n**Common functions**\n`*()`, `+()`, `-()`, `/()`, `as_type()`, `asof()`, `at()`, `avg()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `unary -()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -55774,7 +56014,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -55933,6 +56173,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -55963,7 +56209,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -56226,7 +56472,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -57815,7 +58061,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`aligned_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L63)\n\n**Binding:** [`builtin_query.temporal.aligned_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L63)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\nDeclared at [`aligned_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L63)\n\n**Binding:** [`builtin_query.temporal.aligned_hour`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L63)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -58282,7 +58528,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -58766,7 +59012,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** `Hour`\n\nDeclared at [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Binding:** [`typeql.Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** `Hour`\n\nDeclared at [`Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Binding:** [`typeql.Hour`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L21)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `from()`, `gt()`, `gte()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `materialized_as()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -58891,6 +59137,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -58921,7 +59173,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -60555,6 +60807,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -60585,7 +60843,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"
@@ -60870,7 +61128,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L15)\n\nDeclared at [`observed.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Time`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L18)\n\nDeclared at [`observed.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Binding:** [`builtin_schema.at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`diff()`, `lag()`, `to_date()`, `to_day()`, `to_hour()`, `to_minute()`, `to_month()`, `to_quarter()`, `to_second()`, `to_string()`, `to_time()`, `to_timezone()`, `to_week()`, `to_year()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `gt()`, `gte()`, `image()`, `is()`, `is_not()`, `literal()`, `lt()`, `lte()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -61636,7 +61894,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**metric:** [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L7)\n\nDeclared at [`observed.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**metric:** [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\n**Domain:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9) → [`Bool`](file://$SDK_ROOT/lua/typeql/dimensions/builtins.lua#L10)\n\nDeclared at [`observed.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n**Functions**\n`and_()`, `choose()`, `not_()`, `or_()`, `to_number()`, `to_string()`\n\n**Common functions**\n`as_type()`, `asof()`, `at()`, `coalesce()`, `count()`, `defined()`, `eq()`, `image()`, `is()`, `is_not()`, `lag()`, `literal()`, `max()`, `min()`, `ne()`, `parameter()`, `row_number()`, `sum()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -63504,6 +63762,12 @@
             "sortText": "1_Months"
           },
           {
+            "detail": "NonZeroNumber",
+            "kind": 7,
+            "label": "NonZeroNumber",
+            "sortText": "1_NonZeroNumber"
+          },
+          {
             "detail": "Number",
             "kind": 7,
             "label": "Number",
@@ -63534,7 +63798,7 @@
             "sortText": "1_Seconds"
           },
           {
-            "detail": "String",
+            "detail": "String or String(T) for a text parsing target",
             "kind": 7,
             "label": "String",
             "sortText": "1_String"

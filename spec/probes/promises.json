@@ -1,0 +1,21 @@
+{
+  "invalid_target": {"status":"diagnostic","oracle":"manual","diagnostics":[{"path":"project.lua","line":1,"message":"tq.String has no text parser for Unit"}]},
+  "parameters": {
+    "status":"ok",
+    "oracle":"manual",
+    "columns":[{"name":"bool","type":"Bool","nullable":false},{"name":"clock","type":"Bool","nullable":false},{"name":"expected","type":"DateTime","nullable":true},{"name":"id","type":"Integer","nullable":false},{"name":"instant","type":"Bool","nullable":false},{"name":"int","type":"Bool","nullable":false},{"name":"number","type":"Number","nullable":false},{"name":"optional","type":"Bool","nullable":false},{"name":"parsed","type":"DateTime","nullable":true}],
+    "rows":[
+      [false,false,"2026-02-03T00:00:00Z",1,true,false,23,true,"2026-02-03T00:00:00Z"],
+      [false,false,null,2,false,false,-20,false,null],
+      [false,true,null,3,false,false,2000,false,null],
+      [true,false,null,4,false,false,1,false,null],
+      [false,false,null,5,false,true,0,false,null],
+      [false,false,null,6,false,false,2,false,null],
+      [false,false,null,7,false,false,3,true,null]
+    ],
+    "metrics":{"reads":{"inline:9704028838b0":1},"joins":0,"grouping_sets":0,"aggregations":0,"windows":0}
+  },
+  "membership": {"status":"ok","oracle":"manual","columns":[{"name":"date","type":"Bool","nullable":false},{"name":"divisor","type":"Bool","nullable":false},{"name":"id","type":"Integer","nullable":false},{"name":"number","type":"Bool","nullable":false}],"rows":[[true,true,1,true],[false,false,2,false],[false,false,3,false]],"metrics":{"reads":{"inline:82d879d45467":1},"joins":0,"grouping_sets":0,"aggregations":0,"windows":0}},
+  "operations": {"status":"ok","oracle":"manual","columns":[{"name":"date","type":"Day","nullable":false},{"name":"id","type":"Integer","nullable":false},{"name":"literal","type":"Number","nullable":false},{"name":"number","type":"Number","nullable":false},{"name":"ratio","type":"Number","nullable":false}],"rows":[["2026-01-02",1,6,12.5,4],["2026-02-04",2,5,-2,-5],["2026-03-01",3,10,7,10]],"metrics":{"reads":{"inline:82d879d45467":1},"joins":0,"grouping_sets":0,"aggregations":0,"windows":0}},
+  "unpromised": {"status":"ok","oracle":"manual","columns":[{"name":"date","type":"Day","nullable":true},{"name":"id","type":"Integer","nullable":false},{"name":"number","type":"Number","nullable":true},{"name":"ratio","type":"Number","nullable":true}],"rows":[["2026-02-03",1,3.5,3],[null,2,null,null],[null,3,null,null]],"metrics":{"reads":{"inline:82d879d45467":1},"joins":0,"grouping_sets":0,"aggregations":0,"windows":0}}
+}

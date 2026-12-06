@@ -53,7 +53,7 @@ fn alternatives(source: Source) -> Vec<Source> {
     }
 }
 
-fn projection_relative_to(subject: &Term, parent: &Term, path: &mut Vec<String>) -> bool {
+pub(crate) fn projection_relative_to(subject: &Term, parent: &Term, path: &mut Vec<String>) -> bool {
     if subject == parent {
         return true;
     }
@@ -76,6 +76,7 @@ pub(crate) struct StaticTest {
     pub(crate) subject: CellId,
     pub(crate) entire: Type,
     pub(crate) bound: Type,
+    pub(crate) ancestors: Vec<(CellId, Type, Vec<String>)>,
     presence: Option<bool>,
 }
 
@@ -1776,7 +1777,7 @@ impl Evaluator {
                 formula: vertex.formula.clone(),
                 value: vertex.result.clone(),
             },
-            false,
+            true,
             fetch,
         )?
         else {
@@ -1790,6 +1791,7 @@ impl Evaluator {
             subject: test.subject,
             entire: test.subject_type,
             bound,
+            ancestors: test.ancestors,
             presence: (!test.comparison
                 && test.target == Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
             .then_some(test.negated),
