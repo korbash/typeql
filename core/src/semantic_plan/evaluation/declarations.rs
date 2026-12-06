@@ -127,11 +127,6 @@ impl Evaluator {
                             .enumerate()
                             .map(|(index, name)| Ok((name.clone(), dtype(index)?)))
                             .collect::<Result<Vec<_>>>()?;
-                        let product = fields
-                            .iter()
-                            .map(|(_, dtype)| dtype.clone())
-                            .reduce(|left, right| left.product(&right))
-                            .ok_or("named product expects at least two fields")?;
                         let mut source = inputs
                             .iter()
                             .zip(&fields)
@@ -149,7 +144,7 @@ impl Evaluator {
                         if let Some(Source::Product { roles, .. }) = &mut source {
                             *roles = names.clone();
                         }
-                        (product.named_product(&fields)?, source)
+                        (Type::named_product(&fields)?, source)
                     }
                     SetOperator::PublicUnion => {
                         let left = dtype(0)?;
@@ -503,26 +498,11 @@ impl Evaluator {
                         }
                         applied
                     } else {
-                        let no_key_on_rows = if let Value::Metric(plan) = &body.value {
-                            let (recipe, _) = fetch.read(body_id)?;
-                            let mut source = super::super::values::resolve_source(
-                                &plan.source,
-                                &recipe,
-                                &mut *fetch,
-                            )?;
-                            while let Source::Filter { input, .. } = source {
-                                source = *input;
-                            }
-                            matches!(
-                                source,
-                                Source::Group {
-                                    group_key: None,
-                                    ..
-                                }
-                            )
-                        } else {
-                            false
-                        };
+                        let no_key_on_rows = matches!(&body.value, Value::Metric(_))
+                            && matches!(
+                                source::for_cell(body_id, fetch)?.unfiltered().kind(),
+                                Kind::Group { key: None, .. }
+                            );
                         if no_key_on_rows && domain.disjoint(unit)? {
                             expression = Expr::Node(Box::new(Expression {
                                 meta: Default::default(),

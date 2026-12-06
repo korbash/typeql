@@ -124,9 +124,9 @@ struct Set {
 #[derive(Debug)]
 enum Recipe {
     Node(Node<Type>),
-    Positional {
-        binary: InternedSet,
-        arity: usize,
+    Positioned {
+        product: Node<Type>,
+        packed: Node<Type>,
     },
     Exclusion {
         base: Type,
@@ -182,15 +182,30 @@ impl InternedSet {
         )
     }
 
-    pub(super) fn positional(binary: Self, arity: usize) -> Self {
-        let id = TypeId::of(&("positional tuple", binary.id(), arity));
-        Self::intern(id, binary.tree_size(), Recipe::Positional { binary, arity })
+    pub(super) fn positioned(left: Type, right: Type, fields: Vec<crate::sets::Component<Type>>) -> Self {
+        let size = fields.iter().fold(1usize, |size, field| {
+            size.saturating_add(field.dtype.tree_size())
+        });
+        let roles = fields.iter().map(|field| (&field.name, field.dtype.identity())).collect::<Vec<_>>();
+        let id = TypeId::of(&("product roles", roles));
+        Self::intern(id, size, Recipe::Positioned {
+            product: Node::Product { left: left.clone(), right: right.clone(), fields },
+            packed: Node::Product { left, right, fields: Vec::new() },
+        })
     }
 
-    pub(super) fn tuple(&self) -> Option<(&Self, usize)> {
+    pub(super) fn positions(&self) -> Option<&[crate::sets::Component<Type>]> {
+        if let Recipe::Positioned { product: Node::Product { fields, .. }, .. } = &self.0.recipe {
+            Some(fields)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn packed_node(&self) -> &Node<Type> {
         match &self.0.recipe {
-            Recipe::Positional { binary, arity } => Some((binary, *arity)),
-            _ => None,
+            Recipe::Positioned { packed, .. } => packed,
+            _ => self.as_ref(),
         }
     }
 
@@ -249,7 +264,7 @@ impl AsRef<Node<Type>> for InternedSet {
     fn as_ref(&self) -> &Node<Type> {
         match &self.0.recipe {
             Recipe::Node(node) => node,
-            Recipe::Positional { binary, .. } => binary.as_ref(),
+            Recipe::Positioned { product, .. } => product,
             Recipe::Exclusion {
                 base,
                 literals,

@@ -183,7 +183,7 @@ fn type_cell(
             inputs.push(CellInput::Cell(type_cell(parent, finish, memo)?));
             SetRecipe::Subset(declaration.clone())
         }
-        Type::Set(_) if dtype.explicit_tuple_arity().is_some() => SetRecipe::Structural(dtype.clone()),
+        Type::Set(_) if dtype.has_position_roles() => SetRecipe::Structural(dtype.clone()),
         Type::Set(node) => {
             let syntax = node.as_ref().clone().try_map_refs(|child| {
                 inputs.push(CellInput::Cell(type_cell(&child, finish, memo)?));

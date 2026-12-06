@@ -217,15 +217,20 @@ pub(crate) fn product_fields<T: Clone>(
             return Err(format!("duplicate product field {name}").into());
         }
         names.push(name.to_owned());
-        let mut path = vec!["left".into(); fields.len() - (i + 1).max(2)];
-        path.push(if i == 0 { "left" } else { "right" }.into());
         components.push(Component {
             name: name.into(),
             dtype: field.1.clone(),
-            path,
+            path: packed_component(i, fields.len()),
         });
     }
     Ok(components)
+}
+
+/// Path used by the legacy binary SQL representation of a product.
+pub(crate) fn packed_component(index: usize, count: usize) -> Vec<String> {
+    let mut path = vec!["left".into(); count - (index + 1).max(2)];
+    path.push(if index == 0 { "left" } else { "right" }.into());
+    path
 }
 
 #[cfg(test)]
@@ -256,20 +261,17 @@ mod typed_algebra_tests {
         let string = Type::builtin(String);
         let null = Type::builtin(Null);
         let pair = number.product(&string);
-        let product = pair
-            .named_product(&[
+        let product = Type::named_product(&[
                 ("amount".into(), number.clone()),
                 ("currency".into(), string.clone()),
             ])
             .unwrap();
-        let reordered = pair
-            .named_product(&[
+        let reordered = Type::named_product(&[
                 ("currency".into(), string.clone()),
                 ("amount".into(), number.clone()),
             ])
             .unwrap();
-        let other = pair
-            .named_product(&[
+        let other = Type::named_product(&[
                 ("count".into(), number.clone()),
                 ("currency".into(), string),
             ])

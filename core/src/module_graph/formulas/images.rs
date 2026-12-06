@@ -72,15 +72,14 @@ impl Graph {
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let fields = dtype.product_layout(&null)?;
         let paths = match (names, fields) {
-            (None, Some(fields)) => fields
+            (None, Some(fields)) if fields.first().is_some_and(|field| field.name != "1") => fields
                 .iter()
                 .map(|field| (field.name.clone(), field.path.clone()))
                 .collect(),
-            (None, None) => Vec::new(),
+            (None, _) => Vec::new(),
             (Some(names), fields) => {
                 let mut paths = match fields {
-                    Some([]) => paths_for_arity(dtype.positional_arity(&null)?
-                        .ok_or("image requires one positional tuple arity")?),
+                    Some([]) => (0..2).map(|index| crate::semantics::packed_component(index, 2)).collect(),
                     Some(fields) => fields.iter().map(|field| field.path.clone()).collect(),
                     None => vec![Vec::new()],
                 };
@@ -370,7 +369,7 @@ fn named_paths(names: impl IntoIterator<Item = String>) -> Result<Vec<(String, V
 
 fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {
     let mut key = *key;
-    let arity = loop {
+    let positions = loop {
         let formula =
             crate::context::with(|c| c.store.formula(&key))?.ok_or("missing image key formula")?;
         let target = match formula.operation {
@@ -384,17 +383,6 @@ fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {
         };
         key = *target;
     };
-    Ok(paths_for_arity(arity))
+    Ok((0..positions).map(|index| crate::semantics::packed_component(index, positions)).collect())
 }
 
-fn paths_for_arity(arity: usize) -> Vec<Vec<String>> {
-    (0..arity)
-        .map(|index| {
-            let mut path = vec!["left".into(); arity - index - 1];
-            if index > 0 {
-                path.push("right".into());
-            }
-            path
-        })
-        .collect()
-}

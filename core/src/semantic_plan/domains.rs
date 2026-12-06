@@ -13,7 +13,7 @@ use crate::{
         CellFormula, CellId, CellInput,
     },
 };
-use std::{cell::RefCell, collections::HashMap};
+use std::cell::RefCell;
 
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -155,28 +155,7 @@ impl Domain {
     /// edges can change the declaration input cell without changing the
     /// selected cells or predicate that define the population.
     pub(crate) fn key(&self) -> Result<CellId> {
-        let Kind::Nominal(domain) = self.source.kind() else {
-            return Ok(self.source.id());
-        };
-        // A declared metric's key is hashed into its own cell. Keep the
-        // address of type-only populations stable when the recipe changes.
-        thread_local! {
-            static NOMINAL_KEYS: RefCell<HashMap<super::types::TypeId, CellId>> = RefCell::new(HashMap::new());
-        }
-        NOMINAL_KEYS.with(|keys| {
-            let mut keys = keys.borrow_mut();
-            let id = domain.identity();
-            if let Some(key) = keys.get(&id) {
-                return Ok(*key);
-            }
-            let key = CellId::digest(&crate::storage::canonical_key(&Source::Nominal {
-                domain: domain.clone(),
-            })?);
-            if keys.len() < 8192 {
-                keys.insert(id, key);
-            }
-            Ok(key)
-        })
+        Ok(self.source.id())
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
@@ -241,79 +220,17 @@ impl Domain {
     }
 }
 
-/// Check a temporary execution source directly. In a branch of a wide case
-/// most alternatives fail at the first differing predicate. Resolving both
-/// complete trees for each of those comparisons repeats work on every prefix.
-pub(super) fn source_covers(
-    domain: &Source,
-    receiver: &Source,
-    upper: Option<&Type>,
-) -> Result<bool> {
-    if let (Source::Nominal { domain }, Some(upper)) = (domain, upper) {
-        if upper.subtype(domain)? {
-            return Ok(true);
-        }
-    }
-    if std::mem::discriminant(domain) == std::mem::discriminant(receiver)
-        && domain.same_recipe(receiver)?
-    {
-        return Ok(true);
-    }
-    if let Source::Nominal { domain } = receiver {
-        if upper.is_some() && domain.is_empty()? {
-            return Ok(true);
-        }
-    }
-    if let Source::Filter { input, predicate, proof } = receiver {
-        if empty_filter(predicate, proof.as_deref())? || source_covers(domain, input, upper)? {
-            return Ok(true);
-        }
-    }
-    if let Source::Filter { input, predicate, .. } = domain {
-        if constant(predicate) == Some(true) && source_covers(input, receiver, upper)? {
-            return Ok(true);
-        }
-    }
-    if let (Some((input, key)), Some((candidate, other_key))) =
-        (domain.observed_key(), receiver.observed_key())
-    {
-        return Ok(crate::storage::canonical_key(key)?
-            == crate::storage::canonical_key(other_key)?
-            && source_covers(input, candidate, None)?);
-    }
-    match (domain, receiver) {
-        (
-            Source::Filter { input: a, proof: Some(left), .. },
-            Source::Filter { input: b, proof: Some(right), .. },
-        ) if left.covers(right)? => source_covers(a, b, upper),
-        (Source::Nominal { domain: a }, Source::Nominal { domain: b }) if upper.is_some() => {
-            b.subtype(a)
-        }
-        (_, Source::Union(parts)) => {
-            for part in parts {
-                if !source_covers(domain, part, upper)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        (Source::Union(parts), _) => {
-            for part in parts {
-                if source_covers(part, receiver, upper)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        }
-        _ => Ok(false),
-    }
-}
-
 pub(super) fn covers(domain: &ResolvedSource, receiver: &ResolvedSource, upper: Option<&Type>) -> Result<bool> {
-    crate::interrupt::check()?;
-    if domain.id() == receiver.id() {
+    // Filtering only removes facts. A reader on the unfiltered population
+    // covers the whole chain without revisiting its predicates.
+    let root = receiver.unfiltered().id();
+    if domain.id() == receiver.id() || domain.id() == root
+        || matches!(domain.kind(), Kind::Union(parts)
+            if parts.contains(receiver.id()) || parts.contains(root))
+    {
         return Ok(true);
     }
+    crate::interrupt::check()?;
     if let (Kind::Nominal(domain), Some(upper)) = (domain.kind(), upper) {
         if upper.subtype(domain)? {
             return Ok(true);
@@ -470,14 +387,14 @@ fn witnesses(source: &ResolvedSource) -> Vec<Type> {
 fn nominal_witnesses(domain: &Type) -> Vec<Type> {
     match domain {
         Type::Base(_) => vec![domain.clone()],
-        Type::Set(node) => match node.as_ref() {
-            crate::sets::Node::Union { parts } => {
+        Type::Set(_) => match domain.set_node() {
+            Some(crate::sets::Node::Union { parts }) => {
                 parts.iter().flat_map(nominal_witnesses).collect()
             }
-            crate::sets::Node::Literal {
+            Some(crate::sets::Node::Literal {
                 primitive: Type::Base(_),
                 ..
-            } => vec![domain.clone()],
+            }) => vec![domain.clone()],
             _ => vec![],
         },
         _ => Vec::new(),
@@ -509,17 +426,14 @@ fn constant(predicate: &Expr) -> Option<bool> {
 /// declaration was on the input facts. Use the same alias-insensitive formula
 /// identity as logical populations.
 pub(super) fn is_group_key(
-    mut source: &Source,
+    source: &ResolvedSource,
     key: &Expr,
     fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<bool> {
-    while let Source::Filter { input, .. } = source {
-        source = input;
-    }
-    let Source::Group {
-        group_key: Some(dimension),
+    let Kind::Group {
+        key: Some(dimension),
         ..
-    } = source
+    } = source.unfiltered().kind()
     else {
         return Ok(false);
     };
@@ -612,7 +526,8 @@ impl PopulationKeys<'_> {
     }
 
     fn source(&mut self, source: Source) -> Result<Source> {
-        self.resolved(&ResolvedSource::owned(&source)?)?.expanded()
+        let source = self.resolved(&ResolvedSource::owned(&source)?)?;
+        Ok(Source::Input(source.id()))
     }
 
     fn resolved(&mut self, source: &ResolvedSource) -> Result<ResolvedSource> {
@@ -725,19 +640,26 @@ impl PopulationKeys<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
+    use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
+
+    #[test]
+    fn tuple_roles_distinguish_same_name_metric_domains() -> Result<()> {
+        let number = Type::builtin(BuiltinKind::Number);
+        let triple = Domain::typed(Type::positioned(vec![number.clone(); 3]));
+        let nested = Domain::typed(number.product(&number).product(&number));
+        assert!(triple.disjoint(&nested)?);
+        assert!(matches!(triple.compatibility(&nested)?, Compatibility::Compatible));
+        Ok(())
+    }
 
     fn literal(value: bool) -> Expr {
         Expr::Node(Box::new(Expression {
             meta: Default::default(),
-            kind: ExpressionKind::Literal {
-                value: value.into(),
-            },
+            kind: ExpressionKind::Literal { value: value.into() },
         }))
     }
 
-    /// Review 7, 5.11: `Emailed & User` filters Emailed by a predicate that
-    /// is proven true, so the intersection equals Emailed in both directions.
+    /// A predicate proven true keeps exactly the input population.
     #[test]
     fn a_filter_proven_true_equals_its_input() {
         let user = Type::Base(BaseIdentity::Declared(NominalDeclKey {
@@ -756,13 +678,13 @@ mod tests {
             input: Box::new(emailed.clone()),
             predicate: literal(true),
         };
-        assert!(source_covers(&emailed, &both, Some(&user)).unwrap());
-        assert!(source_covers(&both, &emailed, Some(&user)).unwrap());
+        assert!(covers(&ResolvedSource::owned(&emailed).unwrap(), &ResolvedSource::owned(&both).unwrap(), Some(&user)).unwrap());
+        assert!(covers(&ResolvedSource::owned(&both).unwrap(), &ResolvedSource::owned(&emailed).unwrap(), Some(&user)).unwrap());
         let none = Source::Filter {
             proof: None,
             input: Box::new(emailed.clone()),
             predicate: literal(false),
         };
-        assert!(!source_covers(&none, &emailed, Some(&user)).unwrap());
+        assert!(!covers(&ResolvedSource::owned(&none).unwrap(), &ResolvedSource::owned(&emailed).unwrap(), Some(&user)).unwrap());
     }
 }

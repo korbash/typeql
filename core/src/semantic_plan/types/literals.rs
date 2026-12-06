@@ -54,20 +54,43 @@ impl Literals {
     }
 
     pub(super) fn with(&self, literal: Type) -> Self {
-        let id = literal.identity();
-        let differing = id.common_prefix(self.first());
+        self.merge(&Self::One(literal))
+    }
+
+    fn split_bit(&self) -> usize {
         match self {
-            Self::One(_) if differing == 256 => self.clone(),
-            Self::More(branch) if differing >= branch.bit => {
-                let (left, right) = if id.bit(branch.bit) {
-                    (branch.left.clone(), branch.right.with(literal))
-                } else {
-                    (branch.left.with(literal), branch.right.clone())
-                };
-                Self::branch(branch.bit, left, right)
+            Self::One(_) => 256,
+            Self::More(branch) => branch.bit,
+        }
+    }
+
+    pub(super) fn merge(&self, other: &Self) -> Self {
+        if self.identity() == other.identity() {
+            return self.clone();
+        }
+        let bit = self.first().common_prefix(other.first());
+        let left_bit = self.split_bit();
+        let right_bit = other.split_bit();
+        if bit < left_bit.min(right_bit) {
+            return if self.first().bit(bit) {
+                Self::branch(bit, other.clone(), self.clone())
+            } else {
+                Self::branch(bit, self.clone(), other.clone())
+            };
+        }
+        match (self, other) {
+            (Self::More(left), Self::More(right)) if left_bit == right_bit => {
+                Self::branch(left_bit, left.left.merge(&right.left), left.right.merge(&right.right))
             }
-            _ if id.bit(differing) => Self::branch(differing, self.clone(), Self::One(literal)),
-            _ => Self::branch(differing, Self::One(literal), self.clone()),
+            (Self::More(left), _) if left_bit < right_bit => {
+                let (a, b) = if other.first().bit(left_bit) {
+                    (left.left.clone(), left.right.merge(other))
+                } else {
+                    (left.left.merge(other), left.right.clone())
+                };
+                Self::branch(left_bit, a, b)
+            }
+            _ => other.merge(self),
         }
     }
 

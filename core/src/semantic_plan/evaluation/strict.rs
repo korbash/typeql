@@ -23,16 +23,12 @@ impl Evaluator {
         let mut source = Source::Unit;
         let mut domain = self.builtins.require("Unit")?.clone();
         for input in inputs {
-            if let (Value::Metric(plan), StaticType::Metric(dtype)) =
+            if let (Value::Metric(_), StaticType::Metric(dtype)) =
                 (&input.value.value, &input.value.r#type)
             {
                 domain = dtype.domain.clone();
-                let resolved = super::super::values::resolve_source(
-                    &plan.source,
-                    &input.formula,
-                    &mut *fetch,
-                )?;
-                if !resolved.comparison_key()?.is_unit() {
+                let resolved = source::for_cell(&input.cell, fetch)?;
+                if !resolved.comparison_key().is_unit() {
                     source = Source::Input(input.cell);
                     break;
                 }

@@ -127,20 +127,11 @@ pub(crate) fn apply(names: Option<&[String]>, values: Vec<Operand>) -> Result<Bi
             return Err("product components must have the same source".into());
         }
     }
-    let mut returns = values[0].value_type.clone();
-    for value in values.iter().skip(1) {
-        returns = returns.product(&value.value_type);
-    }
-    if let Some(names) = names {
-        let fields = names
-            .iter()
-            .zip(&values)
-            .map(|(name, value)| (name.clone(), value.value_type.clone()))
-            .collect::<Vec<_>>();
-        returns = returns.named_product(&fields)?;
-    } else {
-        returns = returns.with_tuple_arity(values.len());
-    }
+    let types = values.iter().map(|value| value.value_type.clone());
+    let returns = match names {
+        Some(names) => Type::named_product(&names.iter().cloned().zip(types).collect::<Vec<_>>())?,
+        None => Type::positioned(types.collect()),
+    };
     let leaves = values
         .iter()
         .map(|value| value.expression.clone())

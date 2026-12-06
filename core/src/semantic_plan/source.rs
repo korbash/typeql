@@ -20,8 +20,17 @@ struct Recipe {
     text: OnceLock<String>,
     canonical: OnceLock<ResolvedSource>,
     empty: OnceLock<bool>,
+    execution_local: OnceLock<bool>,
+    filter_root: Option<ResolvedSource>,
     kind: Kind,
 }
+impl serde::Serialize for ResolvedSource {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        // A branch assumption fingerprints the recipe without encoding its tree.
+        self.id().serialize(serializer)
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Kind {
     Unit,
@@ -70,11 +79,17 @@ impl ResolvedSource {
                 crate::storage::canonical_key(&("group", input.address(), key))?
             }
         };
+        let filter_root = match &kind {
+            Kind::Filter { input, .. } => Some(input.unfiltered().clone()),
+            _ => None,
+        };
         Ok(Self(Arc::new(Recipe {
             address: CellId::digest(&bytes),
             text: OnceLock::new(),
             canonical: OnceLock::new(),
             empty: OnceLock::new(),
+            execution_local: OnceLock::new(),
+            filter_root,
             kind,
         })))
     }
@@ -133,6 +148,31 @@ impl ResolvedSource {
             return Ok(part.clone());
         }
         Self::new(Kind::Union(parts))
+    }
+
+    pub(super) fn alternatives(&self) -> impl Iterator<Item = &Self> {
+        let (single, parts) = match self.kind() {
+            Kind::Union(parts) => (None, Some(parts)),
+            _ => (Some(self), None),
+        };
+        single.into_iter().chain(parts.into_iter().flat_map(Parts::iter))
+    }
+
+    pub(super) fn unfiltered(&self) -> &Self {
+        self.0.filter_root.as_ref().unwrap_or(self)
+    }
+
+    /// Terminal read rows have an execution-local separator, not public facts.
+    pub(crate) fn execution_local_identity(&self) -> bool {
+        *self.0.execution_local.get_or_init(|| match self.kind() {
+            Kind::Read(_) => true,
+            Kind::Filter { input, .. } => input.execution_local_identity(),
+            Kind::Union(parts) => parts.iter().any(Self::execution_local_identity),
+            Kind::Product { left, right, .. } => {
+                left.execution_local_identity() || right.execution_local_identity()
+            }
+            _ => false,
+        })
     }
 
     pub(super) fn dynamic(&self, include_groups: bool) -> bool {
@@ -211,7 +251,7 @@ impl ResolvedSource {
         };
         Self::new(kind)
     }
-    /// Existing semantic readers ask for a tree. Address readers never expand it.
+    /// Compatibility with planner entry points that still take an owned source tree.
     pub(crate) fn expanded(&self) -> Result<Source> {
         Ok(match &self.0.kind {
             Kind::Unit => Source::Unit,
@@ -275,7 +315,7 @@ impl Resolver<'_> {
             {
                 return Err("source reference outside formula inputs".into());
             }
-            let cell = self.fetch.cell(id)?;
+            let cell = self.fetch.source_cell(id)?;
             if let Some(resolved) = cell.source.get() {
                 return Ok(resolved.clone());
             }
@@ -318,8 +358,8 @@ pub(crate) fn cell_source(cell: &GraphCell, fetch: &mut dyn ReadCells) -> Result
     Resolver { fetch, active: BTreeSet::new() }.cell(cell)
 }
 
-pub(super) fn for_cell(id: &CellId, fetch: &mut dyn ReadCells) -> Result<ResolvedSource> {
-    let cell = fetch.cell(id)?;
+pub(crate) fn for_cell(id: &CellId, fetch: &mut dyn ReadCells) -> Result<ResolvedSource> {
+    let cell = fetch.source_cell(id)?;
     cell_source(&cell, fetch)?.ok_or_else(|| "cell has no logical source".into())
 }
 

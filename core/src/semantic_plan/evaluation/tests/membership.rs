@@ -169,8 +169,7 @@ fn literal_membership_is_total_and_keeps_false_zero_empty_string_and_nominal_fac
         assert!(!contains(unit, value));
     }
     let pair = types["Number"].product(&types["String"]);
-    let record = pair
-        .named_product(&[
+    let record = Type::named_product(&[
             ("amount".into(), types["Number"].clone()),
             ("currency".into(), types["String"].clone()),
         ])

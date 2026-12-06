@@ -45,7 +45,10 @@ impl Graph {
                 Operation::Set(_) => return Ok(false),
                 Operation::PreparedFields(_) => return Ok(true),
                 _ => {
-                    use crate::semantic_plan::values::{resolve_source, StaticType, Value};
+                    use crate::semantic_plan::{
+                        source,
+                        values::{StaticType, Value},
+                    };
                     return crate::context::with(|c| {
                         let result = c.store.require_result(&cell)?;
                         if matches!(result.value, Value::Error(_)) {
@@ -70,14 +73,14 @@ impl Graph {
                             return Ok(true);
                         }
                         let Value::Set {
-                            source: Some(source),
+                            source: Some(_),
                             ..
                         } = result.value
                         else {
                             return Ok(true);
                         };
-                        let source =
-                            resolve_source(&source, &formula, crate::storage::CURRENT_CELLS)?;
+                        let mut fetch = crate::storage::CURRENT_CELLS;
+                        let source = source::for_cell(&cell, &mut fetch)?;
                         // An explicit decoder view addresses implementation rows even when filtered.
                         Ok(!source.execution_local_identity())
                     });

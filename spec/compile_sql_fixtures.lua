@@ -100,7 +100,7 @@ return {
       query('normalized','normalized_user',{{id=1,email='alice@example.org'}},{
         structure={["column:USER_ID"]={min=1},["column:NORMALIZED"]={min=1},["function:LOWER"]=0},
       }),
-      query('inverse','buyer_email_output',{{buyer=1},{buyer=null},{buyer=null}},{structure={["join:left"]={min=1},["column:BUYER_EMAIL"]={min=1},["column:EMAIL"]={min=1}}}),
+      query('inverse','buyer_email_output',{{buyer='alice@example.org'},{buyer=null},{buyer=null}},{structure={["join:left"]={min=1},["column:BUYER_EMAIL"]={min=1},["column:EMAIL"]={min=1}}}),
       query('temporal_literal','typed_literals',{{stamp='2026-06-01T00:00:00Z',equal=true}},{
         contains={"TO_TIMESTAMP_TZ('2026-06-01T00:00:00Z')"},
       }),

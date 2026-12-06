@@ -14,13 +14,26 @@ pub(crate) fn contains(
     if matches!(value, Datum::Null) {
         return target.disjoint(types.require("Null")?).map(|v| !v);
     }
-    match target.set_node() {
+    match target.logical_node() {
         Some(Node::Product {
             fields,
             left,
             right,
         }) => {
-            if !fields.is_empty() {
+            if target.has_position_roles() {
+                let Datum::List(values) = value else {
+                    return Ok(false);
+                };
+                if values.len() != fields.len() {
+                    return Ok(false);
+                }
+                for (field, value) in fields.iter().zip(values) {
+                    if !contains(&field.dtype, value, types)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            } else if !fields.is_empty() {
                 let Datum::Record(values) = value else {
                     return Ok(false);
                 };
@@ -281,16 +294,16 @@ fn product_check(
         left,
         right,
         fields,
-    }) = target.set_node()
+    }) = target.logical_node()
     else {
         return Ok(None);
     };
-    let parts = match input.set_node() {
+    let parts = match input.logical_node() {
         Some(Node::Union { parts }) => parts,
         _ => std::slice::from_ref(input),
     };
     for part in parts {
-        let Some(Node::Product { fields: actual, .. }) = part.set_node() else {
+        let Some(Node::Product { fields: actual, .. }) = part.logical_node() else {
             return Ok(None);
         };
         if fields.len() != actual.len()
@@ -314,7 +327,7 @@ fn product_check(
             };
             let mut distinguishes = true;
             for part in parts {
-                let Some(Node::Product { fields: actual, .. }) = part.set_node() else {
+                let Some(Node::Product { fields: actual, .. }) = part.logical_node() else {
                     unreachable!()
                 };
                 if !actual[index].dtype.disjoint(&field.dtype)? && !part.subtype(target)? {
@@ -377,7 +390,7 @@ pub(crate) fn symbolic(
             return Ok(Check::Constant(false));
         }
         if !matches!(
-            target.set_node(),
+            target.expanded_set_node(),
             Some(Node::Union { .. } | Node::Intersection { .. } | Node::Negate { .. })
         ) {
             if let Some(check) = carriers(dtype, &clean, target, types)? {
@@ -391,7 +404,7 @@ pub(crate) fn symbolic(
                 Check::Guarded(Box::new(Check::Null { negated: true }), Box::new(product))
             });
         }
-        match target.set_node() {
+        match target.expanded_set_node() {
             Some(Node::Literal { primitive, value }) => {
                 return Ok(if *primitive == Type::builtin(BuiltinKind::Time) {
                     Check::EqualInstant {

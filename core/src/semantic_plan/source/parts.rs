@@ -57,6 +57,19 @@ impl Parts {
         }
     }
 
+    pub(in crate::semantic_plan) fn contains(&self, id: CellId) -> bool {
+        let mut current = self;
+        while let Some(node) = &current.0 {
+            match &node.kind {
+                Part::Leaf(source) => return source.id() == id,
+                Part::Split { bit, left, right } => {
+                    current = if id.bit(*bit) { right } else { left };
+                }
+            }
+        }
+        false
+    }
+
     fn split(bit: usize, left: Self, right: Self) -> Result<Self> {
         crate::interrupt::count_work(crate::interrupt::WorkKind::SourceRecipes);
         let first = left.0.as_ref().expect("nonempty part subtree").first;

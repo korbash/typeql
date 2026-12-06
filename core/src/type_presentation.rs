@@ -118,7 +118,7 @@ fn render_uncached(
         return Ok(Form::leaf("Bool".into()));
     }
     use crate::sets::Node;
-    match dtype.set_node() {
+    match dtype.expanded_set_node() {
         Some(Node::Union { parts }) => {
             let mut choices = Vec::new();
             let mut covered = HashSet::new();
@@ -164,7 +164,20 @@ fn render_uncached(
         }) => {
             let mut form = Form::leaf(String::new());
             form.tag = Some("product".into());
-            if !fields.is_empty() {
+            if dtype.has_position_roles() {
+                let parts = fields.iter()
+                    .map(|field| render(&field.dtype, aliases, boolean, names, memo, declared_names))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let names = parts.iter().map(|part| {
+                    if matches!(part.tag.as_deref(), Some("union" | "intersection")) {
+                        format!("({})", part.name)
+                    } else {
+                        part.name.clone()
+                    }
+                }).collect::<Vec<_>>();
+                form.name = format!("({})", names.join(" × "));
+                form.parts = Some(parts);
+            } else if !fields.is_empty() {
                 let mut parts = Vec::new();
                 let mut labels = Vec::new();
                 for field in fields {
@@ -200,7 +213,7 @@ fn render_uncached(
             name.clone()
         } else if let Some(name) = dtype.base_name() {
             name.into()
-        } else if let Some(Node::Literal { primitive, value }) = dtype.set_node() {
+        } else if let Some(Node::Literal { primitive, value }) = dtype.expanded_set_node() {
             match value {
                 // An instant is shown in its canonical form, not as a string:
                 // a midnight UTC instant as its calendar day.
@@ -227,7 +240,7 @@ fn default_name(dtype: &Type) -> Result<String, crate::CoreError> {
         sets::{Node, Predicate},
         temporal::Kind,
     };
-    Ok(match dtype.set_node() {
+    Ok(match dtype.expanded_set_node() {
         Some(Node::Empty) => "Empty".into(),
         Some(Node::Any) => "Any".into(),
         Some(Node::Refinement {
@@ -305,9 +318,12 @@ pub(crate) fn qualified(dtype: &Type) -> Result<String, crate::CoreError> {
                     right,
                     fields,
                 } => {
-                    collect(left, names);
-                    collect(right, names);
-                    fields.iter().for_each(|field| collect(&field.dtype, names));
+                    if fields.is_empty() {
+                        collect(left, names);
+                        collect(right, names);
+                    } else {
+                        fields.iter().for_each(|field| collect(&field.dtype, names));
+                    }
                 }
                 Node::Literal { primitive, .. } => collect(primitive, names),
                 Node::Refinement { parent, .. } | Node::Negate { parent } => collect(parent, names),

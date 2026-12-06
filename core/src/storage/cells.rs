@@ -199,6 +199,12 @@ impl Name {
 pub(crate) trait ReadCells {
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>>;
 
+    /// A view that only narrows types can read the original value plans to
+    /// resolve logical sources.
+    fn source_cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
+        self.cell(id)
+    }
+
     fn builtin_types(&self) -> Option<crate::temporal::Types> {
         None
     }
@@ -222,6 +228,10 @@ impl<'a, 'b> ReadCells for &'a mut (dyn ReadCells + 'b) {
     }
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
         (**self).cell(id)
+    }
+
+    fn source_cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
+        (**self).source_cell(id)
     }
 }
 

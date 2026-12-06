@@ -84,15 +84,8 @@ impl Evaluator {
                 }
                 _ => return Err("asof expects one receiver and optional fallback".into()),
             };
-            let source =
-                super::super::values::resolve_source(&plan.source, &function_formula, &mut *fetch)?;
-            if !matches!(
-                source,
-                Source::Group {
-                    group_key: Some(_),
-                    ..
-                }
-            ) {
+            let source = source::for_cell(function, fetch)?;
+            if !matches!(source.kind(), Kind::Group { key: Some(_), .. }) {
                 return Err("asof requires exactly one grouping key".into());
             }
             let key = &dtype.domain;
@@ -230,7 +223,7 @@ impl Evaluator {
         selected: &Completed,
         narrowed: Option<&Type>,
         covered: bool,
-        constraints: Option<&[(crate::recoverability::Term, Type)]>,
+        constraints: Option<&super::case::FilterConstraints>,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
         let (plan, dtype) = match (&selected.value, &selected.r#type) {

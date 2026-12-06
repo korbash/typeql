@@ -834,18 +834,19 @@ pub(crate) fn implementation(
             })?
         }
         Recipe::Tuple { roles, presence } => {
+            let named = roles.first().is_none_or(|(name, _)| name != "1");
             let mut inputs = Vec::new();
             let mut fields = Vec::new();
             for (index, (name, role)) in roles.iter().enumerate() {
                 inputs.push(CellInput::Cell(implementation(role, build, fetch)?));
                 fields.push(Component {
-                    name: Some(name.clone()),
+                    name: named.then(|| name.clone()),
                     value: Argument::Input(index),
                 });
             }
             let tuple = build.complete(CellFormula {
                 operation: Operation::Product {
-                    named: true,
+                    named,
                     fields,
                 },
                 inputs,
@@ -1499,13 +1500,7 @@ impl Deriver<'_, '_> {
                 };
                 field.dtype = projection.dtype;
             }
-            let roles = fields.iter().map(|field| (field.name.clone(), field.dtype.clone()))
-                .collect::<Vec<_>>();
-            let mut product = roles[0].1.clone();
-            for (_, value) in &roles[1..] {
-                product = product.product(value);
-            }
-            if !product.named_product(&roles)?.subtype(&present)? {
+            if !Type::product_from_roles(fields.clone()).subtype(&present)? {
                 return Ok(None);
             }
         }

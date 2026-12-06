@@ -79,6 +79,16 @@ fn shape(dtype: &Value) -> String {
             let fields = node["fields"].as_array().unwrap();
             if fields.is_empty() {
                 format!("({} * {})", shape(&node["left"]), shape(&node["right"]))
+            } else if node.get("left").is_none() {
+                let parts = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(index, field)| {
+                        assert_eq!(field["name"], (index + 1).to_string());
+                        shape(&field["type"])
+                    })
+                    .collect::<Vec<_>>();
+                format!("({})", parts.join(" * "))
             } else {
                 let fields = fields
                     .iter()
@@ -425,6 +435,8 @@ unit.currency=v.currency
 unit.flag=v.flag
 unit.note=v.note
 unit.pair=tq.tuple(0,false)
+unit.triple=tq.tuple(0,false,'')
+unit.nested_pair=tq.tuple(tq.tuple(0,false),'')
 local borrowed=tq.tuple
 unit.borrowed=borrowed(0,false)
 unit.singleton=tq.unit
@@ -475,6 +487,8 @@ return outro
             ("flag", "False"),
             ("note", r#"String<"">"#),
             ("pair", "(Number<0> * False)"),
+            ("triple", r#"(Number<0> * False * String<"">)"#),
+            ("nested_pair", r#"((Number<0> * False) * String<"">)"#),
             ("borrowed", "(Number<0> * False)"),
             ("singleton", "Unit"),
             ("plus", "Null|Number"),

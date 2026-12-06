@@ -9,14 +9,13 @@ impl Evaluator {
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<()> {
         let Value::Set {
-            source: Some(source),
+            source: Some(_),
             ..
         } = &value.value
         else {
             return Ok(());
         };
-        let (formula, _) = fetch.read(id)?;
-        let source = super::super::values::resolve_source(source, &formula, &mut *fetch)?;
+        let source = source::for_cell(id, fetch)?;
         if source.execution_local_identity() {
             return Err("physical read rows have no public scalar fact identity; use declared columns or grouped keys".into());
         }

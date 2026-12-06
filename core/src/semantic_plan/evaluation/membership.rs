@@ -195,12 +195,11 @@ impl Evaluator {
                 let key = dtype.clone();
                 let kind = key.storage_kind()?;
                 let mut whole = false;
-                let dynamic = if let Some(source) = source {
-                    let resolved =
-                        super::super::values::resolve_source(source, &target.formula, &mut *fetch)?;
+                let dynamic = if source.is_some() {
+                    let resolved = source::for_cell(&target.cell, fetch)?;
                     whole = !matches!(plan, SetPlan::Defined(_))
-                        && matches!(&resolved, Source::Nominal { domain } if *domain == key);
-                    matches!(plan, SetPlan::Defined(_)) || resolved.dynamic_population(true)
+                        && matches!(resolved.kind(), Kind::Nominal(domain) if *domain == key);
+                    matches!(plan, SetPlan::Defined(_)) || resolved.dynamic(true)
                 } else {
                     false
                 };

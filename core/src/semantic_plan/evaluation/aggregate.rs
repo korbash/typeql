@@ -66,14 +66,13 @@ impl Evaluator {
                 Some(key),
                 Value::Set {
                     plan: super::super::values::SetPlan::Defined(_),
-                    source: Some(source),
+                    source: Some(_),
                 },
             ) = (&mut key, &first.value.value)
             {
-                let source =
-                    super::super::values::resolve_source(source, &first.formula, &mut *fetch)?;
-                if let Source::Filter { input, .. } = source {
-                    if input.comparison_key()? == key.source_key {
+                let source = source::for_cell(&first.cell, fetch)?;
+                if let Kind::Filter { input, .. } = source.kind() {
+                    if input.comparison_key() == key.source_key {
                         key.source_key = receiver.source_key.clone();
                     }
                 }
@@ -175,14 +174,13 @@ impl Evaluator {
             (Value::Metric(_), StaticType::Metric(_)) => self.basic_input(input, fetch)?.value,
             (
                 Value::Set {
-                    source: Some(source),
+                    source: Some(_),
                     ..
                 },
                 StaticType::Set(dtype),
             ) => {
                 let dtype = dtype.clone();
-                let resolved =
-                    super::super::values::resolve_source(source, &input.formula, &mut *fetch)?;
+                let resolved = source::for_cell(&input.cell, fetch)?;
                 Operand {
                     expression: Expr::Input(input.cell.clone()),
 
@@ -191,7 +189,7 @@ impl Evaluator {
                     shape: crate::model::MetricShape::Row,
                     nullable: false,
                     source: Source::Input(input.cell.clone()),
-                    source_key: resolved.comparison_key()?,
+                    source_key: resolved.comparison_key(),
                     parameter: false,
                     literal: false,
                     literal_integral: None,

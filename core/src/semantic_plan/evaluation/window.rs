@@ -50,8 +50,8 @@ impl Evaluator {
             Vec::new()
         };
 
-        let population = window_source(receiver, plan, fetch)?;
-        let receiver_key = population.comparison_key()?;
+        let population = source::for_cell(&receiver.cell, fetch)?;
+        let receiver_key = population.comparison_key();
         // A fact with a null partition key gets null (semantics §3.4).
         let mut null_partition = false;
         let mut keys = |clause, indexes: Vec<usize>| -> Result<Vec<Expr>> {
@@ -65,7 +65,7 @@ impl Evaluator {
                     if clause == "order_by" {
                         crate::metrics::require_ordered(&key_type.result, clause, &self.builtins)?;
                     }
-                    let source_key = window_source(input, key_plan, fetch)?.comparison_key()?;
+                    let source_key = source::for_cell(&input.cell, fetch)?.comparison_key();
                     let expression = Expr::Input(input.cell.clone());
                     if source_key != receiver_key
                         && !super::super::domains::is_group_key(&population, &expression, fetch)?
@@ -129,14 +129,6 @@ impl Evaluator {
             }),
         )
     }
-}
-
-fn window_source(
-    input: &Input,
-    plan: &MetricPlan,
-    fetch: &mut dyn crate::storage::ReadCells,
-) -> Result<Source> {
-    super::super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)
 }
 
 fn window_keys(options: &Syntax, option: &str) -> Result<Vec<usize>> {

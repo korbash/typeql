@@ -1,6 +1,7 @@
 //! Saved inputs for the same semantic operation bodies as declaration calls.
 //! No Lua, storage lookups, current name lookups or persistent scratch metadata.
 use super::{
+    source::{self, Kind, ResolvedSource},
     values::{Completed, MetricPlan, MetricType, Source, StaticType, Value},
     Expr, Operand, Type,
 };
@@ -102,7 +103,25 @@ impl Evaluator {
         use crate::storage::{GraphCell, ReadCells};
         struct DepthReader<'a> {
             base: &'a mut dyn ReadCells,
+            inputs: BTreeMap<(CellId, bool), std::sync::Arc<GraphCell>>,
             deepest: u32,
+        }
+        impl DepthReader<'_> {
+            fn input(&mut self, id: &CellId, source_only: bool) -> Result<std::sync::Arc<GraphCell>> {
+                crate::interrupt::check()?;
+                let key = (*id, source_only);
+                if let Some(cell) = self.inputs.get(&key) {
+                    return Ok(cell.clone());
+                }
+                let cell = if source_only {
+                    self.base.source_cell(id)?
+                } else {
+                    self.base.cell(id)?
+                };
+                self.deepest = self.deepest.max(cell.result.depth);
+                self.inputs.insert(key, cell.clone());
+                Ok(cell)
+            }
         }
         impl ReadCells for DepthReader<'_> {
             fn builtin_types(&self) -> Option<crate::temporal::Types> {
@@ -110,14 +129,16 @@ impl Evaluator {
             }
 
             fn cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
-                crate::interrupt::check()?;
-                let cell = self.base.cell(id)?;
-                self.deepest = self.deepest.max(cell.result.depth);
-                Ok(cell)
+                self.input(id, false)
+            }
+
+            fn source_cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+                self.input(id, true)
             }
         }
         let mut reader = DepthReader {
             base: &mut fetch,
+            inputs: BTreeMap::new(),
             deepest: 0,
         };
         let mut value = Type::with_proof_memo(|| {
@@ -380,18 +401,15 @@ fn source_mismatch(
     }
     let mut receiver: Option<(super::values::ResolvedSourceKey, Type)> = None;
     for input in inputs {
-        let (Value::Metric(plan), StaticType::Metric(dtype)) =
+        let (Value::Metric(_), StaticType::Metric(dtype)) =
             (&input.value.value, &input.value.r#type)
         else {
             continue;
         };
-        let Ok(resolved) = super::values::resolve_source(&plan.source, &input.formula, &mut *fetch)
-        else {
+        let Ok(resolved) = source::for_cell(&input.cell, fetch) else {
             return error;
         };
-        let Ok(key) = resolved.comparison_key() else {
-            return error;
-        };
+        let key = resolved.comparison_key();
         if key.is_unit()
             || matches!(
                 super::values::is_parameter(&input.cell, &mut *fetch),

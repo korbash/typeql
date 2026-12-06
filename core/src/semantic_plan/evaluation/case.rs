@@ -46,13 +46,6 @@ pub(super) fn coalesce_type<'a>(
     either(&result, null)
 }
 
-fn alternatives(source: Source) -> Vec<Source> {
-    match source {
-        Source::Union(parts) => parts,
-        source => vec![source],
-    }
-}
-
 pub(crate) fn projection_relative_to(subject: &Term, parent: &Term, path: &mut Vec<String>) -> bool {
     if subject == parent {
         return true;
@@ -156,8 +149,8 @@ struct Membership {
     ancestors: Vec<(CellId, Type, Vec<String>)>,
     target: Type,
     static_target: Type,
-    population: Source,
-    dynamic: Vec<Source>,
+    population: Vec<ResolvedSource>,
+    dynamic: Vec<ResolvedSource>,
 }
 
 impl Membership {
@@ -247,19 +240,19 @@ const NESTED_CASES: usize = 1;
 #[derive(Clone, Default, serde::Serialize)]
 struct PopulationBounds {
     // Each bound is a union that contains this expression's possible facts.
-    included: Vec<Vec<Source>>,
-    excluded: Vec<Source>,
+    included: Vec<Vec<ResolvedSource>>,
+    excluded: Vec<ResolvedSource>,
 }
 
 impl BranchBounds {
-    fn new(receiver: CellId, source: Source, reachable: bool) -> Self {
+    fn new(receiver: CellId, source: ResolvedSource, reachable: bool) -> Self {
         Self {
             receiver,
             types: BTreeMap::new(),
             populations: BTreeMap::from([(
                 receiver,
                 PopulationBounds {
-                    included: vec![alternatives(source)],
+                    included: vec![source.alternatives().cloned().collect()],
                     excluded: Vec::new(),
                 },
             )]),
@@ -271,7 +264,7 @@ impl BranchBounds {
     }
 
     /// The assumptions of a case on `receiver` evaluated inside `ambient`.
-    fn inside(ambient: &Self, receiver: CellId, source: Source, reachable: bool) -> Result<Self> {
+    fn inside(ambient: &Self, receiver: CellId, source: ResolvedSource, reachable: bool) -> Result<Self> {
         // types_assuming supplies facts about the current input without a
         // receiver population. Entering its case gives that fact its domain;
         // the metric used as the request's placeholder is not another fact.
@@ -286,7 +279,7 @@ impl BranchBounds {
             .populations
             .entry(receiver)
             .or_insert_with(|| PopulationBounds {
-                included: vec![alternatives(source)],
+                included: vec![source.alternatives().cloned().collect()],
                 excluded: Vec::new(),
             });
         bounds.reachable &= reachable;
@@ -356,7 +349,7 @@ impl BranchBounds {
             if member {
                 population
                     .included
-                    .push(alternatives(test.population.clone()));
+                    .push(test.population.clone());
             } else {
                 population.excluded.extend(test.dynamic.iter().cloned());
             }
@@ -374,12 +367,19 @@ impl BranchBounds {
         Ok(())
     }
 
-    fn covered_by(&self, subject: &CellId, domain: &Source) -> Result<bool> {
+    fn covered_by(&self, subject: &CellId, domain: &ResolvedSource) -> Result<bool> {
         let Some(population) = self.populations.get(subject) else {
             return Ok(false);
         };
         for bound in &population.included {
-            if domain.covers(&Source::Union(bound.clone()))? {
+            let mut covered = true;
+            for alternative in bound {
+                if !domain.covers(alternative)? {
+                    covered = false;
+                    break;
+                }
+            }
+            if covered {
                 return Ok(true);
             }
         }
@@ -403,12 +403,11 @@ impl BranchBounds {
 }
 
 /// Whether every fact of this population alternative belongs to the type.
-fn within(source: &Source, target: &Type) -> Result<bool> {
-    Ok(match source {
-        Source::Nominal { domain } => domain.subtype(target)?,
-        Source::Filter { input, .. } => within(input, target)?,
-        Source::Union(parts) => {
-            for part in parts {
+fn within(source: &ResolvedSource, target: &Type) -> Result<bool> {
+    Ok(match source.unfiltered().kind() {
+        Kind::Nominal(domain) => domain.subtype(target)?,
+        Kind::Union(parts) => {
+            for part in parts.iter() {
                 if !within(part, target)? {
                     return Ok(false);
                 }
@@ -419,13 +418,51 @@ fn within(source: &Source, target: &Type) -> Result<bool> {
     })
 }
 
-fn covers_any(domains: &[Source], source: &Source) -> Result<bool> {
+fn covers_any(domains: &[ResolvedSource], source: &ResolvedSource) -> Result<bool> {
     for domain in domains {
         if domain.covers(source)? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+type TermKey = (std::mem::Discriminant<Term>, Option<CellId>);
+
+#[derive(Default)]
+pub(crate) struct FilterConstraints {
+    by_term: std::collections::HashMap<TermKey, Vec<(Term, Type)>>,
+}
+
+impl FilterConstraints {
+    fn key(term: &Term) -> TermKey {
+        let cell = match term {
+            Term::Leaf(cell)
+            | Term::Inverted { cell, .. }
+            | Term::Case { cell, .. }
+            | Term::Other { cell, .. }
+            | Term::Apply { selected: cell, .. }
+            | Term::Member { set: cell, .. } => Some(*cell),
+            _ => None,
+        };
+        (std::mem::discriminant(term), cell)
+    }
+
+    fn insert(&mut self, tested: Term, bound: Type) {
+        // A constraint on a field can also narrow each projection ancestor.
+        let mut ancestor = &tested;
+        let mut indexed = std::collections::HashSet::new();
+        loop {
+            let key = Self::key(ancestor);
+            if indexed.insert(key) {
+                self.by_term.entry(key).or_default().push((tested.clone(), bound.clone()));
+            }
+            match ancestor {
+                Term::Project { parent, .. } => ancestor = parent,
+                _ => break,
+            }
+        }
+    }
 }
 
 /// Whether an operation reads this input on the same fact as its own value.
@@ -564,31 +601,32 @@ fn same_fact_filter(
     let (Value::Set { .. }, StaticType::Set(subject)) = (&subject.value, &subject.r#type) else {
         return Ok(None);
     };
-    let (target_formula, target) = fetch.read(target)?;
+    let (_, target_value) = fetch.read(target)?;
     let Value::Set {
-        source: Some(source),
+        source: Some(_),
         ..
-    } = &target.value
+    } = &target_value.value
     else {
         return Ok(None);
     };
-    let mut source = super::super::values::resolve_source(source, &target_formula, &mut *fetch)?;
+    let resolved = source::for_cell(target, fetch)?;
+    let mut source = &resolved;
     let mut predicates = Vec::new();
-    while let Source::Filter {
+    while let Kind::Filter {
         input,
         predicate: Expr::Input(predicate),
         ..
-    } = source
+    } = source.kind()
     {
-        predicates.push(predicate);
-        source = *input;
+        predicates.push(*predicate);
+        source = input;
     }
     if predicates.is_empty() {
         return Ok(None);
     }
     Ok(Some(SameFactFilter {
         predicates,
-        whole: matches!(&source, Source::Nominal { domain } if subject.subtype(domain)?),
+        whole: matches!(source.kind(), Kind::Nominal(domain) if subject.subtype(domain)?),
         negated: *method == Method::IsNot,
     }))
 }
@@ -856,6 +894,13 @@ impl Evaluator {
                 match self.cells.get(id) {
                     Some(cell) => Ok(cell.clone()),
                     None => self.base.cell(id),
+                }
+            }
+
+            fn source_cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+                match self.cells.get(id) {
+                    Some(cell) => Ok(cell.clone()),
+                    None => self.base.source_cell(id),
                 }
             }
         }
@@ -1127,6 +1172,12 @@ impl Evaluator {
                 local: BTreeMap<CellId, std::sync::Arc<GraphCell>>,
             }
             impl ReadCells for BranchReader<'_> {
+                fn source_cell(&mut self, id: &CellId) -> Result<std::sync::Arc<GraphCell>> {
+                    // This view narrows types without changing the saved
+                    // value plans or their source input edges.
+                    self.base.source_cell(id)
+                }
+
                 fn builtin_types(&self) -> Option<crate::temporal::Types> {
                     if self.local.is_empty() {
                         self.base.builtin_types()
@@ -1249,12 +1300,11 @@ impl Evaluator {
         if !bounds.populations.contains_key(receiver) {
             return Ok(None);
         }
-        let (selected_formula, metric) = fetch.read(selected)?;
-        let Value::Metric(plan) = &metric.value else {
+        let (_, metric) = fetch.read(selected)?;
+        if !matches!(&metric.value, Value::Metric(_)) {
             return Ok(None);
-        };
-        let source =
-            super::super::values::resolve_source(&plan.source, &selected_formula, &mut *fetch)?;
+        }
+        let source = source::for_cell(selected, fetch)?;
         if !bounds.covered_by(receiver, &source)? {
             return Ok(None);
         }
@@ -1308,7 +1358,7 @@ impl Evaluator {
                 ancestors,
                 static_target: target.clone(),
                 target,
-                population: Source::Union(Vec::new()),
+                population: Vec::new(),
                 dynamic: Vec::new(),
             }));
         }
@@ -1322,25 +1372,26 @@ impl Evaluator {
                 if part.parameter {
                     // A parameter's value has a type bound, without an exact
                     // population that a later branch could rule out.
-                    population.push(Source::Nominal { domain: dtype });
+                    population.push(ResolvedSource::nominal(dtype));
                     continue;
                 }
-                let source = super::super::values::resolve_source(
-                    &part.source,
-                    &condition.formula,
-                    &mut *fetch,
-                )?;
-                for part in alternatives(source.clone()) {
-                    if let Source::Nominal { domain } = part {
-                        static_target = either(&static_target, &domain)?;
+                // Metric membership constructs a presence filter around its
+                // input. Dimension membership just reads the cell's recipe.
+                let source = match &part.source {
+                    Source::Input(cell) => source::for_cell(cell, fetch)?,
+                    source => source::resolve(source, &condition.formula, &mut *fetch)?,
+                };
+                for part in source.alternatives() {
+                    if let Kind::Nominal(domain) = part.kind() {
+                        static_target = either(&static_target, domain)?;
                     } else {
-                        dynamic.push(part);
+                        dynamic.push(part.clone());
                     }
+                    population.push(part.clone());
                 }
-                population.push(source);
             } else {
                 static_target = either(&static_target, &dtype)?;
-                population.push(Source::Nominal { domain: dtype });
+                population.push(ResolvedSource::nominal(dtype));
             }
         }
         Ok(Some(Membership {
@@ -1351,7 +1402,7 @@ impl Evaluator {
             ancestors,
             target,
             static_target,
-            population: Source::Union(population.into_iter().flat_map(alternatives).collect()),
+            population,
             dynamic,
         }))
     }
@@ -1839,7 +1890,7 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<Type> {
         let constraints = self.filter_constraints(domain, fetch)?;
-        if constraints.is_empty() {
+        if constraints.by_term.is_empty() {
             return Ok(dtype);
         }
         self.apply_filter_constraints(&term(value, fetch)?, dtype, &constraints)
@@ -1849,9 +1900,9 @@ impl Evaluator {
         &mut self,
         domain: &CellId,
         fetch: &mut Fetch<'_>,
-    ) -> Result<Vec<(Term, Type)>> {
+    ) -> Result<FilterConstraints> {
         let mut current = *domain;
-        let mut constraints = Vec::new();
+        let mut constraints = FilterConstraints::default();
         loop {
             let (formula, _) = fetch.read(&current)?;
             match (&formula.operation, formula.inputs.as_slice()) {
@@ -1864,7 +1915,7 @@ impl Evaluator {
                 ) => {
                     current = *parent;
                     if let Some(test) = self.static_test(*condition, fetch)? {
-                        constraints.push((term(&test.subject, fetch)?, test.bound));
+                        constraints.insert(term(&test.subject, fetch)?, test.bound);
                         continue;
                     }
                     let (formula, value) = fetch.read(condition)?;
@@ -1874,7 +1925,7 @@ impl Evaluator {
                         value,
                     };
                     for test in self.matching_tests(&condition, true, false, fetch)? {
-                        constraints.push((term(&test.subject, fetch)?, test.bound(true)?));
+                        constraints.insert(term(&test.subject, fetch)?, test.bound(true)?);
                     }
                 }
                 (
@@ -1890,9 +1941,12 @@ impl Evaluator {
         &self,
         wanted: &Term,
         mut dtype: Type,
-        constraints: &[(Term, Type)],
+        constraints: &FilterConstraints,
     ) -> Result<Type> {
-        for (tested, bound) in constraints {
+        let Some(candidates) = constraints.by_term.get(&FilterConstraints::key(wanted)) else {
+            return Ok(dtype);
+        };
+        for (tested, bound) in candidates {
             let mut path = Vec::new();
             if projection_relative_to(tested, wanted, &mut path) {
                 dtype = dtype.restrict_projection(&path, bound, self.builtins.require("Null")?)?;
@@ -1907,7 +1961,7 @@ impl Evaluator {
         value: &Input,
         bounds: &BranchBounds,
         key: &str,
-        constraints: &[(Term, Type)],
+        constraints: &FilterConstraints,
         fetch: &mut Fetch<'_>,
     ) -> Result<(Expr, Type)> {
         if matches!(value.value.r#type, StaticType::Literal(_)) {
@@ -1932,10 +1986,11 @@ impl Evaluator {
             return Err("case branch expects a scalar value or metric".into());
         };
         crate::metrics::require_scalar(plan.shape, "case branch")?;
-        let fetch = fetch;
-        let resolved =
-            super::super::values::resolve_source(&plan.source, &value.formula, &mut *fetch)?;
-        if matches!(resolved, Source::Unit) {
+        if matches!(plan.source, Source::Unit) {
+            return Ok((Expr::Input(value.cell), dtype.result.clone()));
+        }
+        let resolved = source::for_cell(&value.cell, fetch)?;
+        if matches!(resolved.kind(), Kind::Unit) {
             return Ok((Expr::Input(value.cell), dtype.result.clone()));
         }
         let applied = self.application_narrowed(
@@ -1973,12 +2028,8 @@ impl Evaluator {
             Some((inputs, bounds)) if inputs == formula.inputs => bounds,
             _ => {
                 let source = match &condition.value.value {
-                    Value::Metric(plan) => super::super::values::resolve_source(
-                        &plan.source,
-                        &condition.formula,
-                        &mut *fetch,
-                    )?,
-                    _ => Source::Unit,
+                    Value::Metric(_) => source::for_cell(&condition.cell, fetch)?,
+                    _ => ResolvedSource::new(Kind::Unit)?,
                 };
                 BranchBounds::new(condition.cell, source, true)
             }
@@ -2056,21 +2107,14 @@ impl Evaluator {
             return Err("case needs a receiver, condition/value pairs and default".into());
         }
         let receiver = &inputs[0];
-        let (Value::Set { source, .. }, StaticType::Set(domain)) =
+        let (Value::Set { .. }, StaticType::Set(domain)) =
             (&receiver.value.value, &receiver.value.r#type)
         else {
             return Err(
                 "case requires a dimension receiver; use Domain:case{{metric:is(S), ...}}".into(),
             );
         };
-        let source = match source {
-            Some(source) => {
-                super::super::values::resolve_source(source, &receiver.formula, &mut *fetch)?
-            }
-            None => Source::Nominal {
-                domain: domain.clone(),
-            },
-        };
+        let source = source::for_cell(&receiver.cell, fetch)?;
         // Every arm applies to this receiver. Derive its filter bounds once,
         // rather than proving the same predicate again for every condition.
         let constraints = if matches!(
@@ -2082,7 +2126,7 @@ impl Evaluator {
         ) {
             self.filter_constraints(&receiver.cell, fetch)?
         } else {
-            Vec::new()
+            FilterConstraints::default()
         };
         let boolean = self.builtins.require("Bool")?.clone();
         let null = self.builtins.require("Null")?.clone();

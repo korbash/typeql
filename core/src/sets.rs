@@ -368,9 +368,7 @@ mod tests {
         let number = Type::builtin(BuiltinKind::Number);
         let string = Type::builtin(BuiltinKind::String);
         let named = |value: &Type| {
-            value
-                .product(&string)
-                .named_product(&[
+            Type::named_product(&[
                     ("amount".into(), value.clone()),
                     ("currency".into(), string.clone()),
                 ])

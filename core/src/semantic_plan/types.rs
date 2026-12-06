@@ -59,7 +59,9 @@ enum WireType {
     Base(BaseIdentity),
     OpaqueSubset { declaration: NominalDeclKey, parent: Box<Type> },
     Set(InternedSet),
-    Tuple { binary: InternedSet, arity: usize },
+    #[serde(rename = "Tuple")]
+    LegacyTuple { binary: InternedSet, arity: usize },
+    Positions(Vec<Type>),
 }
 
 impl From<WireType> for Type {
@@ -69,14 +71,15 @@ impl From<WireType> for Type {
             WireType::Base(base) => Self::Base(base),
             WireType::OpaqueSubset { declaration, parent } => Self::subset(declaration, *parent),
             WireType::Set(set) => Self::Set(set),
-            WireType::Tuple { binary, arity } => Self::Set(InternedSet::positional(binary, arity)),
+            WireType::LegacyTuple { binary, arity } => Self::from_legacy_tuple(binary, arity),
+            WireType::Positions(positions) => Self::positioned(positions),
         }
     }
 }
 
 /// Inspection uses an externally tagged Type with a labeled set document.
 /// Canonical keys and persisted results use the enum directly.
-struct InspectSet<'a>(&'a Node<Type>);
+struct InspectSet<'a>(&'a InternedSet);
 
 impl Serialize for InspectSet<'_> {
     fn serialize<S: serde::Serializer>(
@@ -85,8 +88,9 @@ impl Serialize for InspectSet<'_> {
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("tag", self.0.tag())?;
-        match self.0 {
+        let node = self.0.as_ref();
+        map.serialize_entry("tag", node.tag())?;
+        match node {
             Node::Empty | Node::Any => (),
             Node::Union { parts } | Node::Intersection { parts } => {
                 map.serialize_entry("parts", parts)?;
@@ -96,8 +100,12 @@ impl Serialize for InspectSet<'_> {
                 right,
                 fields,
             } => {
-                map.serialize_entry("left", left)?;
-                map.serialize_entry("right", right)?;
+                // Positional roles describe the product completely. Avoid
+                // repeating their types recursively in the packed view.
+                if self.0.positions().is_none() {
+                    map.serialize_entry("left", left)?;
+                    map.serialize_entry("right", right)?;
+                }
                 map.serialize_entry("fields", fields)?;
             }
             Node::Literal { primitive, value } => {
@@ -161,15 +169,13 @@ impl Serialize for Type {
                 variant.serialize_field("parent", parent)?;
                 variant.end()
             }
-            Self::Set(node) if node.tuple().is_some() => {
-                let (binary, arity) = node.tuple().expect("positional tuple");
-                let mut variant = serializer.serialize_struct_variant("Type", 4, "Tuple", 2)?;
-                variant.serialize_field("binary", binary)?;
-                variant.serialize_field("arity", &arity)?;
-                variant.end()
-            }
             Self::Set(node) if serializer.is_human_readable() => {
-                serializer.serialize_newtype_variant("Type", 3, "Set", &InspectSet(node.as_ref()))
+                serializer.serialize_newtype_variant("Type", 3, "Set", &InspectSet(node))
+            }
+            Self::Set(node) if node.positions().is_some() => {
+                let values = node.positions().expect("positions")
+                    .iter().map(|field| &field.dtype).collect::<Vec<_>>();
+                serializer.serialize_newtype_variant("Type", 5, "Positions", &values)
             }
             Self::Set(node) => serializer.serialize_newtype_variant("Type", 3, "Set", node),
         }
@@ -299,15 +305,31 @@ impl Type {
         Node::Refinement { parent, predicate }.into()
     }
 
+    /// Outer SQL shape. Until SQL uses roles, positional products use their
+    /// legacy binary layout. Compact exclusions keep the storage of their base.
     pub(crate) fn set_node(&self) -> Option<&Node<Self>> {
+        match self {
+            Self::Set(node) if node.exclusions().is_none() => Some(node.packed_node()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn expanded_set_node(&self) -> Option<&Node<Self>> {
         match self {
             Self::Set(node) => Some(node.as_ref()),
             _ => None,
         }
     }
 
+    pub(crate) fn logical_node(&self) -> Option<&Node<Self>> {
+        match self {
+            Self::Set(node) if node.exclusions().is_none() => Some(node.as_ref()),
+            _ => None,
+        }
+    }
+
     fn plain_node(&self) -> Option<&Node<Self>> {
-        self.exclusions().is_none().then(|| self.set_node()).flatten()
+        self.logical_node()
     }
 
     fn exclusions(&self) -> Option<(&Self, &Literals)> {
@@ -353,37 +375,75 @@ impl Type {
         Some((base, literals?))
     }
 
+    fn collect_literals<'a>(&'a self, literals: &mut Vec<&'a Self>) -> bool {
+        if *self == Self::builtin(BuiltinKind::Null) {
+            literals.push(self);
+            return true;
+        }
+        match self.plain_node() {
+            Some(Node::Literal { .. }) => {
+                literals.push(self);
+                true
+            }
+            Some(Node::Union { parts }) => parts.iter().all(|part| part.collect_literals(literals)),
+            _ => false,
+        }
+    }
+
+    fn collect_exclusions<'a>(&'a self, literals: &mut Vec<&'a Self>) -> bool {
+        match self.plain_node() {
+            Some(Node::Negate { parent }) => parent.collect_literals(literals),
+            Some(Node::Intersection { parts }) => {
+                parts.iter().all(|part| part.collect_exclusions(literals))
+            }
+            _ => false,
+        }
+    }
+
     fn restrict_literal(&self, bound: &Self) -> Result<Option<Self>> {
+        if let Some(Node::Union { parts }) = self.plain_node() {
+            if parts.iter().any(|part| part.infinite_scalar() || part.exclusions().is_some()) {
+                let mut literals = Vec::new();
+                if bound.collect_exclusions(&mut literals) || bound.collect_literals(&mut literals) {
+                    let parts = parts.iter().map(|part| part.restrict(bound)).collect::<Result<_>>()?;
+                    return Self::join_parts(parts).map(Some);
+                }
+            }
+        }
         let (base, excluded) = match self.exclusions() {
             Some((base, excluded)) => (base, Some(excluded)),
             None if self.infinite_scalar() => (self, None),
             None => return Ok(None),
         };
-        let negated = |value: &Self| match value.plain_node() {
-            Some(Node::Negate { parent }) => Some(parent.clone()),
-            _ => None,
-        };
-        let literal = match bound.plain_node() {
-            Some(Node::Intersection { parts }) if parts.len() == 2 => {
-                let (Some(a), Some(b)) = (negated(&parts[0]), negated(&parts[1])) else {
-                    return Ok(None);
-                };
-                let null = Self::builtin(BuiltinKind::Null);
-                if a == null { Some(b) } else if b == null { Some(a) } else { None }
+        if let Some((target, additional)) = bound.exclusions() {
+            if base == target {
+                return Ok(Some(match excluded {
+                    Some(previous) => Self::Set(InternedSet::excluding(base.clone(), previous.merge(additional))),
+                    None => bound.clone(),
+                }));
             }
-            _ => negated(bound),
-        };
-        if let Some(literal) = literal.filter(|value| matches!(value.plain_node(), Some(Node::Literal { .. }))) {
-            if excluded.is_some_and(|excluded| excluded.contains(literal.identity()))
-                || base.disjoint(&literal)?
-            {
+        }
+        let mut literals = Vec::new();
+        if bound.collect_exclusions(&mut literals) {
+            let mut updated = excluded.cloned();
+            let mut changed = false;
+            for literal in literals {
+                crate::interrupt::check()?;
+                if updated.as_ref().is_some_and(|set| set.contains(literal.identity()))
+                    || base.disjoint(literal)?
+                {
+                    continue;
+                }
+                changed = true;
+                updated = Some(match updated {
+                    Some(previous) => previous.with(literal.clone()),
+                    None => Literals::One(literal.clone()),
+                });
+            }
+            if !changed {
                 return Ok(Some(self.clone()));
             }
-            let literals = match excluded {
-                Some(previous) => previous.with(literal),
-                None => Literals::One(literal),
-            };
-            return Ok(Some(Self::Set(InternedSet::excluding(base.clone(), literals))));
+            return Ok(updated.map(|literals| Self::Set(InternedSet::excluding(base.clone(), literals))));
         }
         if excluded.is_some() && (
             matches!(bound.plain_node(), Some(Node::Literal { .. }))
@@ -432,7 +492,7 @@ impl Type {
                 left,
                 right,
                 fields,
-            }) => !fields.is_empty() || left.needs_fact_key() || right.needs_fact_key(),
+            }) => !positional_roles(fields) || left.needs_fact_key() || right.needs_fact_key(),
             Some(Node::Literal { primitive, .. }) => primitive.needs_fact_key(),
             _ => false,
         }
@@ -566,7 +626,11 @@ impl Type {
 
     pub(crate) fn carrier(&self) -> &Self {
         let mut dtype = self;
-        while let Some(parent) = dtype.refinement_parent() {
+        while let Some(parent) = dtype
+            .exclusions()
+            .map(|(base, _)| base)
+            .or_else(|| dtype.refinement_parent())
+        {
             dtype = parent;
         }
         dtype
@@ -580,6 +644,10 @@ impl Type {
     }
 
     pub(crate) fn product(&self, other: &Self) -> Self {
+        Self::positioned(vec![self.clone(), other.clone()])
+    }
+
+    fn packed_product(&self, other: &Self) -> Self {
         if matches!(self.plain_node(), Some(Node::Empty))
             || matches!(other.plain_node(), Some(Node::Empty))
         {
@@ -593,37 +661,36 @@ impl Type {
         .into()
     }
 
-    pub(super) fn with_tuple_arity(self, arity: usize) -> Self {
-        match self {
-            Self::Set(node)
-                if arity > 2 && matches!(node.as_ref(), Node::Product { fields, .. } if fields.is_empty()) =>
-            {
-                Self::Set(InternedSet::positional(node, arity))
-            }
-            value => value,
+    pub(super) fn positioned(values: Vec<Self>) -> Self {
+        let count = values.len();
+        if count < 2 {
+            return Self::empty();
         }
+        let fields = values.into_iter().enumerate().map(|(index, dtype)| Component {
+            name: (index + 1).to_string(),
+            dtype,
+            path: crate::semantics::packed_component(index, count),
+        }).collect();
+        Self::product_from_roles(fields)
     }
 
-    pub(crate) fn explicit_tuple_arity(&self) -> Option<usize> {
-        match self {
-            Self::Set(node) => node.tuple().map(|(_, arity)| arity),
-            _ => None,
-        }
+    pub(crate) fn has_position_roles(&self) -> bool {
+        matches!(self, Self::Set(node) if node.positions().is_some())
     }
 
-    /// Arity shared by all non-null positional tuple alternatives.
-    pub(crate) fn positional_arity(&self, null: &Self) -> Result<Option<usize>> {
-        if let Some(Node::Product { fields, .. }) = self.plain_node() {
-            return Ok(fields.is_empty().then(|| self.explicit_tuple_arity().unwrap_or(2)));
+    fn from_legacy_tuple(binary: InternedSet, count: usize) -> Self {
+        let mut current = Self::Set(binary.clone());
+        let mut values = Vec::new();
+        for _ in 1..count {
+            let Some(Node::Product { left, right, .. }) = current.set_node() else {
+                return Self::Set(binary);
+            };
+            values.push(right.clone());
+            current = left.clone();
         }
-        let Some(products) = self.product_alternatives(null)? else {
-            return Ok(None);
-        };
-        let Some((shape, _)) = products.first() else {
-            return Ok(None);
-        };
-        Ok((shape.fields.is_empty() && products.iter().all(|(other, _)| shape.matches(*other)))
-            .then(|| shape.arity.unwrap_or(2)))
+        values.push(current);
+        values.reverse();
+        Self::positioned(values)
     }
 
     pub(crate) fn literal(&self, value: &Datum) -> Result<Self> {
@@ -730,8 +797,8 @@ impl Type {
         Ok(None)
     }
 
-    /// The roles of a common product layout, including the empty role list
-    /// of a positional product. Layouts that disagree have no shared list.
+    /// Common logical roles. Position roles are decimal names in position order.
+    /// Their binary paths serve the legacy SQL adapter.
     pub(crate) fn product_layout(&self, null: &Self) -> Result<Option<&[Component<Self>]>> {
         if let Some(Node::Product { fields, .. }) = self.plain_node() {
             return Ok(Some(fields));
@@ -751,7 +818,7 @@ impl Type {
         let expected = layout(first.0.fields);
         Ok(rest
             .iter()
-            .all(|(shape, _)| layout(shape.fields) == expected && shape.arity == first.0.arity)
+            .all(|(shape, _)| layout(shape.fields) == expected)
             .then_some(first.0.fields))
     }
 
@@ -770,7 +837,7 @@ impl Type {
             let dtype = if left.is_empty()? || right.is_empty()? {
                 Self::empty()
             } else {
-                project_pair(left, right, &path, null)?
+                field.value(&product_axes(left, right, fields), fields, &path, null)?
             };
             let roles = fields.iter().map(|field| field.name.clone()).collect();
             let alternatives = vec![ProjectionAlternative {
@@ -806,8 +873,8 @@ impl Type {
         if let Some((shape, _, path)) = products.first() {
             if products.iter().all(|(_, _, other)| other == path) {
                 for (_, rectangles, _) in &products {
-                    for Rectangle(left, right) in rectangles {
-                        values.push(project_pair(left, right, path, null)?);
+                    for rectangle in rectangles {
+                        values.push(rectangle.project(field, shape.fields, path, null)?);
                     }
                 }
                 return Ok(Some(FieldProjection {
@@ -824,9 +891,9 @@ impl Type {
         for (shape, rectangles, path) in products {
             let mut input = Vec::new();
             for rectangle in rectangles {
-                values.push(project_pair(&rectangle.0, &rectangle.1, &path, null)?);
+                values.push(rectangle.project(field, shape.fields, &path, null)?);
                 if matches!(field, Field::Named(_)) {
-                    input.push(rectangle.rebuild(shape, null)?);
+                    input.push(rectangle.rebuild(shape));
                 }
             }
             let roles = shape.fields
@@ -858,20 +925,14 @@ impl Type {
     ) -> Result<Self> {
         Self::restrict_cached(
             || Restriction::Projection(self.identity(), roles.to_vec(), bound.identity(), null.identity()),
-            || self.restrict_field(&[], roles, bound, null),
+            || self.restrict_field(roles, bound, null),
         )
     }
 
-    fn restrict_field(
-        &self,
-        sides: &[String],
-        roles: &[String],
-        bound: &Self,
-        null: &Self,
-    ) -> Result<Self> {
-        if sides.is_empty() && roles.is_empty() {
+    fn restrict_field(&self, roles: &[String], bound: &Self, null: &Self) -> Result<Self> {
+        let Some((role, rest)) = roles.split_first() else {
             return self.restrict(bound);
-        }
+        };
         let Some(products) = self.product_alternatives(null)? else {
             return Ok(self.clone());
         };
@@ -880,29 +941,34 @@ impl Type {
             retained.push(null.clone());
         }
         for (shape, rectangles) in products {
-            let path;
-            let (sides, roles) = if sides.is_empty() {
-                let (name, roles) = roles.split_first().expect("nonempty role path");
-                let Some(found) = Field::Named(name)
-                    .path(shape.fields)
-                    .or_else(|| Field::Positional(name).path(shape.fields))
-                else {
-                    return Ok(self.clone());
-                };
-                path = found;
-                (path.as_slice(), roles)
-            } else {
-                (sides, roles)
-            };
-            let (side, rest) = sides.split_first().ok_or("empty product field path")?;
-            for Rectangle(left, right) in rectangles {
-                let kept = if side == "left" {
-                    Rectangle(left.restrict_field(rest, roles, bound, null)?, right)
+            let count = shape.fields.len().max(2);
+            let index = shape.fields.iter().position(|field| &field.name == role)
+                .or_else(|| match role.as_str() {
+                    "left" if positional_roles(shape.fields) && count == 2 => Some(0),
+                    "right" if positional_roles(shape.fields) => Some(count - 1),
+                    _ => None,
+                });
+            for mut rectangle in rectangles {
+                if let Some(index) = index {
+                    let axis = &mut rectangle.0[index];
+                    *axis = axis.restrict_field(rest, bound, null)?;
+                    if !axis.is_empty()? {
+                        retained.push(rectangle.rebuild(shape));
+                    }
+                } else if role == "left" && positional_roles(shape.fields) {
+                    // Legacy left reads the packed prefix of a tuple.
+                    let last = rectangle.0.pop().expect("product has a final position");
+                    let prefix = Self::positioned(rectangle.0).restrict_field(rest, bound, null)?;
+                    if let Some(prefixes) = prefix.product_alternatives(null)? {
+                        for (_, rectangles) in prefixes {
+                            for mut rectangle in rectangles {
+                                rectangle.0.push(last.clone());
+                                retained.push(rectangle.rebuild(shape));
+                            }
+                        }
+                    }
                 } else {
-                    Rectangle(left, right.restrict_field(rest, roles, bound, null)?)
-                };
-                if !kept.0.is_empty()? && !kept.1.is_empty()? {
-                    retained.push(kept.rebuild(shape, null)?);
+                    return Ok(self.clone());
                 }
             }
         }
@@ -969,19 +1035,28 @@ impl Type {
         self.intersection(bound)
     }
 
-    pub(crate) fn named_product(&self, fields: &[(String, Self)]) -> Result<Self> {
+    pub(crate) fn named_product(fields: &[(String, Self)]) -> Result<Self> {
         let fields = crate::semantics::product_fields(fields)?;
-        let (left, right) = match self.plain_node() {
-            Some(Node::Empty) => return Ok(self.clone()),
-            Some(Node::Product { left, right, .. }) => (left.clone(), right.clone()),
-            _ => return Err("named product requires a product type".into()),
+        Ok(Self::product_from_roles(fields))
+    }
+
+    pub(crate) fn product_from_roles(fields: Vec<Component<Self>>) -> Self {
+        let Some((last, prefix)) = fields.split_last() else {
+            return Self::empty();
         };
-        Ok(Node::Product {
-            left,
-            right,
-            fields,
+        let Some(left) = prefix.iter().map(|field| field.dtype.clone())
+            .reduce(|left, right| left.packed_product(&right)) else {
+            return Self::empty();
+        };
+        let right = last.dtype.clone();
+        if [ &left, &right ].into_iter().any(|dtype| matches!(dtype.plain_node(), Some(Node::Empty))) {
+            return Self::empty();
         }
-        .into())
+        if positional_roles(&fields) {
+            Self::Set(InternedSet::positioned(left, right, fields))
+        } else {
+            Node::Product { left, right, fields }.into()
+        }
     }
 
     pub(crate) fn without_null(&self, null: &Self) -> Result<Self> {
@@ -1117,19 +1192,20 @@ impl Type {
         // value it excluded together restore the wider type.
         if kept.len() > 1 {
             for part in &kept {
-                let Some(Node::Intersection { parts }) = part.set_node() else {
+                let wider = if let Some((base, _)) = part.exclusions() {
+                    base.clone()
+                } else if let Some(Node::Intersection { parts }) = part.set_node() {
+                    let positive = parts
+                        .iter()
+                        .filter(|part| !matches!(part.set_node(), Some(Node::Negate { .. })))
+                        .collect::<Vec<_>>();
+                    if positive.len() == parts.len() || positive.is_empty() {
+                        continue;
+                    }
+                    positive.into_iter().try_fold(Self::any(), |acc, part| acc.meet(part))?
+                } else {
                     continue;
                 };
-                let positive = parts
-                    .iter()
-                    .filter(|part| !matches!(part.set_node(), Some(Node::Negate { .. })))
-                    .collect::<Vec<_>>();
-                if positive.len() == parts.len() || positive.is_empty() {
-                    continue;
-                }
-                let wider = positive
-                    .into_iter()
-                    .try_fold(Self::any(), |acc, part| acc.meet(part))?;
                 if joined.subtype(&wider)? && wider.subtype(&joined)? {
                     return Ok(wider);
                 }
@@ -1381,11 +1457,30 @@ impl Type {
     }
 
     fn prove_subtype(&self, other: &Self) -> Result<bool> {
-        if let Some((base, excluded)) = self.exclusions() {
-            if let Some(Node::Negate { parent }) = other.plain_node() {
-                if matches!(parent.plain_node(), Some(Node::Literal { .. })) {
-                    return Ok(excluded.contains(parent.identity()) || base.disjoint(parent)?);
+        // A non-null value can only match the present arm of an optional
+        // type. Keep a narrowed scalar on that arm in its compact form.
+        if let Some(Node::Union { parts }) = other.plain_node() {
+            let null = Self::builtin(BuiltinKind::Null);
+            let present = match parts.as_slice() {
+                [a, b] if a == &null => Some(b),
+                [a, b] if b == &null => Some(a),
+                _ => None,
+            };
+            if let Some(present) = present {
+                if self.disjoint(&null)? {
+                    return self.subtype(present);
                 }
+            }
+        }
+        if let Some((base, excluded)) = self.exclusions() {
+            let mut literals = Vec::new();
+            if other.collect_exclusions(&mut literals) {
+                for literal in literals {
+                    if !excluded.contains(literal.identity()) && !base.disjoint(literal)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
             }
             if let Some((target, missing)) = other.exclusions() {
                 if base == target {
@@ -1393,11 +1488,13 @@ impl Type {
                 }
             } else if base.subtype(other)? {
                 return Ok(true);
-            } else if matches!(other.plain_node(), Some(Node::Literal { .. })) || base.disjoint(other)? {
+            } else if other.collect_literals(&mut literals) || base.disjoint(other)? {
                 return Ok(false);
             }
         } else if let Some((base, excluded)) = other.exclusions() {
-            if matches!(self.plain_node(), Some(Node::Literal { .. })) {
+            if matches!(self.plain_node(), Some(Node::Literal { .. }))
+                || *self == Self::builtin(BuiltinKind::Null)
+            {
                 return Ok(!excluded.contains(self.identity()) && self.subtype(base)?);
             }
             if base == self {
@@ -1450,9 +1547,18 @@ impl Type {
                     fields: bf,
                 }),
             ) => {
-                let a_shape = ProductShape::new(self, af);
-                let b_shape = ProductShape::new(other, bf);
-                return Ok(self.is_empty()? || a_shape.matches(b_shape) && a.subtype(c)? && b.subtype(d)?);
+                if self.is_empty()? {
+                    return Ok(true);
+                }
+                if !same_roles(af, bf) {
+                    return Ok(false);
+                }
+                for (left, right) in product_axes(a, b, af).into_iter().zip(product_axes(c, d, bf)) {
+                    if !left.subtype(right)? {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
             }
             _ => {}
         }
@@ -1473,16 +1579,26 @@ impl Type {
                 if base == target {
                     return Ok(false);
                 }
-            } else if matches!(other.plain_node(), Some(Node::Literal { .. })) {
-                return Ok(excluded.contains(other.identity()) || base.disjoint(other)?);
-            } else if matches!(other.plain_node(), Some(Node::Negate { parent })
-                if matches!(parent.plain_node(), Some(Node::Literal { .. })))
-            {
-                return Ok(false);
-            } else if base.disjoint(other)? {
-                return Ok(true);
-            } else if base.subtype(other)? {
-                return Ok(false);
+            } else {
+                let mut literals = Vec::new();
+                if other.collect_literals(&mut literals) {
+                    for literal in literals {
+                        if !excluded.contains(literal.identity()) && !base.disjoint(literal)? {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
+                literals.clear();
+                if other.collect_exclusions(&mut literals) {
+                    return Ok(false);
+                }
+                if base.disjoint(other)? {
+                    return Ok(true);
+                }
+                if base.subtype(other)? {
+                    return Ok(false);
+                }
             }
         } else if other.exclusions().is_some() {
             return other.prove_disjoint(self);
@@ -1503,9 +1619,15 @@ impl Type {
                     fields: bf,
                 }),
             ) => {
-                let a_shape = ProductShape::new(self, af);
-                let b_shape = ProductShape::new(other, bf);
-                return Ok(!a_shape.matches(b_shape) || a.disjoint(c)? || b.disjoint(d)?);
+                if !same_roles(af, bf) {
+                    return Ok(true);
+                }
+                for (left, right) in product_axes(a, b, af).into_iter().zip(product_axes(c, d, bf)) {
+                    if left.disjoint(right)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
             }
             (Some(Node::Union { parts }), _) => {
                 for part in parts {
@@ -1548,7 +1670,7 @@ impl Type {
             }
             return Ok(terms);
         }
-        Ok(match self.set_node() {
+        Ok(match self.expanded_set_node() {
             Some(Node::Empty) if negated => vec![vec![]],
             Some(Node::Any) if !negated => vec![vec![]],
             Some(Node::Empty | Node::Any) => vec![],
@@ -1668,7 +1790,7 @@ impl Field<'_> {
                 .find(|field| field.name == name)
                 .map(|field| field.path.clone()),
             Self::Side(side) => Some(vec![side.into()]),
-            Self::Positional(side) if fields.is_empty() && matches!(side, "left" | "right") => {
+            Self::Positional(side) if positional_roles(fields) && matches!(side, "left" | "right") => {
                 Some(vec![side.into()])
             }
             Self::Positional(_) => None,
@@ -1697,57 +1819,79 @@ pub(crate) struct ProjectionAlternative {
     pub(crate) input: Type,
 }
 
-struct Rectangle(Type, Type);
+struct Rectangle(Vec<Type>);
 
 #[derive(Clone, Copy)]
 struct ProductShape<'a> {
     fields: &'a [Component<Type>],
-    arity: Option<usize>,
-}
-
-impl<'a> ProductShape<'a> {
-    fn new(dtype: &Type, fields: &'a [Component<Type>]) -> Self {
-        Self { fields, arity: dtype.explicit_tuple_arity() }
-    }
-
-    fn matches(self, other: Self) -> bool {
-        self.arity == other.arity && same_roles(self.fields, other.fields)
-    }
 }
 
 type ProductTerm<'a> = (ProductShape<'a>, Vec<Rectangle>);
 
-fn project_pair(left: &Type, right: &Type, path: &[String], null: &Type) -> Result<Type> {
-    let (side, rest) = path.split_first().ok_or("empty product field path")?;
-    let value = if side == "left" { left } else { right };
-    rest.iter().try_fold(value.clone(), |value, side| {
-        value
-            .component(side, true, null)?
-            .ok_or_else(|| "invalid product field path".into())
-    })
+fn positional_roles(fields: &[Component<Type>]) -> bool {
+    fields.first().is_none_or(|field| field.name == "1")
+}
+
+fn product_axes<'a>(
+    left: &'a Type,
+    right: &'a Type,
+    fields: &'a [Component<Type>],
+) -> Vec<&'a Type> {
+    if fields.is_empty() {
+        vec![left, right]
+    } else {
+        fields.iter().map(|field| &field.dtype).collect()
+    }
+}
+
+impl Field<'_> {
+    fn value(self, axes: &[&Type], fields: &[Component<Type>], path: &[String], null: &Type) -> Result<Type> {
+        if let Self::Named(name) = self {
+            if let Some(index) = fields.iter().position(|field| field.name == name) {
+                return Ok(axes[index].clone());
+            }
+        }
+        let (last, prefix) = axes.split_last().ok_or("product has no final position")?;
+        if path.first().is_some_and(|side| side == "right") {
+            return Ok((*last).clone());
+        }
+        if matches!(self, Self::Positional("left")) && prefix.len() > 1 {
+            return Ok(Type::positioned(prefix.iter().map(|axis| (*axis).clone()).collect()));
+        }
+        let first = prefix.iter().map(|axis| (*axis).clone())
+            .reduce(|left, right| left.packed_product(&right))
+            .ok_or("product has no initial position")?;
+        path.iter().skip(1).try_fold(first, |value, side| {
+            value.component(side, true, null)?
+                .ok_or_else(|| "invalid product field path".into())
+        })
+    }
 }
 
 impl Rectangle {
-    fn rebuild(self, shape: ProductShape<'_>, null: &Type) -> Result<Type> {
-        let Self(left, right) = self;
-        let mut fields = shape.fields.to_vec();
-        for field in &mut fields {
-            field.dtype = project_pair(&left, &right, &field.path, null)?;
+    fn project(&self, field: Field<'_>, fields: &[Component<Type>], path: &[String], null: &Type) -> Result<Type> {
+        field.value(&self.0.iter().collect::<Vec<_>>(), fields, path, null)
+    }
+
+    fn rebuild(self, shape: ProductShape<'_>) -> Type {
+        if shape.fields.is_empty() {
+            return self.0[0].packed_product(&self.0[1]);
         }
-        let product: Type = Node::Product {
-            left,
-            right,
-            fields,
-        }
-        .into();
-        Ok(product.with_tuple_arity(shape.arity.unwrap_or(2)))
+        let fields = shape.fields.iter().zip(self.0).map(|(field, dtype)| Component {
+            name: field.name.clone(),
+            path: field.path.clone(),
+            dtype,
+        }).collect();
+        Type::product_from_roles(fields)
     }
 }
 
 fn same_roles(left: &[Component<Type>], right: &[Component<Type>]) -> bool {
-    left.iter()
-        .map(|field| &field.name)
-        .eq(right.iter().map(|field| &field.name))
+    fn names(fields: &[Component<Type>]) -> impl Iterator<Item = &str> {
+        let legacy = if fields.is_empty() { &["1", "2"][..] } else { &[][..] };
+        fields.iter().map(|field| field.name.as_str()).chain(legacy.iter().copied())
+    }
+    names(left).eq(names(right))
 }
 
 /// Whether the conjunction can have a fact. An opaque refinement represents an
@@ -1786,89 +1930,74 @@ fn product_rectangles<'a>(
     negative: &[&Type],
     intersect: impl Fn(&Type, &Type) -> Result<Type>,
 ) -> Result<Option<ProductTerm<'a>>> {
-    if negative.is_empty() {
-        if let [dtype] = positive {
-            if let Some(Node::Product {
-                left,
-                right,
-                fields,
-            }) = dtype.set_node()
-            {
-                let rectangles = if left.is_empty()? || right.is_empty()? {
-                    Vec::new()
-                } else {
-                    vec![Rectangle(left.clone(), right.clone())]
-                };
-                return Ok(Some((ProductShape::new(dtype, fields), rectangles)));
+    if let ([dtype], []) = (positive, negative) {
+        if let Some(Node::Product { left, right, fields }) = dtype.plain_node() {
+            let axes = product_axes(left, right, fields);
+            let mut rectangles = Vec::new();
+            if !empty_axes(&axes)? {
+                rectangles.push(Rectangle(axes.into_iter().cloned().collect()));
             }
+            return Ok(Some((ProductShape { fields }, rectangles)));
         }
     }
-    let Some(shape) = positive.iter().find_map(|dtype| match dtype.set_node() {
-        Some(Node::Product { fields, .. }) => Some(ProductShape::new(dtype, fields)),
+    let Some(fields) = positive.iter().find_map(|dtype| match dtype.plain_node() {
+        Some(Node::Product { fields, .. }) => Some(fields.as_slice()),
         _ => None,
     }) else {
         return Ok(None);
     };
-    let (mut left, mut right) = (Type::any(), Type::any());
+    let shape = ProductShape { fields };
+    let mut axes = vec![Type::any(); fields.len().max(2)];
     for dtype in positive.iter().copied() {
-        match dtype.set_node() {
-            Some(Node::Product {
-                left: l,
-                right: r,
-                fields: other,
-            }) if shape.matches(ProductShape::new(dtype, other)) => {
-                left = intersect(&left, l)?;
-                right = intersect(&right, r)?;
+        match dtype.plain_node() {
+            Some(Node::Product { left, right, fields: actual }) if same_roles(fields, actual) => {
+                for (axis, bound) in axes.iter_mut().zip(product_axes(left, right, actual)) {
+                    *axis = intersect(axis, bound)?;
+                    if axis.is_empty()? {
+                        return Ok(Some((shape, Vec::new())));
+                    }
+                }
             }
             _ if dtype.refinement_parent().is_some() => {}
             _ => return Ok(Some((shape, Vec::new()))),
         }
     }
-    if left.is_empty()? || right.is_empty()? {
-        return Ok(Some((shape, Vec::new())));
-    }
-    let mut rectangles = vec![Rectangle(left, right)];
+    let mut rectangles = vec![Rectangle(axes)];
     for dtype in negative {
-        let Some(Node::Product {
-            left,
-            right,
-            fields: other,
-        }) = dtype.set_node()
-        else {
+        let Some(Node::Product { left, right, fields: actual }) = dtype.plain_node() else {
             continue;
         };
-        if !shape.matches(ProductShape::new(dtype, other)) {
+        if !same_roles(fields, actual) {
             continue;
         }
+        let target = product_axes(left, right, actual);
+        let complements = target.iter().map(|axis| axis.negate()).collect::<Vec<_>>();
         let mut next = Vec::new();
-        let nl = left.negate();
-        let nr = right.negate();
-        for Rectangle(x, y) in rectangles {
+        for Rectangle(axes) in rectangles {
             crate::interrupt::check()?;
-            if x.disjoint(left)? || y.disjoint(right)? {
-                // A different discriminator (or a disjoint payload) excludes
-                // nothing from this rectangle. Keep its axes unchanged instead
-                // of accumulating irrelevant negated bounds on either axis.
+            if disjoint_axes(&axes, &target)? {
                 #[cfg(test)]
                 count_test_rectangles(1);
-                next.push(Rectangle(x, y));
+                next.push(Rectangle(axes));
                 continue;
             }
-            // Exclude the rectangle in two disjoint pieces. The second
-            // piece only needs the part of x that wasn't emitted first.
-            let outside_x = intersect(&x, &nl)?;
-            if !outside_x.is_empty()? {
-                #[cfg(test)]
-                count_test_rectangles(1);
-                next.push(Rectangle(outside_x, y.clone()));
-            }
-            let outside_y = intersect(&y, &nr)?;
-            if !outside_y.is_empty()? {
-                let inside_x = intersect(&x, left)?;
-                if !inside_x.is_empty()? {
+
+            // Partition by the first position outside the excluded product.
+            let mut inside = axes;
+            for (index, complement) in complements.iter().enumerate() {
+                let outside = intersect(&inside[index], complement)?;
+                if !outside.is_empty()? {
+                    let mut piece = inside.clone();
+                    piece[index] = outside;
                     #[cfg(test)]
                     count_test_rectangles(1);
-                    next.push(Rectangle(inside_x, outside_y));
+                    next.push(Rectangle(piece));
+                }
+                if index + 1 < inside.len() {
+                    inside[index] = intersect(&inside[index], target[index])?;
+                    if inside[index].is_empty()? {
+                        break;
+                    }
                 }
             }
         }
@@ -1878,6 +2007,24 @@ fn product_rectangles<'a>(
         rectangles = next;
     }
     Ok(Some((shape, rectangles)))
+}
+
+fn empty_axes(axes: &[&Type]) -> Result<bool> {
+    for axis in axes {
+        if axis.is_empty()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn disjoint_axes(left: &[Type], right: &[&Type]) -> Result<bool> {
+    for (a, b) in left.iter().zip(right) {
+        if a.disjoint(b)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn possible_atoms(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
@@ -2049,8 +2196,7 @@ fn projection_and_field_restriction_use_the_same_product_difference() -> Result<
     let one = number.literal(&1.into())?;
     let two = number.literal(&2.into())?;
     let pair = |a: &Type, b: &Type| {
-        a.product(b)
-            .named_product(&[("a".into(), a.clone()), ("b".into(), b.clone())])
+        Type::named_product(&[("a".into(), a.clone()), ("b".into(), b.clone())])
     };
     let input = pair(&one.join(&two)?, &string)?;
     let excluded = pair(&one, &string)?;
@@ -2145,17 +2291,59 @@ fn finite_literal_exclusions_share_prefixes_and_keep_the_same_identity() -> Resu
 }
 
 #[test]
-fn positional_arity_is_preserved_in_type_proofs_and_storage() -> Result<()> {
+fn positional_roles_distinguish_flat_and_nested_products() -> Result<()> {
     let number = Type::builtin(BuiltinKind::Number);
     let null = Type::builtin(BuiltinKind::Null);
-    let nested = number.product(&number).product(&number);
-    let triple = nested.clone().with_tuple_arity(3);
-    assert_eq!(triple.union(&null)?.positional_arity(&null)?, Some(3));
-    assert_eq!(nested.positional_arity(&null)?, Some(2));
+    let pair = number.product(&number);
+    let nested = pair.product(&number);
+    let triple = Type::positioned(vec![number.clone(); 3]);
+    let fields = triple.product_layout(&null)?.unwrap();
+    assert_eq!(fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+    assert_eq!(nested.role_projection("1", &null)?.unwrap().dtype, pair);
     assert!(triple.disjoint(&nested)?);
+    assert!(!triple.subtype(&nested)? && !nested.subtype(&triple)?);
+    assert_eq!(triple.union(&nested)?.product_layout(&null)?, None);
+    let one = number.literal(&Datum::Integer(1))?;
+    let narrowed = triple.restrict_projection(&["2".into()], &one, &null)?;
+    assert_eq!(narrowed.role_projection("2", &null)?.unwrap().dtype, one);
+    let narrowed = nested.restrict_projection(&["1".into(), "2".into()], &one, &null)?;
+    let first = narrowed.role_projection("1", &null)?.unwrap().dtype;
+    assert_eq!(first.role_projection("2", &null)?.unwrap().dtype, one);
     let bytes = crate::storage::canonical_key(&triple)?;
     let decoded: Type = rmp_serde::from_slice(&bytes).unwrap();
     assert_eq!(triple, decoded);
+
+    #[derive(Serialize)]
+    enum Legacy {
+        Tuple { binary: InternedSet, arity: usize },
+    }
+    let Type::Set(binary) = number.packed_product(&number).packed_product(&number) else {
+        unreachable!()
+    };
+    let bytes = crate::storage::canonical_key(&Legacy::Tuple { binary, arity: 3 })?;
+    let decoded: Type = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(triple, decoded);
+    Ok(())
+}
+
+#[test]
+fn finite_complements_extend_a_nullable_scalar_exclusion() -> Result<()> {
+    let number = Type::builtin(BuiltinKind::Number);
+    let integer = Type::refined(number.clone(), Predicate::Integer);
+    let null = Type::builtin(BuiltinKind::Null);
+    let one = number.literal(&Datum::Integer(1))?;
+    let two = number.literal(&Datum::Integer(2))?;
+    let three = number.literal(&Datum::Integer(3))?;
+    let first = integer.union(&null)?.restrict(&one.union(&two)?.negate())?;
+    let narrowed = first.restrict(&two.union(&three)?.negate())?;
+    let present = narrowed.without_null(&null)?;
+    assert!(present.set_node().is_none());
+    assert!(matches!(present.expanded_set_node(), Some(Node::Intersection { .. })));
+    assert!(narrowed.disjoint(&one.union(&two)?.union(&three)?)?);
+    assert!(null.subtype(&narrowed)?);
+    assert!(number.literal(&Datum::Integer(4))?.subtype(&narrowed)?);
+    let other = integer.restrict(&two.union(&three)?.negate())?;
+    assert_eq!(first.without_null(&null)?.restrict(&other)?, present);
     Ok(())
 }
 
