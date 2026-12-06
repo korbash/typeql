@@ -3,7 +3,7 @@
 //! with a window computed over all of them. A stage is one CTE per grouped
 //! population; a fact reads a column of it by a lookup on its group (or its
 //! identity).
-use super::scope::{Binding, Rows, RowsId, Scope, Union};
+use super::scope::{Binding, Rows, RowsId, Scope, StageKey, Union};
 use super::value::{always_null, Shape, Value};
 use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
@@ -18,9 +18,6 @@ use std::sync::Arc;
 /// the columns computed on them; its CTE is built when the query is
 /// finished.
 pub(super) struct Stage {
-    /// The population key of the grouped source (`window:` and the key of
-    /// the population for a window).
-    key: String,
     /// The select of the input.
     scope: Scope,
     /// The key of the groups; without one the stage is a single row (or
@@ -30,12 +27,19 @@ pub(super) struct Stage {
     /// The identity of each row of a stage that keeps its rows (a window).
     identity: Option<Value>,
     columns: Vec<Sql>,
+    column_positions: std::collections::HashMap<Sql, usize>,
     name: String,
     /// The alias of the rows whose facts are the groups (an image), which
     /// read the columns without a lookup.
     image: Option<String>,
     /// The parts of the input, when it has several.
     union: Option<Union>,
+}
+
+#[derive(Clone)]
+pub(super) struct WindowColumn {
+    pub stage: String,
+    pub read: Sql,
 }
 
 impl Planner<'_> {
@@ -207,6 +211,9 @@ impl Planner<'_> {
 
     /// The stage of a metric of groups and the position of its column.
     pub(super) fn stage_column(&mut self, function: &CellId) -> Result<(usize, usize)> {
+        if let Some(&known) = self.measures.get(function) {
+            return Ok(known);
+        }
         let (formula, value) = self.fetch().read(function)?;
         let Plan::Metric(plan) = &value.value else {
             return defect("stage of a non-metric");
@@ -215,34 +222,30 @@ impl Planner<'_> {
             return defect("metric of groups without a grouped source");
         };
         let population = self.population_key(&plan.source, &formula)?;
-        let key = format!("{population} level {}", self.aggregate_depth(function)?);
-        let index = match self
-            .stages
-            .iter()
-            .position(|stage| stage.key == key)
-            .or_else(|| {
-                self.stages
-                    .iter()
-                    .position(|stage| stage.key == population && stage.image.is_some())
-            }) {
-            Some(index) => {
-                // An image enumerates these groups before a measure is
-                // requested. Its first measure fixes its dependency level;
-                // other levels keep independent stages of the same groups.
-                self.stages[index].key = key.clone();
-                index
-            }
+        let key = StageKey::Group {
+            population: population.clone(),
+            level: self.aggregate_depth(function)?,
+        };
+        let mut existing = self.stage_indices.get(&key).copied();
+        if existing.is_none()
+            && self.pending_images.contains_key(&population)
+            && !self.reads_earlier_groups(&value.value, &key)?
+        {
+            existing = self.pending_images.remove(&population);
+        }
+        let index = match existing {
+            Some(index) => index,
             None => {
                 let (scope, group, union) =
                     self.stage_input(&formula, input, group_key.as_ref(), false)?;
                 let name = self.cte_name("aggregate");
                 self.stages.push(Stage {
-                    key: key.clone(),
                     scope,
                     group,
                     group_cell: None,
                     identity: None,
                     columns: Vec::new(),
+                    column_positions: Default::default(),
                     name,
                     image: None,
                     union,
@@ -250,10 +253,60 @@ impl Planner<'_> {
                 self.stages.len() - 1
             }
         };
+        self.stage_indices.insert(key, index);
         let rows = self.stages[index].scope.rows;
-        let rows = self.in_stage(rows, &key);
+        let rows = self.in_stage(rows, index);
         let aggregated = self.metric(&formula, &value, rows)?.sql;
-        Ok((index, self.stage_add(index, aggregated)))
+        let position = (index, self.stage_add(index, aggregated));
+        self.measures.insert(*function, position);
+        Ok(position)
+    }
+
+    /// An image can supply a measure unless that measure reads the image's
+    /// rows (or a previous measure of them). Giving those readers the
+    /// still-unbuilt image would make its input depend on its own output.
+    fn reads_earlier_groups(&mut self, value: &Plan, group: &StageKey) -> Result<bool> {
+        let StageKey::Group { population, level } = group else {
+            return defect("an image measure without a group key");
+        };
+        let mut pending = Vec::new();
+        value.visit_inputs(&mut |input| {
+            pending.push(*input);
+            Ok(())
+        })?;
+        let mut seen = std::collections::HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let (formula, value) = self.fetch().read(&id)?;
+            let source = match &value.value {
+                Plan::Metric(plan) => Some(&plan.source),
+                Plan::Set { source, .. } => source.as_ref(),
+                _ => None,
+            };
+            let earlier = match source {
+                Some(source @ Source::Group { .. }) if self.depths[&id] < *level => {
+                    self.population_key(source, &formula)? == *population
+                }
+                Some(Source::Image { input, key }) => {
+                    let group = Source::Group {
+                        input: input.clone(),
+                        group_key: Some(key.clone()),
+                    };
+                    self.population_key(&group, &formula)? == *population
+                }
+                _ => false,
+            };
+            if earlier {
+                return Ok(true);
+            }
+            value.value.visit_inputs(&mut |input| {
+                pending.push(*input);
+                Ok(())
+            })?;
+        }
+        Ok(false)
     }
 
     /// The dependency depth is a property of the formula DAG, before SQL
@@ -263,9 +316,8 @@ impl Planner<'_> {
         // Analyze each reachable cell once, in dependency order. The table is
         // the result of this analysis, never a cache of SQL translations.
         let mut pending = vec![(*cell, false)];
-        let mut depths = std::collections::BTreeMap::new();
         while let Some((id, ready)) = pending.pop() {
-            if depths.contains_key(&id) {
+            if self.depths.contains_key(&id) {
                 continue;
             }
             let (_, value) = self.fetch().read(&id)?;
@@ -279,27 +331,25 @@ impl Planner<'_> {
                 pending.extend(inputs.into_iter().map(|input| (input, false)));
                 continue;
             }
-            let depth = inputs.iter().map(|input| depths[input]).max().unwrap_or(0);
+            let depth = inputs.iter().map(|input| self.depths[input]).max().unwrap_or(0);
             let expression = match &value.value {
                 Plan::Metric(plan) => Some(&plan.expression),
                 Plan::Literal { expression } => Some(expression),
                 _ => None,
             };
             let aggregate = matches!(expression, Some(Expr::Node(node)) if matches!(node.kind, ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }));
-            depths.insert(id, depth + usize::from(aggregate));
+            self.depths.insert(id, depth + usize::from(aggregate));
         }
-        Ok(depths[cell])
+        Ok(self.depths[cell])
     }
 
     fn stage_add(&mut self, index: usize, column: Sql) -> usize {
-        let columns = &mut self.stages[index].columns;
-        match columns.iter().position(|known| *known == column) {
-            Some(position) => position,
-            None => {
-                columns.push(column);
-                columns.len() - 1
-            }
-        }
+        let stage = &mut self.stages[index];
+        *stage.column_positions.entry(column.clone()).or_insert_with(|| {
+            let position = stage.columns.len();
+            stage.columns.push(column);
+            position
+        })
     }
 
     pub(super) fn stage_physical(&self, index: usize, position: usize) -> PhysicalType {
@@ -407,6 +457,7 @@ impl Planner<'_> {
             parts: scopes,
             groups: groups.into_iter().flatten().collect(),
             columns: Vec::new(),
+            column_positions: Default::default(),
         };
         let group = self.union_group(&mut union)?;
         Ok((Scope::new(rows), group, Some(union)))
@@ -462,22 +513,15 @@ impl Planner<'_> {
         use crate::formula::Aggregate;
         // On the union of parts the aggregated value is computed in each
         // part.
-        let alias = self.rows(rows).alias().map(str::to_owned);
-        let value = match self.stages.iter().position(|stage| {
-            stage
-                .union
-                .as_ref()
-                .is_some_and(|union| self.rows[union.rows].alias() == alias.as_deref())
-        }) {
-            Some(index) => {
+        let Some(index) = self.rows(rows).stage else {
+            return defect("aggregate without its input stage");
+        };
+        let value = match self.stages[index].union.as_ref().map(|union| union.parts.clone()) {
+            Some(parts) => {
                 // The value in a part may read other aggregates of the same
                 // stage, which add their own columns to the union.
-                let parts = self.stages[index]
-                    .union
-                    .as_ref()
-                    .map(|union| union.parts.clone());
                 let mut values = Vec::new();
-                for part in parts.unwrap_or_default() {
+                for part in parts {
                     values.push(self.candidate_operand(formula, metric, &part)?);
                 }
                 let mut union = self.stages[index].union.take().ok_or_else(|| {
@@ -491,16 +535,7 @@ impl Planner<'_> {
                 // Aggregates evaluate operands on the input population too.
                 // WHERE and a CTE boundary cannot guard a checked conversion
                 // or arithmetic in their argument.
-                let key = self.rows(rows).stage.as_deref();
-                let Some(mut scope) = self
-                    .stages
-                    .iter()
-                    .find(|stage| Some(stage.key.as_str()) == key)
-                    .map(|stage| stage.scope.clone())
-                else {
-                    return defect("aggregate without its input stage");
-                };
-                scope.rows = rows;
+                let scope = self.stages[index].scope.clone();
                 self.candidate_operand(formula, metric, &scope)?
             }
         };
@@ -526,7 +561,21 @@ impl Planner<'_> {
                 [crate::sql::decimal_operand(&value, Some(physical))?],
             ),
             Aggregate::Uniq => Sql::value(ValueOp::DistinctCount, [value]),
-            Aggregate::Count => Sql::value(ValueOp::Count, [value]),
+            Aggregate::Count => {
+                // A constructed tuple has a presence marker even when
+                // every field is null. Do not retain stages producing its
+                // unused fields until physical lowering discovers that.
+                let constructed = matches!(
+                    value.0.as_ref(),
+                    crate::sql::relation::Expression::Value(ValueOp::Product(_), _)
+                );
+                let observation = if constructed && !value.row_may_raise() {
+                    Sql::int(1)
+                } else {
+                    value
+                };
+                Sql::value(ValueOp::Count, [observation])
+            }
             Aggregate::Sum if boolean => Sql::call(Call::Sum, [bool_int(value)]),
             Aggregate::Min | Aggregate::Max if boolean => Sql::native_case(
                 Some(Sql::call(Call::aggregate(name), [bool_int(value)])),
@@ -579,8 +628,9 @@ impl Planner<'_> {
             _ => None,
         };
         rows.whole = Some(image);
+        let index = self.stages.len();
+        self.pending_images.entry(grouped).or_insert(index);
         self.stages.push(Stage {
-            key: grouped,
             scope,
             group: Some(group),
             group_cell: match key {
@@ -589,6 +639,7 @@ impl Planner<'_> {
             },
             identity: None,
             columns: Vec::new(),
+            column_positions: Default::default(),
             name,
             image: Some(alias),
             union,
@@ -728,8 +779,8 @@ impl Planner<'_> {
             );
             Ok(())
         })?;
-        let stage_key = format!("window:{key} level {depth}");
-        let index = match self.stages.iter().position(|stage| stage.key == stage_key) {
+        let stage_key = StageKey::Window { population: key.to_owned(), level: depth };
+        let index = match self.stage_indices.get(&stage_key).copied() {
             Some(index) => index,
             None => {
                 let (scope, _, mut union) = self.stage_input(formula, population, None, false)?;
@@ -745,17 +796,19 @@ impl Planner<'_> {
                 };
                 let name = self.cte_name("window");
                 self.stages.push(Stage {
-                    key: stage_key,
                     scope,
                     group: None,
                     group_cell: None,
                     identity: Some(identity),
                     columns: Vec::new(),
+                    column_positions: Default::default(),
                     name,
                     image: None,
                     union,
                 });
-                self.stages.len() - 1
+                let index = self.stages.len() - 1;
+                self.stage_indices.insert(stage_key, index);
+                index
             }
         };
         // The window on the stage rows: each operand computed in every part.
@@ -794,8 +847,27 @@ impl Planner<'_> {
             .clone()
             .ok_or_else(|| crate::CoreError::Internal("window stage without identities".into()))?;
         let (probe, _) = self.meet(&fact, &identity);
+        let relation = RelationRef::Cte(self.stages[index].name.clone());
+        let column = format!("__value_{}", position + 1);
+        if depth == 0 && self.stages[index].union.is_none() {
+            // A direct reader may have translated this same window before a
+            // later reader needed its result as input to another row stage.
+            // Once the stage exists, the direct reader takes its own row's
+            // value too. The identity must be that of the window population.
+            let stage_rows = self.stages[index].scope.rows;
+            if let Some(origin) = self.rows(stage_rows).origin {
+                let (own, _) = self.meet(&identity, &identity);
+                let on_input = Lookup::equal(relation.clone(), own, "__key_1", false, "window_");
+                let read = Sql::found(&on_input, &column, physical)
+                    .typed_nullable(physical, window.sql.nullable());
+                self.window_columns.entry((origin, key.to_owned())).or_default().insert(
+                    window.sql.clone(),
+                    WindowColumn { stage: self.stages[index].name.clone(), read },
+                );
+            }
+        }
         let lookup = Lookup::equal(
-            RelationRef::Cte(self.stages[index].name.clone()),
+            relation,
             probe,
             "__key_1",
             false,
@@ -803,8 +875,7 @@ impl Planner<'_> {
         );
         Ok(super::value::reshaped(
             &window,
-            Sql::found(&lookup, &format!("__value_{}", position + 1), physical)
-                .typed_nullable(physical, true),
+            Sql::found(&lookup, &column, physical).typed_nullable(physical, true),
         ))
     }
 
@@ -911,22 +982,11 @@ impl Planner<'_> {
     /// select with its columns.
     pub(super) fn finish_stages(&mut self, root: &crate::sql::relation::Query) -> Result<()> {
         fn dependencies(query: &crate::sql::relation::Query) -> std::collections::HashSet<String> {
-            let names = std::cell::RefCell::new(std::collections::HashSet::new());
-            query.map_ctes(&|name| {
-                names.borrow_mut().insert(name.to_owned());
-                None
+            let mut names = std::collections::HashSet::new();
+            query.visit_inputs(&mut |name| {
+                names.insert(name.to_owned());
             });
-            query.map_selects(&mut |mut select| {
-                select.expressions_mut(|value| {
-                    value.visit_lookups(&mut |lookup| {
-                        if let RelationRef::Cte(name) = &lookup.relation {
-                            names.borrow_mut().insert(name.clone());
-                        }
-                    })
-                });
-                select
-            });
-            names.into_inner()
+            names
         }
         let scope_query = |scope: &Scope, values: Vec<Sql>| {
             let mut select = crate::sql::relation::Select::new(values);

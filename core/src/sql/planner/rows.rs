@@ -1,6 +1,6 @@
 //! Populations as rows: a recovered population is read from the table or
 //! catalog its recovery selects; its filters are conditions on the rows.
-use super::scope::{Binding, Rows, RowsId, Scope};
+use super::scope::{Binding, PopulationRows, ProductRole, Rows, RowsId, Scope};
 use super::value::Value;
 use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
@@ -56,10 +56,25 @@ impl Planner<'_> {
     ) -> Result<Vec<Scope>> {
         crate::interrupt::planning_charge(1)?;
         let key = self.population_key(source, formula)?;
+        let identity = PopulationRows {
+            population: key.clone(),
+            // A terminal storage read has no parts to choose. Outer
+            // filters narrow the consumers, not the physical input.
+            parts_selected_by: if matches!(source, Source::Read { .. } | Source::Unit) {
+                Vec::new()
+            } else {
+                conditions.clone()
+            },
+            path: self.product_path.clone(),
+        };
+        if let Some(scopes) = self.populations.get(&identity) {
+            return Ok(scopes.clone());
+        }
         let mut scopes = self.selects_of(formula, source, &key, conditions)?;
         for scope in &mut scopes {
             scope.rows = self.whole(scope.rows, &key);
         }
+        self.populations.insert(identity, scopes.clone());
         Ok(scopes)
     }
 
@@ -184,7 +199,7 @@ impl Planner<'_> {
     fn decided_on_part(
         &mut self,
         predicate: &crate::semantic_plan::Expr,
-        part: &super::scope::Part,
+        part: &Arc<super::scope::Part>,
     ) -> Result<Option<bool>> {
         let crate::semantic_plan::Expr::Input(cell) = predicate else {
             return Ok(None);
@@ -308,8 +323,8 @@ impl Planner<'_> {
             },
             roles => self.shape(crate::formula::ValueShape::Roles(roles.to_vec())),
         };
-        let lefts = self.product_side(formula, left)?;
-        let rights = self.product_side(formula, right)?;
+        let lefts = self.product_side(formula, left, key, false)?;
+        let rights = self.product_side(formula, right, key, true)?;
         let right_key = self.population_key(right, formula)?;
         let mut scopes = Vec::new();
         // Every row of one side joins every row of the other; a side with
@@ -378,6 +393,7 @@ impl Planner<'_> {
             return scope;
         };
         let alias = self.alias("q");
+        rows.origin = None;
         rows.access = super::scope::Access::Alias(alias.clone());
         let rename = |value: &mut Sql| {
             value.map_columns(&|column| {
@@ -398,6 +414,8 @@ impl Planner<'_> {
         &mut self,
         formula: &CellFormula,
         side: &Source,
+        product: &str,
+        right: bool,
     ) -> Result<Vec<(Option<Scope>, Value)>> {
         let side_key = self.population_key(side, formula)?;
         let unit = Source::Unit.population_key()?;
@@ -415,7 +433,13 @@ impl Planner<'_> {
             return Ok(vec![(None, Value::plain(fact))]);
         }
         let mut sides = Vec::new();
-        for scope in self.rows_of(formula, side, &[])? {
+        self.product_path.push(ProductRole {
+            product: product.to_owned(),
+            right,
+        });
+        let rows = self.rows_of(formula, side, &[]);
+        self.product_path.pop();
+        for scope in rows? {
             // A recovered population may reuse rows, but each occurrence in
             // a product is a separate role. Give terminal sides fresh aliases
             // before combining them; nested products already did this for
@@ -508,7 +532,8 @@ impl Planner<'_> {
                 // A part of a member (a nested union) keeps its own part and
                 // is outside the other members too.
                 let part = match self.rows(scope.rows).part.clone() {
-                    Some(mut part) => {
+                    Some(part) => {
+                        let mut part = (*part).clone();
                         part.population.excluded.extend(others.iter().cloned());
                         part.population.parents.push(key.to_owned());
                         part
@@ -523,7 +548,7 @@ impl Planner<'_> {
                         },
                     },
                 };
-                scope.rows = self.in_part(scope.rows, part);
+                scope.rows = self.in_part(scope.rows, Arc::new(part));
                 scopes.push(scope);
             }
         }
@@ -1025,6 +1050,15 @@ impl Planner<'_> {
             // Its membership test stays with the part; later population
             // filters still enter the physical scan through their own channel.
             scope.conditions.append(&mut scope.local_read_conditions);
+            let identity = (scope.rows, key.to_owned(), index);
+            if let Some(&known) = self.parts.get(&identity) {
+                scope.rows = known;
+                if empty {
+                    scope.conditions.push(Sql::bool(false));
+                }
+                parts.push(scope);
+                continue;
+            }
             let recovered = Binding::Recovered {
                 fields: fields.clone(),
                 joins: Arc::new(Vec::new()),
@@ -1045,7 +1079,7 @@ impl Planner<'_> {
                 .filter(|(other, _)| *other != index)
                 .map(|(_, (_, _, key, _))| key.clone())
                 .collect();
-            rows.part = Some(super::scope::Part {
+            rows.part = Some(Arc::new(super::scope::Part {
                 facts: facts[index].clone(),
                 population: crate::semantic_plan::evaluation::PartPopulation {
                     included: part_key,
@@ -1053,8 +1087,9 @@ impl Planner<'_> {
                     domain: fact_type.clone(),
                     excluded,
                 },
-            });
+            }));
             scope.rows = self.add_rows(rows);
+            self.parts.insert(identity, scope.rows);
             if empty {
                 scope.conditions.push(Sql::bool(false));
             }
@@ -1349,6 +1384,10 @@ enum ReadStorage {
 }
 
 impl Reads {
+    pub(super) fn physical_names(&self) -> HashSet<String> {
+        self.reads.values().flat_map(|read| read.members.keys().cloned()).collect()
+    }
+
     /// The CTE of every registered read with its demanded columns.
     pub(super) fn finish(
         self,

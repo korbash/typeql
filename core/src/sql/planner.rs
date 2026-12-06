@@ -16,6 +16,7 @@ mod display;
 mod guard;
 mod lookups;
 mod parts;
+mod pipeline;
 mod reads;
 mod rows;
 mod scope;
@@ -29,7 +30,7 @@ use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType,
 use crate::semantic_plan::values::Completed;
 use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
 use crate::lua_boundary::DeclarationLocation;
-use scope::{Rows, RowsId, Scope};
+use scope::{LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use value::Value;
 
@@ -153,15 +154,29 @@ fn compile_view(
         parameters: Vec::new(),
         shapes: HashMap::new(),
         stages: Vec::new(),
+        stage_indices: HashMap::new(),
+        pending_images: HashMap::new(),
+        depths: HashMap::new(),
+        measures: HashMap::new(),
+        window_columns: HashMap::new(),
+        display_windows: HashMap::new(),
+        display_parts: None,
         rows: Vec::new(),
+        populations: HashMap::new(),
+        product_path: Vec::new(),
+        parts: HashMap::new(),
         derived: HashMap::new(),
         found_rows: HashMap::new(),
+        lookup_targets: HashMap::new(),
+        row_inputs: HashMap::new(),
         metric_relations: HashMap::new(),
         recovered: HashMap::new(),
         values: HashMap::new(),
+        cell_rows: HashMap::new(),
+        assumed_types: HashMap::new(),
     };
-    let (query, result_columns) = planner.display(root, columns, places, population_place)?;
-    let ctes = planner.finish(&query)?;
+    let (mut query, result_columns) = planner.display(root, columns, places, population_place)?;
+    let ctes = planner.finish(&mut query)?;
     Ok(CompiledQuery {
         dialect: "snowflake".into(),
         sql: super::relation::print(&ctes, &query)?,
@@ -211,14 +226,28 @@ pub(super) struct Planner<'a> {
     /// Aggregation and window stages: one per grouped population, with its
     /// columns; their CTEs are built when the query is finished.
     stages: Vec<stages::Stage>,
+    stage_indices: HashMap<StageKey, usize>,
+    pending_images: HashMap<String, usize>,
+    depths: HashMap<CellId, usize>,
+    measures: HashMap<CellId, (usize, usize)>,
+    /// Window values already placed on their population by another reader.
+    window_columns: HashMap<(RowsId, String), HashMap<Sql, stages::WindowColumn>>,
+    display_windows: HashMap<Sql, stages::WindowColumn>,
+    display_parts: Option<String>,
     /// Interned rows.
     rows: Vec<Rows>,
+    populations: HashMap<PopulationRows, Vec<Scope>>,
+    product_path: Vec<ProductRole>,
+    /// Binding the logical fact and assumptions of one selected storage part.
+    parts: HashMap<(RowsId, String, usize), RowsId>,
     /// Rows derived from other rows (a binding, a part, a stage), by the
     /// rows and what was added (with the fact a product binding binds).
     derived: HashMap<(RowsId, String, Option<Value>), RowsId>,
     /// Rows reached through a lookup, by the rows of the target, the
     /// lookup and whether a fact may have no row.
     found_rows: HashMap<(RowsId, std::sync::Arc<super::relation::Lookup>, bool), RowsId>,
+    lookup_targets: HashMap<LookupTarget, RowsId>,
+    row_inputs: HashMap<RowInput, String>,
     /// The rows of each recovered population, interned by its key (their
     /// relation is read once per query).
     recovered: HashMap<String, RowsId>,
@@ -226,7 +255,9 @@ pub(super) struct Planner<'a> {
     /// use full typed identity, independently of a particular lookup probe.
     metric_relations: HashMap<CellId, apply::MetricRelation>,
     /// The translation of each cell on each rows.
-    values: HashMap<(CellId, RowsId), Value>,
+    values: HashMap<TranslationKey, Value>,
+    cell_rows: HashMap<CellId, values::CellRows>,
+    assumed_types: HashMap<(CellId, *const scope::Part), Option<crate::semantic_plan::Type>>,
 }
 
 impl Planner<'_> {
@@ -234,11 +265,19 @@ impl Planner<'_> {
     fn assuming(
         &mut self,
         cells: &[CellId],
-        part: &scope::Part,
+        part: &std::sync::Arc<scope::Part>,
     ) -> Result<Vec<Option<crate::semantic_plan::Type>>> {
-        Ok(self
-            .evaluator
-            .types_assuming(cells, &part.assumption(), &mut self.fetch)?)
+        // The assumption object is owned by interned rows for the lifetime
+        // of the planner. Aliases and row stages retain the same object.
+        let part_id = std::sync::Arc::as_ptr(part);
+        let missing = cells.iter().copied()
+            .filter(|cell| !self.assumed_types.contains_key(&(*cell, part_id)))
+            .collect::<Vec<_>>();
+        let types = self.evaluator.types_assuming(&missing, &part.assumption(), &mut self.fetch)?;
+        self.assumed_types.extend(missing.into_iter().zip(types).map(|(cell, value)| {
+            ((cell, part_id), value)
+        }));
+        Ok(cells.iter().map(|cell| self.assumed_types[&(*cell, part_id)].clone()).collect())
     }
 
     fn fetch(&mut self) -> &mut dyn ReadCells {
@@ -263,14 +302,10 @@ impl Planner<'_> {
         format!("__typeql_{}_{hint}", self.names)
     }
 
-    /// A named query; an equal query is the same CTE. The lookups of its
-    /// selects are joined first.
+    /// A named query. Its lookups are placed after every reader of its
+    /// input rows has been planned.
     fn cte(&mut self, query: &Query, hint: &str) -> Result<super::relation::RelationRef> {
-        let query = query.try_rewrite_selects(&mut |select| {
-            super::relation::hoist_lookups(select, &mut |hint| self.alias(hint))
-                .map(Select::query)
-        })?;
-        Ok(self.name_cte(&query, hint))
+        Ok(self.name_cte(query, hint))
     }
 
     /// Relational operators create stages after joining their lookups.
@@ -286,6 +321,15 @@ impl Planner<'_> {
     fn record_cte(&mut self, name: String, query: Query) {
         self.named_ctes.entry(query.clone()).or_insert_with(|| name.clone());
         self.ctes.push((name, query));
+    }
+
+    fn record_target(&mut self, key: LookupTarget, query: Query, mut rows: Rows, hint: &str) -> RowsId {
+        let name = self.cte_name(hint);
+        rows.relation = super::relation::RelationRef::Cte(name.clone());
+        self.ctes.push((name, query));
+        let id = self.add_rows(rows);
+        self.lookup_targets.insert(key, id);
+        id
     }
 
     /// Lists a parameter once; conflicting declarations of one name are an
@@ -334,7 +378,8 @@ impl Planner<'_> {
     }
 
     /// Interns rows.
-    fn add_rows(&mut self, rows: Rows) -> RowsId {
+    fn add_rows(&mut self, mut rows: Rows) -> RowsId {
+        rows.origin.get_or_insert(self.rows.len());
         self.rows.push(rows);
         self.rows.len() - 1
     }
@@ -410,7 +455,7 @@ impl Planner<'_> {
     }
 
     /// The rows `id` whose facts belong to `part`.
-    fn in_part(&mut self, id: RowsId, part: scope::Part) -> RowsId {
+    fn in_part(&mut self, id: RowsId, part: std::sync::Arc<scope::Part>) -> RowsId {
         let what = format!(
             "part:{}:{:?}:{:?}:{:?}:{:?}",
             part.population.included,
@@ -431,9 +476,8 @@ impl Planner<'_> {
     }
 
     /// The rows `id` on which the aggregates of the groups `key` are computed.
-    fn in_stage(&mut self, id: RowsId, key: &str) -> RowsId {
-        let key = key.to_owned();
-        self.derive(id, format!("stage:{key}"), |rows| rows.stage = Some(key))
+    fn in_stage(&mut self, id: RowsId, stage: usize) -> RowsId {
+        self.derive(id, format!("stage:{stage}"), |rows| rows.stage = Some(stage))
     }
 
     /// The rows of the root population with one column per displayed metric:
@@ -619,6 +663,14 @@ impl Planner<'_> {
             if projection.is_empty() {
                 projection.push(Sql::int(1).aliased("__row"));
             }
+            let current = self.rows(scope.rows);
+            if let Some((origin, population)) = current.origin.zip(current.whole.clone()) {
+                if let Some(windows) = self.window_columns.get(&(origin, population)) {
+                    self.display_windows.extend(windows.iter().map(|(value, column)| {
+                        (value.clone(), column.clone())
+                    }));
+                }
+            }
             selects.push(self.select(projection, scope)?);
         }
         for parameter in population_parameters {
@@ -628,6 +680,9 @@ impl Planner<'_> {
             1 => Ok((selects.pop().expect("one select"), result_columns)),
             _ => {
                 let rows = self.cte(&Query::union(selects, true), "rows")?;
+                if let super::relation::RelationRef::Cte(name) = &rows {
+                    self.display_parts = Some(name.clone());
+                }
                 let alias = self.alias("q");
                 let mut projection = columns
                     .iter()
@@ -724,7 +779,8 @@ impl Planner<'_> {
     }
 
     /// `select` over the rows of `scope`: its relation, joins and conditions,
-    /// then `clauses`; the lookups its expressions read are joined.
+    /// then `clauses`. Lookups stay in the expressions until row inputs
+    /// have been assigned to all consumers.
     fn select_from(
         &mut self,
         mut select: Select,
@@ -769,6 +825,7 @@ impl Planner<'_> {
                 (rows.relation.clone(), None)
             }
         };
+        let relation = self.row_input(scope.rows, relation, &alias);
         select.from = Some(From::aliased(relation, &alias));
         select.joins = std::mem::take(&mut scope.joins);
         if !scope.conditions.is_empty() {
@@ -788,6 +845,10 @@ impl Planner<'_> {
                 });
             });
         }
+        Ok(select.query())
+    }
+
+    fn lower_select(&mut self, select: Select) -> Result<Query> {
         let select = {
             let planner = std::cell::RefCell::new(&mut *self);
             super::relation::hoist_lookups(select, &mut |hint| planner.borrow_mut().alias(hint))?
@@ -809,31 +870,105 @@ impl Planner<'_> {
         )?)
     }
 
+    /// A scope may feed a grouping, an earlier window and the final output.
+    /// All consumers start from the same row input; deciding which columns
+    /// the input supplies is left to the ordinary demand walk.
+    fn row_input(
+        &mut self,
+        rows: RowsId,
+        relation: super::relation::RelationRef,
+        alias: &str,
+    ) -> super::relation::RelationRef {
+        use super::relation::RelationRef;
+        if !self.rows(rows).bindings.iter().any(|(_, binding)| matches!(binding, scope::Binding::Read { .. })) {
+            return relation;
+        }
+        let key = RowInput {
+            origin: self.rows(rows).origin.expect("interned rows"),
+            relation: relation.clone(),
+        };
+        if let Some(name) = self.row_inputs.get(&key) {
+            return RelationRef::Cte(name.clone());
+        }
+        let name = self.cte_name("rows");
+        let mut select = Select::new(vec![Sql::all_columns(alias)]);
+        select.from = Some(From::aliased(relation, alias));
+        select.shared_rows = true;
+        self.ctes.push((name.clone(), select.query()));
+        self.row_inputs.insert(key, name.clone());
+        RelationRef::Cte(name)
+    }
+
     /// Named CTEs in reference order, the table reads first.
     fn finish(
         &mut self,
-        root: &Query,
+        root: &mut Query,
     ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
         self.finish_stages(root).map_err(Failure::into_error)?;
+        self.use_live_windows(root);
+        let raw = dependency_order(std::mem::take(&mut self.ctes))?;
+        self.named_ctes.clear();
+        *root = self.lower_rows(raw, root).map_err(Failure::into_error)?;
         let stages = dependency_order(std::mem::take(&mut self.ctes))?;
         let reads = std::cell::RefCell::new(HashSet::new());
-        let record = |name: &str| {
+        let counts = std::cell::RefCell::new(HashMap::<String, usize>::new());
+        let mut record = |name: &str| {
             reads.borrow_mut().insert(name.to_owned());
-            None
+            *counts.borrow_mut().entry(name.to_owned()).or_default() += 1;
         };
-        root.map_ctes(&record);
+        root.visit_inputs(&mut record);
         for (name, query) in stages.iter().rev() {
             if reads.borrow().contains(name) {
-                query.map_ctes(&record);
+                query.visit_inputs(&mut record);
             }
         }
         let reachable = reads.into_inner();
+        let counts = counts.into_inner();
+        let forwarded = self.row_inputs.iter()
+            .filter(|(_, name)| counts.get(*name).copied().unwrap_or_default() <= 1)
+            .map(|(input, name)| (name.clone(), input.relation.clone()))
+            .collect::<HashMap<_, _>>();
+        let forward = |name: &str| forwarded.get(name).cloned();
+        if !forwarded.is_empty() {
+            *root = root.map_ctes(&forward);
+        }
         let mut ctes =
             std::mem::take(&mut self.reads).finish(&reachable)?;
         // A discarded lookup can leave behind a wildcard stage whose read
         // was also discarded. Lower only the stages of the live plan.
-        ctes.extend(stages.into_iter().filter(|(name, _)| reachable.contains(name)));
+        ctes.extend(stages.into_iter()
+            .filter(|(name, _)| reachable.contains(name) && !forwarded.contains_key(name))
+            .map(|(name, query)| (name, query.map_ctes(&forward))));
         Ok(ctes)
+    }
+
+    fn use_live_windows(&mut self, root: &mut Query) {
+        if self.display_windows.is_empty() {
+            return;
+        }
+        // Stages have been retained from the original demands. Replacing an
+        // inline window may use an existing stage, never make a dead one live.
+        let live = self.ctes.iter().map(|(name, _)| name.clone()).collect::<HashSet<_>>();
+        let mut rewrite = |mut select: Select| {
+            select.expressions_mut(|value| {
+                if value.contains_window() {
+                    *value = value.rewrite(&mut |node| {
+                        self.display_windows.get(node)
+                            .filter(|column| live.contains(&column.stage))
+                            .map(|column| column.read.clone())
+                    });
+                }
+            });
+            select
+        };
+        match &self.display_parts {
+            None => *root = root.map_selects(&mut rewrite),
+            Some(parts) => {
+                if let Some((_, query)) = self.ctes.iter_mut().find(|(name, _)| name == parts) {
+                    *query = query.map_selects(&mut rewrite);
+                }
+            }
+        }
     }
 }
 
@@ -848,45 +983,49 @@ fn value_type(value: &Completed) -> Result<&crate::semantic_plan::Type> {
 fn dependency_order(
     ctes: Vec<(String, Query)>,
 ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
-    let names = ctes
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect::<HashSet<_>>();
-    let reads = ctes
-        .iter()
-        .map(|(_, query)| {
-            let found = std::cell::RefCell::new(Vec::new());
-            query.map_ctes(&|name| {
-                if names.contains(name) {
-                    found.borrow_mut().push(name.to_owned());
-                }
-                None
-            });
-            found.into_inner()
-        })
-        .collect::<Vec<_>>();
-    let mut done = HashSet::new();
-    let mut ordered = Vec::new();
-    let mut pending = ctes.into_iter().zip(reads).collect::<Vec<_>>();
-    while !pending.is_empty() {
-        let before = pending.len();
-        let mut rest = Vec::new();
-        for ((name, query), reads) in pending {
-            if reads.iter().all(|read| done.contains(read)) {
-                done.insert(name.clone());
-                ordered.push((name, query));
-            } else {
-                rest.push(((name, query), reads));
+    let positions = ctes.iter().enumerate()
+        .map(|(index, (name, _))| (name.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let mut degree = vec![0; ctes.len()];
+    let mut readers = vec![Vec::new(); ctes.len()];
+    let mut ready = std::collections::VecDeque::new();
+    for (index, (_, query)) in ctes.iter().enumerate() {
+        let mut seen = HashSet::new();
+        query.visit_inputs(&mut |name| {
+            if let Some(&input) = positions.get(name).filter(|&&input| seen.insert(input)) {
+                readers[input].push(index);
+                degree[index] += 1;
+            }
+        });
+        if degree[index] == 0 {
+            ready.push_back(index);
+        }
+    }
+    // Keep creation order among stages that could run in the same forward
+    // pass. An earlier reader of a later input belongs to the next pass.
+    // Compute the pass along each edge once instead of rescanning stages.
+    let mut passes = vec![0; ctes.len()];
+    let mut remaining = ctes.len();
+    while let Some(index) = ready.pop_front() {
+        remaining -= 1;
+        for &reader in &readers[index] {
+            let pass = passes[index] + usize::from(reader < index);
+            passes[reader] = passes[reader].max(pass);
+            degree[reader] -= 1;
+            if degree[reader] == 0 {
+                ready.push_back(reader);
             }
         }
-        if rest.len() == before {
-            return Err(crate::CoreError::Internal(
-                "cyclic SQL stage dependencies".into(),
-            ));
-        }
-        pending = rest;
     }
-    Ok(ordered)
+    if remaining != 0 {
+        return Err(crate::CoreError::Internal("cyclic SQL stage dependencies".into()));
+    }
+    let last = passes.iter().copied().max().unwrap_or_default();
+    let mut ordered = vec![Vec::new(); last + 1];
+    for (cte, pass) in ctes.into_iter().zip(passes) {
+        ordered[pass].push(cte);
+    }
+    Ok(ordered.into_iter().flatten().collect())
 }
 
 #[cfg(test)]

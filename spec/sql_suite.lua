@@ -260,7 +260,7 @@ local function robux()
       }},
       -- Every conjunct of a filter chain reaches each part's rows.
       {selector='sql.robux.queries.range', view='sql.robux.output', expected=range, shape={
-        metrics={bytes=3242, variant_joins=0, fact_joins=0, union_alls=3},
+        metrics={reads=3, joins=0, variant_joins=0, fact_joins=0, union_alls=3},
         structure={['table:"fixture"."back_withdrawals"']=1, ['table:"fixture"."superpasses"']=1,
           ['table:"fixture"."gift_cards"']=1, ['column:_fact_key']=0,
           [filter]=3, ["rhs:< TO_TIMESTAMP_TZ('2026-01-05T00:00:00Z')"]=3},

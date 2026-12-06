@@ -730,44 +730,48 @@ impl Planner<'_> {
             binding: binding.clone(),
         }
         .population_key()?;
-        let relation = self.read(&binding)?;
         let joined_fields = Arc::new(self.store.recovery_fields(joined)?);
         let target = joined.target.cell(self.store)?;
-        let (target_formula, target_value) = self.fetch().read(&target)?;
-        let mut bindings = vec![(read_key, Binding::Read { binding })];
-        if let Some(source) = crate::semantic_plan::values::population_of(target_value.value) {
-            let key = self.population_key(&source, &target_formula)?;
-            bindings.push((
-                key,
-                Binding::Recovered {
-                    fields: joined_fields.clone(),
-                    joins: Arc::new(Vec::new()),
-                },
-            ));
-        }
-        let alias = self.alias("t");
-        let prototype = self.add_rows(super::scope::Rows::new(relation.clone(), &alias, bindings));
         let Some(theirs) = joined_fields.get(&joined.identity).copied() else {
             return defect("joined table without an identity field");
         };
-        let column = self.cell(&theirs, prototype)?;
-        // Decode the promised identity before the join. It need not be a
-        // physical column (literal arithmetic is exactly invertible).
-        let query = self.select(
-            vec![
-                Sql::all_columns(&alias),
-                column.sql.aliased("__typeql_identity"),
-            ],
-            super::scope::Scope::new(prototype),
-        )?;
-        let relation = self.cte(&query, "joined")?;
-        let prototype = self.derive(prototype, format!("joined:{relation:?}"), |rows| {
-            rows.relation = relation.clone()
-        });
+        let key = super::scope::LookupTarget::Joined {
+            binding: binding.clone(),
+            target,
+            identity: theirs,
+        };
+        let prototype = match self.lookup_targets.get(&key) {
+            Some(&known) => known,
+            None => {
+                let relation = self.read(&binding)?;
+                let (target_formula, target_value) = self.fetch().read(&target)?;
+                let mut bindings = vec![(read_key, Binding::Read { binding })];
+                if let Some(source) = crate::semantic_plan::values::population_of(target_value.value) {
+                    let key = self.population_key(&source, &target_formula)?;
+                    bindings.push((
+                        key,
+                        Binding::Recovered {
+                            fields: joined_fields,
+                            joins: Arc::new(Vec::new()),
+                        },
+                    ));
+                }
+                let alias = self.alias("t");
+                let rows = super::scope::Rows::new(relation, &alias, bindings);
+                let prototype = self.add_rows(rows.clone());
+                let column = self.cell(&theirs, prototype)?;
+                // The promised identity may be a decoded formula.
+                let query = self.select(
+                    vec![Sql::all_columns(&alias), column.sql.aliased("__typeql_identity")],
+                    super::scope::Scope::new(prototype),
+                )?;
+                self.record_target(key, query, rows, "joined")
+            }
+        };
         // Rows that may be missing (a lookup) keep a left join: an inner
         // join would drop the facts that hold them.
         let lookup = Lookup::equal(
-            relation,
+            self.rows(prototype).relation.clone(),
             probe,
             "__typeql_identity",
             joined.inner_join && !current.optional,

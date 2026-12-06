@@ -155,18 +155,25 @@ impl Sql {
 
     /// The lookups this value reads, innermost first.
     pub(in crate::sql) fn visit_lookups(&self, visit: &mut dyn FnMut(&Arc<Lookup>)) {
+        self.visit_found(&mut |lookup, _| visit(lookup));
+    }
+
+    pub(in crate::sql) fn visit_found(
+        &self,
+        visit: &mut dyn FnMut(&Arc<Lookup>, &ColumnRef),
+    ) {
         fn walk(
             value: &Sql,
-            visit: &mut dyn FnMut(&Arc<Lookup>),
+            visit: &mut dyn FnMut(&Arc<Lookup>, &ColumnRef),
             seen: &mut HashSet<SqlId>,
         ) {
             if !seen.insert(value.1) {
                 return;
             }
             match value.0.as_ref() {
-                Expression::Found(lookup, _) => {
+                Expression::Found(lookup, column) => {
                     lookup.visit_probes(&mut |probe| walk(probe, visit, seen));
-                    visit(lookup);
+                    visit(lookup, column);
                 }
                 Expression::Alias { value, .. }
                 | Expression::GroupAggregate(value) => walk(value, visit, seen),
@@ -199,6 +206,14 @@ impl Sql {
         map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
     ) -> Sql {
         self.rewrite_memo(true, false, map, &mut HashMap::new())
+    }
+
+    pub(in crate::sql) fn rewrite_in_scope(
+        &self,
+        memo: &mut HashMap<SqlId, Sql>,
+        map: &mut dyn FnMut(&Sql) -> Option<Sql>,
+    ) -> Sql {
+        self.rewrite_memo(true, false, &mut |_, rebuilt| map(rebuilt), memo)
     }
 
     pub(in crate::sql) fn rewrite_local(

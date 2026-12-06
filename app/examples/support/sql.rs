@@ -63,6 +63,12 @@ struct Validate {
     expression_depth: usize,
 }
 
+fn group_aggregate(value: &Expr) -> bool {
+    matches!(value, Expr::Function(call) if call.over.is_none()
+        && matches!(call.name.to_string().to_ascii_uppercase().as_str(),
+            "AVG" | "COUNT" | "MIN" | "MAX" | "SUM" | "COUNT_IF" | "ANY_VALUE"))
+}
+
 /// SQLite accepts a column from an arbitrary row of a group. Snowflake
 /// requires every reference to be grouped or underneath an aggregate.
 pub fn validate_grouped_projections(sql: &str) {
@@ -96,10 +102,7 @@ pub fn validate_grouped_projections(sql: &str) {
                         impl Visitor for Columns<'_> {
                             type Break = ();
                             fn pre_visit_expr(&mut self, value: &Expr) -> ControlFlow<()> {
-                                let aggregate = matches!(value, Expr::Function(call) if call.over.is_none()
-                                    && matches!(call.name.to_string().to_ascii_uppercase().as_str(),
-                                        "AVG" | "COUNT" | "MIN" | "MAX" | "SUM" | "COUNT_IF"
-                                        | "ANY_VALUE"));
+                                let aggregate = group_aggregate(value);
                                 if self.skip > 0 || aggregate || self.keys.contains(value) {
                                     self.skip += 1;
                                 } else {
@@ -1124,11 +1127,22 @@ impl Profile {
                 }
                 if matches!(&select.group_by, GroupByExpr::Expressions(expressions, _) if !expressions.is_empty())
                 {
+                    self.count("stage", "aggregate");
                     self.count("clause", "group_by");
                     if matches!(&select.group_by, GroupByExpr::Expressions(expressions, _) if expressions.iter().any(|expr| matches!(expr, Expr::GroupingSets(_))))
                     {
                         self.count("clause", "grouping_sets");
                     }
+                } else if select.projection.iter().any(|item| {
+                    visit_expressions(item, |value| {
+                        if group_aggregate(value) {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    }).is_break()
+                }) {
+                    self.count("stage", "aggregate");
                 }
                 if select.distinct.is_some() {
                     self.count("clause", "distinct");
@@ -2107,6 +2121,9 @@ impl ProbeQuery {
         let mut metrics = json!({
             "joins": profile.joins,
             "reads": profile.table_reads,
+            "read_count": profile.table_reads.values().sum::<usize>(),
+            "aggregations": profile.occurrences("stage:aggregate"),
+            "windows": profile.windows,
             "grouping_sets": profile.occurrences("clause:grouping_sets"),
             "ctes": profile.ctes,
         });

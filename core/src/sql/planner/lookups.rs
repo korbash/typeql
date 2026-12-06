@@ -3,7 +3,7 @@
 //! historical value of `asof`, and membership in a population or a set
 //! parameter. Each is a lookup node (`relation::Lookup`); equal lookups are
 //! one join.
-use super::scope::{Binding, RowsId};
+use super::scope::{Binding, LookupTarget, RowsId, Scope};
 use super::value::{always_null, Value};
 use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
@@ -98,31 +98,13 @@ impl Planner<'_> {
                 // The key never names a fact of these rows.
                 continue;
             };
-            let current = self.rows(target).clone();
             // A non-null-safe equality cannot match a null key. For tuples
             // use a nonnullable component, or project an explicit row marker.
-            let (relation, witness, carrier) = match witness {
-                Some((column, carrier)) => (current.relation.clone(), column, carrier),
-                None => {
-                    let alias = current.alias().ok_or_else(|| {
-                        crate::CoreError::Internal("lookup target without an alias".into())
-                    })?;
-                    let mut select = crate::sql::relation::Select::new(vec![
-                        Sql::all_columns(alias),
-                        Sql::bool(true).aliased("__typeql_present"),
-                    ]);
-                    select.from = Some(crate::sql::relation::From::aliased(
-                        current.relation.clone(),
-                        alias,
-                    ));
-                    (
-                        self.cte(&select.query(), "lookup_rows")?,
-                        "__typeql_present".into(),
-                        PhysicalType::Bool,
-                    )
-                }
+            let (target, witness, carrier) = match witness {
+                Some((column, carrier)) => (target, column, carrier),
+                None => (self.present_rows(target)?, "__typeql_present".into(), PhysicalType::Bool),
             };
-            let lookup = Lookup::keys(relation, keys, "q");
+            let lookup = Lookup::keys(self.rows(target).relation.clone(), keys, "q");
             let rows_found = self.found(target, lookup.clone());
             let identity = self.fact_of(&key, rows_found)?;
             let witness = Sql::found(&lookup, &witness, carrier);
@@ -147,6 +129,22 @@ impl Planner<'_> {
         })
     }
 
+    fn present_rows(&mut self, rows: RowsId) -> Result<RowsId> {
+        let key = LookupTarget::Present(rows);
+        if let Some(&known) = self.lookup_targets.get(&key) {
+            return Ok(known);
+        }
+        let current = self.rows(rows).clone();
+        let alias = current.alias().ok_or_else(|| {
+            crate::CoreError::Internal("lookup target without an alias".into())
+        })?;
+        let query = self.select(
+            vec![Sql::all_columns(alias), Sql::bool(true).aliased("__typeql_present")],
+            Scope::new(rows),
+        )?;
+        Ok(self.record_target(key, query, current, "lookup_rows"))
+    }
+
     /// A filtered population is looked up in its filtered relation, while
     /// keeping the typed row bindings used to decode the found fact.
     fn lookup_target(&mut self, scope: super::scope::Scope) -> Result<RowsId> {
@@ -160,16 +158,21 @@ impl Planner<'_> {
         if scope.conditions.is_empty() && !scope.has_read_conditions() {
             return Ok(rows);
         }
-        let alias = self
-            .rows(rows)
+        let key = LookupTarget::Filtered {
+            rows,
+            conditions: scope.conditions.clone(),
+            scan_conditions: scope.read_conditions.iter().chain(&scope.local_read_conditions).cloned().collect(),
+        };
+        if let Some(&known) = self.lookup_targets.get(&key) {
+            return Ok(known);
+        }
+        let current = self.rows(rows).clone();
+        let alias = current
             .alias()
             .ok_or_else(|| crate::CoreError::Internal("lookup population without an alias".into()))?
             .to_owned();
         let query = self.select(vec![Sql::all_columns(&alias)], scope)?;
-        let relation = self.cte(&query, "lookup_population")?;
-        Ok(self.derive(rows, format!("lookup:{relation:?}"), |rows| {
-            rows.relation = relation
-        }))
+        Ok(self.record_target(key, query, current, "lookup_population"))
     }
 
     /// The rows of a lookup with each computed component of the key they
@@ -195,6 +198,7 @@ impl Planner<'_> {
             computed.push((name.clone(), value.clone()));
             at(&name, value)
         }
+        let key = LookupTarget::ComputedKey { rows, value: target.clone() };
         let current = self.rows(rows).clone();
         let Some(alias) = current.alias().map(str::to_owned) else {
             return Ok((rows, target.clone()));
@@ -208,21 +212,17 @@ impl Planner<'_> {
         if computed.is_empty() {
             return Ok((rows, target));
         }
+        if let Some(&known) = self.lookup_targets.get(&key) {
+            return Ok((known, target));
+        }
         let mut projection = vec![Sql::all_columns(&alias)];
         projection.extend(
             computed
                 .into_iter()
                 .map(|(name, value)| value.aliased(&name)),
         );
-        let mut select = crate::sql::relation::Select::new(projection);
-        select.from = Some(crate::sql::relation::From::aliased(
-            current.relation.clone(),
-            &alias,
-        ));
-        let relation = self.cte(&select.query(), "keyed")?;
-        let keyed = self.derive(rows, format!("keyed:{relation:?}"), |rows| {
-            rows.relation = relation
-        });
+        let query = self.select(projection, Scope::new(rows))?;
+        let keyed = self.record_target(key, query, current, "keyed");
         Ok((keyed, target))
     }
 

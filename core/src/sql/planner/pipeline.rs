@@ -1,0 +1,269 @@
+//! A lookup extends a population with columns without changing its facts.
+//! Row-preserving extensions that several consumers read belong to the
+//! population's input, so independent aggregates and successive windows
+//! can use the same joined rows.
+use super::{Planner, Result};
+use crate::sql::relation::{
+    Expression, From, Lookup, LookupKind, Query, RelationRef, Select, SqlId,
+};
+use crate::sql::{scalar::PhysicalType, Sql};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+type Field = (String, PhysicalType);
+type LookupUses = BTreeMap<Arc<Lookup>, BTreeSet<Field>>;
+
+#[derive(Default)]
+struct Use {
+    readers: usize,
+    fields: BTreeMap<Field, String>,
+    /// Distance from the original rows. A later extension carries its
+    /// predecessors' fields, so a reader can use one input.
+    level: usize,
+}
+
+struct Pipeline {
+    relations: Vec<String>,
+    lookups: HashMap<Arc<Lookup>, Use>,
+    rewritten: HashMap<SqlId, Sql>,
+}
+
+impl Pipeline {
+    fn new(input: String) -> Self {
+        Self {
+            relations: vec![input],
+            lookups: HashMap::new(),
+            rewritten: HashMap::new(),
+        }
+    }
+
+    fn observe(&mut self, select: &Select) {
+        for (lookup, fields) in uses(select) {
+            let entry = self.lookups.entry(lookup).or_default();
+            entry.readers += 1;
+            entry
+                .fields
+                .extend(fields.into_iter().map(|field| (field, String::new())));
+        }
+    }
+
+    fn extend(
+        &mut self,
+        planner: &mut Planner<'_>,
+        mut select: Select,
+        physical_names: &HashSet<String>,
+    ) -> Result<Query> {
+        let Some(alias) = select.from.as_ref().and_then(|from| from.alias.clone()) else {
+            return planner.lower_select(select);
+        };
+        let mut latest = 0;
+        let mut new = Vec::new();
+        for (lookup, _) in uses(&select) {
+            let Some(demand) = self.lookups.get(&lookup).filter(|site| site.readers > 1) else {
+                continue;
+            };
+            latest = latest.max(demand.level);
+            if demand.level == 0 {
+                new.push(lookup);
+            }
+        }
+        if !new.is_empty() {
+            latest = self.relations.len();
+            let input = self.relations.last().expect("pipeline input").clone();
+            let (input_name, probes) = prepare_keys(planner, &new, input, &alias, physical_names);
+            let mut projected = vec![Sql::all_columns(&alias)];
+            for lookup in new {
+                let demand = self.lookups.get_mut(&lookup).expect("demanded lookup");
+                demand.level = latest;
+                let lookup = match probes.is_empty() {
+                    true => lookup,
+                    false => lookup.map_probes(&mut |value| {
+                        probes.get(value).map_or_else(
+                            || value.clone(),
+                            |name| Sql::column_like(&alias, name, value),
+                        )
+                    }),
+                };
+                for ((field, physical), name) in &mut demand.fields {
+                    *name = column_name(planner, physical_names);
+                    projected.push(Sql::found(&lookup, field, *physical).aliased(name));
+                }
+            }
+            let mut input = Select::new(projected);
+            input.shared_rows = true;
+            input.from = Some(From::aliased(RelationRef::Cte(input_name), &alias));
+            let query = planner.lower_select(input)?;
+            let name = planner.cte_name("joined_rows");
+            planner.ctes.push((name.clone(), query));
+            self.relations.push(name);
+        }
+        if latest > 0 {
+            select.from = Some(From::aliased(
+                RelationRef::Cte(self.relations[latest].clone()),
+                &alias,
+            ));
+            // All shared lookups a subtree reads have already been placed.
+            // Their column names remain valid in every later input of these
+            // rows, so a prefix read by many stages is rewritten only once.
+            select.expressions_mut(|value| {
+                *value = value.rewrite_in_scope(&mut self.rewritten, &mut |node| {
+                    let Expression::Found(lookup, column) = node.0.as_ref() else {
+                        return None;
+                    };
+                    let demand = self.lookups.get(lookup)?;
+                    if demand.level == 0 || demand.level > latest {
+                        return None;
+                    }
+                    demand
+                        .fields
+                        .get(&(column.name.clone(), column.physical))
+                        .map(|name| column.at(&alias, name))
+                });
+            });
+        }
+        planner.lower_select(select)
+    }
+}
+
+fn column_name(planner: &mut Planner<'_>, physical_names: &HashSet<String>) -> String {
+    let mut name = planner.alias("__typeql_row_column_");
+    while physical_names.contains(&name) {
+        name.push('_');
+    }
+    name
+}
+
+/// Compute the join keys on the input rows before they gain the columns of
+/// the joined relation. Keep the existing columns available to later stages.
+fn prepare_keys(
+    planner: &mut Planner<'_>,
+    lookups: &[Arc<Lookup>],
+    input: String,
+    alias: &str,
+    physical_names: &HashSet<String>,
+) -> (String, BTreeMap<Sql, String>) {
+    let mut probes = BTreeMap::new();
+    for lookup in lookups {
+        lookup.visit_probes(&mut |probe| {
+            if probe.as_column().is_none() {
+                probes
+                    .entry(probe.clone())
+                    .or_insert_with(|| column_name(planner, physical_names));
+            }
+        });
+    }
+    if probes.is_empty() {
+        return (input, probes);
+    }
+    let mut projection = vec![Sql::all_columns(alias)];
+    projection.extend(
+        probes
+            .iter()
+            .map(|(value, name)| value.clone().aliased(name)),
+    );
+    let mut select = Select::new(projection);
+    select.from = Some(From::aliased(RelationRef::Cte(input), alias));
+    let name = planner.cte_name("lookup_keys");
+    planner.ctes.push((name.clone(), select.query()));
+    (name, probes)
+}
+
+fn input(select: &Select) -> Option<&str> {
+    let From {
+        relation: RelationRef::Cte(name),
+        ..
+    } = select.from.as_ref()?
+    else {
+        return None;
+    };
+    Some(name)
+}
+
+fn uses(select: &Select) -> LookupUses {
+    let mut uses = LookupUses::new();
+    let Some(alias) = select.from.as_ref().and_then(|from| from.alias.as_deref()) else {
+        return uses;
+    };
+    select.visit_expressions(|value| {
+        value.visit_found(&mut |lookup, column| {
+            // A probe that needs another row operator or a guard stays where
+            // its dependencies and demand are available. A no-key aggregate
+            // is one row, so reading its result preserves the population too.
+            let eligible = match &lookup.kind {
+                LookupKind::Single => true,
+                LookupKind::Keys { keys, inner: false } => keys.iter().all(|key| {
+                    let probe = &key.probe;
+                    if let Some(column) = probe.as_column() {
+                        return column.relation == alias;
+                    }
+                    let mut local = true;
+                    probe.visit_columns(&mut |column| local &= column.relation == alias);
+                    local
+                        && probe.physical() != PhysicalType::Variant
+                        && !probe.row_may_raise()
+                        && !probe.reads_lookup()
+                        && !probe.contains_window()
+                        && !probe.contains_group_aggregate()
+                }),
+                _ => false,
+            };
+            if eligible {
+                uses.entry(lookup.clone())
+                    .or_default()
+                    .insert((column.name.clone(), column.physical));
+            }
+        })
+    });
+    uses
+}
+
+impl Planner<'_> {
+    /// Work in input order. When a stage can read the result of a lookup,
+    /// its target has already been built, even if it is an earlier
+    /// aggregate of this same population.
+    pub(super) fn lower_rows(&mut self, ctes: Vec<(String, Query)>, root: &Query) -> Result<Query> {
+        let mut pipelines = self
+            .row_inputs
+            .values()
+            .map(|name| (name.clone(), Pipeline::new(name.clone())))
+            .collect::<HashMap<_, _>>();
+        let mut used = HashSet::new();
+        root.visit_inputs(&mut |name| {
+            used.insert(name.to_owned());
+        });
+        for (name, query) in ctes.iter().rev() {
+            if used.contains(name) {
+                query.visit_inputs(&mut |name| {
+                    used.insert(name.to_owned());
+                });
+            }
+        }
+        for query in ctes
+            .iter()
+            .filter(|(name, _)| used.contains(name))
+            .map(|(_, query)| query)
+            .chain(std::iter::once(root))
+        {
+            query.visit_selects(&mut |select| {
+                if let Some(pipeline) = input(select).and_then(|name| pipelines.get_mut(name)) {
+                    pipeline.observe(select);
+                }
+            });
+        }
+        let physical_names = self.reads.physical_names();
+        let lower =
+            |planner: &mut Self, pipelines: &mut HashMap<String, Pipeline>, query: &Query| {
+                query.try_rewrite_selects(&mut |select| match input(&select)
+                    .and_then(|name| pipelines.get_mut(name))
+                {
+                    Some(pipeline) => pipeline.extend(planner, select, &physical_names),
+                    None => planner.lower_select(select),
+                })
+            };
+        for (name, query) in ctes.into_iter().filter(|(name, _)| used.contains(name)) {
+            let query = lower(self, &mut pipelines, &query)?;
+            self.record_cte(name, query);
+        }
+        lower(self, &mut pipelines, root)
+    }
+}

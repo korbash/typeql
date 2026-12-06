@@ -81,6 +81,7 @@ pub enum WorkKind {
     SqlReadinessSteps,
     SqlPlanSteps,
     SqlPrintedNodes,
+    SqlTranslations,
     UnreadCteColumns,
     RecoveryPairs,
     PopulationKeys,

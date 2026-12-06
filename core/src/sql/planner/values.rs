@@ -1,7 +1,7 @@
 //! Expressions as typed scalar nodes on rows: the translation of a cell,
 //! and of each kind of expression node. A node's physical type and
 //! nullability come from its children.
-use super::scope::RowsId;
+use super::scope::{Binding, RowsId, StageKey, TranslationKey, TranslationRows};
 use super::value::{Shape, Value};
 use super::{defect, guard, unsupported, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
@@ -16,6 +16,27 @@ pub(super) type Node = crate::formula::Expression<
     crate::semantic_plan::values::Source,
     crate::semantic_plan::values::Source,
 >;
+
+/// Which context a scalar can observe. Operations that consult narrowing
+/// (for example membership, a case or a lookup on another fact) keep the
+/// entire context. Pointwise expressions over a single physical binding
+/// inherit just that input when their type already has a scalar carrier.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum CellRows {
+    Constant,
+    Read(String),
+    Context,
+}
+
+impl CellRows {
+    fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Constant, value) | (value, Self::Constant) => value,
+            (Self::Read(left), Self::Read(right)) if left == right => Self::Read(left),
+            _ => Self::Context,
+        }
+    }
+}
 
 impl Planner<'_> {
     /// The value of a metric cell on `rows`.
@@ -37,23 +58,143 @@ impl Planner<'_> {
     /// The translation of a cell on `rows`: once per cell and rows.
     pub(super) fn cell(&mut self, id: &CellId, rows: RowsId) -> Result<Value> {
         crate::interrupt::planning_charge(1)?;
-        if let Some(known) = self.values.get(&(*id, rows)) {
+        let bound = TranslationKey { cell: *id, context: TranslationRows::Bound(rows) };
+        let constant = TranslationKey { cell: *id, context: TranslationRows::Constant };
+        if let Some(known) = self.values.get(&bound).or_else(|| self.values.get(&constant)) {
             return Ok(known.clone());
         }
-        let value = self.translate_cell(id, rows)?;
-        self.values.insert((*id, rows), value.clone());
+        let context = match self.cell_rows.get(id) {
+            Some(access) => self.translation_rows(access, rows),
+            None => TranslationRows::Bound(rows),
+        };
+        if let Some(known) = self.values.get(&TranslationKey { cell: *id, context }) {
+            return Ok(known.clone());
+        }
+        let (formula, value) = self.fetch().read(id)?;
+        let access = self.cell_access(id, &value)?;
+        let context = self.translation_rows(&access, rows);
+        let key = TranslationKey { cell: *id, context };
+        crate::interrupt::count_work(crate::interrupt::WorkKind::SqlTranslations);
+        let rows = match context {
+            TranslationRows::Bound(_) => rows,
+            TranslationRows::Input(_) | TranslationRows::Constant => self.without_part(rows),
+        };
+        let value = self.translate_cell(id, &formula, &value, rows)?;
+        self.values.insert(key, value.clone());
         Ok(value)
     }
 
-    fn translate_cell(&mut self, id: &CellId, rows: RowsId) -> Result<Value> {
-        let (formula, value) = self.fetch().read(id)?;
+    fn translation_rows(&self, access: &CellRows, rows: RowsId) -> TranslationRows {
+        let current = self.rows(rows);
+        match access {
+            CellRows::Constant => TranslationRows::Constant,
+            CellRows::Read(key) if current.alias().is_some()
+                && matches!(current.binding(key), Some(Binding::Read { .. })) =>
+            {
+                TranslationRows::Input(current.origin.expect("interned rows"))
+            }
+            _ => TranslationRows::Bound(rows),
+        }
+    }
+
+    fn cell_access(&mut self, cell: &CellId, value: &Completed) -> Result<CellRows> {
+        if let Some(known) = self.cell_rows.get(cell) {
+            return Ok(known.clone());
+        }
+        let access = self.value_access(value)?;
+        self.cell_rows.insert(*cell, access.clone());
+        Ok(access)
+    }
+
+    fn value_access(&mut self, value: &Completed) -> Result<CellRows> {
+        use crate::semantic_plan::values::StaticType;
+        let expression = match &value.value {
+            Plan::Metric(plan)
+                if !matches!(plan.source, crate::semantic_plan::values::Source::Group { .. }) =>
+            {
+                &plan.expression
+            }
+            Plan::Literal { expression } => expression,
+            _ => return Ok(CellRows::Context),
+        };
+        let access = self.expression_access(expression)?;
+        if matches!(access, CellRows::Read(_)) {
+            let StaticType::Metric(dtype) = &value.r#type else {
+                return Ok(CellRows::Context);
+            };
+            if !PhysicalType::logical(&dtype.result).is_ok_and(|kind| kind != PhysicalType::Variant) {
+                return Ok(CellRows::Context);
+            }
+        }
+        Ok(access)
+    }
+
+    fn expression_access(&mut self, expression: &Expr) -> Result<CellRows> {
+        match expression {
+            Expr::Input(id) => {
+                if let Some(known) = self.cell_rows.get(id) {
+                    return Ok(known.clone());
+                }
+                let (_, value) = self.fetch().read(id)?;
+                self.cell_access(id, &value)
+            }
+            Expr::Node(node) => {
+                use ExpressionKind::*;
+                match &node.kind {
+                    Literal { .. } | Null {} | Unit {} => Ok(CellRows::Constant),
+                    Field { plan: plan @ crate::semantic_plan::values::Source::Read { .. }, name }
+                        if name != crate::model::FACT_IDENTITY =>
+                    {
+                        Ok(CellRows::Read(plan.population_key()?))
+                    }
+                    Binary { left, right, .. } | Compare { left, right, .. }
+                    | Boolean { left, right, .. } => {
+                        let left = self.expression_access(left)?;
+                        if left == CellRows::Context {
+                            return Ok(left);
+                        }
+                        Ok(left.with(self.expression_access(right)?))
+                    }
+                    Unary { operand, .. } | NullCheck { value: operand } => {
+                        self.expression_access(operand)
+                    }
+                    Call { arguments, .. } | Coalesce { arguments } => {
+                        let mut access = CellRows::Constant;
+                        for argument in arguments {
+                            access = access.with(self.expression_access(argument)?);
+                            if access == CellRows::Context {
+                                break;
+                            }
+                        }
+                        Ok(access)
+                    }
+                    _ => Ok(CellRows::Context),
+                }
+            }
+            _ => Ok(CellRows::Context),
+        }
+    }
+
+    fn translate_cell(
+        &mut self,
+        id: &CellId,
+        formula: &CellFormula,
+        value: &Completed,
+        rows: RowsId,
+    ) -> Result<Value> {
         // A metric of groups read outside the stage of its groups is read
         // from that stage, on the current fact.
         if let Plan::Metric(plan) = &value.value {
             if let crate::semantic_plan::values::Source::Group { .. } = &plan.source {
-                let population = self.population_key(&plan.source, &formula)?;
-                let key = format!("{population} level {}", self.aggregate_depth(id)?);
-                if self.rows(rows).stage.as_deref() != Some(key.as_str()) {
+                let population = self.population_key(&plan.source, formula)?;
+                let key = StageKey::Group {
+                    population,
+                    level: self.aggregate_depth(id)?,
+                };
+                let own_stage = self.rows(rows).stage.is_some_and(|stage| {
+                    self.stage_indices.get(&key) == Some(&stage)
+                });
+                if !own_stage {
                     if let Some(stored) = self.stored_metric(id, rows)? {
                         return Ok(stored);
                     }
@@ -61,7 +202,7 @@ impl Planner<'_> {
                 }
             }
         }
-        let result = self.metric(&formula, &value, rows)?;
+        let result = self.metric(formula, value, rows)?;
         self.narrowed(id, result, rows)
     }
 

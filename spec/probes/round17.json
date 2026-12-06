@@ -57,17 +57,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 7,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i02_cube_fact_role": {
     "status": "ok",
@@ -133,17 +123,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 11,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":5,"grouping_sets":1,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i03_tuple_key_with_fact": {
     "status": "ok",
@@ -319,17 +299,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 7,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i05_show_fact_ref": {
     "status": "ok",
@@ -619,17 +589,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 7,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i08_published_image_fields": {
     "status": "ok",
@@ -679,17 +639,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 7,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i09_union_id_image": {
     "status": "ok",
@@ -1140,18 +1090,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 8,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_INT2\"": 1,
-        "\"fixture\".\"T_PAIRI\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":6,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP3\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_INT2\"":1,"\"fixture\".\"T_PAIRI\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i12_relation_then_aggregate": {
     "status": "ok",
@@ -1201,17 +1140,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 7,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1,
-        "\"fixture\".\"T_STR\"": 1
-      }
-    }
+    "metrics": {"joins":5,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1,"\"fixture\".\"T_STR\"":1}}
   },
   "i13_dyn_tag_map_image": {
     "status": "ok",
@@ -1564,15 +1493,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 6,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP3\"": 1,
-        "\"fixture\".\"T_INT\"": 1
-      }
-    }
+    "metrics": {"joins":3,"grouping_sets":1,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP3\"":1,"\"fixture\".\"T_INT\"":1}}
   },
   "i19_native_only_image": {
     "status": "ok",
@@ -1950,16 +1871,7 @@
       ]
     ],
     "tables": "u16",
-    "metrics": {
-      "joins": 5,
-      "grouping_sets": 0,
-      "reads": {
-        "\"fixture\".\"PROBE\"": 1,
-        "\"fixture\".\"T_DEEP\"": 1,
-        "\"fixture\".\"T_INT\"": 1,
-        "\"fixture\".\"T_PAIR\"": 1
-      }
-    }
+    "metrics": {"joins":3,"grouping_sets":0,"reads":{"\"fixture\".\"PROBE\"":1,"\"fixture\".\"T_DEEP\"":1,"\"fixture\".\"T_INT\"":1,"\"fixture\".\"T_PAIR\"":1}}
   },
   "k01_depth2_component_union": {
     "status": "ok",
@@ -2698,15 +2610,7 @@
         11
       ]
     ],
-    "metrics": {
-      "joins": 5,
-      "grouping_sets": 0,
-      "reads": {
-        "inline:63035df5462c": 1,
-        "inline:96b7db079073": 3,
-        "inline:d69ee10d41d4": 3
-      }
-    }
+    "metrics": {"joins":3,"grouping_sets":0,"reads":{"inline:63035df5462c":1,"inline:96b7db079073":1,"inline:d69ee10d41d4":1}}
   },
   "k08_union_component_ref_value": {
     "status": "ok",

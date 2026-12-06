@@ -16,7 +16,7 @@ use std::{
 use typeql_core::interrupt::{WorkCounters, WorkKind};
 use typeql_lsp::{cli::probe_project, workspace::Workspace};
 
-const WORK_METRICS: [(&str, WorkKind); 12] = [
+const WORK_METRICS: [(&str, WorkKind); 13] = [
     ("sql_nodes", WorkKind::SqlNodes),
     ("sql_intern_requests", WorkKind::SqlInternRequests),
     ("sql_demand_nodes", WorkKind::SqlDemandNodes),
@@ -24,6 +24,7 @@ const WORK_METRICS: [(&str, WorkKind); 12] = [
     ("sql_readiness_steps", WorkKind::SqlReadinessSteps),
     ("sql_plan_steps", WorkKind::SqlPlanSteps),
     ("sql_printed_nodes", WorkKind::SqlPrintedNodes),
+    ("sql_translations", WorkKind::SqlTranslations),
     ("recovery_pairs", WorkKind::RecoveryPairs),
     ("population_keys", WorkKind::PopulationKeys),
     ("conjuncts", WorkKind::Conjuncts),
@@ -89,7 +90,9 @@ impl SharedModules {
     }
 }
 
-const STRUCTURE_METRICS: [&str; 3] = ["joins", "reads", "grouping_sets"];
+const STRUCTURE_METRICS: [&str; 6] = [
+    "joins", "reads", "grouping_sets", "read_count", "aggregations", "windows",
+];
 
 impl Case {
     fn id(&self) -> String {
@@ -983,7 +986,9 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
                     record["observed"], actual[key], record["expected"], debt["reason"]
                 ));
             }
-        } else if actual[key] != expected[key] {
+        } else if (expected.get(key).is_some() || matches!(key, "joins" | "reads" | "grouping_sets"))
+            && actual[key] != expected[key]
+        {
             differences.push(format!(
                 "{key} expected {}, got {}",
                 expected[key], actual[key]

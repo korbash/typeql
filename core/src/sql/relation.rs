@@ -835,7 +835,7 @@ impl Sql {
         }
     }
 
-    fn contains_group_aggregate(&self) -> bool {
+    pub(super) fn contains_group_aggregate(&self) -> bool {
         self.contains(|expression| matches!(expression, Expression::GroupAggregate(_)))
     }
 
@@ -1241,6 +1241,8 @@ pub(super) struct Select {
     pub(super) clauses: Vec<Clause>,
     pub(super) distinct: bool,
     pub(super) inline: bool,
+    /// The common row input of independently planned consumers.
+    pub(super) shared_rows: bool,
 }
 
 impl Select {
@@ -1252,6 +1254,7 @@ impl Select {
             clauses: Vec::new(),
             distinct: false,
             inline: false,
+            shared_rows: false,
         }
     }
 
@@ -1374,6 +1377,18 @@ impl Select {
     pub(super) fn query(self) -> Query {
         Query::new(Node::Select(self))
     }
+
+    pub(super) fn visit_expressions(&self, mut visit: impl FnMut(&Sql)) {
+        self.projection.iter().for_each(&mut visit);
+        self.clauses.iter().flat_map(Clause::expressions).for_each(&mut visit);
+        for join in &self.joins {
+            match join {
+                JoinClause::Equal { keys, .. } => keys.iter().map(|key| &key.probe).for_each(&mut visit),
+                JoinClause::Temporal { probe, .. } => visit(probe),
+                JoinClause::Cross(_) => {}
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1384,6 +1399,35 @@ enum Columns {
 }
 
 impl Query {
+    pub(super) fn visit_selects(&self, visit: &mut impl FnMut(&Select)) {
+        match self.0.as_ref() {
+            Node::Select(select) => visit(select),
+            Node::Union { inputs, .. } => {
+                for input in inputs {
+                    input.visit_selects(visit);
+                }
+            }
+        }
+    }
+
+    /// Relations read by either a row operator or an unplaced lookup.
+    pub(super) fn visit_inputs(&self, visit: &mut impl FnMut(&str)) {
+        self.visit_selects(&mut |select| {
+            for from in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
+                if let RelationRef::Cte(name) = &from.relation {
+                    visit(name);
+                }
+            }
+            select.visit_expressions(|value| {
+                value.visit_lookups(&mut |lookup| {
+                    if let RelationRef::Cte(name) = &lookup.relation {
+                        visit(name);
+                    }
+                })
+            });
+        });
+    }
+
     /// Forward a named scan projection through a different alias. Later
     /// stages can change the input alias and carry these columns by name.
     pub(super) fn forward_projection(&self, alias: &str) -> Result<Vec<Sql>> {
@@ -1795,7 +1839,7 @@ fn simplify_sources(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, 
         else {
             return None;
         };
-        if select.distinct || !select.joins.is_empty() || !select.clauses.is_empty() {
+        if select.shared_rows || select.distinct || !select.joins.is_empty() || !select.clauses.is_empty() {
             return None;
         }
         let columns = select
@@ -2144,7 +2188,7 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
             result.push((name, input));
             continue;
         };
-        if select.distinct
+        if select.shared_rows || select.distinct
             || select
                 .projection
                 .iter()

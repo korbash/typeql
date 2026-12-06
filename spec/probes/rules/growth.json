@@ -1,4 +1,16 @@
 {
+  "Row identity group joins": {"metric":"joins","models":[[4,"row_identity/group_4"],[8,"row_identity/group_8"],[16,"row_identity/group_16"],[32,"row_identity/group_32"]],"limit":{"fixed":0,"per_step":1}},
+  "Row identity group read_count": {"metric":"read_count","models":[[4,"row_identity/group_4"],[8,"row_identity/group_8"],[16,"row_identity/group_16"],[32,"row_identity/group_32"]],"limit":{"fixed":1,"per_step":0}},
+  "Row identity group sql_plan_steps": {"metric":"sql_plan_steps","models":[[4,"row_identity/group_4"],[8,"row_identity/group_8"],[16,"row_identity/group_16"],[32,"row_identity/group_32"]],"limit":{"fixed":3000,"per_step":1500}},
+  "Row identity group sql_translations": {"metric":"sql_translations","models":[[4,"row_identity/group_4"],[8,"row_identity/group_8"],[16,"row_identity/group_16"],[32,"row_identity/group_32"]],"limit":{"fixed":96,"per_step":14}},
+  "Row identity window joins": {"metric":"joins","models":[[4,"row_identity/window_4"],[8,"row_identity/window_8"],[16,"row_identity/window_16"],[32,"row_identity/window_32"]],"limit":{"fixed":0,"per_step":1}},
+  "Row identity window read_count": {"metric":"read_count","models":[[4,"row_identity/window_4"],[8,"row_identity/window_8"],[16,"row_identity/window_16"],[32,"row_identity/window_32"]],"limit":{"fixed":1,"per_step":0}},
+  "Row identity window sql_plan_steps": {"metric":"sql_plan_steps","models":[[4,"row_identity/window_4"],[8,"row_identity/window_8"],[16,"row_identity/window_16"],[32,"row_identity/window_32"]],"limit":{"fixed":3000,"per_step":1500}},
+  "Row identity window sql_translations": {"metric":"sql_translations","models":[[4,"row_identity/window_4"],[8,"row_identity/window_8"],[16,"row_identity/window_16"],[32,"row_identity/window_32"]],"limit":{"fixed":96,"per_step":14}},
+  "Row identity assumptions joins": {"metric":"joins","models":[[4,"row_identity/assumptions_4"],[8,"row_identity/assumptions_8"],[16,"row_identity/assumptions_16"],[32,"row_identity/assumptions_32"]],"limit":{"fixed":0,"per_step":0}},
+  "Row identity assumptions read_count": {"metric":"read_count","models":[[4,"row_identity/assumptions_4"],[8,"row_identity/assumptions_8"],[16,"row_identity/assumptions_16"],[32,"row_identity/assumptions_32"]],"limit":{"fixed":2,"per_step":0}},
+  "Row identity assumptions sql_plan_steps": {"metric":"sql_plan_steps","models":[[4,"row_identity/assumptions_4"],[8,"row_identity/assumptions_8"],[16,"row_identity/assumptions_16"],[32,"row_identity/assumptions_32"]],"limit":{"fixed":1000,"per_step":200}},
+  "Row identity assumptions sql_translations": {"metric":"sql_translations","models":[[4,"row_identity/assumptions_4"],[8,"row_identity/assumptions_8"],[16,"row_identity/assumptions_16"],[32,"row_identity/assumptions_32"]],"limit":{"fixed":96,"per_step":10}},
   "guarded lookup chain with shared probes": {
     "metric": "joins",
     "models": [

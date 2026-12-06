@@ -13,10 +13,72 @@ use std::sync::Arc;
 /// The index of interned rows (`Planner::rows`).
 pub(super) type RowsId = usize;
 
+/// A use of a population in the relational plan. The population key includes
+/// its filters and grouping keys. The access path distinguishes the two
+/// current facts even when a product uses the same population on both sides.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PopulationRows {
+    pub population: String,
+    pub parts_selected_by: Vec<CellId>,
+    pub path: Vec<ProductRole>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ProductRole {
+    pub product: String,
+    pub right: bool,
+}
+
+/// The physical input of row operators, before their local filters. Binding
+/// another name or proving facts about a part does not change this input.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct RowInput {
+    pub origin: RowsId,
+    pub relation: RelationRef,
+}
+
+/// A new grain of rows obtained from a population. The dependency level
+/// separates stages that consume the result of earlier row operations.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum StageKey {
+    Group { population: String, level: usize },
+    Window { population: String, level: usize },
+}
+
+/// Rows prepared as a lookup target. Keys refer to the unlowered population
+/// and the operation on it; aliases of generated joins are immaterial.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum LookupTarget {
+    Filtered {
+        rows: RowsId,
+        conditions: Vec<Sql>,
+        scan_conditions: Vec<Sql>,
+    },
+    ComputedKey { rows: RowsId, value: Sql },
+    Present(RowsId),
+    Joined { binding: String, target: CellId, identity: CellId },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct TranslationKey {
+    pub cell: CellId,
+    pub context: TranslationRows,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum TranslationRows {
+    Constant,
+    /// An alias of the read itself, with no reads of part or stage facts.
+    Input(RowsId),
+    /// Bindings, part and stage can all affect this translation.
+    Bound(RowsId),
+}
+
 /// The rows of one population: how a column of them is read, and how a
 /// field of each population bound to them is read.
 #[derive(Clone)]
 pub(super) struct Rows {
+    pub origin: Option<RowsId>,
     pub relation: RelationRef,
     pub access: Access,
     /// Population keys whose facts are these rows.
@@ -37,9 +99,9 @@ pub(super) struct Rows {
     /// GROUP BY, aggregate operand, or a preceding window's operand).
     pub before_window: bool,
     /// The part of a recovered union the facts belong to.
-    pub part: Option<Part>,
+    pub part: Option<Arc<Part>>,
     /// The groups whose aggregates are computed on these rows (a stage).
-    pub stage: Option<String>,
+    pub stage: Option<usize>,
     /// Population of the explicit symbolic fact being evaluated here. This
     /// is distinct from `whole`: a reference does not enumerate its population.
     pub symbolic_population: Option<String>,
@@ -104,6 +166,7 @@ pub(super) struct Union {
     pub groups: Vec<super::value::Value>,
     /// The values of each column, one per part.
     pub columns: Vec<Vec<Sql>>,
+    pub column_positions: std::collections::HashMap<Vec<Sql>, usize>,
 }
 
 /// The facts of the rows belong to one part of a recovered union: the
@@ -151,13 +214,11 @@ impl Union {
             .collect::<Vec<_>>();
         let physical = values[0].physical();
         let nullable = values.iter().any(Sql::nullable);
-        let position = match self.columns.iter().position(|known| *known == values) {
-            Some(position) => position,
-            None => {
-                self.columns.push(values);
-                self.columns.len() - 1
-            }
-        };
+        let position = *self.column_positions.entry(values.clone()).or_insert_with(|| {
+            let position = self.columns.len();
+            self.columns.push(values);
+            position
+        });
         let name = format!("__input_{}", position + 1);
         Ok(match physical {
             PhysicalType::Variant => rows.logical(&name),
@@ -178,6 +239,7 @@ impl Part {
 impl Rows {
     pub fn new(relation: RelationRef, alias: &str, bindings: Vec<(String, Binding)>) -> Self {
         Self {
+            origin: None,
             relation,
             access: Access::Alias(alias.to_owned()),
             bindings: bindings.into_iter().collect(),
