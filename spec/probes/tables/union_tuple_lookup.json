@@ -1,0 +1,13 @@
+[
+  {
+    "database": "fixture",
+    "name": "UNION_TUPLE_KIND",
+    "fields": [{"name": "ID", "kind": "integer"}, {"name": "NK", "kind": "any"}],
+    "rows": [
+      {"ID": 1, "NK": [[1, true], 5]},
+      {"ID": 2, "NK": [[2, "true"], 6]},
+      {"ID": 3, "NK": [[3, false], 7]},
+      {"ID": 4, "NK": null}
+    ]
+  }
+]

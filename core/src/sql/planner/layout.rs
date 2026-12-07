@@ -573,8 +573,10 @@ impl Planner<'_> {
         }
         let layout = self.role_layout(&value.layout, role);
         let base = layout.nominal_root().cloned();
+        // A tagged enclosing value also tags the references inside a
+        // projected tuple, even if its own type would use bare keys.
         let encoded = carrier == PhysicalType::Variant
-            && (layout.carries_nominal_sort() || (base.is_some() && value.tagged()));
+            && (layout.carries_nominal_sort() || (value.tagged() && layout.contains_nominal_sort()));
         let role = self.role_id(role);
         let sql = Sql::value(ValueOp::Role { role, carrier }, [value.sql.clone()]);
         let field = Value::plain(sql).with_type(layout);
@@ -933,7 +935,10 @@ impl Planner<'_> {
     }
 
     fn match_key(&mut self, probe: &Value, layout: &TypeLayout, compatible: &mut Vec<Sql>) -> Result<Sql> {
-        if layout.carries_nominal_sort() || probe.layout.as_ref() == layout {
+        // A projected role can have a single logical root and still
+        // carry its tag from the enclosing sum. Match the representation
+        // as well as the type before reusing its SQL as the stored key.
+        if layout.carries_nominal_sort() || (probe.layout.as_ref() == layout && !probe.tagged()) {
             return Ok(self.key_in(probe, layout));
         }
         let plain = match layout {
@@ -942,7 +947,7 @@ impl Planner<'_> {
         };
         Ok(match plain {
             TypeLayout::Reference { base, key } => {
-                if probe.layout.nominal_root() == Some(base) && !probe.layout.carries_nominal_sort() {
+                if probe.layout.nominal_root() == Some(base) && !probe.tagged() {
                     return Ok(probe.sql.clone());
                 }
                 compatible.push(Sql::predicates(false, true, [
@@ -956,7 +961,7 @@ impl Planner<'_> {
                 self.payload(probe, base, carrier)
             }
             TypeLayout::Product { shape: shape @ Layout::Product { .. }, fields }
-                if probe.layout.carries_nominal_sort() => {
+                if probe.tagged() => {
                 let role_names = self.role_names(*shape);
                 let mut tests = vec![Sql::value(ValueOp::ShapeMatches(*shape), [probe.sql.clone()])];
                 let projected = role_names.iter().zip(fields).map(|(role, layout)| {
@@ -1251,7 +1256,7 @@ pub(super) fn lookup_keys(planner: &mut Planner<'_>, target: &Value, probe: &Val
         conditions: &mut Vec<Sql>,
     ) -> Result<bool> {
         let Some((shape, components)) = target.product_fields() else {
-            let value = if probe.layout.nominal_root().is_some() || probe.layout.carries_nominal_sort() {
+            let value = if probe.layout.nominal_root().is_some() || probe.tagged() {
                 planner.match_key(probe, &target.layout, conditions)?
             } else {
                 probe.sql.clone()

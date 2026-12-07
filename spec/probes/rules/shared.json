@@ -3825,5 +3825,14 @@
   "display_id/ambiguous": ["display_id.lua"],
   "display_id/imported_name": ["display_id.lua"],
   "display_id/image_value": ["display_id.lua"],
-  "display_id/subsets": ["display_id.lua"]
+  "display_id/subsets": ["display_id.lua"],
+  "union_tuple_lookup/triple_roles": ["support.lua"],
+  "union_tuple_lookup/triple_distributed": ["support.lua"],
+  "union_tuple_lookup/triple_expanded": ["support.lua"],
+  "union_tuple_lookup/image_one_reference": ["union_tuple_lookup.lua"],
+  "union_tuple_lookup/image_integer_alternative": ["union_tuple_lookup.lua"],
+  "union_tuple_lookup/image_two_references": ["union_tuple_lookup.lua"],
+  "union_tuple_lookup/product_rows": ["union_tuple_lookup.lua"],
+  "union_tuple_lookup/cube": ["union_tuple_lookup.lua","cube.lua"],
+  "union_tuple_lookup/nested_alternative": ["union_tuple_lookup.lua"]
 }

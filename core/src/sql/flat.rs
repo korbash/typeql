@@ -721,6 +721,16 @@ impl TypeLayout {
         }
     }
 
+    pub(in crate::sql) fn contains_nominal_sort(&self) -> bool {
+        match self {
+            Self::Encoded | Self::Reference { .. } | Self::Product { shape: Shape::Identity(_), .. } => true,
+            Self::Product { fields, .. } | Self::Union(fields) =>
+                fields.iter().any(|field| field.contains_nominal_sort()),
+            Self::Optional(inner) => inner.contains_nominal_sort(),
+            _ => false,
+        }
+    }
+
     /// Representation of a nominal value at a sum boundary. A monomorphic
     /// identity needs only its key. In a sum, preserve the nominal sort
     /// wherever a role may denote different facts with the same payload.
@@ -733,16 +743,6 @@ impl TypeLayout {
                     for item in items { alternatives(item, parts); }
                 }
                 layout => parts.push(layout),
-            }
-        }
-
-        fn nominal(layout: &TypeLayout) -> bool {
-            match layout {
-                TypeLayout::Encoded | TypeLayout::Reference { .. } | TypeLayout::Product { shape: Shape::Identity(_), .. } => true,
-                TypeLayout::Product { fields, .. } | TypeLayout::Union(fields) =>
-                    fields.iter().any(|field| nominal(field)),
-                TypeLayout::Optional(inner) => nominal(inner),
-                _ => false,
             }
         }
 
@@ -768,7 +768,7 @@ impl TypeLayout {
                     });
                 }
             }
-            parts.len() > 1 && parts.iter().any(|part| nominal(part))
+            parts.len() > 1 && parts.iter().any(|part| part.contains_nominal_sort())
         }
 
         let mut parts = Vec::new();
