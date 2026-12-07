@@ -4,7 +4,7 @@
 //! parameter. Each is a lookup node (`relation::Lookup`); equal lookups are
 //! one join.
 use super::scope::{Binding, CteRows, LookupTarget, RowsId, Scope};
-use super::layout::{lookup_keys, projected_keys, LookupKeys, Value};
+use super::layout::{lookup_keys, LookupKeys, Value};
 use super::{defect, Planner, Result};
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
@@ -306,11 +306,11 @@ impl Planner<'_> {
             return Ok((rows, target.clone()));
         };
         let mut computed = Vec::new();
-        let target = projected_keys(
+        let target = self.projected_keys(
             target,
             &|name, value| Sql::column(&alias, name, value.physical(), true),
             &mut computed,
-        );
+        )?;
         if computed.is_empty() {
             return Ok((rows, target));
         }
@@ -535,7 +535,7 @@ impl Planner<'_> {
                 continue;
             }
             let probe = self.lookup_key(probe, &member)?;
-            let member = self.write_key(&member);
+            let member = self.write_key(&member)?;
             scope.conditions.push(member.clone().is_null(true));
             let identity = CteRows::Members {
                 population: population.clone(),

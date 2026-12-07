@@ -912,21 +912,17 @@ impl Planner<'_> {
 
     /// A staged key is declared by its writer. Both a writer and a
     /// candidate reader use that declaration to choose the representation.
-    pub(super) fn write_key(&mut self, value: &Value) -> Sql {
+    pub(super) fn write_key(&mut self, value: &Value) -> Result<Sql> {
         self.key_in(value, &value.layout)
     }
 
-    fn key_in(&mut self, value: &Value, layout: &TypeLayout) -> Sql {
-        if layout.carries_nominal_sort() {
-            self.tag(value)
-        } else {
-            value.sql.clone()
-        }
+    pub(super) fn lookup_key(&mut self, probe: &Value, target: &Value) -> Result<Sql> {
+        self.key_in(probe, &target.layout)
     }
 
-    pub(super) fn lookup_key(&mut self, probe: &Value, target: &Value) -> Result<Sql> {
+    fn key_in(&mut self, probe: &Value, layout: &TypeLayout) -> Result<Sql> {
         let mut compatible = Vec::new();
-        let value = self.match_key(probe, &target.layout, &mut compatible)?;
+        let value = self.match_key(probe, layout, &mut compatible)?;
         Ok(if compatible.is_empty() {
             value
         } else {
@@ -935,11 +931,8 @@ impl Planner<'_> {
     }
 
     fn match_key(&mut self, probe: &Value, layout: &TypeLayout, compatible: &mut Vec<Sql>) -> Result<Sql> {
-        // A projected role can have a single logical root and still
-        // carry its tag from the enclosing sum. Match the representation
-        // as well as the type before reusing its SQL as the stored key.
-        if layout.carries_nominal_sort() || (probe.layout.as_ref() == layout && !probe.tagged()) {
-            return Ok(self.key_in(probe, layout));
+        if layout.carries_nominal_sort() {
+            return Ok(self.tag(probe));
         }
         let plain = match layout {
             TypeLayout::Optional(inner) => inner.as_ref(),
@@ -947,18 +940,27 @@ impl Planner<'_> {
         };
         Ok(match plain {
             TypeLayout::Reference { base, key } => {
-                if probe.layout.nominal_root() == Some(base) && !probe.tagged() {
-                    return Ok(probe.sql.clone());
-                }
-                compatible.push(Sql::predicates(false, true, [
-                    self.of_base(probe, base),
-                    missing(probe, false),
-                ]));
                 let carrier = match key.as_ref() {
                     TypeLayout::Scalar { carrier, .. } => *carrier,
                     _ => PhysicalType::Variant,
                 };
-                self.payload(probe, base, carrier)
+                let payload = if probe.layout.nominal_root() == Some(base) && !probe.tagged() {
+                    probe.sql.clone()
+                } else {
+                    compatible.push(Sql::predicates(false, true, [
+                        self.of_base(probe, base),
+                        missing(probe, false),
+                    ]));
+                    self.payload(probe, base, carrier)
+                };
+                // The selected identity owns the carrier of a reference
+                // key. A bare payload and a stripped tag enter those same
+                // slots before physical equality is lowered.
+                if payload.physical() == PhysicalType::Variant && carrier != PhysicalType::Variant {
+                    scalar::recover(&payload, PhysicalType::Variant, carrier)?
+                } else {
+                    payload
+                }
             }
             TypeLayout::Product { shape: shape @ Layout::Product { .. }, fields }
                 if probe.tagged() => {
@@ -977,11 +979,11 @@ impl Planner<'_> {
                 Sql::case([(present, value)], Sql::null())
             }
             TypeLayout::Scalar { carrier, .. } if probe.sql.physical() == PhysicalType::Variant
-                && *carrier != PhysicalType::Variant => {
+                && *carrier != PhysicalType::Variant && probe.layout.as_ref() != layout => {
                 let carrier = if *carrier == PhysicalType::Int { PhysicalType::Decimal } else { *carrier };
                 scalar::refine(&probe.sql, PhysicalType::Variant, carrier, None)?
             }
-            _ => self.key_in(probe, layout),
+            _ => probe.sql.clone(),
         })
     }
 
@@ -991,7 +993,7 @@ impl Planner<'_> {
         let tagged = dtype.carries_nominal_sort();
         let declared = (dtype.has_roles() || tagged).then(|| self.intern_layout(dtype.clone()));
         let inputs = values.iter().map(|value| {
-            let sql = self.key_in(value, &dtype);
+            let sql = if tagged { self.tag(value) } else { value.sql.clone() };
             match declared {
                 Some(index) => Sql::value(ValueOp::TypedLayout(index), [sql]),
                 None => sql,
@@ -1217,22 +1219,28 @@ impl Planner<'_> {
 }
 
 /// Assign the computed leaves of a lookup key to columns of its input.
-pub(super) fn projected_keys(
-    value: &Value,
-    at: &dyn Fn(&str, &Sql) -> Sql,
-    computed: &mut Vec<(String, Sql)>,
-) -> Value {
-    if let Some((shape, fields)) = value.product_fields() {
-        let fields = fields.iter().map(|field| projected_keys(field, at, computed)).collect::<Vec<_>>();
-        let sql = Sql::value(ValueOp::Product(shape), fields.iter().map(|field| field.sql.clone()));
-        return Value::product(sql, shape, fields).with_type(value.layout.clone());
+impl Planner<'_> {
+    pub(super) fn projected_keys(
+        &mut self,
+        value: &Value,
+        at: &dyn Fn(&str, &Sql) -> Sql,
+        computed: &mut Vec<(String, Sql)>,
+    ) -> Result<Value> {
+        if let Some((shape, fields)) = value.product_fields() {
+            let fields = fields.iter().map(|field| self.projected_keys(field, at, computed))
+                .collect::<Result<Vec<_>>>()?;
+            let sql = Sql::value(ValueOp::Product(shape), fields.iter().map(|field| field.sql.clone()));
+            return Ok(Value::product(sql, shape, fields).with_type(value.layout.clone()));
+        }
+        let sql = self.write_key(value)?;
+        if sql.as_column().is_some() || sql.constant().is_some() {
+            return Ok(value.clone().with_sql(sql));
+        }
+        let name = format!("__typeql_key_{}", computed.len() + 1);
+        let column = at(&name, &sql);
+        computed.push((name, sql));
+        Ok(value.clone().with_sql(column))
     }
-    if value.sql.as_column().is_some() || value.sql.constant().is_some() {
-        return value.clone();
-    }
-    let name = format!("__typeql_key_{}", computed.len() + 1);
-    computed.push((name.clone(), value.sql.clone()));
-    value.clone().with_sql(at(&name, &value.sql))
 }
 
 /// The join keys of a lookup of `probe` on the stored key `target`: one

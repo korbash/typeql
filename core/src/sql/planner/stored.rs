@@ -10,12 +10,20 @@ use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
 /// The layout of a stored value of this type.
-pub(super) fn stored_key(dtype: &Type) -> Result<Option<StoredKey>> {
+pub(super) fn stored_key(
+    dtype: &Type,
+    reference_identity: &impl Fn(&Type) -> super::Result<Option<Type>>,
+) -> super::Result<Option<StoredKey>> {
     let null = Type::builtin(BuiltinKind::Null);
     let dtype = dtype.without_null(&null)?;
     let carrier = dtype.carrier();
     if let Some(base) = nominal_domain(carrier)? {
-        return Ok(Some(StoredKey::Nominal(base)));
+        // A stored nominal component contains the selected key of its
+        // fact. Decode it in that key's layout, including nested roles.
+        return match reference_identity(&dtype)? {
+            Some(key) => stored_key(&key, reference_identity),
+            None => Ok(Some(StoredKey::Nominal(base))),
+        };
     }
     let alternatives = match carrier.logical_node() {
         Some(Node::Union { parts }) => parts.iter().collect::<Vec<_>>(),
@@ -75,7 +83,10 @@ pub(super) fn stored_key(dtype: &Type) -> Result<Option<StoredKey>> {
                 .filter(|part| part.has_product_type())
                 .collect(),
         )?;
-        let (Some(scalar), Some(product)) = (stored_key(&scalar)?, stored_key(&product)?) else {
+        let (Some(scalar), Some(product)) = (
+            stored_key(&scalar, reference_identity)?,
+            stored_key(&product, reference_identity)?,
+        ) else {
             return Ok(None);
         };
         return Ok(Some(StoredKey::ScalarOrProduct {
@@ -88,7 +99,7 @@ pub(super) fn stored_key(dtype: &Type) -> Result<Option<StoredKey>> {
     };
     let mut fields = Vec::with_capacity(roles.len());
     for role in roles.iter() {
-        let Some(key) = stored_key(&role.dtype)? else {
+        let Some(key) = stored_key(&role.dtype, reference_identity)? else {
             return Ok(None);
         };
         fields.push((role.name.clone(), key));

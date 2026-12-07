@@ -679,7 +679,7 @@ impl Planner<'_> {
         let mut missing = Vec::new();
         for key in partition_by {
             let value = operand(self, key)?;
-            let key = self.write_key(&value);
+            let key = self.write_key(&value)?;
             if key.nullable() {
                 missing.push(key.clone().is_null(false));
             }
@@ -819,7 +819,7 @@ impl Planner<'_> {
             // value too. The identity must be that of the window population.
             let stage_rows = self.stages[index].scope.rows;
             if let Some(origin) = self.rows(stage_rows).origin {
-                let own = self.write_key(&identity);
+                let own = self.write_key(&identity)?;
                 let on_input = Lookup::equal(relation.clone(), own, "__key_1", false, "window_");
                 let read = Sql::found(&on_input, &column, physical)
                     .typed_nullable(physical, window.sql.nullable());
@@ -1041,8 +1041,8 @@ impl Planner<'_> {
                 }
                 self.record_cte(union.name, crate::sql::relation::Query::union(selects, true));
             }
-            let group = stage.group.map(|group| self.write_key(&group));
-            let identity = stage.identity.map(|identity| self.write_key(&identity));
+            let group = stage.group.map(|group| self.write_key(&group)).transpose()?;
+            let identity = stage.identity.map(|identity| self.write_key(&identity)).transpose()?;
             let mut projection = group
                 .iter()
                 .map(|group| group.clone().aliased("value"))

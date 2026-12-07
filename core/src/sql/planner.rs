@@ -928,17 +928,12 @@ impl Planner<'_> {
                 &binding,
                 &rows.relation,
                 &alias,
-                scope.read_conditions.clone(),
+                &mut scope.read_conditions,
             )?,
             None => None,
         };
-        let relation = match filtered {
-            Some(relation) => relation,
-            None => {
-                scope.conditions.append(&mut scope.read_conditions);
-                rows.relation.clone()
-            }
-        };
+        scope.conditions.append(&mut scope.read_conditions);
+        let relation = filtered.unwrap_or_else(|| rows.relation.clone());
         let relation = self.row_input(scope.rows, relation, &alias);
         select.from = Some(From::aliased(relation, &alias));
         select.joins = std::mem::take(&mut scope.joins);

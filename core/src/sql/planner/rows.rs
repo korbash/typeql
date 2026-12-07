@@ -1199,7 +1199,9 @@ impl Planner<'_> {
             // A column of values of different physical types is read with
             // the kind of each value (`TYPEOF`) in the read.
             let stored_key = match physical {
-                PhysicalType::Variant => super::stored::stored_key(&dtype.result)?,
+                PhysicalType::Variant => super::stored::stored_key(&dtype.result, &|reference| {
+                    self.reference_identity(reference)
+                })?,
                 _ => None,
             };
             members.insert(
@@ -1261,14 +1263,14 @@ impl Planner<'_> {
         Ok(RelationRef::Cte(name))
     }
 
-    /// A table read filtered in its scan by `predicates` on its rows
-    /// (columns of `alias`); a catalog has no scan to filter.
+    /// Push predicates that can read the original table columns. A
+    /// predicate consuming decoded values stays above their projection.
     pub(super) fn filtered_read(
         &mut self,
         binding: &str,
         source: &RelationRef,
         alias: &str,
-        predicates: Vec<Sql>,
+        predicates: &mut Vec<Sql>,
     ) -> Result<Option<RelationRef>> {
         let read =
             self.reads.get(binding).ok_or_else(|| {
@@ -1281,6 +1283,20 @@ impl Planner<'_> {
             // cross a window boundary by returning to its original carrier.
             return Ok(None);
         }
+        let (pushed, decoded): (Vec<_>, Vec<_>) = std::mem::take(predicates)
+            .into_iter()
+            .partition(|predicate| {
+                let mut raw = true;
+                predicate.visit_columns(&mut |column| {
+                    raw &= column.relation == alias
+                        && read.members.get(&column.name).is_some_and(|member| member.stored_key.is_none());
+                });
+                raw
+            });
+        *predicates = decoded;
+        if pushed.is_empty() {
+            return Ok(None);
+        }
         let name = self.cte_name(&format!("read_{}", &binding[..12.min(binding.len())]));
         let read =
             self.reads.get_mut(binding).ok_or_else(|| {
@@ -1290,7 +1306,7 @@ impl Planner<'_> {
             unreachable!("checked above");
         };
         let raw = crate::sql::table_alias(table);
-        let predicates = predicates
+        let predicates = pushed
             .into_iter()
             .map(|mut predicate| {
                 predicate.map_columns(&|column| {

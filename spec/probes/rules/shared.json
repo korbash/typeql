@@ -3834,5 +3834,21 @@
   "union_tuple_lookup/image_two_references": ["union_tuple_lookup.lua"],
   "union_tuple_lookup/product_rows": ["union_tuple_lookup.lua"],
   "union_tuple_lookup/cube": ["union_tuple_lookup.lua","cube.lua"],
-  "union_tuple_lookup/nested_alternative": ["union_tuple_lookup.lua"]
+  "union_tuple_lookup/nested_alternative": ["union_tuple_lookup.lua"],
+  "stored_tuple_refs/display": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/inverse_plain": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/inverse_tagged": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/inverse_tuple_or_unit": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/reference_image": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/tuple_image": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/group_at": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/two_references": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/nested_reference": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/image_bool": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/image_integer": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/image_nonnull_control": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/image_whole_nullable": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/image_computed_control": ["support.lua"],
+  "stored_tuple_refs/role_at_and_display": ["stored_tuple_refs.lua"],
+  "stored_tuple_refs/filter_role": ["stored_tuple_refs.lua"]
 }

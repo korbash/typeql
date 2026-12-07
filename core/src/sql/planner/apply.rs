@@ -569,7 +569,7 @@ impl Planner<'_> {
     pub(super) fn finish_metric_parts(&mut self) -> Result<()> {
         for part in std::mem::take(&mut self.metric_parts) {
             if part.columns.is_empty() { continue; }
-            let mut projection = vec![part.identity.sql.aliased("__key")];
+            let mut projection = vec![self.write_key(&part.identity)?.aliased("__key")];
             projection.extend(part.columns.into_iter().enumerate().map(|(index, column)| {
                 let sql = if column.tagged() { self.tag(&column) } else { column.sql };
                 sql.aliased(&format!("__metric_{}", index + 1))
@@ -889,7 +889,7 @@ impl Planner<'_> {
                 let prototype = self.add_rows(rows.clone());
                 let column = self.cell(&theirs, prototype)?;
                 // The promised identity may be a decoded formula.
-                let key_column = self.write_key(&column).aliased("__typeql_identity");
+                let key_column = self.write_key(&column)?.aliased("__typeql_identity");
                 let query = self.select(
                     vec![Sql::all_columns(&alias), key_column],
                     super::scope::Scope::new(prototype),
