@@ -10,6 +10,7 @@ use crate::storage::{
 #[derive(serde::Deserialize)]
 pub(super) struct Relation {
     identity: Option<String>,
+    display: Option<String>,
     #[serde(flatten)]
     plan: Plan,
     #[serde(default)]
@@ -264,6 +265,27 @@ fn bind(
             )?;
             target_fields.insert(field.name.clone(), cell);
         }
+    }
+    if let Some(name) = &binding.display {
+        let body = target_fields[name];
+        let formula = CellFormula {
+            operation: Operation::DisplayFormula,
+            inputs: vec![CellInput::Cell(target), CellInput::Cell(body)],
+        };
+        let label = Evaluator::new(&store.sdk_types())?.evaluate(&formula, store.fetch())?;
+        let cell = save(store, &formula, &label)?;
+        let key = store
+            .cell_dimension_domain(&target)?
+            .expect("fixture display dimension")
+            .key()?;
+        store.cell_put_name(
+            &crate::storage::CellNameKey::Project(crate::storage::ProjectName::DisplayValue(key)),
+            &CellName {
+                cell,
+                source: None,
+                metadata: NameMetadata::new(owner.clone(), NameProvenance::Composition),
+            },
+        )?;
     }
     let mut decoded = BTreeMap::new();
     let mut represented = BTreeMap::new();

@@ -1,3 +1,4 @@
+tq.use("k17", {only = {"id"}})
 
 local S, I, N, B = tq.String, tq.Integer, tq.Number, tq.Bool
 local f = tq.use("probe_k17").build({
@@ -21,4 +22,6 @@ local x = f.fact(p.tag, native)
 local out = x:image{"t"}
 out.v = out.t:with_namespace(f.n).value
 out.cnt = f.Probe:count{by = x}
-return out
+local report = tq.file_namespace("result")
+report:with_fields_in(report).Rows = out
+return report.Rows:with_namespace(report)

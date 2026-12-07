@@ -1,18 +1,19 @@
 //! The output value of a display column (semantics §7.8): a scalar as it is,
-//! a fact by its display setting or its identity, Unit as `"all"`, and a
+//! a fact by its prepared display formula, Unit as `"all"`, and a
 //! union by the alternative each value takes. Display is applied only in the
 //! output projection.
 use super::scope::RowsId;
 use super::layout::Value;
 use super::{Failure, Planner, Result};
-use crate::model::{FactDomain, StorageKind};
-use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind};
+use crate::dimension_display::DisplayFormula;
+use crate::model::StorageKind;
+use crate::semantic_plan::identity::BuiltinKind;
 use crate::semantic_plan::values::StaticType;
 use crate::semantic_plan::Type;
 use crate::sql::relation::ValueOp;
 use crate::sql::{scalar, scalar::PhysicalType, Sql};
 use crate::storage::CellId;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(super) const DISPLAY_TYPE_ERROR: &str = "display column requires a common SQL scalar type";
 
@@ -71,11 +72,9 @@ impl Planner<'_> {
             return super::defect("display of a non-set");
         };
         let fact = self.fact(&formula, &value, rows)?;
-        if let Some(domain) = self.store.cell_dimension_domain(root)? {
-            if let Some(setting) = self.store.cell_display_value(&domain)? {
-                let label = self.cell(&setting.cell, rows)?;
-                return Ok(self.shown_label(&fact, label, &setting.cell, rows)?.0);
-            }
+        if let Some(formula) = &self.display_formulas.row {
+            let label = self.cell(&formula.cell, rows)?;
+            return self.shown_label(Some(&fact), label, formula, rows, false);
         }
         self.displayed(fact, &dtype, rows)
     }
@@ -88,8 +87,8 @@ impl Planner<'_> {
         if dtype.is_empty()? {
             return Ok(Sql::null());
         }
-        if let Some(setting) = self.store.cell_display_value_for_type(&dtype)? {
-            return Ok(self.label(&value, &setting, rows)?.0);
+        if let Some(formula) = self.display_formulas.for_type(&dtype) {
+            return self.label(&value, &dtype, formula, rows, false);
         }
         let unit = Type::builtin(BuiltinKind::Unit);
         if dtype.subtype(&unit)? {
@@ -113,20 +112,7 @@ impl Planner<'_> {
             _ if dtype.has_product_type() => {
                 self.displayed_tuple(value, &dtype, rows)
             }
-            _ => {
-                let Some(base) = super::stored::nominal_domain(&dtype)? else {
-                    return type_error();
-                };
-                if let Some(identity) = self.reference_identity(&dtype)? {
-                    if identity.display_scalar_kind(day.as_ref())?.is_none() {
-                        return self.displayed_identity(value, &base, &identity, rows, false);
-                    }
-                }
-                let (Some(_), Some(physical)) = self.reference_kind(&dtype)? else {
-                    return type_error();
-                };
-                Ok(self.displayed_payload(&value, &base, physical))
-            }
+            _ => type_error(),
         }
     }
 
@@ -178,28 +164,21 @@ impl Planner<'_> {
         rows: RowsId,
     ) -> Result<Sql> {
         let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
-        if let Some(setting) = self.store.cell_display_value_for_type(&dtype)? {
-            let shown = self.label(&value, &setting, rows)?.0;
-            return json_text_value(shown);
+        if let Some(formula) = self.display_formulas.for_type(&dtype) {
+            return self.label(&value, &dtype, formula, rows, true);
         }
         if let Some(crate::sets::Node::Union { parts }) = dtype.logical_node() {
             let day = self.day();
             let mut scalar = true;
             for part in parts {
                 scalar &= part.display_scalar_kind(day.as_ref())?.is_some()
-                    && self.store.cell_display_value_for_type(part)?.is_none()
-                    && super::stored::nominal_domain(part)?.is_none()
+                    && self.display_formulas.for_type(part).is_none()
                     && !part.subtype(&Type::builtin(BuiltinKind::Unit))?;
             }
             if scalar {
                 return json_text_value(value.sql);
             }
             return self.displayed_alternatives(value, parts, rows, true);
-        }
-        if let Some(base) = super::stored::nominal_domain(&dtype)? {
-            if let Some(identity) = self.reference_identity(&dtype)? {
-                return self.displayed_identity(value, &base, &identity, rows, true);
-            }
         }
         let product = dtype.has_product_type();
         let shown = self.displayed(value, &dtype, rows)?;
@@ -208,34 +187,6 @@ impl Planner<'_> {
         } else {
             json_text_value(shown)?
         })
-    }
-
-    /// The identity of one nominal root in its declared carrier.
-    fn displayed_payload(&mut self, value: &Value, base: &BaseIdentity, carrier: PhysicalType) -> Sql {
-        let payload = self.payload(value, base, carrier);
-        if super::layout::always_null(&payload) && !payload.may_raise() {
-            scalar::typed_null(carrier)
-        } else if carrier != PhysicalType::Variant && payload.physical() != carrier {
-            Sql::value(ValueOp::IdentityPayload { carrier, exact: false }, [payload])
-        } else {
-            payload
-        }
-    }
-
-    fn displayed_identity(
-        &mut self,
-        value: Value,
-        base: &BaseIdentity,
-        identity: &Type,
-        rows: RowsId,
-        json: bool,
-    ) -> Result<Sql> {
-        let key = self.displayed_payload(&value, base, PhysicalType::logical(identity)?);
-        let key = self.with_layout(Value::plain(key), identity)?;
-        if json {
-            return self.json_value(key, identity, rows);
-        }
-        self.displayed(key, identity, rows)
     }
 
     fn missing_display(json: bool) -> Sql {
@@ -330,96 +281,46 @@ impl Planner<'_> {
         if parts.iter().any(|part| part.has_product_type()) {
             return self.displayed_alternatives(value, parts, rows, false);
         }
-        // Alternatives with the same nominal root use the display of their
-        // common ancestor.
-        let mut roots = BTreeMap::<BaseIdentity, Vec<&Type>>::new();
         let mut scalars = BTreeSet::new();
         let mut scalar_carrier: Option<PhysicalType> = None;
+        let mut branches = Vec::new();
         let mut has_unit = false;
         for part in parts {
-            if let Some(base) = super::stored::nominal_domain(part)? {
-                roots.entry(base).or_default().push(part);
-            } else if part.subtype(unit)? {
-                has_unit = true;
-            } else {
-                match part.display_scalar_kind(day.as_ref())? {
-                    Some(kind) => {
-                        let physical = PhysicalType::logical(part)?;
-                        scalar_carrier =
-                            Some(scalar_carrier.map_or(physical, |old| old.common(physical)));
-                        scalars.insert(kind)
-                    }
-                    None => return type_error(),
-                };
+            if self.display_formulas.for_type(part).is_none() {
+                if part.subtype(unit)? {
+                    has_unit = true;
+                    continue;
+                }
+                if let Some(kind) = part.display_scalar_kind(day.as_ref())? {
+                    let physical = PhysicalType::logical(part)?;
+                    scalar_carrier =
+                        Some(scalar_carrier.map_or(physical, |old| old.common(physical)));
+                    scalars.insert(kind);
+                    continue;
+                }
             }
+
+            let when = self.type_matches(&value, part)?;
+            if when.constant_bool() == Some(false) {
+                continue;
+            }
+            let shown = self.displayed(value.clone(), part, rows)?;
+            branches.push((when, shown.clone(), scalar_kind(&shown)));
         }
-        if roots.is_empty() && !has_unit && scalars.len() == 1 {
+        if branches.is_empty() && !has_unit && scalars.len() == 1 {
             return Ok(value.sql);
         }
-        // A scalar among one base and Unit is a fact of that base (Unit is
-        // laid out as a product).
-        if value.sql.physical() != PhysicalType::Variant && scalars.is_empty() && roots.len() == 1 {
-            let (base, parts) = roots.into_iter().next().expect("one root");
-            let dtype = match parts.as_slice() {
-                [part] => (*part).clone(),
-                _ => Type::Base(base),
-            };
-            return self.displayed(value, &dtype, rows);
-        }
         let mut kinds = scalars.clone();
-        let mut branches = Vec::new();
-        let tagged = self.tag(&value);
+        kinds.extend(branches.iter().filter_map(|(_, shown, kind)| {
+            (!shown.is_untyped_null()).then_some(*kind)
+        }));
         if has_unit {
             kinds.insert(StorageKind::String);
             branches.push((
-                Sql::value(ValueOp::IsUnit, [tagged.clone()]),
+                Sql::value(ValueOp::IsUnit, [self.tag(&value)]),
                 Sql::text("all"),
                 StorageKind::String,
             ));
-        }
-        for (base, parts) in roots {
-            let root = Type::Base(base.clone());
-            let common =
-                std::iter::successors(parts.first().copied(), |dtype| dtype.refinement_parent())
-                    .find(|dtype| parts.iter().all(|part| part.ancestor(dtype)))
-                    .unwrap_or(&root);
-            // Whether the value is a fact of this base: by the alternatives
-            // of a value whose facts are known, otherwise by its layout.
-            let when = match value.shape {
-                super::layout::Access::Fact { .. } | super::layout::Access::Routes(_) => {
-                    self.of_base(&value, &base)
-                }
-                _ => {
-                    let shape = self.shape(crate::formula::ValueShape::Domain(
-                        FactDomain::Nominal(base.clone()),
-                    ));
-                    Sql::value(ValueOp::ShapeMatches(shape), [tagged.clone()])
-                }
-            };
-            let complex_identity = match self.reference_identity(common)? {
-                Some(identity) => identity.display_scalar_kind(day.as_ref())?.is_none(),
-                None => false,
-            };
-            let (shown, kind) = match self.store.cell_display_value_for_type(common)? {
-                // The setting of this base read on the fact: null on facts of
-                // other bases.
-                Some(setting) => self.label(&value, &setting, rows)?,
-                None if complex_identity => {
-                    let shown = self.displayed(value.clone(), common, rows)?;
-                    let kind = scalar_kind(&shown);
-                    (shown, kind)
-                }
-                None => {
-                    // A setting needs no scalar identity. Only the default
-                    // display reads the payload in its identity's carrier.
-                    let (Some(kind), Some(carrier)) = self.reference_kind(common)? else {
-                        return type_error();
-                    };
-                    (self.displayed_payload(&value, &base, carrier), kind)
-                }
-            };
-            kinds.insert(kind);
-            branches.push((when, shown, kind));
         }
         let textual = kinds.len() > 1;
         let branches = branches
@@ -470,74 +371,54 @@ impl Planner<'_> {
         })
     }
 
-    /// The kind and carrier of the identity a reference to `dtype` shows:
-    /// the selected identity of its nearest recovered ancestor. A nominal
-    /// identity is already carried by the reference.
-    pub(super) fn reference_kind(
-        &mut self,
-        dtype: &Type,
-    ) -> Result<(Option<StorageKind>, Option<PhysicalType>)> {
-        let Some(identity) = self.reference_identity(dtype)? else {
-            return Ok((None, None));
-        };
-        let Some(kind) = identity.display_scalar_kind(self.day().as_ref())? else {
-            return type_error();
-        };
-        Ok((Some(kind), Some(PhysicalType::logical(&identity)?)))
-    }
-
-    /// A fact shown by the display setting of its type: the setting read on
-    /// the fact, and the kind of the label.
+    /// Read the formula selected for the logical type of the reference.
     fn label(
         &mut self,
-        value: &Value,
-        setting: &CellId,
+        fact: &Value,
+        dtype: &Type,
+        formula: &DisplayFormula,
         rows: RowsId,
-    ) -> Result<(Sql, StorageKind)> {
-        let label = self.apply_on_fact(setting, value, rows)?;
-        self.shown_label(value, label, setting, rows)
+        json: bool,
+    ) -> Result<Sql> {
+        match self.carried_metric(&formula.cell, fact, dtype)? {
+            Some(label) => self.shown_label(None, label, formula, rows, json),
+            None => {
+                let label = self.apply_on_typed_fact(&formula.cell, fact, dtype, rows)?;
+                self.shown_label(Some(fact), label, formula, rows, json)
+            }
+        }
     }
 
-    /// A label of `fact` as it is shown. A null fact is an absent reference;
-    /// a null label of an existing fact stays a null presentation.
+    /// The formula's result is presented by its own type. An absent
+    /// reference has no label, even if the formula is a constant.
     fn shown_label(
         &mut self,
-        fact: &Value,
+        fact: Option<&Value>,
         label: Value,
-        setting: &CellId,
+        formula: &DisplayFormula,
         rows: RowsId,
-    ) -> Result<(Sql, StorageKind)> {
-        let StaticType::Metric(metric) = self.fetch().read(setting)?.1.r#type else {
-            return super::defect("invalid _value display formula");
-        };
-        let dtype = metric.result;
+        json: bool,
+    ) -> Result<Sql> {
+        let dtype = &formula.result;
         let day = self.day();
-        let unit = Type::builtin(BuiltinKind::Unit);
-        let kinds = if dtype.disjoint(&unit)? {
-            match dtype.display_scalar_kinds(day.as_ref())? {
-                Some(kinds) => kinds,
-                None => return type_error(),
-            }
+        let label = if dtype.display_scalar_kind(day.as_ref())? == Some(StorageKind::Date) {
+            let shown = scalar::model_cast(&label.sql, label.sql.physical(), PhysicalType::Date, None)?;
+            label.with_sql(shown)
         } else {
-            BTreeSet::new()
+            label
         };
-        let (label, kind) = match kinds.iter().copied().next() {
-            // Unit labels read "all"; with other alternatives the label is text.
-            _ if kinds.is_empty() => (self.displayed(label, &dtype, rows)?, StorageKind::String),
-            _ if kinds.len() > 1 => (
-                text(label.sql, &kinds.iter().copied().collect::<Vec<_>>())?,
-                StorageKind::String,
-            ),
-            Some(StorageKind::Date) => (
-                scalar::model_cast(&label.sql, label.sql.physical(), PhysicalType::Date, None)?,
-                StorageKind::Date,
-            ),
-            Some(kind) => (label.sql, kind),
-            None => return type_error(),
+        let shown = if json && !formula.explicit {
+            self.json_value(label, dtype, rows)?
+        } else {
+            let shown = self.displayed(label, dtype, rows)?;
+            if json { json_text_value(shown)? } else { shown }
         };
-        Ok((
-            Sql::case([(fact.sql.clone().is_null(false), Sql::null())], label),
-            kind,
-        ))
+        Ok(match fact {
+            Some(fact) => Sql::case(
+                [(fact.sql.clone().is_null(false), Self::missing_display(json))],
+                shown,
+            ),
+            None => shown,
+        })
     }
 }

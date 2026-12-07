@@ -6,6 +6,7 @@
 use super::scope::{Binding, RowsId, Scope};
 use super::layout::{Access, Value};
 use super::{defect, unsupported, Planner, Result};
+use crate::semantic_plan::domains::Domain;
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::Expr;
 use crate::sql::relation::Lookup;
@@ -342,6 +343,112 @@ impl Planner<'_> {
         self.derived_metric(function, fact, &formula, &plan.source)
     }
 
+    /// Read a metric whose value already travels with the reference as its
+    /// storage key, including null for an absent reference.
+    pub(super) fn carried_metric(
+        &mut self,
+        function: &CellId,
+        fact: &Value,
+        dtype: &crate::semantic_plan::Type,
+    ) -> Result<Option<Value>> {
+        if let Some(base) = super::stored::nominal_domain(dtype)? {
+            if let Some((key, result)) = self.reference_key_metric(dtype)? {
+                let same = *function == key
+                    || (self.metric_behind(*function)? == self.metric_behind(key)?
+                        && match Domain::metric_cell(function, &mut self.fetch)? {
+                            Some(domain) => domain.covers(&Domain::typed(dtype.clone()))?,
+                            None => false,
+                        });
+                if same {
+                    use crate::sql::{relation::ValueOp, scalar, scalar::PhysicalType};
+                    let carrier = PhysicalType::logical(&result)?;
+                    let payload = self.payload(fact, &base, carrier);
+                    let sql = if super::layout::always_null(&payload) && !payload.may_raise() {
+                        scalar::typed_null(carrier)
+                    } else if carrier != PhysicalType::Variant && payload.physical() != carrier {
+                        Sql::value(ValueOp::IdentityPayload { carrier, exact: false }, [payload])
+                    } else {
+                        payload
+                    };
+                    return Ok(Some(self.with_layout(Value::plain(sql), &result)?));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Apply a metric on a typed reference. A declared subset may recover
+    /// its facts by another total injective metric of the base. Read the
+    /// base through that key when the reference carries it.
+    pub(super) fn apply_on_typed_fact(
+        &mut self,
+        function: &CellId,
+        fact: &Value,
+        dtype: &crate::semantic_plan::Type,
+        rows: RowsId,
+    ) -> Result<Value> {
+        if dtype.refinement_parent().is_none() || dtype.nominal_root().is_none() {
+            return self.apply_on_fact(function, fact, rows);
+        }
+        let (formula, value) = self.fetch().read(function)?;
+        let Plan::Metric(plan) = &value.value else {
+            return defect("application of a non-metric");
+        };
+        let source = crate::semantic_plan::values::resolve_source(
+            &plan.source,
+            &formula,
+            self.fetch(),
+        )?;
+        let Source::Nominal { domain } = source else {
+            return self.apply_on_fact(function, fact, rows);
+        };
+        if domain.nominal_root() != dtype.nominal_root()
+            || !dtype.subtype(&domain)?
+            || domain.subtype(dtype)?
+        {
+            return self.apply_on_fact(function, fact, rows);
+        }
+        if let Access::Fact { rows: Some(found), .. } = &fact.shape {
+            if let Some(value) = self.stored_metric(function, *found)? {
+                return Ok(value);
+            }
+        }
+        if let Some(key) = self.shared_subset_key(dtype, &domain)? {
+            if let Some(probe) = self.carried_metric(&key, fact, dtype)? {
+                return self.derived_metric_on_key(function, &probe, &formula, &plan.source, Some(key));
+            }
+        }
+        self.apply_on_fact(function, fact, rows)
+    }
+
+    /// The subset key can find base rows only if the same metric is also
+    /// total and injective on the base.
+    fn shared_subset_key(
+        &mut self,
+        subset: &crate::semantic_plan::Type,
+        base: &crate::semantic_plan::Type,
+    ) -> Result<Option<CellId>> {
+        let (Some((carried, _)), Some((identity, _))) = (
+            self.reference_key_metric(subset)?,
+            self.reference_key_metric(base)?,
+        ) else {
+            return Ok(None);
+        };
+        let carried = self.metric_behind(carried)?;
+        if carried == self.metric_behind(identity)? {
+            return Ok(None);
+        }
+        let (_, key) = self.fetch().read(&carried)?;
+        let Plan::Metric(metric) = key.value else { return Ok(None); };
+        if !metric.unique || metric.properties.nullable {
+            return Ok(None);
+        }
+        let Some(domain) = Domain::metric_cell(&carried, &mut self.fetch)? else {
+            return Ok(None);
+        };
+        Ok(domain.covers(&Domain::typed(base.clone()))?.then_some(carried))
+    }
+
     fn bind_fact(&mut self, rows: RowsId, key: &str, fact: Value) -> RowsId {
         // Part and base assumptions describe the current row's fact, not
         // another fact found through a reference or a role of a product.
@@ -387,20 +494,35 @@ impl Planner<'_> {
         formula: &CellFormula,
         source: &Source,
     ) -> Result<Value> {
+        self.derived_metric_on_key(function, fact, formula, source, None)
+    }
+
+    fn derived_metric_on_key(
+        &mut self,
+        function: &CellId,
+        fact: &Value,
+        formula: &CellFormula,
+        source: &Source,
+        key: Option<CellId>,
+    ) -> Result<Value> {
         let population = self.population_key(source, formula)?;
-        let parts = match self.metric_populations.get(&population) {
+        let target = (population.clone(), key);
+        let parts = match self.metric_populations.get(&target) {
             Some(parts) => parts.clone(),
             None => {
                 let mut parts = Vec::new();
                 for scope in self.rows_of(formula, source, &[])? {
-                    let identity = self.fact_of(&population, scope.rows)?;
+                    let identity = match key {
+                        Some(metric) => self.cell(&metric, scope.rows)?,
+                        None => self.fact_of(&population, scope.rows)?,
+                    };
                     let name = self.cte_name("metric_part");
                     parts.push(self.metric_parts.len());
                     self.metric_parts.push(MetricPart {
                         scope, identity, name, columns: Vec::new(), positions: Default::default(),
                     });
                 }
-                self.metric_populations.insert(population, parts.clone());
+                self.metric_populations.insert(target, parts.clone());
                 parts
             }
         };

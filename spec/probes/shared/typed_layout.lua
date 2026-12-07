@@ -45,6 +45,7 @@ tq.namespace("typed_layout_probes").binding = function(key)
     person:from{storage.People}
   else
     codes:from{storage.People}
+    fields.Person._value = codes.code
   end
 
   fields.Sale = tq.dimension()

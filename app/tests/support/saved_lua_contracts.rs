@@ -132,6 +132,7 @@ ns.Item=tq.dimension()
 local Item=ns.Item:with_namespace(ns)
 Item:declare('id',tq.Number,{inverse=true})
 Item:declare('account',tq.Number,{inverse=true})
+ns.Item._value=Item.id
 local stored=tq.catalog{schema=ns.Item,rows={{id=1}}}
 stored.id=Item.id
 local tables=tq.namespace('inverse_tables')
@@ -153,10 +154,11 @@ return key:image{'key'}
     let initial = model.rebuild();
     assert_eq!(initial["errors"], json!([]), "{initial}");
     let original_sql = read_key(1);
-    // Only the account is stored: it is the identity of the recovered facts.
+    // Store the account and explicitly use it as the label of the found fact.
     let account_source = source
         .replace("rows={{id=1}}", "rows={{account=99}}")
         .replace("stored.id=Item.id", "stored.account=Item.account")
+        .replace("ns.Item._value=Item.id", "ns.Item._value=Item.account")
         .replace("ns:only{'id'}", "ns:only{'account'}")
         .replace(
             "Item.id:inverse(Item.id)",

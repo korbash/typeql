@@ -2618,7 +2618,7 @@ fn groups_by_a_reference_keep_facts_of_different_bases_with_one_key_apart() {
 /// Groups of facts whose bases carry identities of different kinds (User 42
 /// and Bot '42'): the key of a group is its base and a payload column per
 /// kind, so the groups are never merged by a common carrier. The shown
-/// identities are text (semantics §7.8).
+/// IDs are text (semantics §7.8).
 #[test]
 fn groups_by_a_reference_to_identities_of_different_kinds_are_not_merged() {
     let model = Model::new(&[(
@@ -2642,6 +2642,7 @@ fn actor_groups(bot_id: &str, bot_row: &str, bot_key: &str) -> String {
         r#"
 
 local schema,tables=tq.namespace('actors'),tq.namespace('actors_tables')
+tq.use(schema, {{only={{'id'}}}})
 schema.User=tq.dimension()
 schema.Bot=tq.dimension()
 schema.Deal=tq.dimension()
@@ -2669,7 +2670,9 @@ deal:from{{tables.DEALS}}
 local actor=deal.human:choose(user.id:inverse(deal.buyer),bot.id:inverse({bot_key}))
 local groups=actor:image{{'actor'}}
 groups.deals=schema.Deal:count{{by=actor}}
-return groups
+local report=tq.file_namespace('report')
+report:with_fields_in(report).Groups=groups
+return report.Groups:with_namespace(report)
 "#
     )
 }

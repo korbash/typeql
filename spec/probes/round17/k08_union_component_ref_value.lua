@@ -1,3 +1,4 @@
+tq.use("k17", {only = {"id"}})
 
 local S, I = tq.String, tq.Integer
 local f = tq.use("probe_k17").build({

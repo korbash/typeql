@@ -686,6 +686,10 @@ impl Planner<'_> {
     }
 
     pub(super) fn reference_identity(&self, dtype: &Type) -> Result<Option<Type>> {
+        Ok(self.reference_key_metric(dtype)?.map(|(_, dtype)| dtype))
+    }
+
+    pub(super) fn reference_key_metric(&self, dtype: &Type) -> Result<Option<(crate::storage::CellId, Type)>> {
         if super::stored::nominal_domain(dtype)?.is_none() {
             return Ok(None);
         }
@@ -706,7 +710,7 @@ impl Planner<'_> {
                         if let StaticType::Metric(metric) =
                             self.store.require_result(&identity)?.r#type
                         {
-                            return Ok(Some(metric.result));
+                            return Ok(Some((identity, metric.result)));
                         }
                     }
                 }

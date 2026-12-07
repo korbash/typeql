@@ -45,7 +45,7 @@ fn project(e: &mut Evaluator, cells: &mut Cells, parent: &CellId, name: &str) ->
 }
 fn compile(cells: &Cells, id: &CellId, table: &str) -> String {
     let graph=sql_fixture::dimension(&cells, id, "value",|_,_|serde_json::from_value(json!({
-        "id":0,"tag":"table","name":"items","table":table,"identity":"id","schema":[{"name":"id","kind":"number","physical":"id"}]
+        "id":0,"tag":"table","name":"items","table":table,"identity":"id","display":"id","schema":[{"name":"id","kind":"number","physical":"id"}]
     })).unwrap()).unwrap();
     graph.sql
 }

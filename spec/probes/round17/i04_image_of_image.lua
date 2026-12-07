@@ -1,3 +1,4 @@
+tq.use("u16", {only = {"id"}})
 
 local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"}, {tag = "s", kind = "str", table = "T_STR"}, {tag = "p", kind = "pair", table = "T_PAIR"}, {tag = "d", kind = "deep", table = "T_DEEP"}})
 local p = f.probe
@@ -6,4 +7,6 @@ local x = f.fact(p.tag, native)
 local first = x:image{"t"}
 local second = first.t:image{"u"}
 second.v = second.u:with_namespace(f.n).value
-return second
+local report = tq.file_namespace("result")
+report:with_fields_in(report).Rows = second
+return report.Rows:with_namespace(report)

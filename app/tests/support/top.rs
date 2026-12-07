@@ -173,6 +173,7 @@ fn saved_top_ranks_summed_categories_and_labels_every_original_row() {
 const NOMINAL_TOP: &str = r#"
 
 local ns=tq.namespace('rank_fixture')
+tq.use(ns, {only={'id'}})
 ns.Sensor=tq.dimension()
 ns.Reading=tq.dimension()
 ns.Sensor:with_namespace(ns):declare('id',tq.String,{inverse=true})

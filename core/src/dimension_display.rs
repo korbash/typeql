@@ -14,6 +14,8 @@ use crate::{
     CoreError, Engine,
 };
 use serde::{Deserialize, Serialize};
+mod formulas;
+pub(crate) use formulas::{DisplayFormula, DisplayFormulas};
 type Result<T> = std::result::Result<T, CoreError>;
 
 #[derive(Deserialize, Serialize)]
@@ -352,10 +354,13 @@ fn compile_projection(
             definition: place.clone(),
             location: returned_location.unwrap_or(place),
         });
+    let formulas =
+        DisplayFormulas::prepare(store, &display.dimension.cell, &columns, display.scope.path.as_deref());
     let query = crate::sql::planner::compile(
         store,
         &display.dimension.cell,
         &columns,
+        formulas,
         &places,
         population_place.as_ref(),
         display.scope.path.as_deref(),
@@ -528,8 +533,7 @@ pub(crate) fn select(
     cell: &CellId,
     scope: &DisplayScope,
 ) -> Result<crate::semantic_plan::evaluation::Selection> {
-    let key =
-        CellNameKey::FileScope(store.canonical_file_path(scope.path.as_deref().unwrap_or("")));
+    let key = file_scope_key(store, scope.path.as_deref());
     let qualified = scope
         .namespace
         .as_deref()
@@ -574,4 +578,8 @@ pub(crate) fn select(
             local: &local,
         },
     )
+}
+
+fn file_scope_key(store: &Store, path: Option<&str>) -> CellNameKey {
+    CellNameKey::FileScope(store.canonical_file_path(path.unwrap_or("")))
 }

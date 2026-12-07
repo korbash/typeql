@@ -1,0 +1,4 @@
+[
+  {"database":"fixture","name":"DISPLAY_ID_USER","fields":[{"name":"UID","kind":"integer"},{"name":"ID","kind":"integer"},{"name":"LABEL","kind":"string"}],"rows":[{"UID":11,"ID":201,"LABEL":"shared"},{"UID":12,"ID":202,"LABEL":"shared"},{"UID":13,"ID":203,"LABEL":null}]},
+  {"database":"fixture","name":"DISPLAY_ID_VISIT","fields":[{"name":"SEQ","kind":"integer"},{"name":"UID","kind":"integer"},{"name":"ACTIVE","kind":"integer"}],"rows":[{"SEQ":1,"UID":11,"ACTIVE":11},{"SEQ":2,"UID":12,"ACTIVE":12},{"SEQ":3,"UID":13,"ACTIVE":null},{"SEQ":4,"UID":11,"ACTIVE":11}]}
+]

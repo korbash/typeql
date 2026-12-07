@@ -237,7 +237,7 @@ fn lookup_over_an_invalid_candidate_keeps_the_same_report_warm_and_cold() {
 /// it finds by key. `party_label` is a computed metric over the recovered
 /// reference.
 const PARTY_ORDERS: &str = r#"
-local probe = tq.namespace("probe")
+local probe = tq.use(tq.namespace("probe"), {only = {"id"}})
 probe.Party = tq.dimension()
 local Party = probe.Party:with_namespace(probe)
 Party:declare("id", tq.String, {inverse = true})

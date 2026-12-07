@@ -10,6 +10,7 @@ local B = input.B:with_namespace(input)
 local Currency = input.Currency
 local currency = Currency:with_namespace(input)
 currency:declare('id', tq.String, {inverse=true})
+Currency._value = currency.id
 local tables = 'sql.money.tables'
 local currencies = fixture.rows(Currency, currency, tables, 'Currencies', {{id='rub'},{id='usd'}}, {{'id'}})
 currency:from{currencies}

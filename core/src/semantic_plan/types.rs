@@ -519,13 +519,6 @@ impl Type {
         }))
     }
 
-    pub(crate) fn display_scalar_kinds(
-        &self,
-        day: Option<&Self>,
-    ) -> Result<Option<BTreeSet<crate::model::StorageKind>>> {
-        Ok(self.display_scalar(day)?.map(DisplayScalar::kinds))
-    }
-
     fn display_scalar(&self, day: Option<&Self>) -> Result<Option<DisplayScalar>> {
         use crate::model::StorageKind as Kind;
         let dtype = self.without_null(&Self::builtin(BuiltinKind::Null))?;

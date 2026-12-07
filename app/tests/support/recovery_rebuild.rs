@@ -10,6 +10,7 @@ local user=ns.User:with_namespace(ns)
 local order=ns.Order:with_namespace(ns)
 local unrelated=ns.Unrelated:with_namespace(ns)
 user:declare('email',tq.String,{inverse=true})
+ns.User._value=user.email
 user:declare('twin',ns.Unrelated|nil)
 order:declare('id',tq.Number,{inverse=true})
 order:declare('buyer',ns.User|nil)

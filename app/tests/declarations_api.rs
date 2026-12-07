@@ -2074,7 +2074,7 @@ fn h_inverse_reader_can_use_its_own_anchored_key() {
                 "tables":[{"database":"main","name":"people","fields":[{"name":"id","kind":"number"},{"name":"uid","kind":"string"}],
                            "rows":[{"id":1,"uid":"p1"},{"id":2,"uid":"P1"},{"id":3,"uid":"P3"}]}],
                 "queries":[{"name":"same dimension inverse", "sql":sql,"parameters":query["parameters"],
-                            "expected":[{"id":1,"uid":"p1","manager":"p1"},{"id":2,"uid":"P1","manager":"p1"},{"id":3,"uid":"P3","manager":null}]}]
+                            "expected":[{"id":1,"uid":"p1","manager":1},{"id":2,"uid":"P1","manager":1},{"id":3,"uid":"P3","manager":null}]}]
             }),
             false
         ),
@@ -2862,12 +2862,9 @@ fn saved_relation_union_and_metric_relation_sql_are_stable_across_independent_bu
     let compile = |model: &Model, report: &Value, namespace: &str, name: &str| {
         select(model, report, namespace, name, false)
     };
-    let (first, first_report) = build(
-        "  return true",
-    );
-    let (second, second_report) = build(
-        "  return true",
-    );
+    let view_source = "tq.use('sql.sample.schema', {only={'id'}})\nreturn true";
+    let (first, first_report) = build(view_source);
+    let (second, second_report) = build(view_source);
     for (namespace, name) in [
         ("sql.sample", "join"),
         ("sql.set_union", "distinct"),

@@ -27,6 +27,7 @@ mod values;
 
 use super::relation::{From, Query, Select};
 use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
+use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::values::Completed;
 use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
 use crate::lua_boundary::DeclarationLocation;
@@ -112,13 +113,14 @@ pub(crate) fn compile(
     store: &Store,
     root: &CellId,
     columns: &[(String, Option<(CellFormula, Completed)>)],
+    formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     places: &[Option<DeclarationLocation>],
     population_place: Option<&DisplayedPopulation>,
     diagnostic_path: Option<&str>,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     super::relation::with_interning(|| {
         crate::semantic_plan::Type::with_proof_memo(|| {
-            compile_view(store, root, columns, places, population_place, diagnostic_path)
+            compile_view(store, root, columns, formulas, places, population_place, diagnostic_path)
                 .map_err(Failure::into_error)
         })
     })
@@ -128,6 +130,7 @@ fn compile_view(
     store: &Store,
     root: &CellId,
     columns: &[(String, Option<(CellFormula, Completed)>)],
+    formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     places: &[Option<DeclarationLocation>],
     population_place: Option<&DisplayedPopulation>,
     diagnostic_path: Option<&str>,
@@ -141,8 +144,13 @@ fn compile_view(
             );
         }
     }
+    let (formulas, display_error) = match formulas {
+        Ok(formulas) => (formulas, None),
+        Err(error) => (DisplayFormulas::default(), Some(error)),
+    };
     let mut planner = Planner {
         store,
+        display_formulas: &formulas,
         diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
         fetch: CellOverlay {
             store,
@@ -196,7 +204,7 @@ fn compile_view(
         logical_layouts: HashMap::new(),
         layouts: Vec::new(),
     };
-    let (mut query, result_columns) = planner.display(root, columns, places, population_place)?;
+    let (mut query, result_columns) = planner.display(root, columns, places, population_place, display_error)?;
     let ctes = planner.finish(&mut query)?;
     use crate::{formula::ValueShape, model::FactDomain, semantic_plan::identity::BaseIdentity};
     let mut roles = super::relation::Roles::default();
@@ -251,11 +259,13 @@ pub(crate) fn compile_metrics(
         columns.push((name, Some((formula, value))));
     }
     let places = vec![None; columns.len()];
-    compile(store, root, &columns, &places, None, None)
+    let formulas = DisplayFormulas::prepare(store, root, &columns, None);
+    compile(store, root, &columns, formulas, &places, None, None)
 }
 
 pub(super) struct Planner<'a> {
     store: &'a Store,
+    display_formulas: &'a DisplayFormulas,
     diagnostic_path: String,
     fetch: CellOverlay<'a>,
     reads: rows::Reads,
@@ -306,7 +316,7 @@ pub(super) struct Planner<'a> {
     recovered: HashMap<String, RowsId>,
     /// The rows of a lookup population keep a relation per part. Each
     /// relation supplies all the metrics read by that lookup path.
-    metric_populations: HashMap<String, Vec<usize>>,
+    metric_populations: HashMap<(String, Option<CellId>), Vec<usize>>,
     metric_parts: Vec<apply::MetricPart>,
     /// The translation of each cell on each rows.
     values: HashMap<TranslationKey, Value>,
@@ -592,6 +602,7 @@ impl Planner<'_> {
         columns: &[(String, Option<(CellFormula, Completed)>)],
         places: &[Option<DeclarationLocation>],
         population_place: Option<&DisplayedPopulation>,
+        display_error: Option<crate::CoreError>,
     ) -> Result<(Query, Vec<ResultColumn>)> {
         // Population failures describe the displayed set before any column
         // is read. A column's location would misattribute their cause.
@@ -627,6 +638,9 @@ impl Planner<'_> {
                     }
                     (failure, _) => failure,
                 })?;
+        if let Some(error) = display_error {
+            return Err(error.into());
+        }
         // The request lists the parameters of the columns before those of
         // the population.
         let population_parameters = std::mem::take(&mut self.parameters);
@@ -825,7 +839,8 @@ impl Planner<'_> {
         let shown = match column {
             None => self.displayed_fact(root, rows),
             Some((formula, value)) => {
-                let mut dtype = value_type(value)?.clone();
+                let declared = value_type(value)?;
+                let mut dtype = declared.clone();
                 // Only a choice between alternatives is shown by the one the
                 // part takes.
                 let null = crate::semantic_plan::Type::builtin(
@@ -862,7 +877,7 @@ impl Planner<'_> {
                     }
                 }
                 let shown = self.metric_as(formula, value, rows, &dtype)?;
-                self.displayed(shown, &dtype, rows)
+                self.displayed(shown, declared, rows)
             }
         }?;
         // A projection may be moved below WHERE by later relational work.

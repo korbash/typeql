@@ -1,3 +1,4 @@
+tq.use("u16", {only = {"id"}})
 
 local f = tq.use("probe_u16").build({{tag = "i", kind = "int", table = "T_INT"}, {tag = "s", kind = "str", table = "T_STR"}, {tag = "p", kind = "pair", table = "T_PAIR"}, {tag = "d", kind = "deep", table = "T_DEEP"}})
 local p = f.probe
@@ -9,4 +10,4 @@ local hits = x:image{"t"}
 hits.cnt = f.Probe:count{by = x}
 hits.v = hits.t:with_namespace(f.n).value
 shop:with_fields_in(rep).Hits = hits
-return hits
+return shop.Hits:with_namespace(rep)

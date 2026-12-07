@@ -9,6 +9,9 @@ local Price, Tag, DayD, Sale = s.Price, s.Tag, s.Day, s.Sale
 Price:declare('value', tq.Number, {inverse=true}); Price:declare('label', tq.String)
 Tag:declare('code', tq.String, {inverse=true}); Tag:declare('title', tq.String | nil)
 DayD:declare('d', tq.Day, {inverse=true}); DayD:declare('holiday', tq.Bool)
+Price._value = Price.value
+Tag._value = Tag.code
+DayD._value = DayD.d
 Sale:declare('id', tq.Integer, {inverse=true}); Sale:declare('price', Price | nil); Sale:declare('tag', Tag | nil); Sale:declare('day', DayD | nil); Sale:declare('q', tq.Integer)
 local p = tq.catalog{schema = Price, rows = seed.PRICES}; p.V = p.value; p.LABEL = p.label; dwh.PRICES = p
 local t = tq.catalog{schema = Tag, rows = seed.TAGS}; t.CODE = t.code; t.TITLE = t.title; dwh.TAGS = t

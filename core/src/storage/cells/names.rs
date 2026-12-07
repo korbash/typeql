@@ -275,6 +275,10 @@ impl Store {
         crate::semantic_plan::domains::Domain::dimension_cell(cell, &mut self.fetch())
     }
 
+    pub(crate) fn has_display_values(&self) -> bool {
+        !self.raw_names(NameKey::DISPLAY_PREFIX, None, None).is_empty()
+    }
+
     pub(crate) fn cell_display_value(
         &self,
         domain: &crate::semantic_plan::domains::Domain,

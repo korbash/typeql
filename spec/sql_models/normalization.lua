@@ -14,6 +14,7 @@ local Kind, kind = catalog('Kind', tq.String, {name=tq.String, comment=tq.String
   {id='interactive',name='Interactive',comment='Handles requests'},
   {id='worker',name='Worker',comment='Runs background jobs'},
 })
+Kind._value = kind.id
 local Flags, flags = catalog('Flags', tq.Bool, {
   label=tq.String, enabled=tq.Bool, amount=tq.Integer, note=tq.String | nil,
 }, {
