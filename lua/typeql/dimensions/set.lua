@@ -69,7 +69,7 @@ function M.install_operators(mt,kind)
   -- The complement is internal (semantics §4.2-4.3), so unary ~ is unsupported too.
   mt.__bnot=function() return declarations().unsupported_operator('~') end
   mt.__mul=function(a,b)
-    if M.is(a) or M.is(b) then return declarations().set_operation('product',a,b) end
+    if M.is(a) or M.is(b) then return declarations().positional_product(a,b) end
     return declarations().binary(a,b,'*')
   end
   mt.__len=function() return declarations().length(kind) end

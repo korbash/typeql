@@ -6,23 +6,12 @@ fn product(
     right: &CellId,
     named: bool,
 ) -> CellId {
-    let fields = if named {
-        ["buyer", "seller"].into_iter().enumerate()
-            .map(|(index, name)| crate::sets::Component {
-                name: name.into(),
-                dtype: index,
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let node = crate::sets::Node::Product {
-        left: 0,
-        right: 1,
-        fields,
-    };
+    let names = if named { ["buyer", "seller"] } else { ["1", "2"] };
     let formula = CellFormula {
-        operation: Operation::Set(cell_operation::SetRecipe::Node(node)),
+        operation: Operation::SetExpression {
+            operator: if named { crate::lua_boundary::SetOperator::NamedProduct } else { crate::lua_boundary::SetOperator::Product },
+            fields: if named { names.into_iter().map(str::to_owned).collect() } else { Vec::new() },
+        },
         inputs: vec![
             CellInput::Cell(left.clone()),
             CellInput::Cell(right.clone()),
@@ -64,8 +53,8 @@ fn dimension_products_have_direct_ordered_sources_and_structural_projection_metr
             ..
         }
     ));
-    let left = project(&mut e, &mut cells, &aa, "left");
-    let right = project(&mut e, &mut cells, &aa, "right");
+    let left = project(&mut e, &mut cells, &aa, "1");
+    let right = project(&mut e, &mut cells, &aa, "2");
     assert_ne!(left, right);
     assert_eq!(cells[&left].1.type_hash, cells[&right].1.type_hash);
     for id in [&left, &right] {
@@ -80,17 +69,6 @@ fn dimension_products_have_direct_ordered_sources_and_structural_projection_metr
         assert!(cells[id].0.inputs.contains(&CellInput::Cell(aa.clone())));
         assert!(!cells[id].0.inputs.contains(&CellInput::Cell(a.clone())));
     }
-    let nested = product(&mut e, &mut cells, &aa, &a, false);
-    let prefix = project(&mut e, &mut cells, &nested, "left");
-    let nested_right = project(&mut e, &mut cells, &prefix, "right");
-    let StaticType::Metric(dtype) = &cells[&nested_right].1.r#type else {
-        panic!("nested projection")
-    };
-    assert_eq!(dtype.result.hash().unwrap(), item.hash().unwrap());
-    let StaticType::Set(parent) = &cells[&nested].1.r#type else {
-        panic!("set")
-    };
-    assert_eq!(dtype.domain.hash().unwrap(), parent.hash().unwrap());
     let named = product(&mut e, &mut cells, &a, &a, true);
     let buyer = project(&mut e, &mut cells, &named, "buyer");
     let seller = project(&mut e, &mut cells, &named, "seller");
@@ -105,8 +83,10 @@ fn dimension_products_have_direct_ordered_sources_and_structural_projection_metr
     assert!(ls.contains("CROSS JOIN"), "{ls}");
     assert_ne!(ls, rs, "self-product roles must render separately");
     assert_ne!(ls, compile(&cells, &left, "fixture.other"));
+    let triple = product(&mut e, &mut cells, &aa, &a, false);
+    let third = project(&mut e, &mut cells, &triple, "3");
     assert!(
-        compile(&cells, &nested_right, "fixture.items")
+        compile(&cells, &third, "fixture.items")
             .matches("CROSS JOIN")
             .count()
             >= 2
@@ -217,7 +197,7 @@ fn dimension_product_inputs_substitute_with_separate_formula_type_and_primary_er
     let swapped = product(&mut e, &mut cells, &two, &one, false);
     assert_ne!(first, swapped);
     assert_eq!(cells[&first].1.type_hash, cells[&swapped].1.type_hash);
-    for side in ["left", "right"] {
+    for side in ["1", "2"] {
         let before = project(&mut e, &mut cells, &first, side);
         let after = project(&mut e, &mut cells, &swapped, side);
         assert_ne!(before, after);
@@ -238,13 +218,13 @@ fn dimension_product_inputs_substitute_with_separate_formula_type_and_primary_er
         .unwrap(),
     );
     let broken = product(&mut e, &mut cells, &one, &error, false);
-    let failed = project(&mut e, &mut cells, &broken, "left");
+    let failed = project(&mut e, &mut cells, &broken, "1");
     assert!(
         matches!(&cells[&failed].1.value,Value::Error(cause) if cause.as_str()=="original dimension failure")
     );
     let repaired = product(&mut e, &mut cells, &one, &two, false);
     assert_eq!(first, repaired);
-    let recovered = project(&mut e, &mut cells, &repaired, "left");
+    let recovered = project(&mut e, &mut cells, &repaired, "1");
     assert!(matches!(&cells[&recovered].1.value, Value::Metric(_)));
 }
 #[test]
@@ -280,13 +260,12 @@ fn null_components_remain_tuple_facts_and_false_zero_empty_are_bound_values() {
     let a = product(&mut e, &mut cells, &leaves[0], &leaves[1], false);
     let b = product(&mut e, &mut cells, &leaves[2], &leaves[3], false);
     let all = product(&mut e, &mut cells, &a, &b, false);
-    let prefix = project(&mut e, &mut cells, &all, "left");
-    let null = project(&mut e, &mut cells, &prefix, "left");
+    let null = project(&mut e, &mut cells, &all, "1");
     let StaticType::Metric(dtype) = &cells[&null].1.r#type else {
         panic!("null projection")
     };
     assert_eq!(dtype.result.hash().unwrap(), types["Null"].hash().unwrap());
-    let flag = project(&mut e, &mut cells, &prefix, "right");
+    let flag = project(&mut e, &mut cells, &all, "2");
     let graph=sql_fixture::dimension(&cells, &flag, "flag",|owner,_| {
         let Operation::Fixture(crate::storage::test_support::FixtureOperation(_, value)) = &cells[owner].0.operation else { panic!("finite binding") };
         let value = Json::from(value.clone());

@@ -83,34 +83,17 @@ pub(super) fn stored_key(dtype: &Type) -> Result<Option<StoredKey>> {
             product: Box::new(product),
         }));
     }
-    let mut roles = None;
-    for alternative in alternatives {
-        let Some(Node::Product { fields, .. }) = alternative.logical_node() else {
+    let Some(roles) = dtype.product_layout(&null)? else {
+        return Ok(None);
+    };
+    let mut fields = Vec::with_capacity(roles.len());
+    for role in roles.iter() {
+        let Some(key) = stored_key(&role.dtype)? else {
             return Ok(None);
         };
-        let names = fields
-            .iter()
-            .map(|field| field.name.clone())
-            .collect::<Vec<_>>();
-        if roles.as_ref().is_some_and(|roles| *roles != names) {
-            return Ok(None);
-        }
-        roles = Some(names);
+        fields.push((role.name.clone(), key));
     }
-    let [Some(left), Some(right)] = [
-        carrier.component("left", true, &null)?,
-        carrier.component("right", true, &null)?,
-    ] else {
-        return Ok(None);
-    };
-    let [Some(left), Some(right)] = [stored_key(&left)?, stored_key(&right)?] else {
-        return Ok(None);
-    };
-    Ok(Some(StoredKey::Product {
-        roles: roles.unwrap_or_default(),
-        left: Box::new(left),
-        right: Box::new(right),
-    }))
+    Ok(Some(StoredKey::Product { fields }))
 }
 
 /// The one declared base whose facts a value of this type is, if any.

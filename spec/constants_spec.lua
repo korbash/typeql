@@ -9,7 +9,7 @@ describe('Lua constants',function()
     output.tuple=tuple
     output.positional=positional
     expect.truthy(symbolic.is_expr(tuple.amount))
-    expect.truthy(symbolic.is_expr(positional.right))
+    expect.truthy(symbolic.is_expr(positional[2]))
   end)
 
 end)

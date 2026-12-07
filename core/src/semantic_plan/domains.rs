@@ -31,6 +31,10 @@ pub(crate) enum Compatibility {
 }
 
 impl Domain {
+    pub(crate) fn upper(&self) -> &Type {
+        &self.upper
+    }
+
     /// Exact independent root populations have distinct identities.
     pub(crate) fn declared_root(&self) -> Option<&super::identity::NominalDeclKey> {
         use super::identity::BaseIdentity;
@@ -540,9 +544,9 @@ impl PopulationKeys<'_> {
             Kind::Union(parts) => return ResolvedSource::union(
                 parts.normalize(&mut |part| self.resolved(part))?
             ),
-            Kind::Product { left, right, roles } => Kind::Product {
-                left: self.resolved(left)?,
-                right: self.resolved(right)?,
+            Kind::Product { parts, roles } => Kind::Product {
+                parts: parts.iter().map(|(part, count)| Ok((self.resolved(part)?, *count)))
+                    .collect::<Result<_>>()?,
                 roles: roles.clone(),
             },
             Kind::Filter {
@@ -646,7 +650,7 @@ mod tests {
     fn tuple_roles_distinguish_same_name_metric_domains() -> Result<()> {
         let number = Type::builtin(BuiltinKind::Number);
         let triple = Domain::typed(Type::positioned(vec![number.clone(); 3]));
-        let nested = Domain::typed(number.product(&number).product(&number));
+        let nested = Domain::typed(Type::positioned(vec![number.product(&number), number.clone()]));
         assert!(triple.disjoint(&nested)?);
         assert!(matches!(triple.compatibility(&nested)?, Compatibility::Compatible));
         Ok(())

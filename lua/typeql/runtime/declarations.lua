@@ -10,6 +10,8 @@ local revisions=setmetatable({}, {__mode='k'})
 local symbols=setmetatable({}, {__mode='k'})
 local members=setmetatable({}, {__mode='k'})
 local pending_members={}
+local products=setmetatable({}, {__mode='k'})
+local emit_product
 local function emit_member(member)
   if not member.emitted then
     member.emitted=true
@@ -31,6 +33,7 @@ function M.begin_request()
   local current=N.reference_generation()
   if current~=generation then
     generation=current;symbols=setmetatable({}, {__mode='k'});revisions=setmetatable({}, {__mode='k'});chain_depths={}
+    products=setmetatable({}, {__mode='k'})
   end
 end
 local token=N.node_reference
@@ -63,7 +66,9 @@ function M.begin_reads()
 end
 function M.finish_reads(previous)
   for _,member in ipairs(pending_members) do
-    if not member.called then
+    if member.operands then
+      if not member.consumed then emit_product(member) end
+    elseif not member.called then
       local record=emit_member(member)
       if record then append(record) end
     end
@@ -104,6 +109,8 @@ function M.reference(value,slot)
     local record=emit_member(member)
     if record then append(record) end
   end
+  local product=products[value]
+  if product then emit_product(product) end
   local symbol=symbols[value]
   if symbol then return symbol..(slot and ':'..slot or '') end
   if S.is(value) then
@@ -485,6 +492,71 @@ function M.tuple(...)
   for i=1,args.n do values[i]=argument(args[i]) end
   return node('sdk',{name='tuple',values=values,scope=file_scope_context()})
 end
+-- Send deferred multiplications as syntax groups in child-first order.
+-- Each group keeps its immediate operands and can be referenced more than once.
+emit_product=function(product)
+  if product.emitted then return end
+  product.emitted=true
+  local stack={{product,false}}
+  local groups,indices=J.array(),{}
+  while #stack>0 do
+    local entry,visited=table.unpack(table.remove(stack))
+    if not indices[entry] then
+      if visited then
+        local operands=J.array()
+        for i,operand in ipairs(entry.operands) do
+          operands[i]=operand.operands and {group=indices[operand]} or operand
+        end
+        indices[entry]=#groups
+        groups[#groups+1]=operands
+      else
+        stack[#stack+1]={entry,true}
+        for i=#entry.operands,1,-1 do
+          local operand=entry.operands[i]
+          if operand.operands and not indices[operand] then stack[#stack+1]={operand,false} end
+        end
+      end
+    end
+  end
+  local record={kind='sdk',name='positional_product',ref=product.ref,
+    groups=groups,location=product.location}
+  chain(record)
+  append(record)
+end
+function M.positional_product(...)
+  local D=require('typeql.dimensions.core')
+  local args=table.pack(...)
+  if args.n<2 then
+    return node('sdk',{name='positional_product',groups=J.array{J.array()}},'Result')
+  end
+  local where=location()
+  local operands={}
+  for i=1,args.n do
+    local arg=args[i]
+    local product=products[arg]
+    if product and not product.emitted and not revisions[arg] then
+      product.consumed=true
+      operands[i]=product
+    else
+      operands[i]=argument(arg)
+    end
+  end
+  local ref=token()
+  local value=D.sets.symbol('Result',where)
+  D.symbol_dimension(value,{})
+  local product={ref=ref,location=where,operands=operands}
+  products[value]=product
+  pending_members[#pending_members+1]=product
+  remember(value,ref)
+  return value
+end
+function M.index(receiver,index)
+  local D=require('typeql.dimensions.core')
+  if not (D.is(receiver) or D.is_value(receiver)) then return receiver[index] end
+  if math.type(index)~='integer' then return M.invalid('a tuple position requires an integer literal') end
+  local input=D.is_value(receiver) and D.expression(receiver) or receiver
+  return node('sdk',{name='position',receiver=M.reference(input),index=index})
+end
 function M.named_product(fields)
   return node('sdk',{name='named_product',fields=argument(fields)},'Result')
 end
@@ -528,6 +600,7 @@ function M.member(receiver,name,namespace)
     error(where.path..':'..where.line..': TypeQL objects cannot be indexed by a number; read a metric as x.name',0)
   end
   if not M.text(name) then return M.invalid('metric name must be a string') end
+  if name:match('^[0-9]+$') then return M.invalid('a tuple position requires an integer literal') end
   local D=require('typeql.dimensions.core')
   local context=file_scope_context()
   if namespace then context.namespace=namespace.namespace or namespace.name;context.views=namespace.views end

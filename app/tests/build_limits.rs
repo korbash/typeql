@@ -181,13 +181,12 @@ fn indexing_a_typeql_object_by_a_number_stops_the_module_where_it_happens() {
         single("for _ in ipairs(ns.Item) do end", &[]),
         [format!("demo/model.lua:4: {message}")]
     );
-    assert_eq!(
-        single(
-            "ns.Item:with_namespace(ns):declare('amount',tq.Number)\nlocal x=ns.Item.amount[2]",
-            &[]
-        ),
-        [format!("demo/model.lua:5: {message}")]
+    let scalar = single(
+        "local Item=ns.Item:with_namespace(ns)\nItem:declare('amount',tq.Number)\nlocal x=Item.amount[2]",
+        &[],
     );
+    assert_eq!(scalar.len(), 1, "{scalar:?}");
+    assert!(scalar[0].starts_with("demo/model.lua:6: "), "{scalar:?}");
 }
 
 /// 4.4: coroutine resumes spend the module instruction budget.

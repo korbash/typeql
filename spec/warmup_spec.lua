@@ -90,7 +90,7 @@ describe('Warmup caches',function()
       Population:declare('optional',tq.String| nil)
       Population:declare('pair',tq.product{number=tq.Number,text=tq.String})
       local product=A*B
-      local first=product.left
+      local first=product[1]
       records.flush()
     end)
   end)

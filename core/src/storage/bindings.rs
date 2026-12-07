@@ -572,24 +572,15 @@ impl Store {
             } => added(),
             Operation::Product { fields, .. } => {
                 let target = target.without_null(null)?;
-                for field in fields {
-                    let (Some(name), Some(component)) = (
-                        field.name.as_ref(),
-                        field.value.input().and_then(|index| inputs.get(index)),
-                    ) else {
+                for (index, field) in fields.iter().enumerate() {
+                    let Some(component) = field.value.input().and_then(|index| inputs.get(index)) else {
                         return Ok(false);
                     };
-                    let Some(path) = target.named_path(name, null)? else {
+                    let name = field.name.clone().unwrap_or_else(|| (index + 1).to_string());
+                    let Some(role) = target.role_projection(&name, null)? else {
                         return Ok(false);
                     };
-                    let mut role = target.clone();
-                    for side in &path {
-                        match role.component(side, true, null)? {
-                            Some(next) => role = next,
-                            None => return Ok(false),
-                        }
-                    }
-                    if !self.trusted_recovered(component, &role, null, depth + 1)? {
+                    if !self.trusted_recovered(component, &role.dtype, null, depth + 1)? {
                         return Ok(false);
                     }
                 }

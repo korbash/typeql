@@ -12966,7 +12966,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(fields)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(...)\n```"
         },
         "range": {
           "end": {
@@ -13472,7 +13472,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(fields)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(...)\n```"
         },
         "range": {
           "end": {
@@ -13978,7 +13978,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(fields)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(...)\n```"
         },
         "range": {
           "end": {
@@ -14448,7 +14448,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(fields)\n```"
+          "value": "**function:** `Lua function`\n\nDeclared at [`product`](file://$SDK_ROOT/lua/typeql/dimensions/core.lua#function:product)\n\n```lua\nproduct(...)\n```"
         },
         "range": {
           "end": {

@@ -151,8 +151,9 @@ impl Sources {
         if let Some(message) = unusable {
             return Ok((None, lua.create_string(message)?));
         }
+        let indexed = indexed_source(&source);
         let chunk = lua
-            .load(&source)
+            .load(indexed.as_ref())
             .set_name(format!("@{path}"))
             .set_mode(ChunkMode::Text)
             .set_environment(environment)
@@ -267,6 +268,96 @@ fn source_path(source: &str) -> Option<String> {
     absolute(source.strip_prefix('@')?).ok()
 }
 
+// The VM's index metamethod receives only a value. Preserve the syntax of
+// the key before compiling, while keeping ordinary Lua table indexing and
+// source line numbers intact.
+pub(super) fn indexed_source(source: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    use std::{borrow::Cow, collections::BTreeMap};
+    if !source.contains(&b'[') {
+        return Cow::Borrowed(source);
+    }
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&tree_sitter_lua::LANGUAGE.into()).is_err() {
+        return Cow::Borrowed(source);
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return Cow::Borrowed(source);
+    };
+    if tree.root_node().has_error() {
+        return Cow::Borrowed(source);
+    }
+    let mut edits = BTreeMap::<usize, (usize, Option<&[u8]>)>::new();
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.kind() == "bracket_index_expression"
+            && node.parent().is_none_or(|parent| parent.kind() != "variable_list")
+            && node.child_by_field_name("field")
+                .filter(|field| field.kind() == "number")
+                .and_then(|field| std::str::from_utf8(&source[field.byte_range()]).ok())
+                .and_then(integer_token)
+                .is_some()
+        {
+            edits.entry(node.start_byte()).or_default().0 += 1;
+            for child in node.children(&mut node.walk()) {
+                match child.kind() {
+                    "[" => edits.entry(child.start_byte()).or_default().1 = Some(b","),
+                    "]" => edits.entry(child.start_byte()).or_default().1 = Some(b")"),
+                    _ => {}
+                }
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                if edits.is_empty() {
+                    return Cow::Borrowed(source);
+                }
+                let mut output = Vec::with_capacity(source.len() + edits.len() * 8);
+                let mut previous = 0;
+                for (offset, (open, replacement)) in edits {
+                    output.extend_from_slice(&source[previous..offset]);
+                    for _ in 0..open {
+                        output.extend_from_slice(b"__typeql_index(");
+                    }
+                    previous = offset;
+                    if let Some(replacement) = replacement {
+                        output.extend_from_slice(replacement);
+                        previous += 1;
+                    }
+                }
+                output.extend_from_slice(&source[previous..]);
+                return Cow::Owned(output);
+            }
+        }
+    }
+}
+
+pub(crate) fn integer_token(text: &str) -> Option<i64> {
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u64::from_str_radix(hex, 16).ok().map(|value| value as i64)
+    } else {
+        text.parse().ok()
+    }
+}
+
+/// Keep loadfile's handling of a BOM and a first-line shell directive
+/// when the index syntax requires compiling a file from a buffer.
+pub(super) fn indexed_file(source: &[u8]) -> Option<Vec<u8>> {
+    let source = source.strip_prefix(b"\xef\xbb\xbf").unwrap_or(source);
+    let source = if source.starts_with(b"#") {
+        &source[source.iter().position(|byte| *byte == b'\n')?..]
+    } else {
+        source
+    };
+    match indexed_source(source) {
+        std::borrow::Cow::Owned(indexed) => Some(indexed),
+        std::borrow::Cow::Borrowed(_) => None,
+    }
+}
+
 // Lua bytecode can carry any source label, so every user-reachable loader
 // accepts text only. The mode argument is replaced, never trusted.
 pub(super) fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
@@ -281,6 +372,36 @@ pub(super) fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
                     args.resize(mode + 1, LuaValue::Nil);
                 }
                 args[mode] = LuaValue::String(lua.create_string("t")?);
+                let environment = args.get(mode + 1).and_then(|env| match env {
+                    LuaValue::Table(table) => Some(table.clone()),
+                    _ => None,
+                }).unwrap_or_else(|| lua.globals());
+                if let (LuaValue::Function(_), Some(LuaValue::String(text))) =
+                    (environment.raw_get::<LuaValue>("__typeql_index")?, args.first())
+                {
+                    if name == "load" {
+                        let bytes = text.as_bytes();
+                        if let std::borrow::Cow::Owned(indexed) = indexed_source(bytes.as_ref()) {
+                            args[0] = LuaValue::String(lua.create_string(indexed)?);
+                        }
+                    } else if let Some((path, source)) = text.to_str().ok().and_then(|path| {
+                        std::fs::read(path.as_ref()).ok().map(|source| (path.to_string(), source))
+                    }) {
+                        if let Some(indexed) = indexed_file(&source) {
+                            let chunk = lua.load(indexed)
+                                .set_name(format!("@{path}"))
+                                .set_mode(ChunkMode::Text)
+                                .set_environment(environment)
+                                .into_function();
+                            return match chunk {
+                                Ok(chunk) => Ok(MultiValue::from_vec(vec![LuaValue::Function(chunk)])),
+                                Err(error) => Ok(MultiValue::from_vec(vec![
+                                    LuaValue::Nil, LuaValue::String(lua.create_string(error.to_string())?),
+                                ])),
+                            };
+                        }
+                    }
+                }
                 loader.call::<MultiValue>(MultiValue::from_vec(args))
             })?,
         )?;
@@ -307,8 +428,13 @@ pub(super) fn text_module(
 ) -> mlua::Result<(Function, mlua::String)> {
     let file = path.to_str()?.to_string();
     let source = std::fs::read(&file).map_err(external)?;
+    let indexed = if matches!(lua.globals().raw_get::<LuaValue>("__typeql_index")?, LuaValue::Function(_)) {
+        indexed_source(&source)
+    } else {
+        std::borrow::Cow::Borrowed(source.as_slice())
+    };
     let chunk = lua
-        .load(&source)
+        .load(indexed.as_ref())
         .set_name(format!("@{file}"))
         .set_mode(ChunkMode::Text)
         .into_function();
@@ -370,4 +496,14 @@ pub(super) fn detach_dynamic_load(lua: &Lua) -> mlua::Result<()> {
             load.call::<MultiValue>(neutral)
         })?,
     )
+}
+
+#[test]
+fn tuple_index_syntax_preserves_plain_lua_assignment_and_nested_reads() {
+    let source = b"rows[1][slot] = pair[1][0x2]\nreturn rows[1][slot], pair[1.0], pair[key]";
+    let indexed = indexed_source(source);
+    assert_eq!(
+        indexed.as_ref(),
+        b"__typeql_index(rows,1)[slot] = __typeql_index(__typeql_index(pair,1),0x2)\nreturn __typeql_index(rows,1)[slot], pair[1.0], pair[key]"
+    );
 }

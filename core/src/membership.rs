@@ -15,11 +15,7 @@ pub(crate) fn contains(
         return target.disjoint(types.require("Null")?).map(|v| !v);
     }
     match target.logical_node() {
-        Some(Node::Product {
-            fields,
-            left,
-            right,
-        }) => {
+        Some(Node::Product { fields }) => {
             if target.has_position_roles() {
                 let Datum::List(values) = value else {
                     return Ok(false);
@@ -33,7 +29,7 @@ pub(crate) fn contains(
                     }
                 }
                 Ok(true)
-            } else if !fields.is_empty() {
+            } else {
                 let Datum::Record(values) = value else {
                     return Ok(false);
                 };
@@ -53,14 +49,6 @@ pub(crate) fn contains(
                     }
                 }
                 Ok(true)
-            } else {
-                let Datum::List(values) = value else {
-                    return Ok(false);
-                };
-                let [left_value, right_value] = values.as_slice() else {
-                    return Ok(false);
-                };
-                Ok(contains(left, left_value, types)? && contains(right, right_value, types)?)
             }
         }
         Some(Node::Union { parts }) => {

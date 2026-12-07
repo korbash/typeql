@@ -1,0 +1,18 @@
+[
+  {
+    "database": "fixture",
+    "name": "R2_COMPOSITE",
+    "fields": [
+      {"name": "ID", "kind": "integer"},
+      {"name": "FLAT", "kind": "any"},
+      {"name": "MIXED", "kind": "any"},
+      {"name": "NESTED", "kind": "any"},
+      {"name": "PAIR", "kind": "any"}
+    ],
+    "rows": [
+      {"ID": 1, "FLAT": [1,"a",true], "MIXED": [1,"q",true], "NESTED": [[2,"b"],false], "PAIR": [1,"a"]},
+      {"ID": 2, "FLAT": [2,null,false], "MIXED": [2,"q","true"], "NESTED": null, "PAIR": null},
+      {"ID": 3, "FLAT": null, "MIXED": null, "NESTED": null, "PAIR": null}
+    ]
+  }
+]

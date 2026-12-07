@@ -157,11 +157,7 @@ fn render_uncached(
                 .collect::<Result<_, _>>()?;
             Ok(Form::joined("intersection", parts))
         }
-        Some(Node::Product {
-            left,
-            right,
-            fields,
-        }) => {
+        Some(Node::Product { fields }) => {
             let mut form = Form::leaf(String::new());
             form.tag = Some("product".into());
             if dtype.has_position_roles() {
@@ -177,7 +173,7 @@ fn render_uncached(
                 }).collect::<Vec<_>>();
                 form.name = format!("({})", names.join(" × "));
                 form.parts = Some(parts);
-            } else if !fields.is_empty() {
+            } else {
                 let mut parts = Vec::new();
                 let mut labels = Vec::new();
                 for field in fields {
@@ -187,18 +183,6 @@ fn render_uncached(
                 }
                 form.name = format!("{{ {} }}", labels.join(", "));
                 form.parts = Some(parts);
-            } else {
-                let left = render(left, aliases, boolean, names, memo, declared_names)?;
-                let right = render(right, aliases, boolean, names, memo, declared_names)?;
-                let component = |f: &Form| {
-                    if matches!(f.tag.as_deref(), Some("union" | "intersection")) {
-                        format!("({})", f.name)
-                    } else {
-                        f.name.clone()
-                    }
-                };
-                form.name = format!("({} × {})", component(&left), component(&right));
-                form.parts = Some(vec![left, right]);
             }
             Ok(form)
         }
@@ -313,17 +297,8 @@ pub(crate) fn qualified(dtype: &Type) -> Result<String, crate::CoreError> {
                 Node::Union { parts } | Node::Intersection { parts } => {
                     parts.iter().for_each(|part| collect(part, names))
                 }
-                Node::Product {
-                    left,
-                    right,
-                    fields,
-                } => {
-                    if fields.is_empty() {
-                        collect(left, names);
-                        collect(right, names);
-                    } else {
-                        fields.iter().for_each(|field| collect(&field.dtype, names));
-                    }
+                Node::Product { fields } => {
+                    fields.iter().for_each(|field| collect(&field.dtype, names));
                 }
                 Node::Literal { primitive, .. } => collect(primitive, names),
                 Node::Refinement { parent, .. } | Node::Negate { parent } => collect(parent, names),

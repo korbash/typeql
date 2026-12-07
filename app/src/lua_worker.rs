@@ -11,10 +11,11 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 19;
+pub const ABI: u64 = 22;
 type Channel = Rc<RefCell<Transport>>;
 mod sdk_syntax;
 mod source_files;
+pub(crate) use source_files::integer_token;
 use source_files::{Attestation, Sources};
 
 // A C boundary retains a tail-calling Lua frame while reading its source.
@@ -786,16 +787,20 @@ impl Vm {
             .map_err(|e| e.to_string())?;
         let library = std::env::var("TYPEQL_LIBRARY_ROOT").map_err(|e| e.to_string())?;
         let path = Path::new(&library).join("lua/typeql/runtime/run.lua");
-        let loadfile: Function = self
-            .lua
-            .globals()
-            .get("loadfile")
-            .map_err(|e| e.to_string())?;
+        let source = std::fs::read(&script).ok();
+        let chunk = if let Some(indexed) = source.as_deref().and_then(source_files::indexed_file) {
+            self.lua.load(&indexed)
+                .set_name(format!("@{script_argument}"))
+                .set_mode(mlua::ChunkMode::Text)
+                .into_function()
+                .map_err(|error| error.to_string())?
+        } else {
+            let loadfile: Function = self.lua.globals().get("loadfile").map_err(|error| error.to_string())?;
+            let (chunk, error): (Option<Function>, Option<String>) =
+                loadfile.call(script_argument.as_str()).map_err(|error| error.to_string())?;
+            chunk.ok_or_else(|| error.unwrap_or_else(|| "could not load script".into()))?
+        };
         let script = crate::platform::normalized(&script);
-        let (chunk, error): (Option<Function>, Option<String>) = loadfile
-            .call(script_argument.as_str())
-            .map_err(|e| e.to_string())?;
-        let chunk = chunk.ok_or_else(|| error.unwrap_or_else(|| "could not load script".into()))?;
         self.sources
             .register(&script, &chunk)
             .map_err(|e| e.to_string())?;

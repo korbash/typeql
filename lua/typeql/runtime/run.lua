@@ -7,4 +7,5 @@ local script = assert(arg[1], 'usage: typeql --run SCRIPT [ARGS]')
 table.remove(arg, 1)
 arg[0] = script
 tq=require('typeql')
+__typeql_index=require('typeql.runtime.declarations').index
 require('typeql.native').command(...)

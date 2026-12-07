@@ -76,11 +76,10 @@ impl Graph {
                 named_paths(fields.iter().map(|field| field.name.clone()))?,
             (None, _) => Vec::new(),
             (Some(names), fields) => {
-                let mut paths = match fields {
-                    Some(fields) => (0..fields.len()).map(|index| crate::semantics::packed_component(index, fields.len())).collect(),
+                let paths = match fields {
+                    Some(fields) => fields.iter().map(|field| vec![field.name.clone()]).collect(),
                     None => vec![Vec::new()],
                 };
-                paths.sort();
                 if names.len() != paths.len() {
                     return Err(format!(
                         "image expects {} projection names, got {}",
@@ -359,10 +358,7 @@ fn unresolved_image_paths(
 fn named_paths(names: impl IntoIterator<Item = String>) -> Result<Vec<(String, Vec<String>)>> {
     let fields = names.into_iter().map(|name| (name, ())).collect::<Vec<_>>();
     let fields = crate::semantics::product_fields(&fields)?;
-    let count = fields.len();
-    Ok(fields.into_iter().enumerate()
-        .map(|(index, field)| (field.name, crate::semantics::packed_component(index, count)))
-        .collect())
+    Ok(fields.into_iter().map(|field| (field.name.clone(), vec![field.name])).collect())
 }
 
 fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {
@@ -381,6 +377,6 @@ fn positional_paths(key: &CellId) -> Result<Vec<Vec<String>>> {
         };
         key = *target;
     };
-    Ok((0..positions).map(|index| crate::semantics::packed_component(index, positions)).collect())
+    Ok((1..=positions).map(|position| vec![position.to_string()]).collect())
 }
 

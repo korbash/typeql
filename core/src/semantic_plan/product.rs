@@ -2,18 +2,58 @@
 use super::{BinaryValue, Expr, Operand, Type};
 use crate::formula::ExpressionKind;
 use crate::formula::{Expression, Metadata, NamedField};
+use crate::lua_boundary::SetOperator;
+use crate::storage::{cell_operation::Operation, CellFormula, CellId, CellInput};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
-/// Structural members are selected from the exact owned result type, before
-/// presentation. Named products expose names; positional products expose sides.
-pub(crate) fn projection_path(
-    dtype: &Type,
-    name: &str,
-    null: &Type,
-) -> Result<Option<Vec<String>>> {
-    Ok(dtype
-        .role_projection(name, null)?
-        .and_then(|projection| projection.uniform_path().map(<[_]>::to_vec)))
+/// Postorder syntax groups preserve parentheses without a recursive wire value.
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum ProductOperand<T> {
+    Group { group: usize },
+    Value(T),
+}
+
+/// Re-associate written multiplications before hashing the formula. This
+/// concerns pure multiplication syntax only. Types determine role layouts.
+pub(crate) fn positional_formula<T>(
+    groups: &[Vec<ProductOperand<T>>],
+    mut operand_cell: impl FnMut(&T) -> Result<CellId>,
+    mut formula: impl FnMut(&CellId) -> Result<Option<CellFormula>>,
+) -> Result<CellFormula> {
+    let operator = SetOperator::Product;
+    let root = groups.len().checked_sub(1).ok_or("product has no operands")?;
+    let mut pending = vec![(root, groups[root].iter())];
+    let mut inputs = Vec::new();
+    while let Some((group, operands)) = pending.last_mut() {
+        match operands.next() {
+            Some(ProductOperand::Group { group: child }) if child < group => {
+                crate::interrupt::check()?;
+                pending.push((*child, groups[*child].iter()));
+            }
+            Some(ProductOperand::Group { .. }) => return Err("invalid product operand group".into()),
+            Some(ProductOperand::Value(operand)) => {
+                let cell = operand_cell(operand)?;
+                match formula(&cell)? {
+                    Some(CellFormula {
+                        operation: Operation::SetExpression { operator: SetOperator::Product, .. },
+                        inputs: parts,
+                    }) => inputs.extend(parts),
+                    _ => inputs.push(CellInput::Cell(cell)),
+                }
+            }
+            None => {
+                pending.pop();
+            }
+        }
+    }
+    if inputs.len() < 2 {
+        return Err("tq.product expects at least two dimensions".into());
+    }
+    Ok(CellFormula {
+        operation: Operation::SetExpression { operator, fields: Vec::new() },
+        inputs,
+    })
 }
 
 /// Typed projection over one parent expression. The caller supplies a direct
@@ -25,32 +65,9 @@ pub(crate) fn project(
     null: &Type,
 ) -> Result<(Expr, Type)> {
     let mut dtype = dtype.to_owned();
-    let mut remaining = path;
-    while !remaining.is_empty() {
-        let fields = dtype.product_layout(null)?.ok_or("not a product component")?;
-        if let Some((index, role, count)) = fields.iter().enumerate().find_map(|(index, field)| {
-            let saved = crate::semantics::packed_component(index, fields.len());
-            remaining.starts_with(&saved).then_some((index, field, saved.len()))
-        }) {
-            let result = dtype.role_projection(&role.name, null)?
-                .ok_or("invalid product role")?.dtype;
-            expression = projected_role(expression, index, &role.name, &result)?;
-            remaining = &remaining[count..];
-            dtype = result;
-        } else if remaining[0] == "left" && fields.len() > 2
-            && fields[0].name == "1"
-        {
-            // The public left projection of a flat positional tuple is its prefix.
-            let prefix = &fields[..fields.len() - 1];
-            let roles = prefix.iter().enumerate().map(|(index, field)| {
-                projected_role(expression.clone(), index, &field.name, &field.dtype)
-            }).collect::<Result<Vec<_>>>()?;
-            expression = Expr::call("tuple", roles);
-            dtype = Type::positioned(prefix.iter().map(|field| field.dtype.clone()).collect());
-            remaining = &remaining[1..];
-        } else {
-            return Err("invalid product projection".into());
-        }
+    for role in path {
+        let projection = dtype.role_projection(role, null)?.ok_or("invalid product role")?;
+        (expression, dtype) = lower_projection(expression, projection)?;
     }
     Ok((expression, dtype))
 }
@@ -85,14 +102,12 @@ fn projected_role(expression: Expr, index: usize, role: &str, dtype: &Type) -> R
 /// different positions.
 pub(crate) fn lower_projection(
     expression: Expr,
-    dtype: &Type,
     projection: super::types::FieldProjection,
-    null: &Type,
 ) -> Result<(Expr, Type)> {
-    if let Some(path) = projection.uniform_path().filter(|_| {
-        projection.alternatives.len() == 1
+    if let Some(first) = projection.alternatives.first().filter(|first| {
+        projection.alternatives.iter().all(|other| other.position == first.position)
     }) {
-        let (expression, _) = project(expression, dtype, path, null)?;
+        let expression = projected_role(expression, first.position, &projection.role, &projection.dtype)?;
         return Ok((expression, projection.dtype));
     }
     if projection.alternatives.is_empty() {
@@ -118,11 +133,11 @@ pub(crate) fn lower_projection(
                     arguments: vec![expression.clone()],
                 },
             }));
-            let (then_value, _) = project(
+            let then_value = projected_role(
                 expression.clone(),
-                &alternative.input,
-                &alternative.path,
-                null,
+                alternative.position,
+                &projection.role,
+                &projection.dtype,
             )?;
             Ok(crate::formula::Branch { when, then_value })
         })
@@ -187,4 +202,32 @@ pub(crate) fn apply(names: Option<&[String]>, values: Vec<Operand>) -> Result<Bi
         returns,
         nullable: false,
     })
+}
+
+/// Whether the stored role paths determine every value of `dtype` at `path`.
+pub(crate) fn projections_cover(
+    dtype: &Type,
+    path: &mut Vec<String>,
+    stored: &std::collections::BTreeSet<Vec<String>>,
+    null: &Type,
+) -> Result<bool> {
+    if stored.contains(path.as_slice()) {
+        return Ok(true);
+    }
+    // A role of a null value is null; only a product decomposes.
+    if path.len() > 64 || dtype.subtype(null)? {
+        return Ok(false);
+    }
+    let Some(fields) = dtype.product_layout(null)? else {
+        return Ok(false);
+    };
+    for field in fields.iter() {
+        path.push(field.name.clone());
+        let result = projections_cover(&field.dtype, path, stored, null)?;
+        path.pop();
+        if !result {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

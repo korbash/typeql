@@ -108,9 +108,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 73; // Exact lookup and namespace include subscriptions.
+const SCHEMA_VERSION: u32 = 75; // Flat tuple layouts with formula-based reference display.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 50; // Parameterized text parsing promises.
+pub(crate) const SEMANTICS_VERSION: u32 = 53; // Positional products and display through the visible id.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");

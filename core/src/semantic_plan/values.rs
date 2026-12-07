@@ -17,8 +17,8 @@ pub(crate) enum Source {
     Input(CellId),
     Union(Vec<Source>),
     Product {
-        left: Box<Source>,
-        right: Box<Source>,
+        /// Each population contributes one fact, or this many spliced positional roles.
+        parts: Vec<(Source, usize)>,
         roles: Vec<String>,
     },
     Nominal {
@@ -245,9 +245,7 @@ impl Source {
             Source::Union(parts) => parts
                 .iter()
                 .any(|part| part.dynamic_population(include_groups)),
-            Source::Product { left, right, .. } => {
-                left.dynamic_population(include_groups) || right.dynamic_population(include_groups)
-            }
+            Source::Product { parts, .. } => parts.iter().any(|(part, _)| part.dynamic_population(include_groups)),
             _ => false,
         }
     }
@@ -261,9 +259,11 @@ impl Source {
                 }
                 Ok(())
             }
-            Source::Product { left, right, .. } => {
-                left.visit_inputs(visit)?;
-                right.visit_inputs(visit)
+            Source::Product { parts, .. } => {
+                for (part, _) in parts {
+                    part.visit_inputs(visit)?;
+                }
+                Ok(())
             }
             Source::Filter {
                 input, predicate, ..

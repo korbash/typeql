@@ -4,6 +4,7 @@ use crate::lua_boundary::{
     DisplayScope, ExpressionSite, LuaArgument, ScalarSyntax, SdkConstruction, SdkOperator,
 };
 use crate::{module_graph::declaration_syntax, storage::CellInput};
+use crate::semantic_plan::product::ProductOperand;
 
 impl Graph {
     pub(in crate::module_graph) fn sdk(&mut self, syntax: SdkConstruction) -> Result<()> {
@@ -81,6 +82,21 @@ impl Graph {
                 self.logical_union(site, name, alternatives)
             }
             Tuple { values } => self.sdk_tuple(site, name, values),
+            PositionalProduct { groups } => self.positional_product(site, &groups),
+            Position { receiver, index } => {
+                if index < 1 {
+                    return Err("tuple position must be positive".into());
+                }
+                let receiver = self.syntax_cell(receiver)?;
+                self.complete_expression(site, name, CellFormula {
+                    operation: Operation::Member(cell_operation::Member {
+                        name: Some(index.to_string()),
+                        projection: true,
+                        ..Default::default()
+                    }),
+                    inputs: vec![CellInput::Cell(receiver)],
+                })
+            }
             Image {
                 value,
                 names,
@@ -92,6 +108,11 @@ impl Graph {
                 right,
             } => {
                 use crate::lua_boundary::SetOperator;
+                if operator == SetOperator::Product {
+                    return self.positional_product(site, &[vec![
+                        ProductOperand::Value(left), ProductOperand::Value(right),
+                    ]]);
+                }
                 if operator == SetOperator::NamedProduct {
                     return Err("named product expects a table".into());
                 }
@@ -176,6 +197,19 @@ impl Graph {
                 )
             }
         }
+    }
+
+    fn positional_product(
+        &mut self,
+        site: &ExpressionSite,
+        groups: &[Vec<ProductOperand<LuaArgument>>],
+    ) -> Result<()> {
+        let formula = crate::semantic_plan::product::positional_formula(
+            groups,
+            |operand| self.set_operand(operand, crate::lua_boundary::SetOperator::Product),
+            |cell| crate::context::with(|ctx| ctx.store.formula(cell)),
+        )?;
+        self.complete_expression(site, "product", formula)
     }
 
     fn set_operand(

@@ -86,42 +86,54 @@ pub(crate) fn member_inputs(
     })
 }
 
-/// The original domain and path of a prepared projection read on the image.
-fn image_projection(
+/// The fact dimension and role path followed by a structural projection.
+/// Keep the original root while following nested projections, even when
+/// a named read goes through the prepared fields of an image.
+pub(crate) fn fact_projection(
     mut cell: CellId,
     fetch: &mut dyn crate::storage::ReadCells,
-) -> Result<Option<(Domain, Vec<String>)>> {
-    let origin = cell;
+) -> Result<Option<(CellId, Vec<String>)>> {
+    let mut reversed = Vec::new();
     loop {
         let (formula, value) = fetch.read(&cell)?;
-        let Value::Metric(plan) = value.value else {
-            return Ok(None);
-        };
-        cell = match (formula.operation, plan.expression) {
+        if matches!(value.value, Value::Set { .. }) {
+            reversed.reverse();
+            return Ok(Some((cell, reversed)));
+        }
+        let Value::Metric(plan) = value.value else { return Ok(None); };
+        cell = match (&formula.operation, plan.expression) {
             (Operation::PreparedProjection(path), _) => {
-                let Some(CellInput::Cell(image)) = formula.inputs.first() else {
+                reversed.extend(path.iter().rev().cloned());
+                let Some(CellInput::Cell(receiver)) = formula.inputs.first() else {
                     return Ok(None);
                 };
-                let Some(image_domain) = Domain::dimension_cell(image, fetch)? else {
+                *receiver
+            }
+            (Operation::Member(member), _) if member.projection => {
+                let (Some(role), Some(CellInput::Cell(receiver))) =
+                    (&member.name, formula.inputs.first())
+                else {
                     return Ok(None);
                 };
-                let Some(domain) = Domain::metric_cell(&origin, fetch)? else {
-                    return Ok(None);
-                };
-                return Ok(
-                    (image_domain.is_image() && domain.equivalent(&image_domain)?)
-                        .then_some((domain, path)),
-                );
+                reversed.push(role.clone());
+                *receiver
             }
             (Operation::Member(_), Expr::Apply { function, receiver })
-                if matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) =>
-            {
-                function
-            }
+                if matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) => function,
             (Operation::NamedValue { .. }, Expr::Input(input)) => input,
             _ => return Ok(None),
         };
     }
+}
+
+fn image_projection(
+    cell: CellId,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<Option<(Domain, Vec<String>)>> {
+    let Some((root, path)) = fact_projection(cell, fetch)? else { return Ok(None); };
+    let Some(image) = Domain::dimension_cell(&root, fetch)? else { return Ok(None); };
+    let Some(domain) = Domain::metric_cell(&cell, fetch)? else { return Ok(None); };
+    Ok((image.is_image() && domain.equivalent(&image)?).then_some((domain, path)))
 }
 
 /// The direct projections cover the tuple's source image. The product
@@ -148,21 +160,13 @@ pub(crate) fn image_projection_tuple(
         } else {
             image = Some(domain);
         }
-        paths.insert((path.len(), path));
+        paths.insert(path);
     }
-    // Two sibling projections recover their parent. Reducing the deepest
-    // paths first leaves the root exactly when the original fact is covered.
-    while let Some((length, mut path)) = paths.pop_last() {
-        let Some(side) = path.pop() else {
-            return Ok(true);
-        };
-        path.push(if side == "left" { "right" } else { "left" }.into());
-        if paths.remove(&(length, path.clone())) {
-            path.pop();
-            paths.insert((path.len(), path));
-        }
-    }
-    Ok(false)
+    let Some(image) = image else {
+        return Ok(false);
+    };
+    let null = Type::builtin(BuiltinKind::Null);
+    crate::semantic_plan::product::projections_cover(image.upper(), &mut Vec::new(), &paths, &null)
 }
 
 /// Whether `metric` is total injective by the first rule set, with its proof.

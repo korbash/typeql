@@ -34,8 +34,10 @@ function M.expression(value)
   if fact and fact.expression then return fact.expression end
   return require('typeql.runtime.declarations').literal(value)
 end
-function M.product(fields)
-  return require('typeql.runtime.declarations').named_product(fields)
+function M.product(...)
+  local declarations=require('typeql.runtime.declarations')
+  if select('#',...)==1 then return declarations.named_product(...) end
+  return declarations.positional_product(...)
 end
 local fact_mt={__newindex=function() error('facts are immutable',2) end,__metatable=false}
 fact_mt.__tostring=function(x) return rawequal(x,M.unit) and 'unit' or (sets.name(facts[x].type)..'('..tostring(facts[x].value)..')') end

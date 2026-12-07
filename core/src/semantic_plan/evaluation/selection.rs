@@ -203,6 +203,9 @@ impl Evaluator {
             }
         }
         if let Operation::Member(member) = &mut base.operation {
+            if member.projection && member.scope.is_none() {
+                return Ok(Selection::empty(base));
+            }
             member.projection = false;
             member.path = None;
         }

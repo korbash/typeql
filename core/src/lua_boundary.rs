@@ -338,6 +338,13 @@ pub(crate) enum SdkOperator {
     Tuple {
         values: Vec<LuaArgument>,
     },
+    PositionalProduct {
+        groups: Vec<Vec<crate::semantic_plan::product::ProductOperand<LuaArgument>>>,
+    },
+    Position {
+        receiver: DimensionInput,
+        index: i64,
+    },
     Image {
         value: DimensionInput,
         names: Option<LuaArgument>,
@@ -397,6 +404,8 @@ impl SdkOperator {
             Self::Duration { .. } => "duration",
             Self::OneOf { .. } => "one_of",
             Self::Tuple { .. } => "tuple",
+            Self::PositionalProduct { .. } => "product",
+            Self::Position { .. } => "tuple position",
             Self::Image { .. } => "image",
             Self::SetOperation { .. } => "set operation",
             Self::TextParse { .. } => "String",

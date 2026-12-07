@@ -119,28 +119,16 @@ fn decode_stored(
             let scalar = decode_stored(value, scalar, path, discriminator, shape)?;
             Sql::case([(is_array, product)], scalar)
         }
-        StoredKey::Product { roles, .. } => {
-            let count = roles.len().max(2);
-            let mut fields = Vec::with_capacity(count);
-            for index in 0..count {
-                // Stored arrays use the existing binary codec. Only this
-                // decoder follows its slots, then emits the logical roles.
-                let mut key = layout;
-                let mut element = value.clone();
-                let position = path.len();
-                let prefix = count - (index + 1).max(2);
-                for side in std::iter::repeat_n(0, prefix).chain([usize::from(index != 0)]) {
-                    let StoredKey::Product { left, right, .. } = key else {
-                        return Err(crate::CoreError::Internal("invalid storage tuple layout".into()));
-                    };
-                    key = if side == 0 { left } else { right };
-                    element = stored_element(element, side);
-                    path.push(side);
-                }
-                fields.push(decode_stored(element, key, path, discriminator, shape)?);
-                path.truncate(position);
+        StoredKey::Product { fields } => {
+            let mut values = Vec::with_capacity(fields.len());
+            for (index, (_, key)) in fields.iter().enumerate() {
+                let element = stored_element(value.clone(), index);
+                path.push(index);
+                values.push(decode_stored(element, key, path, discriminator, shape)?);
+                path.pop();
             }
-            let product = Sql::value(ValueOp::Product(shape(roles)), fields);
+            let roles = fields.iter().map(|(role, _)| role.clone()).collect::<Vec<_>>();
+            let product = Sql::value(ValueOp::Product(shape(&roles)), values);
             Sql::case([(value.is_null(true), product)], Sql::null())
         }
     })

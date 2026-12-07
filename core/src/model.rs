@@ -35,9 +35,7 @@ pub(crate) enum StoredKey {
         product: Box<StoredKey>,
     },
     Product {
-        roles: Vec<String>,
-        left: Box<StoredKey>,
-        right: Box<StoredKey>,
+        fields: Vec<(String, StoredKey)>,
     },
 }
 

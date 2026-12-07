@@ -148,6 +148,7 @@ end
 function M.environment(values)
   local env=values or {}
   env.tq=require('typeql.api')()
+  env.__typeql_index=require('typeql.runtime.declarations').index
   for _,name in ipairs(base_functions) do
     if env[name]==nil then env[name]=base[name] end
   end

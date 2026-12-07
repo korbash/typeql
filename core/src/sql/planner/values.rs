@@ -978,9 +978,7 @@ pub(super) fn parameter<E, P, S>(
     }
 }
 
-/// Rebuild a fact from its stored projections. Old binding records use
-/// binary paths, so match those paths to the roles of the declared type
-/// before constructing a value in the SQL plan.
+/// Rebuild a fact from projections addressed by logical roles.
 fn fact_tuple(
     planner: &mut Planner<'_>,
     dtype: &Type,
@@ -998,21 +996,19 @@ fn fact_tuple(
     let shape = planner.shape(crate::formula::ValueShape::Roles(
         roles.iter().map(|role| role.name.clone()).collect(),
     ));
-    let mut fields = Vec::new();
-    for (index, role) in roles.iter().enumerate() {
-        let saved = crate::semantics::packed_component(index, roles.len());
-        let mut components = Vec::new();
-        for (path, value) in &projections {
-            if let Some(tail) = path.strip_prefix(saved.as_slice()) {
-                components.push((tail.to_vec(), value.clone()));
-            } else if saved.starts_with(path) && !path.is_empty() {
-                // A stored left prefix may already provide several
-                // positions of a positional product.
-                let field = planner.role_value(value, &role.name, PhysicalType::Variant);
-                components.push((Vec::new(), field));
-            }
-        }
-        if components.is_empty() { return defect("missing recovered product role"); }
+    let mut by_role = std::collections::HashMap::<_, Vec<_>>::new();
+    for (path, value) in projections {
+        let mut path = path.into_iter();
+        let Some(role) = path.next() else {
+            return defect("unexpected whole fact among recovered product roles");
+        };
+        by_role.entry(role).or_default().push((path.collect(), value));
+    }
+    let mut fields = Vec::with_capacity(roles.len());
+    for role in roles.iter() {
+        let Some(components) = by_role.remove(&role.name) else {
+            return defect("missing recovered product role");
+        };
         fields.push(fact_tuple(planner, &role.dtype, components)?);
     }
     Ok(planner.construct_product(shape, fields))

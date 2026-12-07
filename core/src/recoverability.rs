@@ -384,19 +384,14 @@ fn term_node(
                 _ => Term::Leaf(*cell),
             }
         }
-        Operation::Product {
-            named: true,
-            fields,
-        } => {
+        Operation::Product { fields, .. } => {
             let mut roles = Vec::new();
-            for field in fields {
-                let (Some(name), Some(input)) = (
-                    field.name.clone(),
-                    field.value.input().and_then(|index| inputs.get(index)),
-                ) else {
+            for (index, field) in fields.iter().enumerate() {
+                let Some(input) = field.value.input().and_then(|index| inputs.get(index)) else {
                     return Ok(Term::Leaf(*cell));
                 };
-                roles.push((name, nested(input, fetch)?));
+                let role = field.name.clone().unwrap_or_else(|| (index + 1).to_string());
+                roles.push((role, nested(input, fetch)?));
             }
             Term::Tuple(roles)
         }

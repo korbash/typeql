@@ -5,7 +5,7 @@
 //! metric cells mapped to their current physical columns. Renaming a column
 //! changes only that mapping.
 use super::*;
-use crate::semantic_plan::{identity::BuiltinKind, values::Completed};
+use crate::semantic_plan::{identity::BuiltinKind, product::projections_cover, values::Completed};
 use crate::sets::Node;
 use cell_operation::Member;
 
@@ -51,8 +51,8 @@ pub(crate) struct RowKeyPart {
     pub column: String,
     /// The stored logical metric cell.
     pub metric: CellId,
-    /// The role of the fact value this column holds, as a product path
-    /// (`left`/`right`); empty for a scalar key or an explicit column.
+    /// The path of logical product roles this column holds. Empty for
+    /// a scalar key or an explicit column.
     pub role: Vec<String>,
     /// The user-facing role name: a named tuple field, or the metric name.
     pub role_name: String,
@@ -112,30 +112,14 @@ pub(crate) fn projection(
     null: &Type,
     fetch: &mut Fetch,
 ) -> Result<Option<Vec<String>>> {
-    let (_, formula) = underlying(*metric, fetch)?;
+    let (selected, formula) = underlying(*metric, fetch)?;
     let (path, case) = match formula.operation {
         Operation::PreparedProjection(path) => (path, false),
-        // `rows.role` on the facts themselves: the structural projection of
-        // that role of the fact value.
-        Operation::Member(Member {
-            projection: true,
-            name: Some(name),
-            ..
-        }) => {
-            let receiver = formula.inputs.iter().find_map(|input| match input {
-                CellInput::Cell(cell) => Some(*cell),
-                CellInput::Name(_) => None,
-            });
-            let Some(receiver) = receiver else {
+        Operation::Member(Member { projection: true, .. }) => {
+            let Some((_, path)) = crate::invertibility::fact_projection(selected, fetch)? else {
                 return Ok(None);
             };
-            if !matches!(fetch.read(&receiver)?.1.value, Value::Set { .. }) {
-                return Ok(None);
-            }
-            match crate::semantic_plan::product::projection_path(domain, &name, null)? {
-                Some(path) => (path, false),
-                None => return Ok(None),
-            }
+            (path, false)
         }
         Operation::Case => {
             let values = formula
@@ -180,11 +164,11 @@ pub(crate) fn projection(
         return Ok(None);
     };
     let mut role = domain.clone();
-    for side in &path {
-        let Some(component) = role.component(side, true, null)? else {
+    for name in &path {
+        let Some(component) = role.role_projection(name, null)? else {
             return Ok(None);
         };
-        role = component;
+        role = component.dtype;
     }
     // A null where the role is never null would lose the role value; a
     // nullable role is accepted only from a projection itself.
@@ -217,34 +201,6 @@ fn declared_unique(metric: &CellId, fetch: &mut Fetch) -> Result<bool> {
     }
 }
 
-/// Whether the stored role paths determine every value of `dtype` at `path`.
-fn covered(
-    dtype: &Type,
-    path: &mut Vec<String>,
-    stored: &BTreeSet<Vec<String>>,
-    null: &Type,
-) -> Result<bool> {
-    if stored.contains(path.as_slice()) {
-        return Ok(true);
-    }
-    // A role of a null value is null; only a product decomposes.
-    if path.len() > 64 || dtype.subtype(null)? {
-        return Ok(false);
-    }
-    for side in ["left", "right"] {
-        let Some(component) = dtype.component(side, true, null)? else {
-            return Ok(false);
-        };
-        path.push(side.into());
-        let result = covered(&component, path, stored, null)?;
-        path.pop();
-        if !result {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// Named fields of a product type or of the products of a union.
 fn named_fields(dtype: &Type) -> Vec<crate::sets::Component<Type>> {
     match dtype.logical_node() {
@@ -259,9 +215,7 @@ fn named_fields(dtype: &Type) -> Vec<crate::sets::Component<Type>> {
 }
 
 fn is_product(dtype: &Type, null: &Type) -> Result<bool> {
-    Ok(!dtype.subtype(null)?
-        && dtype.component("left", true, null)?.is_some()
-        && dtype.component("right", true, null)?.is_some())
+    Ok(dtype.has_product_type() && !dtype.subtype(null)?)
 }
 
 /// Infers the row key of a representation of `domain` storing `members`.
@@ -369,9 +323,10 @@ pub(crate) fn infer_row_key(
     if let Some(projections) = fact_projections(dtype, members, fetch)? {
         let mut parts = Vec::new();
         for (index, path) in projections {
-            let role_name = fields.iter().enumerate()
-                .find(|(position, _)| crate::semantics::packed_component(*position, fields.len()) == path)
-                .map(|(_, field)| field.name.clone());
+            let role_name = match path.as_slice() {
+                [role] => Some(role.clone()),
+                _ => None,
+            };
             parts.push(part(index, path, role_name, fetch)?);
         }
         return Ok(RowKey {
@@ -387,21 +342,10 @@ pub(crate) fn infer_row_key(
         }
     }
     let mut missing = Vec::new();
-    if fields.is_empty() {
-        for side in ["left", "right"] {
-            let component = dtype
-                .component(side, true, &null)?
-                .ok_or("not a product component")?;
-            if !covered(&component, &mut vec![side.into()], &paths, &null)? {
-                missing.push(side.to_owned());
-            }
-        }
-    } else {
-        for (index, field) in fields.iter().enumerate() {
-            let mut path = crate::semantics::packed_component(index, fields.len());
-            if !covered(&field.dtype, &mut path, &paths, &null)? {
-                missing.push(field.name.clone());
-            }
+    for field in &fields {
+        let mut path = vec![field.name.clone()];
+        if !projections_cover(&field.dtype, &mut path, &paths, &null)? {
+            missing.push(field.name.clone());
         }
     }
     Err(format!(
@@ -584,13 +528,13 @@ pub(crate) fn fact_projections(
         }
     }
     let mut paths = stored.keys().cloned().collect::<BTreeSet<_>>();
-    if !covered(dtype, &mut vec![], &paths, &null)? {
+    if !projections_cover(dtype, &mut vec![], &paths, &null)? {
         return Ok(None);
     }
     for path in stored.keys() {
         let mut needed = paths.clone();
         needed.remove(path);
-        if covered(dtype, &mut vec![], &needed, &null)? {
+        if projections_cover(dtype, &mut vec![], &needed, &null)? {
             paths = needed;
         }
     }

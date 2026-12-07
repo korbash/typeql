@@ -471,6 +471,17 @@ impl VisitorMut for Translate {
                 assert_eq!(a.len(), 2);
                 *e = expr(&format!("(INSTR({}, {}) > 0)", a[0], a[1]));
             }
+            Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("TYPEOF") => {
+                if let [Expr::Function(element)] = args(f).as_slice() {
+                    if element.name.to_string().eq_ignore_ascii_case("GET") {
+                        let get = args(element);
+                        assert_eq!(get.len(), 2);
+                        // Keep the JSON kind until TYPEOF sees it. A Boolean
+                        // returned through SQLite's scalar ABI becomes an integer.
+                        *e = expr(&format!("TYPEQL_ELEMENT_TYPE({}, {})", get[0], get[1]));
+                    }
+                }
+            }
             Expr::Function(f) if f.name.to_string().eq_ignore_ascii_case("COUNT_IF") => {
                 let a = args(f);
                 assert_eq!(a.len(), 1);
@@ -625,6 +636,9 @@ fn numeric_json_value(value: Json) -> Json {
 }
 
 fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
+    if name == "TYPEQL_ELEMENT_TYPE" {
+        return scalar("TYPEOF", &[scalar("GET", a)?]);
+    }
     if matches!(name, "TYPEQL_STRICT_AND" | "TYPEQL_STRICT_OR") {
         let truth = |value: &Json| {
             if value.is_null() {
@@ -941,6 +955,7 @@ fn register(db: &Connection) {
         ("IS_ARRAY", 1),
         ("ARRAY_SIZE", 1),
         ("TYPEOF", 1),
+        ("TYPEQL_ELEMENT_TYPE", 2),
         ("SPLIT_PART", 3),
         ("TO_JSON", 1),
         ("PARSE_JSON", 1),

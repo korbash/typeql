@@ -93,7 +93,7 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
             &[a.clone(), b.clone(), text.clone()],
             None,
         );
-        let (f, right) = projection(&mut e, &mut cells, &parent, "right");
+        let (f, right) = projection(&mut e, &mut cells, &parent, "3");
         assert!(f.inputs.contains(&CellInput::Cell(parent.clone())));
         assert!(!f.inputs.contains(&CellInput::Cell(text.clone())));
         let StaticType::Metric(dtype) = &right.r#type else {
@@ -111,9 +111,11 @@ fn public_projections_keep_order_same_type_roles_nested_shapes_and_parent_cells(
         assert!(
             matches!(&plan.expression,Expr::Node(node) if matches!(node.as_ref(),Expression { kind: ExpressionKind::Call { arguments, .. }, .. } if matches!(&arguments[0],Expr::Input(input) if input==&parent)))
         );
-        let (f, left) = projection(&mut e, &mut cells, &parent, "left");
+        let prefix = product(&mut e, &mut cells, &[a, b], None);
+        let nested = product(&mut e, &mut cells, &[prefix, text], None);
+        let (f, left) = projection(&mut e, &mut cells, &nested, "1");
         let left = insert(&mut cells, f, left);
-        let (f, nested) = projection(&mut e, &mut cells, &left, "right");
+        let (f, nested) = projection(&mut e, &mut cells, &left, "2");
         let StaticType::Metric(dtype) = &nested.r#type else {
             panic!("{nested:?}")
         };
@@ -147,12 +149,8 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     let mut cells = Cells::new();
     let domain = domain(&mut cells, &item);
     let integer = constant(&mut cells, &domain, &item, &types["Integer"], 7);
-    let pair = product(
-        &mut e,
-        &mut cells,
-        &[integer.clone(), integer.clone(), integer.clone()],
-        None,
-    );
+    let inner = product(&mut e, &mut cells, &[integer, integer], None);
+    let pair = product(&mut e, &mut cells, &[inner, integer], None);
     let key = item.clone();
     let null = e.builtins["Null"].clone();
     let optional = key.union(&null).unwrap();
@@ -168,13 +166,13 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     };
     let applied = evaluate(&mut e, &f, &cells);
     let applied = insert(&mut cells, f, applied);
-    let (f, left) = projection(&mut e, &mut cells, &applied, "left");
+    let (f, left) = projection(&mut e, &mut cells, &applied, "1");
     let Value::Metric(plan) = &left.value else {
         panic!("{left:?}")
     };
     assert!(plan.properties.nullable);
     let left = insert(&mut cells, f, left);
-    let (f, scalar) = projection(&mut e, &mut cells, &left, "right");
+    let (f, scalar) = projection(&mut e, &mut cells, &left, "2");
     // The component of a nullable parent stays guarded by the whole parent.
     assert!(matches!(&scalar.value, Value::Metric(plan) if plan.properties.nullable));
     insert(&mut cells, f.clone(), scalar);
@@ -205,7 +203,10 @@ fn selected_nullable_tuple_projection_preserves_whole_parent_guard_original_erro
     // An entirely null applied pair still projects to null, without needing
     // components of an unreachable product or inventing a population.
     let only_null = value(&mut cells, &domain, &item, &types["Null"], Json::Null, true);
-    let (_, projected) = projection(&mut e, &mut cells, &only_null, "right");
+    let projected = evaluate(&mut e, &CellFormula {
+        inputs: vec![CellInput::Cell(only_null)],
+        ..f
+    }, &cells);
     let StaticType::Metric(dtype) = projected.r#type else {
         panic!("{projected:?}")
     };
@@ -268,8 +269,8 @@ fn image_identity_is_the_tuple_of_its_covering_projections() {
         roles,
         ["country", "day"]
     );
-    let day_field = prepared(&mut e, &mut cells, &days, &["right"]);
-    let country_field = prepared(&mut e, &mut cells, &days, &["left"]);
+    let day_field = prepared(&mut e, &mut cells, &days, &["day"]);
+    let country_field = prepared(&mut e, &mut cells, &days, &["country"]);
     let members = vec![
         ("day".to_owned(), day_field),
         ("country".to_owned(), country_field),
@@ -279,8 +280,8 @@ fn image_identity_is_the_tuple_of_its_covering_projections() {
     assert_eq!(
         identity(&cells, &dtype, &members),
         Some(vec![
-            (1, vec!["left".to_owned()]),
-            (0, vec!["right".to_owned()])
+            (1, vec!["country".to_owned()]),
+            (0, vec!["day".to_owned()])
         ])
     );
     assert_eq!(cells.len(), before);

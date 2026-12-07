@@ -127,24 +127,18 @@ impl Evaluator {
                             .enumerate()
                             .map(|(index, name)| Ok((name.clone(), dtype(index)?)))
                             .collect::<Result<Vec<_>>>()?;
-                        let mut source = inputs
-                            .iter()
-                            .zip(&fields)
-                            .map(|((cell, value), (_, dtype))| match &value.r#type {
-                                StaticType::Literal(_) => Source::Nominal {
-                                    domain: dtype.clone(),
-                                },
-                                _ => Source::Input(*cell),
-                            })
-                            .reduce(|left, right| Source::Product {
-                                left: Box::new(left),
-                                right: Box::new(right),
-                                roles: Vec::new(),
-                            });
-                        if let Some(Source::Product { roles, .. }) = &mut source {
-                            *roles = names.clone();
-                        }
-                        (Type::named_product(&fields)?, source)
+                        let parts = inputs.iter().zip(&fields).map(|((cell, value), (_, dtype))| {
+                            let source = if matches!(value.r#type, StaticType::Literal(_)) {
+                                Source::Nominal { domain: dtype.clone() }
+                            } else {
+                                Source::Input(*cell)
+                            };
+                            (source, 1)
+                        }).collect();
+                        (Type::named_product(&fields)?, Some(Source::Product {
+                            parts,
+                            roles: names.clone(),
+                        }))
                     }
                     SetOperator::PublicUnion => {
                         let left = dtype(0)?;
@@ -178,13 +172,23 @@ impl Evaluator {
                         (dtype(0)?.meet(&dtype(1)?)?, source)
                     }
                     SetOperator::Product => {
-                        let right = dtype(1)?;
-                        let source = Source::Product {
-                            left: Box::new(Source::Input(inputs[0].0.clone())),
-                            right: Box::new(Source::Input(inputs[1].0.clone())),
-                            roles: Vec::new(),
-                        };
-                        (dtype(0)?.product(&right), Some(source))
+                        let types = inputs
+                            .iter()
+                            .map(|(_, value)| set_type(value))
+                            .collect::<Result<Vec<_>>>()?;
+                        let (product, widths) = Type::positional_product(types)?;
+                        if matches!(product.logical_node(), Some(crate::sets::Node::Empty)) {
+                            return static_set(product, Some(Source::Union(Vec::new())));
+                        }
+                        let roles = (1..=widths.iter().sum::<usize>())
+                            .map(|role| role.to_string())
+                            .collect();
+                        let parts = inputs
+                            .iter()
+                            .zip(widths)
+                            .map(|((cell, _), width)| (Source::Input(*cell), width))
+                            .collect();
+                        (product, Some(Source::Product { parts, roles }))
                     }
                 };
                 static_set(key, source)
@@ -200,21 +204,15 @@ impl Evaluator {
                     }
                     SetRecipe::Structural(dtype) => dtype.clone(),
                     SetRecipe::Node(recipe) => {
-                        let component = |index| -> Result<Box<Source>> {
-                            let (cell, value) = input(index)?;
-                            if !matches!(value.r#type, StaticType::Set(_)) {
-                                return Err("product fields must be dimensions".into());
-                            }
-                            Ok(Box::new(Source::Input(cell.clone())))
-                        };
                         source = match recipe {
-                            Node::Product {
-                                left,
-                                right,
-                                fields,
-                            } => Some(Source::Product {
-                                left: component(*left)?,
-                                right: component(*right)?,
+                            Node::Product { fields } => Some(Source::Product {
+                                parts: fields.iter().map(|field| {
+                                    let (cell, value) = input(field.dtype)?;
+                                    if !matches!(value.r#type, StaticType::Set(_)) {
+                                        return Err("product fields must be dimensions".into());
+                                    }
+                                    Ok((Source::Input(*cell), 1))
+                                }).collect::<Result<_>>()?,
                                 roles: fields.iter().map(|field| field.name.clone()).collect(),
                             }),
                             Node::Union { .. } => Some(Source::Union(

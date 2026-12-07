@@ -182,7 +182,8 @@ fn inside_literal_or_comment(mut node: Node<'_>) -> bool {
     }
 }
 
-fn identifier_at(root: Node<'_>, source_len: usize, offset: usize) -> Option<Node<'_>> {
+fn identifier_at<'tree>(root: Node<'tree>, source: &str, offset: usize) -> Option<Node<'tree>> {
+    let source_len = source.len();
     let candidates = [offset.min(source_len), offset.saturating_sub(1)];
     for candidate in candidates {
         let end = (candidate + 1).min(source_len);
@@ -194,6 +195,15 @@ fn identifier_at(root: Node<'_>, source_len: usize, offset: usize) -> Option<Nod
         }
         if let Some(identifier) = ancestor_of_kind(node, "identifier") {
             return Some(identifier);
+        }
+        if let Some(parent) = node.parent().filter(|parent| parent.kind() == "bracket_index_expression") {
+            if let Some(field) = parent.child_by_field_name("field").filter(|field| {
+                field.kind() == "number"
+                    && crate::lua_worker::integer_token(&source[field.byte_range()]).is_some_and(|index| index > 0)
+                    && (field.id() == node.id() || matches!(node.kind(), "[" | "]"))
+            }) {
+                return Some(field);
+            }
         }
     }
     None
@@ -561,6 +571,14 @@ pub(crate) fn saved_namespace_reference(
                     depth + 1,
                 )
             }
+            "bracket_index_expression" => {
+                let field = expr.child_by_field_name("field")?;
+                let index = crate::lua_worker::integer_token(&text(&wrapped, field))?;
+                if index < 1 { return None; }
+                let table = expr.child_by_field_name("table")?;
+                let receiver = walk(source, tree, &text(&wrapped, table), bindings, depth + 1)?;
+                Some(Reference::Member { receiver: Box::new(receiver), name: index.to_string() })
+            }
             "dot_index_expression" => {
                 let table = expr.child_by_field_name("table")?;
                 let field = expr.child_by_field_name("field")?;
@@ -730,7 +748,7 @@ pub fn hover(
     let offset = byte_offset(source, position)?;
     let tree = parse(source)?;
     let root = tree.root_node();
-    let Some(identifier_node) = identifier_at(root, source.len(), offset) else {
+    let Some(identifier_node) = identifier_at(root, source, offset) else {
         return Ok(None);
     };
     let name = text(source, identifier_node);
@@ -746,7 +764,7 @@ pub fn hover(
     let mut receiver = None;
 
     if let Some(parent) = identifier_node.parent() {
-        if parent.kind() == "dot_index_expression"
+        if matches!(parent.kind(), "dot_index_expression" | "bracket_index_expression")
             && parent
                 .child_by_field_name("field")
                 .is_some_and(|field| field.id() == identifier_node.id())

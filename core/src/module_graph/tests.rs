@@ -586,12 +586,10 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
                 let null = crate::semantic_plan::Type::builtin(
                     crate::semantic_plan::identity::BuiltinKind::Null,
                 );
-                for (name, path) in [
-                    ("amount", &["left", "left"][..]),
-                    ("flag", &["left", "right"][..]),
-                    ("note", &["right"][..]),
-                ] {
-                    assert_eq!(dtype.result.named_path(name, &null).unwrap().unwrap(), path);
+                for (index, name) in ["amount", "flag", "note"].into_iter().enumerate() {
+                    let projection = dtype.result.role_projection(name, &null).unwrap().unwrap();
+                    assert_eq!(projection.role, name);
+                    assert_eq!(projection.alternatives[0].position, index);
                 }
             }
             _ => panic!("unexpected saved product expression"),

@@ -39,8 +39,7 @@ pub(super) enum Kind {
     Nominal(Type),
     Union(Parts),
     Product {
-        left: ResolvedSource,
-        right: ResolvedSource,
+        parts: Vec<(ResolvedSource, usize)>,
         roles: Vec<String>,
     },
     Filter {
@@ -66,8 +65,9 @@ impl ResolvedSource {
             Kind::Input(id) => crate::storage::canonical_key(&("input", id))?,
             Kind::Nominal(domain) => crate::storage::canonical_key(&("nominal", domain.identity()))?,
             Kind::Union(parts) => crate::storage::canonical_key(&("union", parts.id()))?,
-            Kind::Product { left, right, roles } => {
-                crate::storage::canonical_key(&("product", left.address(), right.address(), roles))?
+            Kind::Product { parts, roles } => {
+                let members = parts.iter().map(|(part, count)| (part.id(), *count)).collect::<Vec<_>>();
+                crate::storage::canonical_key(&("product", members, roles))?
             }
             Kind::Filter {
                 input, predicate, ..
@@ -168,9 +168,7 @@ impl ResolvedSource {
             Kind::Read(_) => true,
             Kind::Filter { input, .. } => input.execution_local_identity(),
             Kind::Union(parts) => parts.iter().any(Self::execution_local_identity),
-            Kind::Product { left, right, .. } => {
-                left.execution_local_identity() || right.execution_local_identity()
-            }
+            Kind::Product { parts, .. } => parts.iter().any(|(part, _)| part.execution_local_identity()),
             _ => false,
         })
     }
@@ -180,7 +178,7 @@ impl ResolvedSource {
             Kind::Read(_) | Kind::Filter { .. } | Kind::Image { .. } => true,
             Kind::Group { .. } => include_groups,
             Kind::Union(parts) => parts.dynamic(include_groups),
-            Kind::Product { left, right, .. } => left.dynamic(include_groups) || right.dynamic(include_groups),
+            Kind::Product { parts, .. } => parts.iter().any(|(part, _)| part.dynamic(include_groups)),
             _ => false,
         }
     }
@@ -226,9 +224,9 @@ impl ResolvedSource {
                 }
                 return Self::union(flattened);
             }
-            Source::Product { left, right, roles } => Kind::Product {
-                left: Self::build(left, resolve)?,
-                right: Self::build(right, resolve)?,
+            Source::Product { parts, roles } => Kind::Product {
+                parts: parts.iter().map(|(part, count)| Ok((Self::build(part, resolve)?, *count)))
+                    .collect::<Result<_>>()?,
                 roles: roles.clone(),
             },
             Source::Filter {
@@ -274,9 +272,9 @@ impl ResolvedSource {
                 keyed.sort_by(|a, b| a.0.cmp(&b.0));
                 Source::Union(keyed.into_iter().map(|(_, source)| source).collect())
             }
-            Kind::Product { left, right, roles } => Source::Product {
-                left: Box::new(left.expanded()?),
-                right: Box::new(right.expanded()?),
+            Kind::Product { parts, roles } => Source::Product {
+                parts: parts.iter().map(|(part, count)| Ok((part.expanded()?, *count)))
+                    .collect::<Result<_>>()?,
                 roles: roles.clone(),
             },
             Kind::Filter {
@@ -411,8 +409,7 @@ mod tests {
             ResolvedSource::owned_address(&second).unwrap()
         );
         let product = |roles| Source::Product {
-            left: Box::new(a.clone()),
-            right: Box::new(b.clone()),
+            parts: vec![(a.clone(), 1), (b.clone(), 1)],
             roles,
         };
         assert_ne!(

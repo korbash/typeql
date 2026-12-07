@@ -7,7 +7,7 @@ fn provider(reverse: bool, name: &str) -> String {
     };
     format!("\nlocal ns=tq.namespace('core')\nns.A=tq.dimension()\nns.B=tq.dimension()\nns:with_fields_in(ns).Product=tq.product{{{name}={a},seller={b}}}\nns.Same=ns.A*ns.A\nns.Nested=(ns.A*ns.B)*ns.A\nns.Static=tq.Number*tq.String\nns.A:with_namespace(ns):declare('score',tq.Number)\nreturn true\n")
 }
-const CONSUMER: &str="\ntq.use('core')\nlocal Product=tq.namespace('core').Product\nlocal Same=tq.namespace('core').Same\nlocal Nested=tq.namespace('core').Nested\nlocal Static=tq.namespace('core').Static\n\nlocal ns=tq.namespace('out');local out=Product:with_namespace(ns);local same=Same:with_namespace(ns);local nested=Nested:with_namespace(ns);local static=Static:with_namespace(ns)\nout.buyer=Product.buyer\nout.seller=Product.seller\nsame.left=Same.left\nsame.right=Same.right\nnested.nested=Nested.left.right\nstatic.rounded=Static.left:floor()\nout.score=Product.buyer.score\nout.reader=Product.buyer.score\nreturn true\n";
+const CONSUMER: &str="\ntq.use('core')\nlocal Product=tq.namespace('core').Product\nlocal Same=tq.namespace('core').Same\nlocal Nested=tq.namespace('core').Nested\nlocal Static=tq.namespace('core').Static\n\nlocal ns=tq.namespace('out');local out=Product:with_namespace(ns);local same=Same:with_namespace(ns);local nested=Nested:with_namespace(ns);local static=Static:with_namespace(ns)\nout.buyer=Product.buyer\nout.seller=Product.seller\nsame.left=Same[1]\nsame.right=Same[2]\nnested.nested=Nested[2]\nstatic.rounded=Static[1]:floor()\nout.score=Product.buyer.score\nout.reader=Product.buyer.score\nreturn true\n";
 fn inspect(model: &Model, report: &Value, name: &str) -> Value {
     published_body(
         model,
@@ -185,7 +185,7 @@ fn saved_local_structural_product_receiver_chain_has_hover() {
             .contains('A')
     );
     assert!(
-        hover_type(&model, "demo/consumer.lua", CONSUMER, "Nested.left.right")
+        hover_type(&model, "demo/consumer.lua", CONSUMER, "Nested[2]")
             .0
             .contains('B')
     );
@@ -197,4 +197,30 @@ fn saved_local_structural_product_receiver_chain_has_hover() {
         assert_eq!(after["attempt"][field], 0, "{after}");
     }
     assert_eq!(module_executions(&model.0, "demo.consumer"), 1);
+}
+
+#[test]
+fn multiplication_associations_and_product_call_have_one_formula_cell() {
+    let source = r#"
+local ns=tq.namespace('product')
+ns.A=tq.dimension()
+ns.B=tq.dimension()
+ns.C=tq.dimension()
+local A,B,C=ns.A,ns.B,ns.C
+ns.Left=(A*B)*C
+ns.Right=A*(B*C)
+ns.Chain=A*B*C
+ns.Call=tq.product(A,B,C)
+local pair=A*B
+local first=pair[1]
+ns.Reused=pair*C
+return true
+"#;
+    let model = Model::new(&[("model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let left = named(&report, "product", "Left");
+    for name in ["Right", "Chain", "Call", "Reused"] {
+        assert_eq!(left, named(&report, "product", name), "{name}");
+    }
 }

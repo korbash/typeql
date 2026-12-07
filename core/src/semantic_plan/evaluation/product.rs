@@ -40,17 +40,24 @@ impl Evaluator {
         };
         let null = self.builtins.require("Null")?.to_owned();
         let name = member.name.as_deref().ok_or("projection has no name")?;
-        let projection = result
-            .role_projection(name, &null)?
-            .ok_or_else(|| {
+        let (expression, returns) = if result == null {
+            (Expr::Node(Box::new(crate::formula::Expression {
+                meta: crate::formula::Metadata::default(),
+                kind: crate::formula::ExpressionKind::Null {},
+            })), null.clone())
+        } else {
+            let projection = result.role_projection(name, &null)?.ok_or_else(|| {
                 crate::CoreError::from(crate::error::SemanticError::new(
                     crate::error::SemanticErrorKind::MissingMetric,
-                    format!("no metric {name} in scope"),
+                    if member.scope.is_none() && name.bytes().all(|byte| byte.is_ascii_digit()) {
+                        format!("tuple position {name} is absent")
+                    } else {
+                        format!("no metric {name} in scope")
+                    },
                 ))
             })?;
-        let expression = Expr::Input(cell.clone());
-        let (expression, returns) =
-            super::super::product::lower_projection(expression, &result, projection, &null)?;
+            super::super::product::lower_projection(Expr::Input(*cell), projection)?
+        };
         let nullable = !returns.disjoint(&null)?;
         properties.nullable = nullable;
         Completed::new(

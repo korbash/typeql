@@ -26,7 +26,7 @@ pub(super) struct PopulationRows {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ProductRole {
     pub product: String,
-    pub right: bool,
+    pub position: usize,
 }
 
 /// The physical input of row operators, before their local filters. Binding

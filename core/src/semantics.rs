@@ -225,13 +225,6 @@ pub(crate) fn product_fields<T: Clone>(
     Ok(components)
 }
 
-/// Ordinal path used by saved prepared projections and stored keys.
-pub(crate) fn packed_component(index: usize, count: usize) -> Vec<String> {
-    let mut path = vec!["left".into(); count.max(2) - (index + 1).max(2)];
-    path.push(if index == 0 { "left" } else { "right" }.into());
-    path
-}
-
 #[cfg(test)]
 mod typed_algebra_tests {
     use super::*;
@@ -279,12 +272,12 @@ mod typed_algebra_tests {
         assert!(product.disjoint(&other).unwrap());
         assert!(product.disjoint(&pair).unwrap());
         assert_eq!(
-            product.named_path("amount", &null).unwrap(),
-            Some(vec!["left".into()])
+            product.role_projection("amount", &null).unwrap().unwrap().role,
+            "amount"
         );
-        assert_eq!(product.named_path("_size", &null).unwrap(), None);
+        assert!(product.role_projection("_size", &null).unwrap().is_none());
         assert_eq!(
-            pair.component("left", false, &null).unwrap(),
+            pair.role_projection("1", &null).unwrap().map(|role| role.dtype),
             Some(number.clone())
         );
         assert!(!pair.subtype(&number).unwrap());

@@ -101,14 +101,14 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
         panic!("{two_result:?}")
     };
     let domain_type = dtype.domain.clone();
-    let Some(crate::sets::Node::Product { left, right, .. }) = domain_type.logical_node() else {
+    let Some(crate::sets::Node::Product { fields }) = domain_type.logical_node() else {
         panic!("product")
     };
     assert_eq!(
-        left.hash().unwrap(),
+        fields[0].dtype.hash().unwrap(),
         item.union(&null).unwrap().hash().unwrap()
     );
-    assert_eq!(right.hash().unwrap(), types["String"].hash().unwrap());
+    assert_eq!(fields[1].dtype.hash().unwrap(), types["String"].hash().unwrap());
     let Value::Metric(plan) = &two_result.value else {
         panic!("{two_result:?}");
     };

@@ -1,4 +1,12 @@
 {
+  "product_display/correlated": ["product_display.lua"],
+  "product_display/flat_id": ["display_id.lua"],
+  "product_display/missing_id": ["product_display.lua"],
+  "product_display/missing_id_formula": ["product_display.lua"],
+  "product_display/nested_id": ["display_id.lua"],
+  "product_display/product_fact": ["product_display.lua"],
+  "flat_product_round2/distributed_rows": ["support.lua"],
+  "flat_product_round2/union_rows": ["support.lua"],
   "semantic_stage4/deep_8": ["semantic_stage4.lua"],
   "semantic_stage4/deep_16": ["semantic_stage4.lua"],
   "semantic_stage4/deep_32": ["semantic_stage4.lua"],

@@ -124,9 +124,6 @@ struct Set {
 #[derive(Debug)]
 enum Recipe {
     Node(Node<Type>),
-    Positioned {
-        product: Node<Type>,
-    },
     Exclusion {
         base: Type,
         literals: Literals,
@@ -179,25 +176,6 @@ impl InternedSet {
                 materialized: OnceLock::new(),
             },
         )
-    }
-
-    pub(super) fn positioned(left: Type, right: Type, fields: Vec<crate::sets::Component<Type>>) -> Self {
-        let size = fields.iter().fold(1usize, |size, field| {
-            size.saturating_add(field.dtype.tree_size())
-        });
-        let roles = fields.iter().map(|field| (&field.name, field.dtype.identity())).collect::<Vec<_>>();
-        let id = TypeId::of(&("product roles", roles));
-        Self::intern(id, size, Recipe::Positioned {
-            product: Node::Product { left, right, fields },
-        })
-    }
-
-    pub(super) fn positions(&self) -> Option<&[crate::sets::Component<Type>]> {
-        if let Recipe::Positioned { product: Node::Product { fields, .. }, .. } = &self.0.recipe {
-            Some(fields)
-        } else {
-            None
-        }
     }
 
     fn intern(id: TypeId, size: usize, recipe: Recipe) -> Self {
@@ -255,7 +233,6 @@ impl AsRef<Node<Type>> for InternedSet {
     fn as_ref(&self) -> &Node<Type> {
         match &self.0.recipe {
             Recipe::Node(node) => node,
-            Recipe::Positioned { product, .. } => product,
             Recipe::Exclusion {
                 base,
                 literals,

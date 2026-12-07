@@ -14,8 +14,6 @@ pub(crate) enum Node<T> {
         parts: Vec<T>,
     },
     Product {
-        left: T,
-        right: T,
         fields: Vec<Component<T>>,
     },
     Literal {
@@ -32,27 +30,10 @@ pub(crate) enum Node<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(from = "WireComponent<T>")]
 pub(crate) struct Component<T = String> {
     pub name: String,
     #[serde(rename = "type")]
     pub dtype: T,
-}
-
-#[derive(Deserialize)]
-struct WireComponent<T> {
-    name: String,
-    #[serde(rename = "type")]
-    dtype: T,
-    // Older saved types include an ordinal path after the field type.
-    #[serde(default, rename = "path")]
-    _path: Vec<String>,
-}
-
-impl<T> From<WireComponent<T>> for Component<T> {
-    fn from(wire: WireComponent<T>) -> Self {
-        Self { name: wire.name, dtype: wire.dtype }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -231,13 +212,7 @@ impl<T> Node<T> {
             Self::Intersection { parts } => Node::Intersection {
                 parts: parts.into_iter().map(map).collect::<Result<_>>()?,
             },
-            Self::Product {
-                left,
-                right,
-                fields,
-            } => Node::Product {
-                left: map(left)?,
-                right: map(right)?,
+            Self::Product { fields } => Node::Product {
                 fields: fields
                     .into_iter()
                     .map(|field| {
@@ -404,19 +379,12 @@ mod tests {
         let b = Type::builtin(BuiltinKind::Number);
         let union = a.union(&b).unwrap();
         let product = |left: &Type, right: &Type, schema: &str| {
-            let fields = if schema.is_empty() {
-                vec![]
+            if schema.is_empty() {
+                left.product(right)
             } else {
-                vec![super::Component {
-                    name: schema.into(),
-                    dtype: left.clone(),
-                }]
-            };
-            Type::from(super::Node::Product {
-                left: left.clone(),
-                right: right.clone(),
-                fields,
-            })
+                Type::named_product(&[(schema.into(), left.clone()), ("other".into(), right.clone())])
+                    .unwrap()
+            }
         };
         let empty = Type::empty();
         let mut roots = vec![

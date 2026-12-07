@@ -161,7 +161,7 @@ impl Planner<'_> {
                 group_key: Some(group),
             } => return Ok(vec![self.image(formula, source, input, group)?]),
             Source::Union(members) => return self.union_rows(formula, key, members, conditions),
-            Source::Product { left, right, roles } => return self.product_rows(formula, key, left, right, roles),
+            Source::Product { parts, roles } => return self.product_rows(formula, key, parts, roles),
             Source::Read { binding } => {
                 let relation = self.read(binding)?;
                 let alias = self.alias("q");
@@ -309,85 +309,87 @@ impl Planner<'_> {
         Ok(scope)
     }
 
-    /// The rows of a product of populations: the rows of one joined to every
-    /// row of the other (Unit has one fact and adds no row). The fact of a
-    /// row is the tuple of its roles' facts, each read on its own rows.
+    /// Every operand contributes its rows and the facts of its roles.
+    /// Each occurrence has its own aliases, even for a repeated population.
     fn product_rows(
         &mut self,
         formula: &CellFormula,
         key: &str,
-        left: &Source,
-        right: &Source,
+        parts: &[(Source, usize)],
         roles: &[String],
     ) -> Result<Vec<Scope>> {
-        // The fact of a row is laid out as a tuple of the product's roles.
-        let layout = match roles {
-            [] => crate::sql::relation::Shape::Product {
-                roles: None,
-                arity: 2,
-            },
-            roles => self.shape(crate::formula::ValueShape::Roles(roles.to_vec())),
-        };
-        let lefts = self.product_side(formula, left, key, false)?;
-        let rights = self.product_side(formula, right, key, true)?;
-        let right_key = self.population_key(right, formula)?;
-        let mut scopes = Vec::new();
-        // Every row of one side joins every row of the other; a side with
-        // parts gives one select per part.
-        for (left_scope, left_fact) in &lefts {
-            for (right_scope, right_fact) in &rights {
-                let mut right_fact = right_fact.clone();
-                let mut combined = match (left_scope.clone(), right_scope.clone()) {
-                    (None, None) => self.unit(Source::Unit.population_key()?),
-                    (Some(scope), None) | (None, Some(scope)) => scope,
-                    (Some(mut combined), Some(other)) => {
-                        // The rows of one population on both sides (a self
-                        // product) are two relations of the select.
-                        let mut other = other;
-                        right_fact = self.fact_of(&right_key, other.rows)?;
-                        let theirs = self.rows(other.rows).clone();
-                        // The rows of the product take the part of the one side
-                        // that has one. With parts on both sides the assumption
-                        // of either would hold of one role only: the rows take
-                        // none, and each role's fact keeps its part on its own
-                        // rows.
-                        match (self.rows(combined.rows).part.clone(), theirs.part.clone()) {
-                            (None, Some(part)) => combined.rows = self.in_part(combined.rows, part),
-                            (Some(_), Some(_)) => combined.rows = self.without_part(combined.rows),
-                            _ => {}
-                        }
-                        let alias = theirs
-                            .alias()
-                            .ok_or_else(|| {
-                                crate::CoreError::Internal("product side without rows".into())
-                            })?
-                            .to_owned();
-                        combined.joins.push(crate::sql::relation::JoinClause::Cross(
-                            From::aliased(theirs.relation.clone(), &alias),
-                        ));
-                        combined.joins.append(&mut other.joins);
-                        combined.conditions.append(&mut other.conditions);
-                        combined.conditions.append(&mut other.read_conditions);
-                        combined.conditions.append(&mut other.local_read_conditions);
-                        combined.guarded_read_conditions = (0, 0);
-                        combined.first_fallible_filter = None;
-                        combined
+        let layout = self.shape(crate::formula::ValueShape::Roles(roles.to_vec()));
+        let mut combinations = vec![(None, Vec::new())];
+        let mut position = 0;
+        for (part, count) in parts {
+            let sides = self.product_side(formula, part, key, position)?;
+            position += count;
+            let extend = |planner: &mut Self, scope, mut fields: Vec<Value>, (side, fact)| -> Result<_> {
+                let scope = planner.cross_product(scope, side)?;
+                if *count == 1 {
+                    fields.push(fact);
+                } else {
+                    for index in 0..*count {
+                        fields.push(planner.field_value(&fact, index, PhysicalType::Variant));
                     }
-                };
-                let mut fields = vec![right_fact];
-                let mut prefix = left_fact.clone();
-                for _ in 2..roles.len() {
-                    fields.push(self.field_value(&prefix, 1, PhysicalType::Variant));
-                    prefix = self.field_value(&prefix, 0, PhysicalType::Variant);
                 }
-                fields.push(prefix);
-                fields.reverse();
-                let fact = self.construct_product(layout, fields);
-                combined.rows = self.bind(combined.rows, key, Binding::Product { fact });
-                scopes.push(combined);
-            }
+                Ok((scope, fields))
+            };
+            combinations = match sides.as_slice() {
+                [] => return Ok(Vec::new()),
+                [side] => combinations.into_iter().map(|(scope, fields)| {
+                    extend(self, scope, fields, side.clone())
+                }).collect::<Result<_>>()?,
+                _ => {
+                    let mut next = Vec::new();
+                    for (scope, fields) in combinations {
+                        for side in &sides {
+                            next.push(extend(self, scope.clone(), fields.clone(), side.clone())?);
+                        }
+                    }
+                    next
+                }
+            };
+        }
+        let mut scopes = Vec::with_capacity(combinations.len());
+        for (scope, fields) in combinations {
+            let mut scope = match scope {
+                Some(scope) => scope,
+                None => self.unit(Source::Unit.population_key()?),
+            };
+            let fact = self.construct_product(layout, fields);
+            scope.rows = self.bind(scope.rows, key, Binding::Product { fact });
+            scopes.push(scope);
         }
         Ok(scopes)
+    }
+
+    fn cross_product(&mut self, left: Option<Scope>, right: Option<Scope>) -> Result<Option<Scope>> {
+        let (mut combined, mut other) = match (left, right) {
+            (Some(left), Some(right)) => (left, right),
+            (left, right) => return Ok(left.or(right)),
+        };
+        let theirs = self.rows(other.rows);
+        let part = theirs.part.clone();
+        let alias = theirs.alias().ok_or_else(|| {
+            crate::CoreError::Internal("product operand without rows".into())
+        })?;
+        combined.joins.push(crate::sql::relation::JoinClause::Cross(
+            From::aliased(theirs.relation.clone(), alias),
+        ));
+        // A part carried by two operands describes only the individual roles.
+        match (self.rows(combined.rows).part.is_some(), part) {
+            (false, Some(part)) => combined.rows = self.in_part(combined.rows, part),
+            (true, Some(_)) => combined.rows = self.without_part(combined.rows),
+            _ => {}
+        }
+        combined.joins.append(&mut other.joins);
+        combined.conditions.append(&mut other.conditions);
+        combined.conditions.append(&mut other.read_conditions);
+        combined.conditions.append(&mut other.local_read_conditions);
+        combined.guarded_read_conditions = (0, 0);
+        combined.first_fallible_filter = None;
+        Ok(Some(combined))
     }
 
     /// The select `scope` over its rows under a new alias.
@@ -419,7 +421,7 @@ impl Planner<'_> {
         formula: &CellFormula,
         side: &Source,
         product: &str,
-        right: bool,
+        position: usize,
     ) -> Result<Vec<(Option<Scope>, Value)>> {
         let side_key = self.population_key(side, formula)?;
         let unit = Source::Unit.population_key()?;
@@ -435,7 +437,7 @@ impl Planner<'_> {
         let mut sides = Vec::new();
         self.product_path.push(ProductRole {
             product: product.to_owned(),
-            right,
+            position,
         });
         let rows = self.rows_of(formula, side, &[]);
         self.product_path.pop();
@@ -1714,19 +1716,15 @@ fn filter_chain(source: Source) -> (Source, Vec<crate::semantic_plan::Expr>) {
     predicates.reverse();
     // The filters of the sides of a product filter its rows: each predicate
     // reads the facts of its own side.
-    if let Source::Product { left, right, roles } = current {
-        let (left, mut left_predicates) = filter_chain(*left);
-        let (right, right_predicates) = filter_chain(*right);
-        left_predicates.extend(right_predicates);
-        left_predicates.extend(predicates);
-        return (
-            Source::Product {
-                left: Box::new(left),
-                right: Box::new(right),
-                roles,
-            },
-            left_predicates,
-        );
+    if let Source::Product { parts, roles } = current {
+        let mut local = Vec::new();
+        let parts = parts.into_iter().map(|(part, count)| {
+            let (part, conditions) = filter_chain(part);
+            local.extend(conditions);
+            (part, count)
+        }).collect();
+        local.extend(predicates);
+        return (Source::Product { parts, roles }, local);
     }
     (current, predicates)
 }

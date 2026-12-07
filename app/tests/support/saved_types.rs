@@ -77,9 +77,7 @@ fn shape(dtype: &Value) -> String {
         }
         Some("product") => {
             let fields = node["fields"].as_array().unwrap();
-            if fields.is_empty() {
-                format!("({} * {})", shape(&node["left"]), shape(&node["right"]))
-            } else if node.get("left").is_none() {
+            if fields.first().is_some_and(|field| field["name"] == "1") {
                 let parts = fields
                     .iter()
                     .enumerate()
@@ -401,17 +399,17 @@ roles.negated=named.details.flag:not_()
 ns.Same=A*A
 local same=ns.Same
 local pair=same:with_namespace(obs)
-pair.left_role=same.left
-pair.right_role=same.right
+pair.left_role=same[1]
+pair.right_role=same[2]
 ns.Nested=(A*B)*A
 local nested=ns.Nested
-nested:with_namespace(obs).nested_role=nested.left.right
+nested:with_namespace(obs).nested_role=nested[2]
 ns.Tagged=A*tq.Number
 local tagged=ns.Tagged
-tagged:with_namespace(obs).tagged=tagged.left.is_null
+tagged:with_namespace(obs).tagged=tagged[1].is_null
 ns.Builtin=tq.Number*tq.String
 local builtin=ns.Builtin
-builtin:with_namespace(obs).floored=builtin.left:floor()
+builtin:with_namespace(obs).floored=builtin[1]:floor()
 local static=tq.product{flag=tq.Bool,missing=(tq.Empty|nil)}
 ns:with_fields_in(tq.file_namespace("static_roles")).Static=static
 ns.Static:with_namespace(obs).static_flag=static.flag
@@ -425,8 +423,8 @@ local outro=row:with_namespace(obs)
 outro.buyer=row.payload.buyer
 outro.seller=row.payload.seller
 outro.nested_amount=row.payload.nested.amount
-outro.paired_left=row.paired.left
-B:with_namespace(obs).paired_right=B:with_namespace(ns).relation.paired.right
+outro.paired_left=row.paired[1]
+B:with_namespace(obs).paired_right=B:with_namespace(ns).relation.paired[2]
 local v=tq.tuple{amount=0,currency='usd',flag=false,note=''}
 local unit=tq.Unit:with_namespace(obs)
 unit.tuple=v
