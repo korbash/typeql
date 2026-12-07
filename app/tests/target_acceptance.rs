@@ -544,8 +544,8 @@ fn c2_saved_basic_calls_recompute_without_consumer_lua() {
         ),
         (
             "i.a:to_string():to_boolean()",
-            "Bool",
-            json!({"tag":"call","name":"cast_boolean"}),
+            "Null | Bool",
+            json!({"tag":"call","name":"parse_boolean"}),
         ),
     ] {
         assert_saved_basic_operation(expression, returns, "call", plan);
