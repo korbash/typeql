@@ -257,19 +257,16 @@ fn image_identity_is_the_tuple_of_its_covering_projections() {
     };
 
     let (days, dtype) = image(&mut e, &mut cells, &key);
-    let roles = match dtype.set_node() {
+    let roles = match dtype.logical_node() {
         Some(crate::sets::Node::Product { fields, .. }) => fields
             .iter()
-            .map(|field| (field.name.clone(), field.path.clone()))
+            .map(|field| field.name.as_str())
             .collect::<Vec<_>>(),
         other => panic!("named image key: {other:?}"),
     };
     assert_eq!(
         roles,
-        [
-            ("country".to_owned(), vec!["left".to_owned()]),
-            ("day".to_owned(), vec!["right".to_owned()])
-        ]
+        ["country", "day"]
     );
     let day_field = prepared(&mut e, &mut cells, &days, &["right"]);
     let country_field = prepared(&mut e, &mut cells, &days, &["left"]);

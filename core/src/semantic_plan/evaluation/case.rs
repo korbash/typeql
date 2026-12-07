@@ -465,6 +465,41 @@ impl FilterConstraints {
     }
 }
 
+/// Exact bounds established by the filters of a SQL row context. The
+/// index is persistent across a chain of filters. Each subject has one
+/// combined bound regardless of the number of filters that mention it.
+#[derive(Clone, Default)]
+pub(crate) struct FilterAssumptions {
+    exact: im::HashMap<TermKey, im::Vector<(Term, Type)>>,
+}
+
+impl FilterAssumptions {
+    pub(crate) fn insert(&mut self, subject: Term, bound: Type) -> Result<()> {
+        let terms = self.exact.entry(FilterConstraints::key(&subject)).or_default();
+        if let Some((_, known)) = terms.iter_mut().find(|(term, _)| term == &subject) {
+            *known = known.restrict(&bound)?;
+        } else {
+            terms.push_back((subject, bound));
+        }
+        Ok(())
+    }
+
+    fn bound(&self, subject: &Term, null: &Type) -> Result<Option<Type>> {
+        let direct = self.exact.get(&FilterConstraints::key(subject))
+            .and_then(|terms| terms.iter().find(|(term, _)| term == subject))
+            .map(|(_, dtype)| dtype.clone());
+        let Term::Project { parent, role } = subject else { return Ok(direct); };
+        let inherited = match self.bound(parent, null)? {
+            Some(dtype) => dtype.role_projection(role, null)?.map(|projection| projection.dtype),
+            None => None,
+        };
+        match (direct, inherited) {
+            (Some(direct), Some(inherited)) => Ok(Some(direct.restrict(&inherited)?)),
+            (direct, inherited) => Ok(direct.or(inherited)),
+        }
+    }
+}
+
 /// Whether an operation reads this input on the same fact as its own value.
 /// Only such inputs inherit a branch's narrowing. Windows, aggregates, images,
 /// top, lookup tables, filters and every operation not listed here read other
@@ -685,6 +720,41 @@ impl Evaluator {
         assumption: &Assumption,
         fetch: &mut Fetch<'_>,
     ) -> Result<Vec<Option<Type>>> {
+        self.types_assuming_bounds(
+            inputs, assumption.part.clone(), assumption.facts.is_some(), fetch,
+            |subject, null| {
+                let Some((parent, bound)) = &assumption.facts else { return Ok(None); };
+                let mut path = Vec::new();
+                if !projection_relative_to(subject, parent, &mut path) { return Ok(None); }
+                let mut dtype = bound.clone();
+                for role in &path {
+                    let Some(projected) = dtype.role_projection(role, null)? else { return Ok(None); };
+                    dtype = projected.dtype;
+                }
+                Ok(Some(dtype))
+            },
+        )
+    }
+
+    /// Retype the shared input graph once under the full population filter.
+    pub(crate) fn types_on_filter(
+        &mut self,
+        inputs: &[CellId],
+        facts: &FilterAssumptions,
+        part: Option<PartPopulation>,
+        fetch: &mut Fetch<'_>,
+    ) -> Result<Vec<Option<Type>>> {
+        self.types_assuming_bounds(inputs, part, true, fetch, |subject, null| facts.bound(subject, null))
+    }
+
+    fn types_assuming_bounds(
+        &mut self,
+        inputs: &[CellId],
+        part: Option<PartPopulation>,
+        has_facts: bool,
+        fetch: &mut Fetch<'_>,
+        bound: impl Fn(&Term, &Type) -> Result<Option<Type>>,
+    ) -> Result<Vec<Option<Type>>> {
         let Some(receiver) = inputs.first() else {
             return Ok(Vec::new());
         };
@@ -697,23 +767,8 @@ impl Evaluator {
             if !seen.insert(id) {
                 continue;
             }
-            let mut path = Vec::new();
-            let relative = match &assumption.facts {
-                Some((subject, assumed)) => {
-                    projection_relative_to(&term(&id, fetch)?, subject, &mut path)
-                        .then_some(assumed)
-                }
-                None => None,
-            };
-            if let Some(assumed) = relative {
-                let mut dtype = Some(assumed.clone());
-                for role in &path {
-                    dtype = match dtype {
-                        Some(dtype) => dtype.role_projection(role, &null)?.map(|role| role.dtype),
-                        None => None,
-                    };
-                }
-                if let Some(dtype) = dtype {
+            if has_facts {
+                if let Some(dtype) = bound(&term(&id, fetch)?, &null)? {
                     types.insert(id, dtype);
                     fixed.insert(id);
                     continue;
@@ -739,7 +794,7 @@ impl Evaluator {
             populations: BTreeMap::new(),
             reachable: true,
             enclosing: None,
-            part: assumption.part.clone(),
+            part,
             assumed: fixed,
         };
         let key = bounds.key()?;

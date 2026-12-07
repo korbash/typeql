@@ -32,6 +32,7 @@ use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
 use crate::lua_boundary::DeclarationLocation;
 use scope::{CteRows, LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use layout::Value;
 
 pub(crate) struct DisplayedPopulation {
@@ -155,9 +156,13 @@ fn compile_view(
         evaluator: crate::module_graph::cell_evaluator()?,
         parameters: Vec::new(),
         shapes: HashMap::new(),
+        field_roles: HashMap::new(),
+        role_names: Vec::new(),
+        role_ids: HashMap::new(),
         stages: Vec::new(),
         stage_indices: HashMap::new(),
         pending_images: HashMap::new(),
+        group_key_reads: HashMap::new(),
         depths: HashMap::new(),
         measures: HashMap::new(),
         window_columns: HashMap::new(),
@@ -184,19 +189,41 @@ fn compile_view(
         key_ranges: HashMap::new(),
         cell_rows: HashMap::new(),
         assumed_types: HashMap::new(),
-        premise_types: HashMap::new(),
         branch_bounds: HashMap::new(),
+        branch_proofs: Vec::new(),
         read_kinds: HashMap::new(),
         type_slots: HashMap::new(),
+        logical_layouts: HashMap::new(),
         layouts: Vec::new(),
     };
     let (mut query, result_columns) = planner.display(root, columns, places, population_place)?;
     let ctes = planner.finish(&mut query)?;
-    let roles = planner.shapes.iter().filter_map(|(shape, id)| match shape {
-        crate::formula::ValueShape::Roles(fields) => Some((*id,
-            fields.iter().map(|field| std::sync::Arc::<str>::from(field.as_str())).collect())),
-        _ => None,
-    }).collect();
+    use crate::{formula::ValueShape, model::FactDomain, semantic_plan::identity::BaseIdentity};
+    let mut roles = super::relation::Roles::default();
+    let mut entity_names = HashMap::<&str, usize>::new();
+    for shape in planner.shapes.keys() {
+        if let ValueShape::Domain(FactDomain::Nominal(BaseIdentity::Declared(key))) = shape {
+            *entity_names.entry(&key.name).or_default() += 1;
+        }
+    }
+    for (shape, id) in &planner.shapes {
+        match shape {
+            ValueShape::Roles(fields) => {
+                roles.fields.insert(*id, fields.iter().map(|field| field.as_str().into()).collect());
+            }
+            ValueShape::Domain(FactDomain::Nominal(base)) => {
+                let name = match base {
+                    BaseIdentity::Builtin(kind) => kind.name().into(),
+                    BaseIdentity::Declared(key) if entity_names[key.name.as_str()] > 1 =>
+                        format!("{}.{}", key.namespace, key.name).into(),
+                    BaseIdentity::Declared(key) => key.name.as_str().into(),
+                };
+                roles.entities.insert(*id, name);
+                roles.domains.insert(base.clone(), *id);
+            }
+        }
+    }
+    roles.names = planner.role_names;
     Ok(CompiledQuery {
         dialect: "snowflake".into(),
         sql: super::relation::print_with_roles(&ctes, &query, &roles, &planner.layouts)?,
@@ -243,11 +270,17 @@ pub(super) struct Planner<'a> {
     parameters: Vec<super::Parameter>,
     /// Interned role lists of products: equal shapes compare equal.
     shapes: HashMap<crate::formula::ValueShape, usize>,
+    field_roles: HashMap<usize, Vec<String>>,
+    role_names: Vec<Arc<str>>,
+    role_ids: HashMap<String, usize>,
     /// Aggregation and window stages: one per grouped population, with its
     /// columns; their CTEs are built when the query is finished.
     stages: Vec<stages::Stage>,
     stage_indices: HashMap<StageKey, usize>,
     pending_images: HashMap<String, usize>,
+    /// Key reads supplied by the row operator, indexed by the expression
+    /// node and row origin that produced them.
+    group_key_reads: HashMap<(RowsId, super::relation::SqlId), usize>,
     depths: HashMap<CellId, usize>,
     measures: HashMap<CellId, (usize, usize)>,
     /// Window values already placed on their population by another reader.
@@ -279,17 +312,18 @@ pub(super) struct Planner<'a> {
     values: HashMap<TranslationKey, Value>,
     translation_keys: HashMap<(CellId, RowsId), TranslationKey>,
     narrowed_inputs: HashMap<(CellId, RowsId), Option<scope::NarrowedRead>>,
-    branch_rows: HashMap<(RowsId, Vec<(CellId, bool)>), RowsId>,
+    branch_rows: HashMap<(RowsId, usize), RowsId>,
     direct_inputs: HashMap<CellId, std::sync::Arc<[CellId]>>,
     cell_types: HashMap<CellId, Option<crate::semantic_plan::Type>>,
     types_on_rows: HashMap<(CellId, RowsId), crate::semantic_plan::Type>,
     key_ranges: HashMap<(CellId, RowsId), crate::semantic_plan::Type>,
     cell_rows: HashMap<CellId, values::CellRows>,
     assumed_types: HashMap<(CellId, *const scope::Part), Option<crate::semantic_plan::Type>>,
-    premise_types: HashMap<(CellId, CellId, bool, Option<*const scope::Part>), Option<crate::semantic_plan::Type>>,
-    branch_bounds: HashMap<(CellId, bool), Option<parts::PredicateBound>>,
+    branch_bounds: HashMap<(CellId, bool), Option<usize>>,
+    branch_proofs: Vec<parts::PredicateBound>,
     read_kinds: HashMap<crate::semantic_plan::Type, Option<layout::ReadKind>>,
     type_slots: HashMap<crate::semantic_plan::Type, usize>,
+    logical_layouts: HashMap<std::sync::Arc<super::relation::TypeLayout>, usize>,
     layouts: Vec<std::sync::Arc<super::relation::TypeLayout>>,
 }
 
@@ -401,17 +435,30 @@ impl Planner<'_> {
     /// The shape of a product with these roles.
     fn shape(&mut self, shape: crate::formula::ValueShape) -> super::relation::Shape {
         let next = self.shapes.len();
-        let arity = match &shape {
-            crate::formula::ValueShape::Roles(roles) => Some(roles.len()),
-            crate::formula::ValueShape::Domain(_) => None,
-        };
-        let index = *self.shapes.entry(shape).or_insert(next);
-        arity.map_or(super::relation::Shape::Identity(index), |arity| {
-            super::relation::Shape::Product {
-                roles: Some(index),
-                arity,
+        match shape {
+            crate::formula::ValueShape::Roles(fields)
+                if fields.iter().enumerate().all(|(index, role)| role == &(index + 1).to_string()) =>
+            {
+                super::relation::Shape::Product { roles: None, arity: fields.len() }
             }
-        })
+            crate::formula::ValueShape::Roles(fields) => {
+                let arity = fields.len();
+                let index = *self.shapes.entry(crate::formula::ValueShape::Roles(fields.clone())).or_insert(next);
+                self.field_roles.entry(index).or_insert(fields);
+                super::relation::Shape::Product { roles: Some(index), arity }
+            }
+            shape => super::relation::Shape::Identity(*self.shapes.entry(shape).or_insert(next)),
+        }
+    }
+
+    fn role_id(&mut self, role: &str) -> usize {
+        if let Some(&known) = self.role_ids.get(role) {
+            return known;
+        }
+        let index = self.role_names.len();
+        self.role_names.push(Arc::from(role));
+        self.role_ids.insert(role.to_owned(), index);
+        index
     }
 
     fn alias(&mut self, prefix: &str) -> String {
@@ -451,28 +498,19 @@ impl Planner<'_> {
         let mut rows = self.rows[id].clone();
         change(&mut rows);
         if let Some(base) = rows.branch_start {
-            let first = self.rows(base).premises.len();
-            if rows.premises.len() <= first {
-                rows.branch_start = None;
-                rows.branch_types = std::sync::Arc::from([]);
-                rows.impossible = false;
-            } else {
-                let base_key = (base, key.1.clone(), key.2.clone());
-                let base = match self.derived.get(&base_key) {
-                    Some(base) => *base,
-                    None => {
-                        let mut base = rows.clone();
-                        base.premises.truncate(first);
-                        base.branch_start = None;
-                        base.branch_types = std::sync::Arc::from([]);
-                        base.impossible = false;
-                        let base = self.add_rows(base);
-                        self.derived.insert(base_key, base);
-                        base
-                    }
-                };
-                rows.branch_start = Some(base);
-            }
+            let base_key = (base, key.1.clone(), key.2.clone());
+            let base = match self.derived.get(&base_key) {
+                Some(base) => *base,
+                None => {
+                    let mut unbranched = rows.clone();
+                    unbranched.premises = self.rows(base).premises.clone();
+                    unbranched.clear_branch();
+                    let base = self.add_rows(unbranched);
+                    self.derived.insert(base_key, base);
+                    base
+                }
+            };
+            rows.branch_start = Some(base);
         }
         let derived = self.add_rows(rows);
         self.derived.insert(key, derived);
@@ -794,7 +832,7 @@ impl Planner<'_> {
                     crate::semantic_plan::identity::BuiltinKind::Null,
                 );
                 let choice = matches!(
-                    dtype.without_null(&null)?.set_node(),
+                    dtype.without_null(&null)?.logical_node(),
                     Some(crate::sets::Node::Union { .. })
                 );
                 if let (Some(part), true) = (self.rows(rows).part.clone(), choice) {
@@ -985,7 +1023,13 @@ impl Planner<'_> {
             *root = root.map_ctes(&forward);
         }
         let mut ctes =
-            std::mem::take(&mut self.reads).finish(&reachable)?;
+            std::mem::take(&mut self.reads).finish(&reachable, |roles| {
+                if roles.is_empty() {
+                    super::relation::Shape::Product { roles: None, arity: 2 }
+                } else {
+                    self.shape(crate::formula::ValueShape::Roles(roles.to_vec()))
+                }
+            })?;
         // A discarded lookup can leave behind a wildcard stage whose read
         // was also discarded. Lower only the stages of the live plan.
         ctes.extend(stages.into_iter()

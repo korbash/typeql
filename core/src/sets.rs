@@ -32,12 +32,27 @@ pub(crate) enum Node<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(from = "WireComponent<T>")]
 pub(crate) struct Component<T = String> {
     pub name: String,
     #[serde(rename = "type")]
     pub dtype: T,
-    #[serde(default)]
-    pub path: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct WireComponent<T> {
+    name: String,
+    #[serde(rename = "type")]
+    dtype: T,
+    // Older saved types include an ordinal path after the field type.
+    #[serde(default, rename = "path")]
+    _path: Vec<String>,
+}
+
+impl<T> From<WireComponent<T>> for Component<T> {
+    fn from(wire: WireComponent<T>) -> Self {
+        Self { name: wire.name, dtype: wire.dtype }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -229,7 +244,6 @@ impl<T> Node<T> {
                         Ok(Component {
                             name: field.name,
                             dtype: map(field.dtype)?,
-                            path: field.path,
                         })
                     })
                     .collect::<Result<_>>()?,
@@ -396,7 +410,6 @@ mod tests {
                 vec![super::Component {
                     name: schema.into(),
                     dtype: left.clone(),
-                    path: vec!["left".into()],
                 }]
             };
             Type::from(super::Node::Product {

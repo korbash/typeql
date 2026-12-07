@@ -27,6 +27,7 @@ pub(super) enum ReadKind {
 pub(super) struct Value {
     pub sql: Sql,
     pub shape: Access,
+    pub layout: Arc<TypeLayout>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -60,6 +61,7 @@ pub(super) struct ProductAccess {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FieldAccess {
+    layout: Arc<TypeLayout>,
     access: Access,
     expression: Sql,
 }
@@ -67,6 +69,7 @@ struct FieldAccess {
 impl ProductAccess {
     fn of(layout: Layout, fields: Vec<Value>) -> Access {
         let fields = fields.into_iter().map(|field| FieldAccess {
+            layout: field.layout,
             access: field.shape,
             expression: field.sql,
         }).collect();
@@ -77,6 +80,7 @@ impl ProductAccess {
         Arc::new(Self {
             layout: self.layout,
             fields: self.fields.iter().cloned().map(|field| FieldAccess {
+                layout: field.layout,
                 access: field.access.without_part_proof(),
                 expression: field.expression,
             }).collect(),
@@ -88,29 +92,23 @@ impl ProductAccess {
 pub(super) struct FactRoutes {
     arms: Arc<[(Sql, Value)]>,
     bases: Arc<[BaseIdentity]>,
-    carries_identity: bool,
+    layout: Arc<TypeLayout>,
     total: bool,
     disjoint: bool,
 }
 
 impl FactRoutes {
-    pub(super) fn new(arms: Vec<(Sql, Value)>, disjoint: bool) -> Self {
+    fn new(arms: Vec<(Sql, Value)>, disjoint: bool, layout: Arc<TypeLayout>) -> Self {
         let mut bases = Vec::new();
-        let mut tagged = false;
-        let mut has_scalar = false;
         let mut total = true;
         for (when, value) in &arms {
-            let found = value.bases();
-            has_scalar |= found.is_empty() && !value.always_null();
-            for base in found {
+            for base in value.bases() {
                 if !bases.contains(&base) { bases.push(base); }
             }
-            tagged |= value.tagged();
             total &= !when.may_raise()
                 && !matches!(&value.shape, Access::Routes(choice) if !choice.total);
         }
-        tagged |= bases.len() > 1 || (has_scalar && !bases.is_empty());
-        Self { arms: arms.into(), bases: bases.into(), carries_identity: tagged, total, disjoint }
+        Self { arms: arms.into(), bases: bases.into(), layout, total, disjoint }
     }
 
     pub(super) fn arms(&self) -> &[(Sql, Value)] { &self.arms }
@@ -121,7 +119,7 @@ impl Access {
     fn tagged(&self) -> bool {
         match self {
             Self::EncodedIdentity => true,
-            Self::Routes(selection) => selection.carries_identity,
+            Self::Routes(selection) => selection.layout.carries_nominal_sort(),
             Self::Product(product) | Self::Fact { base: None, product: Some(product), .. } => {
                 product.fields.iter().any(|field| field.access.tagged())
             }
@@ -141,6 +139,7 @@ impl Access {
                     (when.clone(), value.clone().without_part_proof())
                 }).collect(),
                 selection.disjoint(),
+                selection.layout.clone(),
             ))),
             shape => shape,
         }
@@ -149,10 +148,37 @@ impl Access {
 
 impl Value {
     pub fn plain(sql: Sql) -> Self {
-        Self {
-            sql,
-            shape: Access::Plain,
-        }
+        let layout = if sql.is_literal_null() {
+            Arc::new(TypeLayout::Absent)
+        } else {
+            let present = Arc::new(TypeLayout::Scalar {
+                carrier: sql.physical(), literal: sql.known_literal().cloned(),
+            });
+            if sql.nullable() { Arc::new(TypeLayout::Optional(present)) } else { present }
+        };
+        Self { sql, shape: Access::Plain, layout }
+    }
+
+    pub(super) fn with_sql(mut self, sql: Sql) -> Self {
+        self.sql = sql;
+        self
+    }
+
+    pub(super) fn with_type(mut self, layout: Arc<TypeLayout>) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    pub(super) fn with_access(mut self, shape: Access) -> Self {
+        self.shape = shape;
+        self
+    }
+
+    fn product(sql: Sql, shape: Layout, fields: Vec<Self>) -> Self {
+        let layout = Arc::new(TypeLayout::Product {
+            shape, fields: fields.iter().map(|field| field.layout.clone()).collect(),
+        });
+        Self { sql, shape: ProductAccess::of(shape, fields), layout }
     }
 
     pub fn null() -> Self {
@@ -160,10 +186,7 @@ impl Value {
     }
 
     pub fn unit() -> Self {
-        Self {
-            sql: Sql::value(ValueOp::Product(Layout::Unit), []),
-            shape: ProductAccess::of(Layout::Unit, Vec::new()),
-        }
+        Self::product(Sql::value(ValueOp::Product(Layout::Unit), []), Layout::Unit, Vec::new())
     }
 
     pub fn fact(sql: Sql, base: Option<BaseIdentity>, rows: Option<RowsId>) -> Self {
@@ -176,6 +199,13 @@ impl Value {
             Access::Product(product) => Some(product),
             _ => None,
         };
+        if let Some(base) = &base {
+            if self.layout.nominal_root() != Some(base) {
+                self.layout = Arc::new(TypeLayout::Reference {
+                    base: base.clone(), key: self.layout,
+                });
+            }
+        }
         self.shape = Access::Fact { base, rows, parts: None, product };
         self
     }
@@ -263,7 +293,7 @@ impl Value {
     fn product_field(&self, position: usize, carrier: PhysicalType) -> Self {
         let access = self.product_view().and_then(|product| product.fields.get(position));
         if let Some(field) = access {
-            return Self { sql: field.expression.clone(), shape: field.access.clone() };
+            return Self { sql: field.expression.clone(), shape: field.access.clone(), layout: field.layout.clone() };
         }
         let sql = if self.sql.physical() == PhysicalType::Variant {
                 Sql::value(ValueOp::Field { position, carrier }, [self.sql.clone()])
@@ -275,7 +305,11 @@ impl Value {
         } else {
             Access::Plain
         };
-        Self { sql, shape }
+        let mut value = Self::plain(sql).with_access(shape);
+        if matches!(value.shape, Access::EncodedIdentity) {
+            value.layout = Arc::new(TypeLayout::Encoded);
+        }
+        value
     }
 
     fn product_fields(&self) -> Option<(Layout, Vec<Value>)> {
@@ -307,11 +341,12 @@ impl Value {
                         (guard_sql(when, condition), arm.clone().guard_lookups(condition))
                     }).collect(),
                     selection.disjoint(),
+                    selection.layout.clone(),
                 ))),
                 shape => shape.clone(),
             }
         };
-        Self { sql, shape }
+        Self { sql, shape, layout: self.layout }
     }
 
     pub(super) fn is_present_product(&self) -> bool {
@@ -331,26 +366,65 @@ impl Value {
 impl Planner<'_> {
     /// Intern the role and leaf layout of a value from the semantic type and
     /// the selected physical identity of each reference it can contain.
-    pub(super) fn with_layout(&mut self, mut value: Value, dtype: &Type) -> Result<Value> {
-        if !dtype.has_product_type() {
-            return Ok(value);
+    pub(super) fn with_layout(&mut self, value: Value, dtype: &Type) -> Result<Value> {
+        let logical = self.component_layout(dtype)?;
+        let value = value.with_type(logical);
+        if let Some(layout) = self.selection_layout(dtype)? {
+            Ok(self.layout_value(value, layout))
+        } else {
+            Ok(value)
+        }
+    }
+
+    pub(super) fn selection_layout(&mut self, dtype: &Type) -> Result<Option<usize>> {
+        if !dtype.has_product_type() && !matches!(dtype.logical_node(), Some(Node::Union { .. })) {
+            return Ok(None);
         }
         let index = self.intern_type_layout(dtype)?;
+        Ok((dtype.has_product_type() || self.layouts[index].carries_nominal_sort()).then_some(index))
+    }
+
+    fn layout_value(&self, mut value: Value, index: usize) -> Value {
         if !matches!(value.sql.0.as_ref(), Expression::Value(ValueOp::TypedLayout(known), _) if *known == index) {
             value.sql = Sql::value(ValueOp::TypedLayout(index), [value.sql]);
         }
-        Ok(value)
+        value
+    }
+
+    fn annotate_selection(&mut self, value: Value, declared: Option<usize>) -> Value {
+        let ty = declared.or_else(|| {
+            (value.layout.has_roles() || value.layout.carries_nominal_sort())
+                .then(|| self.intern_layout(value.layout.clone()))
+        });
+        match ty {
+            Some(index) => self.layout_value(value, index),
+            None => value,
+        }
+    }
+
+    pub(super) fn selection_type<'a>(&mut self, values: impl Iterator<Item = &'a Value>, declared: Option<usize>) -> Arc<TypeLayout> {
+        match declared {
+            Some(declared) => self.layouts[declared].clone(),
+            None => TypeLayout::alternatives_of(values.map(|value| value.layout.clone())),
+        }
     }
 
     fn intern_type_layout(&mut self, dtype: &Type) -> Result<usize> {
         if let Some(&known) = self.type_slots.get(dtype) {
             return Ok(known);
         }
-        let layout = self.type_layout(dtype)?;
-        let index = self.layouts.len();
-        self.layouts.push(Arc::new(layout));
+        let layout = Arc::new(self.type_layout(dtype)?);
+        let index = self.intern_layout(layout);
         self.type_slots.insert(dtype.clone(), index);
         Ok(index)
+    }
+
+    fn intern_layout(&mut self, layout: Arc<TypeLayout>) -> usize {
+        *self.logical_layouts.entry(layout.clone()).or_insert_with(|| {
+            let index = self.layouts.len();
+            self.layouts.push(layout);
+            index
+        })
     }
 
     fn component_layout(&mut self, dtype: &Type) -> Result<Arc<TypeLayout>> {
@@ -362,21 +436,20 @@ impl Planner<'_> {
         let null = Type::builtin(BuiltinKind::Null);
         let clean = dtype.without_null(&null)?;
         if clean.is_empty()? { return Ok(TypeLayout::Absent); }
-        let layout = match clean.set_node() {
+        let layout = match clean.logical_node() {
             Some(Node::Union { parts }) => TypeLayout::Union(
                 parts.iter().map(|part| self.component_layout(part)).collect::<Result<_>>()?,
             ),
-            Some(Node::Product { left, right, fields }) => {
-                let (shape, components) = if fields.is_empty() {
-                    (Layout::Product { roles: None, arity: 2 }, vec![left, right])
-                } else {
-                    let roles = fields.iter().map(|field| field.name.clone()).collect();
-                    let shape = self.shape(crate::formula::ValueShape::Roles(roles));
-                    (shape, fields.iter().map(|field| &field.dtype).collect())
-                };
+            _ if clean.has_product_type() => {
+                let roles = clean.product_layout(&null)?.ok_or_else(|| {
+                    crate::CoreError::Internal("a product type has no common role layout".into())
+                })?;
+                let shape = self.shape(crate::formula::ValueShape::Roles(
+                    roles.iter().map(|role| role.name.clone()).collect(),
+                ));
                 TypeLayout::Product {
                     shape,
-                    fields: components.into_iter().map(|field| self.component_layout(field)).collect::<Result<_>>()?,
+                    fields: roles.iter().map(|role| self.component_layout(&role.dtype)).collect::<Result<_>>()?,
                 }
             }
             Some(Node::Literal { value, .. }) => {
@@ -392,7 +465,8 @@ impl Planner<'_> {
                         Some(key) => self.component_layout(&key)?,
                         None => Arc::new(TypeLayout::Scalar { carrier: PhysicalType::Variant, literal: None }),
                     };
-                    TypeLayout::Product { shape: Layout::Identity(self.domain_layout(&base)), fields: vec![field] }
+                    self.domain_layout(&base);
+                    TypeLayout::Reference { base, key: field }
                 } else {
                     TypeLayout::Scalar { carrier: PhysicalType::logical(&clean)?, literal: None }
                 }
@@ -433,20 +507,10 @@ impl Planner<'_> {
             }
             Some(ReadKind::Scalar(kind)) if !value.tagged() => {
                 let sql = scalar::refine(&value.sql, PhysicalType::Variant, *kind, None)?;
-                Ok(Value { sql, shape: value.shape })
+                Ok(value.with_sql(sql))
             }
             _ => Ok(value),
         }
-    }
-
-    /// A named or positional path in the value layout. The source of a
-    /// reference is retained for fields constructed on these rows.
-    pub(super) fn component(&mut self, value: &Value, path: &[String]) -> Value {
-        let mut current = value.clone();
-        for step in path {
-            current = self.field_value(&current, usize::from(step == "right"), PhysicalType::Variant);
-        }
-        current
     }
 
     pub(super) fn field_value(&mut self, value: &Value, position: usize, carrier: PhysicalType) -> Value {
@@ -459,64 +523,129 @@ impl Planner<'_> {
         value.product_field(position, carrier)
     }
 
+    fn role_names(&self, shape: Layout) -> Vec<String> {
+        match shape {
+            Layout::Product { roles: Some(roles), .. } => self.field_roles[&roles].clone(),
+            Layout::Product { roles: None, arity } => (1..=arity).map(|index| index.to_string()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn role_index(&self, shape: Layout, role: &str) -> Option<usize> {
+        match shape {
+            Layout::Product { roles: Some(layout), .. } =>
+                self.field_roles[&layout].iter().position(|name| name == role),
+            Layout::Product { roles: None, arity } =>
+                role.parse::<usize>().ok().and_then(|position| position.checked_sub(1))
+                    .filter(|position| *position < arity),
+            _ => None,
+        }
+    }
+
+    fn role_layout(&self, layout: &TypeLayout, role: &str) -> Arc<TypeLayout> {
+        match layout {
+            TypeLayout::Product { shape, fields } => self.role_index(*shape, role)
+                .map_or_else(|| Arc::new(TypeLayout::Absent), |index| fields[index].clone()),
+            TypeLayout::Union(parts) => TypeLayout::alternatives_of(
+                parts.iter().map(|part| self.role_layout(part, role)),
+            ),
+            TypeLayout::Optional(inner) => TypeLayout::alternatives_of(
+                [self.role_layout(inner, role), Arc::new(TypeLayout::Absent)].into_iter(),
+            ),
+            TypeLayout::Encoded => Arc::new(TypeLayout::Encoded),
+            _ => Arc::new(TypeLayout::Absent),
+        }
+    }
+
+    pub(super) fn role_value(&mut self, value: &Value, role: &str, carrier: PhysicalType) -> Value {
+        if let Access::Routes(selection) = &value.shape {
+            let arms = selection.arms().iter().map(|(when, arm)| {
+                (when.clone(), self.role_value(arm, role, carrier))
+            }).collect();
+            return self.choice(arms, Value::null());
+        }
+        let position = value.product_access().and_then(|(shape, _)| self.role_index(shape, role));
+        if let Some(position) = position {
+            return value.product_field(position, carrier);
+        }
+        if value.sql.physical() != PhysicalType::Variant {
+            return Value::null();
+        }
+        let layout = self.role_layout(&value.layout, role);
+        let base = layout.nominal_root().cloned();
+        let encoded = carrier == PhysicalType::Variant
+            && (layout.carries_nominal_sort() || (base.is_some() && value.tagged()));
+        let role = self.role_id(role);
+        let sql = Sql::value(ValueOp::Role { role, carrier }, [value.sql.clone()]);
+        let field = Value::plain(sql).with_type(layout);
+        if encoded {
+            field.with_access(Access::EncodedIdentity)
+        } else if let Some(base) = base {
+            field.as_fact(Some(base), None)
+        } else {
+            field
+        }
+    }
+
     pub(super) fn construct_product(&mut self, layout: Layout, fields: Vec<Value>) -> Value {
         let sql = Sql::value(ValueOp::Product(layout), fields.iter().map(|field| field.sql.clone()));
-        Value { sql, shape: ProductAccess::of(layout, fields) }
+        Value::product(sql, layout, fields)
     }
 
     pub(super) fn equal_values(&mut self, left: Value, right: Value, negated: bool) -> Result<Sql> {
-        let (left, right) = if [left.sql.physical(), right.sql.physical()].contains(&PhysicalType::Variant)
-            || bases_differ(&left, &right)
-        {
-            self.meet(&left, &right)
+        let dtype = self.selection_type([&left, &right].into_iter(), None);
+        let (left, right) = self.meet(&left, &right);
+        let (left, right, contract) = if [left.physical(), right.physical()].contains(&PhysicalType::Variant) {
+            (left, right, Some(self.intern_layout(dtype)))
         } else {
-            let (left, right) = super::values::scalar_pair(left.sql, right.sql)?;
+            let (left, right) = super::values::scalar_pair(left, right)?;
             let typed = |value: Sql| {
                 if value.is_untyped_null() { return value; }
                 let physical = value.physical();
                 let nullable = value.nullable();
                 value.typed_nullable(physical, nullable)
             };
-            (typed(left), typed(right))
+            (typed(left), typed(right), None)
         };
-        Ok(Sql::value(ValueOp::Equal(negated), [left, right]))
-    }
-
-    pub(super) fn literal_at<'a>(part: &'a Type, path: &[String]) -> Option<&'a crate::datum::Datum> {
-        let mut dtype = part;
-        for side in path {
-            let Some(Node::Product { left, right, .. }) = dtype.set_node() else {
-                return None;
-            };
-            dtype = if side == "left" { left } else { right };
-        }
-        match dtype.set_node() {
-            Some(Node::Literal { value, .. }) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub(super) fn discriminator(parts: &[&Type]) -> Option<Vec<String>> {
-        if parts.len() < 2 {
-            return None;
-        }
-        let Some(Node::Product { fields, .. }) = parts.first()?.set_node() else {
-            return None;
-        };
-        fields.iter().find_map(|field| {
-            let literals = parts
-                .iter()
-                .map(|part| Self::literal_at(part, &field.path))
-                .collect::<Option<HashSet<_>>>()?;
-            (literals.len() == parts.len()).then(|| field.path.clone())
+        let equal = Sql::value(ValueOp::Equal(negated), [left, right]);
+        Ok(match contract {
+            Some(index) => Sql::value(ValueOp::TypedLayout(index), [equal]),
+            None => equal,
         })
+    }
+
+    pub(super) fn role_literal(part: &Type, role: &str) -> Result<Option<crate::datum::Datum>> {
+        let null = Type::builtin(BuiltinKind::Null);
+        let Some(fields) = part.product_layout(&null)? else { return Ok(None); };
+        let Some(field) = fields.iter().find(|field| field.name == role) else { return Ok(None); };
+        Ok(match field.dtype.logical_node() {
+            Some(Node::Literal { value, .. }) => Some(value.clone()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn discriminator(parts: &[&Type]) -> Result<Option<String>> {
+        if parts.len() < 2 {
+            return Ok(None);
+        }
+        let null = Type::builtin(BuiltinKind::Null);
+        let Some(fields) = parts[0].product_layout(&null)? else { return Ok(None); };
+        'roles: for field in fields.iter() {
+            let mut literals = HashSet::new();
+            for part in parts {
+                let Some(literal) = Self::role_literal(part, &field.name)? else { continue 'roles; };
+                if !literals.insert(literal) { continue 'roles; }
+            }
+            return Ok(Some(field.name.clone()));
+        }
+        Ok(None)
     }
 
     pub(super) fn type_matches(&mut self, value: &Value, dtype: &Type) -> Result<Sql> {
         if dtype == &Type::builtin(BuiltinKind::Null) {
             return Ok(value.sql.clone().is_null(false));
         }
-        if let Some(Node::Union { parts }) = dtype.set_node() {
+        if let Some(Node::Union { parts }) = dtype.logical_node() {
             let tests = parts
                 .iter()
                 .map(|part| self.type_matches(value, part))
@@ -526,31 +655,15 @@ impl Planner<'_> {
         if let Some(base) = super::stored::nominal_domain(dtype)? {
             return Ok(self.of_base(value, &base));
         }
-        if let Some(Node::Product { left, right, fields }) = dtype.set_node() {
-            let shape = if fields.is_empty() {
-                crate::sql::relation::Shape::Product {
-                    roles: None,
-                    arity: 2,
-                }
-            } else {
-                self.shape(crate::formula::ValueShape::Roles(
-                    fields.iter().map(|field| field.name.clone()).collect(),
-                ))
-            };
-            let shape = Sql::value(ValueOp::ShapeMatches(shape), [value.sql.clone()]);
-            // With no literal discriminator, the product's typed layout
-            // distinguishes alternatives that share the same role names.
-            let mut tests = vec![shape];
-            if fields.is_empty() {
-                for (side, dtype) in [("left", left), ("right", right)] {
-                    let part = self.component(value, &[side.to_owned()]);
-                    tests.push(self.type_matches(&part, dtype)?);
-                }
-            } else {
-                for field in fields {
-                    let part = self.component(value, &field.path);
-                    tests.push(self.type_matches(&part, &field.dtype)?);
-                }
+        let null = Type::builtin(BuiltinKind::Null);
+        if let Some(fields) = dtype.product_layout(&null)? {
+            let shape = self.shape(crate::formula::ValueShape::Roles(
+                fields.iter().map(|field| field.name.clone()).collect(),
+            ));
+            let mut tests = vec![Sql::value(ValueOp::ShapeMatches(shape), [value.sql.clone()])];
+            for field in fields.iter() {
+                let part = self.role_value(value, &field.name, PhysicalType::Variant);
+                tests.push(self.type_matches(&part, &field.dtype)?);
             }
             return Ok(Sql::predicates(true, true, tests));
         }
@@ -566,7 +679,7 @@ impl Planner<'_> {
             return Ok(Sql::bool(false));
         }
         let refined = scalar::refine(&value.sql, source, physical, None)?;
-        if let Some(Node::Literal { value, .. }) = dtype.set_node() {
+        if let Some(Node::Literal { value, .. }) = dtype.logical_node() {
             return Ok(Sql::value(ValueOp::Equal(false), [refined, crate::sql::literal(value)?]));
         }
         Ok(refined.is_null(true))
@@ -618,6 +731,10 @@ impl Planner<'_> {
     /// A choice between values: each where its condition holds, `fallback`
     /// elsewhere. Facts of several bases carry their bases.
     pub(super) fn choice(&mut self, arms: Vec<(Sql, Value)>, fallback: Value) -> Value {
+        self.choose(arms, fallback, None)
+    }
+
+    pub(super) fn choose(&mut self, arms: Vec<(Sql, Value)>, fallback: Value, declared: Option<usize>) -> Value {
         // A choice with a fact among its alternatives keeps them: a fact is
         // read on the rows where it was found, and carries its base where
         // the other alternatives are of other kinds.
@@ -627,6 +744,7 @@ impl Planner<'_> {
                 Access::Fact { .. } | Access::Routes(_) | Access::EncodedIdentity | Access::Product(_)
             )
         };
+        let layout = self.selection_type(arms.iter().map(|(_, value)| value).chain([&fallback]), declared);
         let facts =
             !arms.is_empty() && (fact(&fallback) || arms.iter().any(|(_, value)| fact(value)));
         if !facts {
@@ -634,7 +752,8 @@ impl Planner<'_> {
                 arms.into_iter().map(|(when, value)| (when, value.sql)),
                 fallback.sql,
             );
-            return Value::plain(sql);
+            let value = Value::plain(sql).with_type(layout);
+            return self.annotate_selection(value, declared);
         }
         let mut alternatives = arms;
         if !fallback.always_null() {
@@ -642,8 +761,8 @@ impl Planner<'_> {
         }
         // Products of the same layout can share one path for each
         // reference field. Keep product presence in the value DAG.
-        if let Some((layout, width)) = alternatives.first().and_then(|(_, value)| value.product_access()) {
-            if alternatives.iter().all(|(_, value)| value.product_access() == Some((layout, width))) {
+        if let Some((shape, width)) = alternatives.first().and_then(|(_, value)| value.product_access()) {
+            if alternatives.iter().all(|(_, value)| value.product_access() == Some((shape, width))) {
                 let mut fields = Vec::new();
                 for position in 0..width {
                     let arms = alternatives.iter().map(|(when, value)| {
@@ -661,7 +780,7 @@ impl Planner<'_> {
                 // back. Keep the missing-product marker separately.
                 let sql = if fields.iter().any(Value::tagged) {
                     let product = Sql::value(
-                        ValueOp::Product(layout),
+                        ValueOp::Product(shape),
                         fields.iter().map(|field| field.sql.clone()),
                     );
                     if original.nullable() {
@@ -672,14 +791,15 @@ impl Planner<'_> {
                 } else {
                     original
                 };
-                return Value { sql, shape: ProductAccess::of(layout, fields) };
+                let value = Value::product(sql, shape, fields).with_type(layout);
+                return self.annotate_selection(value, declared);
             }
         }
-        let mut selection = FactRoutes::new(alternatives, false);
+        let mut selection = FactRoutes::new(alternatives, false, layout);
         if selection.total && selection.arms().iter().any(|(_, value)| matches!(value.shape, Access::Routes(_))) {
-            selection = FactRoutes::new(combine_paths(selection.arms()), true);
+            selection = FactRoutes::new(combine_paths(selection.arms()), true, selection.layout.clone());
         }
-        let tagged = selection.carries_identity;
+        let tagged = selection.layout.carries_nominal_sort();
         let mut branches = Vec::new();
         for (when, value) in selection.arms() {
             branches.push((
@@ -691,10 +811,43 @@ impl Planner<'_> {
                 },
             ));
         }
-        Value {
+        let value = Value {
             sql: Sql::case(branches, Sql::null()),
+            layout: selection.layout.clone(),
             shape: Access::Routes(Arc::new(selection)),
+        };
+        self.annotate_selection(value, declared)
+    }
+
+    /// Choose the first present value as a whole. A payload and its
+    /// nominal sort must select the same operand, including after a read.
+    pub(super) fn coalesce_values(&mut self, values: Vec<Value>, declared: Option<usize>) -> Value {
+        let layout = self.selection_type(values.iter(), declared);
+        if values.iter().all(|value| matches!(value.shape, Access::Plain)) {
+            let value = Value::plain(Sql::value(ValueOp::Coalesce, values.into_iter().map(|value| value.sql))).with_type(layout);
+            return self.annotate_selection(value, declared);
         }
+
+        let tagged = layout.carries_nominal_sort();
+        let arguments = values.iter().map(|value| {
+            if tagged { self.tag(value) } else { value.sql.clone() }
+        }).collect::<Vec<_>>();
+        let sql = Sql::value(ValueOp::Coalesce, arguments);
+        let template = values.iter().find(|value| !value.always_null());
+        let value = match template {
+            Some(template) if template.product_access().is_some_and(|layout| {
+                values.iter().filter(|value| !value.always_null())
+                    .all(|value| value.product_access() == Some(layout))
+            }) => reshaped_layout(template, sql, tagged),
+            _ if tagged => Value::plain(sql).with_access(Access::EncodedIdentity),
+            Some(template) => match template.bases().as_slice() {
+                [base] => Value::fact(sql, Some(base.clone()), None),
+                _ => Value::plain(sql),
+            },
+            None => Value::plain(sql),
+        };
+        let value = value.with_type(layout);
+        self.annotate_selection(value, declared)
     }
 
     /// The identity of the value carrying its base.
@@ -734,30 +887,108 @@ impl Planner<'_> {
     /// a fact of several bases, both carry their bases.
     pub(super) fn meet(&mut self, left: &Value, right: &Value) -> (Sql, Sql) {
         if !left.sql.nullable() && !right.sql.nullable() {
-            if let (Some((_, left_fields)), Some((shape, right_fields))) =
+            if let (Some((left_shape, left_fields)), Some((shape, right_fields))) =
                 (left.product_fields(), right.product_fields())
             {
-                if left_fields.len() == right_fields.len() {
+                if left_shape == shape && left_fields.len() == right_fields.len() {
                     let (left, right): (Vec<_>, Vec<_>) = left_fields.iter().zip(&right_fields)
                         .map(|(left, right)| self.meet(left, right)).unzip();
                     return (Sql::value(ValueOp::Product(shape), left), Sql::value(ValueOp::Product(shape), right));
                 }
             }
         }
-        if left.tagged() || right.tagged() || bases_differ(left, right) {
+        if self.selection_type([left, right].into_iter(), None).carries_nominal_sort() {
             (self.tag(left), self.tag(right))
         } else {
             (left.sql.clone(), right.sql.clone())
         }
     }
 
-    /// The values of the parts of a union, laid out alike.
-    pub(super) fn alike(&mut self, values: &[Value]) -> Vec<Sql> {
-        if alike_tagged(values) {
-            values.iter().map(|value| self.tag(value)).collect()
+    /// A staged key is declared by its writer. Both a writer and a
+    /// candidate reader use that declaration to choose the representation.
+    pub(super) fn write_key(&mut self, value: &Value) -> Sql {
+        self.key_in(value, &value.layout)
+    }
+
+    fn key_in(&mut self, value: &Value, layout: &TypeLayout) -> Sql {
+        if layout.carries_nominal_sort() {
+            self.tag(value)
         } else {
-            values.iter().map(|value| value.sql.clone()).collect()
+            value.sql.clone()
         }
+    }
+
+    pub(super) fn lookup_key(&mut self, probe: &Value, target: &Value) -> Result<Sql> {
+        let mut compatible = Vec::new();
+        let value = self.match_key(probe, &target.layout, &mut compatible)?;
+        Ok(if compatible.is_empty() {
+            value
+        } else {
+            Sql::case([(Sql::predicates(true, true, compatible), value)], Sql::null())
+        })
+    }
+
+    fn match_key(&mut self, probe: &Value, layout: &TypeLayout, compatible: &mut Vec<Sql>) -> Result<Sql> {
+        if layout.carries_nominal_sort() || probe.layout.as_ref() == layout {
+            return Ok(self.key_in(probe, layout));
+        }
+        let plain = match layout {
+            TypeLayout::Optional(inner) => inner.as_ref(),
+            _ => layout,
+        };
+        Ok(match plain {
+            TypeLayout::Reference { base, key } => {
+                if probe.layout.nominal_root() == Some(base) && !probe.layout.carries_nominal_sort() {
+                    return Ok(probe.sql.clone());
+                }
+                compatible.push(Sql::predicates(false, true, [
+                    self.of_base(probe, base),
+                    missing(probe, false),
+                ]));
+                let carrier = match key.as_ref() {
+                    TypeLayout::Scalar { carrier, .. } => *carrier,
+                    _ => PhysicalType::Variant,
+                };
+                self.payload(probe, base, carrier)
+            }
+            TypeLayout::Product { shape: shape @ Layout::Product { .. }, fields }
+                if probe.layout.carries_nominal_sort() => {
+                let role_names = self.role_names(*shape);
+                let mut tests = vec![Sql::value(ValueOp::ShapeMatches(*shape), [probe.sql.clone()])];
+                let projected = role_names.iter().zip(fields).map(|(role, layout)| {
+                    let field = self.role_value(probe, role, PhysicalType::Variant);
+                    self.match_key(&field, layout, &mut tests)
+                }).collect::<Result<Vec<_>>>()?;
+                let value = Sql::value(ValueOp::Product(*shape), projected);
+                let present = missing(probe, true);
+                let matches = Sql::predicates(true, true, tests);
+                // A missing component of a present product is not a
+                // product with every role missing.
+                compatible.push(Sql::predicates(false, true, [missing(probe, false), matches]));
+                Sql::case([(present, value)], Sql::null())
+            }
+            TypeLayout::Scalar { carrier, .. } if probe.sql.physical() == PhysicalType::Variant
+                && *carrier != PhysicalType::Variant => {
+                let carrier = if *carrier == PhysicalType::Int { PhysicalType::Decimal } else { *carrier };
+                scalar::refine(&probe.sql, PhysicalType::Variant, carrier, None)?
+            }
+            _ => self.key_in(probe, layout),
+        })
+    }
+
+    /// Trait of the union's logical type and the corresponding input reads.
+    pub(super) fn union_inputs(&mut self, values: &[Value]) -> (bool, Vec<Sql>) {
+        let dtype = self.selection_type(values.iter(), None);
+        let tagged = dtype.carries_nominal_sort();
+        let declared = (dtype.has_roles() || tagged).then(|| self.intern_layout(dtype.clone()));
+        let inputs = values.iter().map(|value| {
+            let sql = self.key_in(value, &dtype);
+            match declared {
+                Some(index) => Sql::value(ValueOp::TypedLayout(index), [sql]),
+                None => sql,
+            }
+        }).collect();
+        (tagged, inputs)
     }
 
     /// The identity of a fact where it has the base `base`: its payload, or
@@ -805,10 +1036,7 @@ impl Planner<'_> {
                             [tagged.clone()],
                         ),
                         Sql::value(
-                            ValueOp::Field {
-                                position: 0,
-                                carrier,
-                            },
+                            ValueOp::IdentityPayload { carrier, exact: true },
                             [tagged],
                         ),
                     )],
@@ -912,7 +1140,7 @@ fn reshaped_layout(template: &Value, sql: Sql, tagged: bool) -> Value {
                 tagged,
             )
         }).collect();
-        return Value { sql, shape: ProductAccess::of(layout, fields) };
+        return Value::product(sql, layout, fields).with_type(template.layout.clone());
     }
 
     let shape = match &template.shape {
@@ -933,7 +1161,7 @@ fn reshaped_layout(template: &Value, sql: Sql, tagged: bool) -> Value {
         _ if template.tagged() => Access::EncodedIdentity,
         _ => Access::Plain,
     };
-    Value { sql, shape }
+    Value { sql, shape, layout: template.layout.clone() }
 }
 
 /// Whether `value` is missing (`negated`: present): for a choice of facts
@@ -988,14 +1216,14 @@ pub(super) fn projected_keys(
     if let Some((shape, fields)) = value.product_fields() {
         let fields = fields.iter().map(|field| projected_keys(field, at, computed)).collect::<Vec<_>>();
         let sql = Sql::value(ValueOp::Product(shape), fields.iter().map(|field| field.sql.clone()));
-        return Value { sql, shape: ProductAccess::of(shape, fields) };
+        return Value::product(sql, shape, fields).with_type(value.layout.clone());
     }
     if value.sql.as_column().is_some() || value.sql.constant().is_some() {
         return value.clone();
     }
     let name = format!("__typeql_key_{}", computed.len() + 1);
     computed.push((name.clone(), value.sql.clone()));
-    Value { sql: at(&name, &value.sql), shape: value.shape.clone() }
+    value.clone().with_sql(at(&name, &value.sql))
 }
 
 /// The join keys of a lookup of `probe` on the stored key `target`: one
@@ -1008,54 +1236,46 @@ pub(super) struct LookupKeys {
     pub witness: Option<(String, PhysicalType)>,
 }
 
-pub(super) fn lookup_keys(target: &Value, probe: &Value) -> Result<Option<LookupKeys>> {
-    use crate::sql::relation::{JoinKey, Shape};
+pub(super) fn lookup_keys(planner: &mut Planner<'_>, target: &Value, probe: &Value) -> Result<Option<LookupKeys>> {
+    use crate::sql::relation::JoinKey;
 
     fn align(
+        planner: &mut Planner<'_>,
         target: &Value,
         probe: &Value,
         leaves: &mut Vec<(Sql, Sql)>,
         conditions: &mut Vec<Sql>,
-    ) -> bool {
+    ) -> Result<bool> {
         let Some((shape, components)) = target.product_fields() else {
-            leaves.push((target.sql.clone(), probe.sql.clone()));
-            return true;
+            let value = if probe.layout.nominal_root().is_some() || probe.layout.carries_nominal_sort() {
+                planner.match_key(probe, &target.layout, conditions)?
+            } else {
+                probe.sql.clone()
+            };
+            leaves.push((target.sql.clone(), value));
+            return Ok(true);
         };
-        let values = if let Some((_, values)) = probe.product_fields() {
-            if components.len() != values.len() {
-                return false;
+        let values = if let Some((probe_shape, values)) = probe.product_fields() {
+            if shape != probe_shape {
+                return Ok(false);
             }
             values
         } else if probe.sql.physical() == PhysicalType::Variant {
-            // A stored product column is decoded by position. Its
-            // logical roles were checked before the key reaches SQL.
-            let present = Sql::value(ValueOp::ShapeMatches(shape), [probe.sql.clone()]);
-            let present = match shape {
-                Shape::Product { roles: Some(_), arity } => {
-                    let positional = Shape::Product { roles: None, arity };
-                    Sql::predicates(false, true, [
-                        present,
-                        Sql::value(ValueOp::ShapeMatches(positional), [probe.sql.clone()]),
-                    ])
-                }
-                _ => present,
-            };
-            conditions.push(present);
-            (0..components.len())
-                .map(|position| {
-                    Value::plain(Sql::value(
-                        ValueOp::Field { position, carrier: PhysicalType::Variant },
-                        [probe.sql.clone()],
-                    ))
-                })
+            // The input decoder has already mapped stored arrays to
+            // their declared roles. Compare the candidate in those roles.
+            conditions.push(Sql::value(ValueOp::ShapeMatches(shape), [probe.sql.clone()]));
+            planner.role_names(shape).iter()
+                .map(|role| planner.role_value(probe, role, PhysicalType::Variant))
                 .collect()
         } else {
-            return false;
+            return Ok(false);
         };
-        components
-            .iter()
-            .zip(values)
-            .all(|(stored, value)| align(stored, &value, leaves, conditions))
+        for (stored, value) in components.iter().zip(values) {
+            if !align(planner, stored, &value, leaves, conditions)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     let tuple = target.product_access().is_some();
@@ -1065,7 +1285,7 @@ pub(super) fn lookup_keys(target: &Value, probe: &Value) -> Result<Option<Lookup
     let mut pairs = Vec::new();
     let mut keys = Vec::new();
     let mut conditions = Vec::new();
-    if !align(target, probe, &mut pairs, &mut conditions) {
+    if !align(planner, target, probe, &mut pairs, &mut conditions)? {
         return Ok(None);
     }
     for (stored, value) in pairs {
@@ -1144,37 +1364,13 @@ pub(super) fn lookup_keys(target: &Value, probe: &Value) -> Result<Option<Lookup
     }))
 }
 
-/// Whether the values of the parts of a union carry their bases when laid
-/// out alike: facts of several bases.
-pub(super) fn alike_tagged(values: &[Value]) -> bool {
-    let mut bases = Vec::new();
-    for value in values {
-        for base in value.bases() {
-            if !bases.contains(&base) {
-                bases.push(base);
-            }
-        }
-    }
-    bases.len() > 1 || values.iter().any(Value::tagged)
-}
-
-/// Whether two values are facts of different bases: equal payloads are
-/// different facts.
-pub(super) fn bases_differ(left: &Value, right: &Value) -> bool {
-    let (left, right) = (left.bases(), right.bases());
-    !left.is_empty()
-        && !right.is_empty()
-        && left
-            .iter()
-            .chain(&right)
-            .any(|base| !left.contains(base) || !right.contains(base))
-}
-
 /// Whether a value is null on every row.
 pub(super) fn always_null(value: &Sql) -> bool {
     use crate::sql::relation::Expression;
     match value.0.as_ref() {
-        Expression::Value(ValueOp::Scalar { .. }, parts) => always_null(&parts[0]),
+        Expression::Value(ValueOp::Scalar { .. } | ValueOp::TypedLayout(_), parts) => {
+            always_null(&parts[0])
+        }
         // A choice all of whose results are null.
         Expression::Value(ValueOp::Case, arms) if !arms.is_empty() => arms
             .iter()

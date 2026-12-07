@@ -1,0 +1,8 @@
+local probes = tq.use("layout_round2_probes")
+local s = tq.namespace("layout_round2_fields")
+local storage = tq.file_namespace("storage")
+local output = tq.file_namespace("output")
+tq.use(s)
+tq.set_default_namespace(s)
+local base = tq.use("probe_support").build(s, storage)
+return probes.build(output, base, "image")

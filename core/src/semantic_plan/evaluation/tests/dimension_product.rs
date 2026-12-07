@@ -7,13 +7,10 @@ fn product(
     named: bool,
 ) -> CellId {
     let fields = if named {
-        [("buyer", "left"), ("seller", "right")]
-            .into_iter()
-            .enumerate()
-            .map(|(index, (name, path))| crate::sets::Component {
+        ["buyer", "seller"].into_iter().enumerate()
+            .map(|(index, name)| crate::sets::Component {
                 name: name.into(),
                 dtype: index,
-                path: vec![path.into()],
             })
             .collect()
     } else {

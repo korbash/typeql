@@ -387,7 +387,7 @@ fn witnesses(source: &ResolvedSource) -> Vec<Type> {
 fn nominal_witnesses(domain: &Type) -> Vec<Type> {
     match domain {
         Type::Base(_) => vec![domain.clone()],
-        Type::Set(_) => match domain.set_node() {
+        Type::Set(_) => match domain.logical_node() {
             Some(crate::sets::Node::Union { parts }) => {
                 parts.iter().flat_map(nominal_witnesses).collect()
             }

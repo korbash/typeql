@@ -555,23 +555,8 @@ fn cold_product_construction_retains_owned_cells_across_commit() {
             ) => {
                 assert_eq!(plan.shape, MetricShape::Scalar);
                 assert_eq!(name, "tuple");
-                // A three-field tuple lowers to tuple(tuple(amount, flag), note).
-                let [Expr::Node(left), note] = arguments.as_slice() else {
-                    panic!("expected binary outer tuple");
-                };
-                let Expression {
-                    kind:
-                        ExpressionKind::Call {
-                            name, arguments, ..
-                        },
-                    ..
-                } = left.as_ref()
-                else {
-                    panic!("expected nested tuple");
-                };
-                assert_eq!(name, "tuple");
-                let [amount, flag] = arguments.as_slice() else {
-                    panic!("expected binary inner tuple")
+                let [amount, flag, note] = arguments.as_slice() else {
+                    panic!("expected three roles");
                 };
                 assert_eq!(
                     [literal(amount), literal(flag), literal(note)],

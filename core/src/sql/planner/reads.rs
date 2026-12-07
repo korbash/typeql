@@ -152,7 +152,7 @@ fn select_parts(
 /// alternatives of its declared union whose discriminator meets `values`.
 fn part_facts(declared: &Type, roles: &[String], values: &Type, null: &Type) -> Result<Type> {
     use crate::sets::Node;
-    let Some(Node::Union { parts }) = declared.set_node() else {
+    let Some(Node::Union { parts }) = declared.logical_node() else {
         return declared.restrict_projection(roles, values, null);
     };
     let mut facts = Type::empty();

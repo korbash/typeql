@@ -6,7 +6,7 @@ use super::layout::{ReadKind, Access, Value};
 use super::{defect, guard, unsupported, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
 use crate::semantic_plan::values::{Completed, Value as Plan};
-use crate::semantic_plan::Expr;
+use crate::semantic_plan::{identity::BuiltinKind, Expr, Type};
 use crate::sql::relation::{Binary, Call, Expression, Literal, NativeOp, Unary, ValueOp};
 use crate::sql::{scalar, scalar::PhysicalType, ParameterRole, Sql};
 use crate::storage::{CellFormula, CellId};
@@ -48,10 +48,11 @@ impl Planner<'_> {
     ) -> Result<Value> {
         match &value.value {
             Plan::Metric(plan) => {
-                let translated = self.expr(formula, &plan.expression, rows)?;
                 let crate::semantic_plan::values::StaticType::Metric(dtype) = &value.r#type else {
-                    return Ok(translated);
+                    return self.expr(formula, &plan.expression, rows);
                 };
+                let layout = self.selection_layout(&dtype.result)?;
+                let translated = self.expr_as(formula, &plan.expression, rows, None, layout)?;
                 self.with_layout(translated, &dtype.result)
             }
             Plan::Literal { expression } => self.expr(formula, expression, rows),
@@ -96,7 +97,8 @@ impl Planner<'_> {
         match access {
             CellRows::Constant => TranslationRows::Constant,
             CellRows::Read(key) if !current.pending_population_guard
-                && current.premises.is_empty() && current.alias().is_some()
+                && current.premises.is_empty() && current.branch_start.is_none()
+                && current.alias().is_some()
                 && matches!(current.binding(key), Some(Binding::Read { .. })) =>
             {
                 TranslationRows::Input(current.origin.expect("interned rows"))
@@ -219,7 +221,7 @@ impl Planner<'_> {
         // Scalar, already typed pointwise cells keep their existing read.
         // A union or reference needs a carrier in the reader before its
         // alternatives or access path are translated.
-        if !matches!(clean.set_node(), Some(crate::sets::Node::Union { .. }))
+        if !matches!(clean.logical_node(), Some(crate::sets::Node::Union { .. }))
             && super::stored::nominal_domain(&clean)?.is_none()
             && !matches!(&value.value, Plan::Metric(plan)
                 if matches!(&plan.expression, Expr::Node(node) if node.meta.product_field.is_some()))
@@ -237,30 +239,38 @@ impl Planner<'_> {
         dtype: &crate::semantic_plan::Type,
     ) -> Result<Value> {
         let kind = self.read_kind(dtype)?;
+        let layout = self.selection_layout(dtype)?;
         match (&value.value, &kind) {
-            (Plan::Metric(plan), Some(kind)) => self.expr_as(formula, &plan.expression, rows, Some(kind)),
+            (Plan::Metric(plan), _) if kind.is_some() || layout.is_some() => {
+                let translated = self.expr_as(formula, &plan.expression, rows, kind.as_ref(), layout)?;
+                self.with_layout(translated, dtype)
+            }
             _ => self.metric(formula, value, rows),
         }
     }
 
-    fn expr_as(&mut self, formula: &CellFormula, expr: &Expr, rows: RowsId, kind: Option<&ReadKind>) -> Result<Value> {
-        if kind.is_none() { return self.expr(formula, expr, rows); }
+    fn expr_as(&mut self, formula: &CellFormula, expr: &Expr, rows: RowsId,
+        kind: Option<&ReadKind>, layout: Option<usize>,
+    ) -> Result<Value> {
+        if kind.is_none() && layout.is_none() { return self.expr(formula, expr, rows); }
         if let Expr::Node(node) = expr {
             match &node.kind {
-                ExpressionKind::Case { branches, default } => return self.case(formula, branches, default, rows, kind),
-                ExpressionKind::Coalesce { arguments } if matches!(kind, Some(ReadKind::Scalar(_))) => {
-                    let mut values = Vec::new();
-                    for argument in arguments {
-                        values.push(self.expr_as(formula, argument, rows, kind)?.sql);
-                    }
-                    return Ok(Value::plain(Sql::value(ValueOp::Coalesce, values)));
+                ExpressionKind::Case { branches, default } => return self.case(formula, branches, default, rows, kind, layout),
+                ExpressionKind::Coalesce { arguments } => {
+                    let values = arguments.iter().map(|argument| {
+                        self.expr_as(formula, argument, rows, kind, None)
+                    }).collect::<Result<Vec<_>>>()?;
+                    return Ok(self.coalesce_values(values, layout));
                 }
                 ExpressionKind::Call { arguments, .. } if node.meta.product_field.is_some() => {
                     if let (Some(ReadKind::Scalar(carrier)), Some(field), [product]) =
                         (kind, node.meta.product_field, arguments.as_slice())
                     {
                         let product = self.expr(formula, product, rows)?;
-                        let projected = self.field_value(&product, field.position, *carrier);
+                        let projected = match &node.meta.field_name {
+                            Some(role) => self.role_value(&product, role, *carrier),
+                            None => self.field_value(&product, field.position, *carrier),
+                        };
                         return self.read_kind_value(projected, kind);
                     }
                 }
@@ -361,7 +371,7 @@ impl Planner<'_> {
                     PhysicalType::Variant => current.logical("value"),
                     physical => current.at("value", physical, false),
                 };
-                Ok(match group {
+                let fact = match group {
                     // The value keeps the shape of the key it was grouped by.
                     Some(group) => {
                         let value = super::layout::reshaped(&group, sql);
@@ -372,7 +382,11 @@ impl Planner<'_> {
                         }
                     }
                     None => Value::fact(sql, current.domain.clone(), None),
-                })
+                };
+                if let (Some(origin), Some(stage)) = (current.origin, current.image_stage) {
+                    self.group_key_reads.insert((origin, fact.sql.1), stage);
+                }
+                Ok(fact)
             }
             Some(super::scope::Binding::Recovered { fields, .. }) => {
                 // A fact that is the value of its key: the tuple of its fields.
@@ -384,7 +398,10 @@ impl Planner<'_> {
                         };
                         projections.push((path, self.cell(decoded, rows)?));
                     }
-                    return Ok(fact_tuple(self, projections)?
+                    let dtype = current.recovered_type.as_ref().ok_or_else(|| {
+                        crate::CoreError::Internal("recovered projections without their fact type".into())
+                    })?;
+                    return Ok(fact_tuple(self, dtype, projections)?
                         .as_fact(current.domain.clone(), Some(rows))
                         .from_part(current.part.as_deref()));
                 }
@@ -533,7 +550,10 @@ impl Planner<'_> {
                     };
                     let product = self.expr(formula, product, rows)?;
                     let carrier = node.meta.physical_type.unwrap_or(PhysicalType::Variant);
-                    self.field_value(&product, field.position, carrier)
+                    match &node.meta.field_name {
+                        Some(role) => self.role_value(&product, role, carrier),
+                        None => self.field_value(&product, field.position, carrier),
+                    }
                 } else if name == crate::sql::SHAPE_MATCHES {
                     // Whether a union value is of one alternative shape.
                     let [operand] = arguments.as_slice() else {
@@ -589,14 +609,13 @@ impl Planner<'_> {
                 Value::plain(super::layout::missing(&operand, node.meta.negated))
             }
             ExpressionKind::Coalesce { arguments } => {
-                let mut values = Vec::new();
-                for argument in arguments {
-                    values.push(self.sql(formula, argument, rows)?);
-                }
-                Value::plain(Sql::value(ValueOp::Coalesce, values))
+                let values = arguments.iter().map(|argument| {
+                    self.expr(formula, argument, rows)
+                }).collect::<Result<Vec<_>>>()?;
+                self.coalesce_values(values, None)
             }
             ExpressionKind::Case { branches, default } => {
-                return self.case(formula, branches, default, rows, None)
+                return self.case(formula, branches, default, rows, None, None)
             }
             ExpressionKind::Parameter { name } => {
                 self.parameter(parameter(name, name, &node.meta, ParameterRole::Value))?;
@@ -707,31 +726,37 @@ impl Planner<'_> {
         default: &Expr,
         rows: RowsId,
         kind: Option<&ReadKind>,
+        layout: Option<usize>,
     ) -> Result<Value> {
         let (branches, default) = match self.rows(rows).part.clone() {
             Some(part) => self.part_branches(formula, branches, default, &part, rows)?,
             None => (branches.iter().collect(), default),
         };
-        let mut outer: Option<std::sync::Arc<crate::sql::relation::Guard>> = None;
-        let mut arms = Vec::new();
+        let mut prefix = None;
+        let mut planned_tests = 0;
+        let mut arms: Vec<(Sql, Value)> = Vec::new();
         let mut remaining = rows;
         for branch in branches {
             if self.rows(remaining).impossible { break; }
             let selected = self.branch_premise(remaining, &branch.when, true)?;
             if self.rows(selected).impossible { continue; }
-            let when = self.sql(formula, &branch.when, remaining)?;
-            let when = match &outer {
-                Some(guard) => guard::guard_sql(&when, &guard.condition()),
-                None => when,
-            };
-            arms.push((when.clone(), self.expr_as(formula, &branch.then_value, selected, kind)?));
+            let mut when = self.sql(formula, &branch.when, remaining)?;
+            if when.has_fallible_lookup() {
+                for (earlier, _) in &arms[planned_tests..] {
+                    prefix = Some(guard::reject(prefix, earlier));
+                }
+                planned_tests = arms.len();
+                if let Some(prefix) = &prefix {
+                    when = guard::guard_sql(&when, prefix);
+                }
+            }
+            arms.push((when, self.expr_as(formula, &branch.then_value, selected, kind, None)?));
             remaining = self.branch_premise(remaining, &branch.when, false)?;
-            outer = Some(guard::branch(outer.as_ref(), &when, false));
         }
         let mut otherwise = if self.rows(remaining).impossible {
             Value::null()
         } else {
-            self.expr_as(formula, default, remaining, kind)?
+            self.expr_as(formula, default, remaining, kind, None)?
         };
         if arms.is_empty() {
             return Ok(otherwise);
@@ -795,7 +820,7 @@ impl Planner<'_> {
                 )));
             }
         }
-        Ok(self.choice(arms, otherwise))
+        Ok(self.choose(arms, otherwise, layout))
     }
 
     /// `left operator right`. Facts compare by base and identity; values of
@@ -953,31 +978,42 @@ pub(super) fn parameter<E, P, S>(
     }
 }
 
-/// The tuple whose components at `path`s (`left`/`right` steps) are the
-/// values; a value at the empty path is the whole fact.
-fn fact_tuple(planner: &mut Planner<'_>, projections: Vec<(Vec<String>, Value)>) -> Result<Value> {
+/// Rebuild a fact from its stored projections. Old binding records use
+/// binary paths, so match those paths to the roles of the declared type
+/// before constructing a value in the SQL plan.
+fn fact_tuple(
+    planner: &mut Planner<'_>,
+    dtype: &Type,
+    projections: Vec<(Vec<String>, Value)>,
+) -> Result<Value> {
     if let [(path, value)] = projections.as_slice() {
         if path.is_empty() {
             return Ok(value.clone());
         }
     }
-    let (mut left, mut right) = (Vec::new(), Vec::new());
-    for (mut path, value) in projections {
-        if path.is_empty() {
-            return defect("key projections of different depths");
+    let null = Type::builtin(BuiltinKind::Null);
+    let roles = dtype.product_layout(&null)?.ok_or_else(|| {
+        crate::CoreError::Internal("recovered key projections without common product roles".into())
+    })?;
+    let shape = planner.shape(crate::formula::ValueShape::Roles(
+        roles.iter().map(|role| role.name.clone()).collect(),
+    ));
+    let mut fields = Vec::new();
+    for (index, role) in roles.iter().enumerate() {
+        let saved = crate::semantics::packed_component(index, roles.len());
+        let mut components = Vec::new();
+        for (path, value) in &projections {
+            if let Some(tail) = path.strip_prefix(saved.as_slice()) {
+                components.push((tail.to_vec(), value.clone()));
+            } else if saved.starts_with(path) && !path.is_empty() {
+                // A stored left prefix may already provide several
+                // positions of a positional product.
+                let field = planner.role_value(value, &role.name, PhysicalType::Variant);
+                components.push((Vec::new(), field));
+            }
         }
-        match path.remove(0).as_str() {
-            "left" => left.push((path, value)),
-            "right" => right.push((path, value)),
-            _ => return defect("key projection of another shape"),
-        }
+        if components.is_empty() { return defect("missing recovered product role"); }
+        fields.push(fact_tuple(planner, &role.dtype, components)?);
     }
-    if left.is_empty() || right.is_empty() {
-        return defect("key projections without both sides");
-    }
-    let left = fact_tuple(planner, left)?;
-    let right = fact_tuple(planner, right)?;
-    let shape = crate::sql::relation::Shape::Product { roles: None, arity: 2 };
-    Ok(planner.construct_product(shape, vec![left, right]))
+    Ok(planner.construct_product(shape, fields))
 }
-

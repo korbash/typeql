@@ -321,7 +321,7 @@ impl Store {
             }
             dtype = match dtype.refinement_parent() {
                 Some(parent) => parent,
-                None => match dtype.set_node() {
+                None => match dtype.logical_node() {
                     Some(Node::Literal { primitive, .. }) => primitive,
                     _ => return Ok(None),
                 },

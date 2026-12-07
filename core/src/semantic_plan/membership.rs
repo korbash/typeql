@@ -93,26 +93,10 @@ pub(crate) fn build(check: &Check, raw: &Expr, populations: &[Population]) -> Re
             }
             value
         }
-        Check::Project { input, path, check } => {
+        Check::Project { input, role, check } => {
             let null = Type::builtin(super::identity::BuiltinKind::Null);
-            let (field, _) = super::product::project(raw.clone(), input, path, &null)?;
+            let field = super::product::project_role(raw.clone(), input, role, &null)?;
             build(check, &field, populations)?
-        }
-        Check::Product { input, left, right } => {
-            let null = Type::builtin(super::identity::BuiltinKind::Null);
-            let component = |side: &str, check: &Check| {
-                let (field, _) =
-                    super::product::project(raw.clone(), input, &[side.to_owned()], &null)?;
-                build(check, &field, populations)
-            };
-            node(Expression {
-                meta: Metadata::default(),
-                kind: ExpressionKind::Boolean {
-                    operator: Operator::And,
-                    left: component("left", left)?,
-                    right: component("right", right)?,
-                },
-            })
         }
         Check::Integer => equal(raw.clone(), Expr::call("floor", vec![raw.clone()])),
         Check::Parse(parser) => match parser {

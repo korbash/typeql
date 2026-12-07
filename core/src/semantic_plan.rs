@@ -228,7 +228,7 @@ pub(crate) fn binary(
 /// one scalar carrier is not proven nonzero.
 pub(crate) fn nonzero(dtype: &Type) -> Result<bool, crate::CoreError> {
     let value = dtype.without_null(&Type::builtin(identity::BuiltinKind::Null))?;
-    let carrier = match value.set_node() {
+    let carrier = match value.logical_node() {
         Some(crate::sets::Node::Literal { primitive, .. }) => primitive.carrier(),
         _ => value.carrier(),
     };

@@ -164,8 +164,10 @@ pub(super) enum ValueOp {
         position: usize,
         carrier: PhysicalType,
     },
-    /// Display reads the identity payload whether its base tag is explicit or implicit.
-    IdentityPayload(PhysicalType),
+    /// Read the stored key. A domain-specific reader uses its own carrier;
+    /// display can widen keys that share a common scalar representation.
+    Role { role: usize, carrier: PhysicalType },
+    IdentityPayload { carrier: PhysicalType, exact: bool },
     Variant,
     Case,
     Coalesce,
@@ -340,7 +342,7 @@ impl ValueOp {
             Self::Product(_) => (P::Variant, false),
             Self::Identity(_) => (P::Variant, any_null()),
             Self::ShapeMatches(_) => (P::Bool, false),
-            Self::Field { carrier, .. } | Self::IdentityPayload(carrier) => (carrier, true),
+            Self::Field { carrier, .. } | Self::Role { carrier, .. } | Self::IdentityPayload { carrier, .. } => (carrier, true),
             Self::Variant | Self::Decode { .. } => (P::Variant, any_null()),
             Self::Case => {
                 let (fallback, arms) = args.split_last().unwrap();
@@ -723,6 +725,7 @@ impl Sql {
         Self::value(ValueOp::Null, [])
     }
 
+    #[cfg(test)]
     pub(super) fn product(values: impl IntoIterator<Item = Self>) -> Self {
         let values = values.into_iter().collect::<Vec<_>>();
         Self::value(
@@ -1023,50 +1026,20 @@ impl std::convert::From<&Sql> for Sql {
 
 #[path = "flat.rs"]
 mod flat;
-pub(super) use flat::TypeLayout;
+pub(super) use flat::{Roles, TypeLayout};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(super) struct Guard {
-    pub(super) outer: Option<Arc<Guard>>,
-    pub(super) test: GuardTest,
-}
+pub(super) struct Guard(pub(super) GuardTest);
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum GuardTest {
-    Branch { when: Sql, selected: bool },
     Condition(Sql),
 }
 
 impl Guard {
     pub(super) fn condition(&self) -> Sql {
-        let test = match &self.test {
-            GuardTest::Branch { when, selected } => {
-                // A null condition does not select the branch.
-                let test = if when.nullable() {
-                    Sql::value(
-                        ValueOp::Coalesce,
-                        [when.clone(), Sql::bool(false).typed(PhysicalType::Bool)],
-                    )
-                } else {
-                    when.clone()
-                };
-                if *selected {
-                    test
-                } else {
-                    Sql::unary(Unary::Not, test, false)
-                }
-            }
-            GuardTest::Condition(condition) => condition.clone(),
-        };
-        if let Some(outer) = &self.outer {
-            Sql::case(
-                [(outer.condition(), test)],
-                Sql::bool(false).typed(PhysicalType::Bool),
-            )
-
-        } else {
-            test
-        }
+        let GuardTest::Condition(condition) = &self.0;
+        condition.clone()
     }
 }
 
@@ -1737,289 +1710,6 @@ impl DistinctInputs {
     }
 }
 
-struct ForwardingProjection {
-    source: String,
-    columns: HashMap<String, String>,
-}
-
-/// Remove projection-only CTEs, share equal lookups and let consumers reuse
-/// a single output for each repeated aggregate.
-fn simplify_sources(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
-    fn rewrite(query: Query, forward: &HashMap<String, ForwardingProjection>) -> Query {
-        let mut select = match query.0.as_ref() {
-            Node::Union { inputs, all } => {
-                return Query::union(
-                    inputs
-                        .iter()
-                        .cloned()
-                        .map(|q| rewrite(q, forward))
-                        .collect(),
-                    *all,
-                );
-            }
-            Node::Select(select) => select.clone(),
-        };
-        let mut columns = HashMap::<String, &HashMap<String, String>>::new();
-        let mut aliases = HashMap::<String, String>::new();
-        let mut lookups = HashMap::<(RelationRef, Vec<JoinKey>, bool), String>::new();
-        let replace = |from: &mut From, columns: &mut HashMap<String, _>| {
-            if let (RelationRef::Cte(name), Some(alias)) = (&from.relation, &from.alias) {
-                if let Some(mapping) = forward.get(name) {
-                    columns.insert(alias.clone(), &mapping.columns);
-                    from.relation = RelationRef::Cte(mapping.source.clone());
-                }
-            }
-        };
-        let map_column = |column: &ColumnRef,
-                          columns: &HashMap<String, &HashMap<String, String>>,
-                          aliases: &HashMap<String, String>| {
-            let name = columns
-                .get(&column.relation)
-                .and_then(|map| map.get(&column.name));
-            let alias = aliases.get(&column.relation);
-            (name.is_some() || alias.is_some()).then(|| {
-                column.at(
-                    alias.unwrap_or(&column.relation),
-                    name.unwrap_or(&column.name),
-                )
-            })
-        };
-        // A wildcard also observes the CTE's output names and order.
-        if (forward.is_empty() && select.joins.len() < 2)
-            || select
-                .projection
-                .iter()
-                .any(|expr| matches!(expr.0.as_ref(), Expression::AllColumns(_)))
-        {
-            return query;
-        }
-        if let Some(from) = &mut select.from {
-            replace(from, &mut columns);
-        }
-        select.joins.retain_mut(|join| {
-            let JoinClause::Equal {
-                target,
-                keys,
-                inner,
-            } = join
-            else {
-                let target = match join {
-                    JoinClause::Cross(target) | JoinClause::Temporal { target, .. } => target,
-                    JoinClause::Equal { .. } => unreachable!(),
-                };
-                replace(target, &mut columns);
-                return true;
-            };
-            replace(target, &mut columns);
-            let alias = target.alias.as_ref().unwrap();
-            for key in &mut *keys {
-                let map = |column: &ColumnRef| map_column(column, &columns, &aliases);
-                key.probe.map_columns(&map);
-                if let Some(name) = columns.get(alias).and_then(|map| map.get(&key.column)) {
-                    key.column.clone_from(name);
-                }
-            }
-            let identity = (target.relation.clone(), keys.clone(), *inner);
-            if let Some(previous) = lookups.get(&identity) {
-                aliases.insert(alias.clone(), previous.clone());
-                false
-            } else {
-                lookups.insert(identity, alias.clone());
-                true
-            }
-        });
-        // Process expressions after all join aliases have been resolved.
-        // A join probe has already been mapped in input order.
-        let joins = std::mem::take(&mut select.joins);
-        let projection_names = select
-            .projection
-            .iter()
-            .map(|expr| expr.as_column().map(|column| column.name.clone()))
-            .collect::<Vec<_>>();
-        select.expressions_mut(|expr| {
-            expr.map_columns(&|column| map_column(column, &columns, &aliases))
-        });
-        for (expr, name) in select.projection.iter_mut().zip(projection_names) {
-            if let Some(name) = name {
-                if expr.output_name().is_some_and(|mapped| mapped != name) {
-                    *expr = expr.clone().aliased(&name);
-                }
-            }
-        }
-        select.joins = joins;
-        select.query()
-    }
-
-    fn forwarding(query: &Query) -> Option<ForwardingProjection> {
-        let Node::Select(select) = query.0.as_ref() else {
-            return None;
-        };
-        let From {
-            relation: RelationRef::Cte(source),
-            alias: Some(alias),
-        } = select.from.as_ref()?
-        else {
-            return None;
-        };
-        if select.shared_rows || select.distinct || !select.joins.is_empty() || !select.clauses.is_empty() {
-            return None;
-        }
-        let columns = select
-            .projection
-            .iter()
-            .map(|projection| {
-                let name = projection.output_name()?;
-                let value = match projection.0.as_ref() {
-                    Expression::Alias { value, .. } => value,
-                    _ => projection,
-                };
-                let reference = value.as_column()?;
-                (reference.relation == *alias).then(|| (name.to_owned(), reference.name.clone()))
-            })
-            .collect::<Option<HashMap<_, _>>>()?;
-        Some(ForwardingProjection {
-            source: source.clone(),
-            columns,
-        })
-    }
-
-    fn repeated_aggregates(name: &str, query: &Query) -> Option<ForwardingProjection> {
-        let Node::Select(select) = query.0.as_ref() else {
-            return None;
-        };
-        let mut seen = HashMap::<&Sql, &str>::new();
-        let mut columns = HashMap::new();
-        for projection in &select.projection {
-            let Expression::Alias { name, value } = projection.0.as_ref() else {
-                continue;
-            };
-            if matches!(value.0.as_ref(), Expression::GroupAggregate(_)) {
-                let canonical = *seen.entry(value).or_insert(name);
-                if canonical != name {
-                    columns.insert(name.clone(), canonical.to_owned());
-                }
-            }
-        }
-        (!columns.is_empty()).then(|| ForwardingProjection {
-            source: name.into(),
-            columns,
-        })
-    }
-
-    let mut forward = HashMap::new();
-    let mut result = Vec::new();
-    for (name, query) in ctes {
-        let query = rewrite(query, &forward);
-        if let Some(projection) = forwarding(&query).or_else(|| repeated_aggregates(&name, &query))
-        {
-            forward.insert(name.clone(), projection);
-        }
-        // A wildcard or an unaliased consumer may still need this CTE.
-        result.push((name, query));
-    }
-    (result, rewrite(output, &forward))
-}
-
-/// A grouped image and measures can read one grouped relation. If a
-/// lookup on that relation uses the current row's own key, its match exists.
-fn reuse_input_lookup(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
-    fn rewrite(query: Query, inputs: &HashMap<String, Query>) -> Query {
-        let mut select = match query.0.as_ref() {
-            Node::Union { inputs: parts, all } => {
-                return Query::union(
-                    parts
-                        .iter()
-                        .cloned()
-                        .map(|part| rewrite(part, inputs))
-                        .collect(),
-                    *all,
-                );
-            }
-            Node::Select(select) => select.clone(),
-        };
-        let Some(From {
-            relation: RelationRef::Cte(name),
-            alias: Some(alias),
-        }) = &select.from
-        else {
-            return query;
-        };
-        let Some(input) = inputs.get(name) else {
-            return query;
-        };
-        let Node::Select(grouped) = input.0.as_ref() else {
-            return query;
-        };
-        if !grouped
-            .clauses
-            .iter()
-            .any(|clause| matches!(clause, Clause::Group(_)))
-        {
-            return query;
-        }
-        let projection = grouped
-            .projection
-            .iter()
-            .filter_map(|entry| {
-                let Expression::Alias { name, value } = entry.0.as_ref() else {
-                    return None;
-                };
-                Some((name.as_str(), value))
-            })
-            .collect::<HashMap<_, _>>();
-        let mut aliases = HashSet::new();
-        select.joins.retain(|join| match join {
-            JoinClause::Equal {
-                target:
-                    From {
-                        relation: RelationRef::Cte(target),
-                        alias: Some(join_alias),
-                    },
-                keys,
-                inner: false,
-            } if target == name
-                && keys.iter().all(|key| {
-                    let Some(probe) = key.probe.as_column() else {
-                        return false;
-                    };
-                    let Some(value) = projection.get(key.column.as_str()) else {
-                        return false;
-                    };
-                    probe.relation == *alias
-                        && projection.get(probe.name.as_str()) == Some(value)
-                        && (key.null_safe || !value.nullable())
-                }) =>
-            {
-                aliases.insert(join_alias.clone());
-                false
-            }
-            _ => true,
-        });
-        let alias = alias.clone();
-        if !aliases.is_empty() {
-            select.expressions_mut(|expression| {
-                expression.map_columns(&|reference| {
-                    aliases
-                        .contains(&reference.relation)
-                        .then(|| reference.at(&alias, &reference.name))
-                })
-            });
-        }
-        select.query()
-    }
-
-    let mut inputs = HashMap::new();
-    let ctes = ctes
-        .into_iter()
-        .map(|(name, input)| {
-            let input = rewrite(input, &inputs);
-            inputs.insert(name.clone(), input.clone());
-            (name, input)
-        })
-        .collect();
-    (ctes, rewrite(output, &inputs))
-}
-
 fn rename_input_columns(query: &Query, aliases: &HashMap<String, HashMap<String, String>>) -> Query {
     if aliases.is_empty() {
         return query.clone();
@@ -2639,15 +2329,13 @@ fn combine_grouping_sets(
 
 #[cfg(test)]
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
-    print_with_roles(ctes, query, &flat::Roles::new(), &[])
+    print_with_roles(ctes, query, &flat::Roles::default(), &[])
 }
 
 pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &flat::Roles, layouts: &[Arc<flat::TypeLayout>]) -> Result<String> {
     let (ctes, query) = flat::normalize(ctes, query, roles, layouts)?;
     let (ctes, query) = share_projection_columns(ctes, query);
     let (ctes, query) = merge_projections(ctes, query);
-    let (ctes, query) = simplify_sources(ctes, query);
-    let (ctes, query) = reuse_input_lookup(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
     let (ctes, query) = share::share_physical_expressions(ctes, query)?;
     let mut requirements = HashMap::new();

@@ -312,10 +312,7 @@ pub(super) fn typed_null(target: PhysicalType) -> Sql {
 }
 
 pub(super) fn guarded(condition: Sql) -> Guard {
-    Guard {
-        outer: None,
-        test: super::GuardTest::Condition(condition),
-    }
+    Guard(super::GuardTest::Condition(condition))
 }
 
 fn cast_scalar(value: &Sql, source: PhysicalType, target: PhysicalType, mode: CastMode) -> Sql {
@@ -475,7 +472,7 @@ pub(super) fn product_cast(target: PhysicalType) -> Cast {
 }
 
 fn date_only(dtype: &Type) -> bool {
-    match dtype.set_node() {
+    match dtype.logical_node() {
         Some(Node::Literal { primitive, .. }) => date_only(primitive),
         Some(Node::Union { parts }) => parts.iter().all(date_only),
         Some(Node::Intersection { parts }) => parts.iter().any(date_only),

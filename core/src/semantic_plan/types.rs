@@ -305,15 +305,6 @@ impl Type {
         Node::Refinement { parent, predicate }.into()
     }
 
-    /// Outer SQL shape. Until SQL uses roles, positional products use their
-    /// legacy binary layout. Compact exclusions keep the storage of their base.
-    pub(crate) fn set_node(&self) -> Option<&Node<Self>> {
-        match self {
-            Self::Set(node) if node.exclusions().is_none() => Some(node.packed_node()),
-            _ => None,
-        }
-    }
-
     pub(crate) fn expanded_set_node(&self) -> Option<&Node<Self>> {
         match self {
             Self::Set(node) => Some(node.as_ref()),
@@ -574,7 +565,7 @@ impl Type {
     pub(crate) fn has_product_type(&self) -> bool {
         match self.carrier().plain_node() {
             Some(Node::Product { .. }) => true,
-            Some(Node::Union { parts }) => parts.iter().any(Self::has_product_type),
+            Some(Node::Union { parts } | Node::Intersection { parts }) => parts.iter().any(Self::has_product_type),
             _ => false,
         }
     }
@@ -669,7 +660,7 @@ impl Type {
         let fields = values.into_iter().enumerate().map(|(index, dtype)| Component {
             name: (index + 1).to_string(),
             dtype,
-            path: crate::semantics::packed_component(index, count),
+
         }).collect();
         Self::product_from_roles(fields)
     }
@@ -682,7 +673,7 @@ impl Type {
         let mut current = Self::Set(binary.clone());
         let mut values = Vec::new();
         for _ in 1..count {
-            let Some(Node::Product { left, right, .. }) = current.set_node() else {
+            let Some(Node::Product { left, right, .. }) = current.logical_node() else {
                 return Self::Set(binary);
             };
             values.push(right.clone());
@@ -798,10 +789,20 @@ impl Type {
     }
 
     /// Common logical roles. Position roles are decimal names in position order.
-    /// Their binary paths serve the legacy SQL adapter.
-    pub(crate) fn product_layout(&self, null: &Self) -> Result<Option<&[Component<Self>]>> {
-        if let Some(Node::Product { fields, .. }) = self.plain_node() {
-            return Ok(Some(fields));
+    pub(crate) fn product_layout(
+        &self,
+        null: &Self,
+    ) -> Result<Option<std::borrow::Cow<'_, [Component<Self>]>>> {
+        if let Some(Node::Product { left, right, fields }) = self.plain_node() {
+            if fields.is_empty() {
+                let fields = [left, right].into_iter().enumerate().map(|(index, dtype)| Component {
+                    name: (index + 1).to_string(),
+                    dtype: dtype.clone(),
+
+                }).collect();
+                return Ok(Some(std::borrow::Cow::Owned(fields)));
+            }
+            return Ok(Some(std::borrow::Cow::Borrowed(fields)));
         }
         let Some(products) = self.product_alternatives(null)? else {
             return Ok(None);
@@ -809,17 +810,23 @@ impl Type {
         let Some((first, rest)) = products.split_first() else {
             return Ok(None);
         };
-        let layout = |fields: &[Component<Self>]| {
-            fields
-                .iter()
-                .map(|field| (field.name.clone(), field.path.clone()))
-                .collect::<Vec<_>>()
-        };
-        let expected = layout(first.0.fields);
-        Ok(rest
-            .iter()
-            .all(|(shape, _)| layout(shape.fields) == expected)
-            .then_some(first.0.fields))
+        if rest.iter().any(|(shape, _)| !same_roles(first.0.fields, shape.fields)) {
+            return Ok(None);
+        }
+        let count = first.0.fields.len().max(2);
+        let mut fields = Vec::with_capacity(count);
+        for index in 0..count {
+            let dtype = Self::join_parts(products.iter().flat_map(|(_, rectangles)| {
+                rectangles.iter().map(|rectangle| rectangle.0[index].clone())
+            }).collect())?;
+            let role = first.0.fields.get(index);
+            fields.push(Component {
+                name: role.map_or_else(|| (index + 1).to_string(), |role| role.name.clone()),
+
+                dtype,
+            });
+        }
+        Ok(Some(std::borrow::Cow::Owned(fields)))
     }
 
     fn project_field(&self, field: Field<'_>, null: &Self) -> Result<Option<FieldProjection>> {
@@ -1194,10 +1201,10 @@ impl Type {
             for part in &kept {
                 let wider = if let Some((base, _)) = part.exclusions() {
                     base.clone()
-                } else if let Some(Node::Intersection { parts }) = part.set_node() {
+                } else if let Some(Node::Intersection { parts }) = part.logical_node() {
                     let positive = parts
                         .iter()
-                        .filter(|part| !matches!(part.set_node(), Some(Node::Negate { .. })))
+                        .filter(|part| !matches!(part.logical_node(), Some(Node::Negate { .. })))
                         .collect::<Vec<_>>();
                     if positive.len() == parts.len() || positive.is_empty() {
                         continue;
@@ -1365,7 +1372,7 @@ impl Type {
     fn combine_parts(values: impl IntoIterator<Item = Self>, union: bool) -> Result<Self> {
         let mut parts = BTreeMap::new();
         for value in values {
-            let children = match value.set_node() {
+            let children = match value.logical_node() {
                 Some(Node::Union { parts }) if union => parts.as_slice(),
                 Some(Node::Intersection { parts }) if !union => parts.as_slice(),
                 _ => std::slice::from_ref(&value),
@@ -1406,7 +1413,7 @@ impl Type {
     }
 
     fn prove_empty(&self) -> Result<bool> {
-        match self.set_node() {
+        match self.logical_node() {
             Some(Node::Product { left, right, .. }) => {
                 return Ok(left.is_empty()? || right.is_empty()?);
             }
@@ -1785,10 +1792,12 @@ enum Field<'a> {
 impl Field<'_> {
     fn path(self, fields: &[Component<Type>]) -> Option<Vec<String>> {
         match self {
+            Self::Named("1") if fields.is_empty() => Some(vec!["left".into()]),
+            Self::Named("2") if fields.is_empty() => Some(vec!["right".into()]),
             Self::Named(name) => fields
                 .iter()
-                .find(|field| field.name == name)
-                .map(|field| field.path.clone()),
+                .position(|field| field.name == name)
+                .map(|index| crate::semantics::packed_component(index, fields.len())),
             Self::Side(side) => Some(vec![side.into()]),
             Self::Positional(side) if positional_roles(fields) && matches!(side, "left" | "right") => {
                 Some(vec![side.into()])
@@ -1879,7 +1888,7 @@ impl Rectangle {
         }
         let fields = shape.fields.iter().zip(self.0).map(|(field, dtype)| Component {
             name: field.name.clone(),
-            path: field.path.clone(),
+
             dtype,
         }).collect();
         Type::product_from_roles(fields)
@@ -2034,7 +2043,7 @@ fn possible_atoms(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
         if dtype.refinement_parent().is_some() {
             continue;
         }
-        let carrier = match dtype.set_node() {
+        let carrier = match dtype.logical_node() {
             Some(Node::Literal { primitive, value }) => {
                 if literal.is_some_and(|(previous, _)| previous != dtype) {
                     return Ok(false);
@@ -2071,7 +2080,7 @@ fn possible_atoms(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
     } else if matches!(atom, Type::Base(BaseIdentity::Builtin(BuiltinKind::Bool))) {
         let mut excluded = [false; 2];
         for dtype in negative {
-            if let Some(Node::Literal { primitive, value }) = dtype.set_node() {
+            if let Some(Node::Literal { primitive, value }) = dtype.logical_node() {
                 if primitive.carrier() == atom {
                     if let Some(value) = value.as_bool() {
                         excluded[usize::from(value)] = true;
@@ -2337,7 +2346,7 @@ fn finite_complements_extend_a_nullable_scalar_exclusion() -> Result<()> {
     let first = integer.union(&null)?.restrict(&one.union(&two)?.negate())?;
     let narrowed = first.restrict(&two.union(&three)?.negate())?;
     let present = narrowed.without_null(&null)?;
-    assert!(present.set_node().is_none());
+    assert!(present.logical_node().is_none());
     assert!(matches!(present.expanded_set_node(), Some(Node::Intersection { .. })));
     assert!(narrowed.disjoint(&one.union(&two)?.union(&three)?)?);
     assert!(null.subtype(&narrowed)?);

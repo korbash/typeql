@@ -18,6 +18,7 @@ fn trusted_storage_and_arithmetic_conversions_fail_loudly() {
         &crate::model::StoredKey::Scalar(PhysicalType::Int),
         &mut Vec::new(),
         &|_| None,
+        &mut |_| Shape::Product { roles: None, arity: 2 },
     )
     .unwrap();
     let operand = decimal_operand(&payload, Some(PhysicalType::Variant)).unwrap();

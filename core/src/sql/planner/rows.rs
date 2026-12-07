@@ -6,12 +6,12 @@ use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
 use crate::model::{Column, StorageKind};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
-use crate::semantic_plan::Expr;
+use crate::semantic_plan::{Expr, Type};
 use crate::sql::relation::{Clause, From, NativeOp, Query, RelationRef, Select};
 use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::bindings::{columns, Contract, Storage};
 use crate::storage::{CellFormula, CellId};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 impl Planner<'_> {
@@ -374,7 +374,15 @@ impl Planner<'_> {
                         combined
                     }
                 };
-                let fact = self.construct_product(layout, vec![left_fact.clone(), right_fact.clone()]);
+                let mut fields = vec![right_fact];
+                let mut prefix = left_fact.clone();
+                for _ in 2..roles.len() {
+                    fields.push(self.field_value(&prefix, 1, PhysicalType::Variant));
+                    prefix = self.field_value(&prefix, 0, PhysicalType::Variant);
+                }
+                fields.push(prefix);
+                fields.reverse();
+                let fact = self.construct_product(layout, fields);
                 combined.rows = self.bind(combined.rows, key, Binding::Product { fact });
                 scopes.push(combined);
             }
@@ -763,46 +771,19 @@ impl Planner<'_> {
             .iter()
             .map(|(_, fact)| fact.clone())
             .collect::<Vec<_>>();
-        let mut laid = self.alike(&facts);
-        let kinds = laid
-            .iter()
-            .map(Sql::physical)
-            .collect::<std::collections::BTreeSet<_>>();
-        if kinds.len() > 1 {
-            let common = kinds
-                .iter()
-                .copied()
-                .reduce(PhysicalType::common)
-                .ok_or_else(|| crate::CoreError::Internal("union without values".into()))?;
-            laid = laid
-                .into_iter()
-                .map(|value| {
-                    if common != PhysicalType::Variant {
-                        return crate::sql::scalar::widen(&value, value.physical(), common)
-                            .map_err(super::Failure::from);
-                    }
-                    let others = kinds
-                        .iter()
-                        .filter(|kind| **kind != value.physical())
-                        .map(|kind| (Sql::bool(false), crate::sql::scalar::typed_null(*kind)))
-                        .collect::<Vec<_>>();
-                    Ok(Sql::case(others, value))
-                })
-                .collect::<Result<Vec<_>>>()?;
-        }
-        let physical = laid[0].physical();
+        let (tagged, laid) = self.union_inputs(&facts);
+        let physical = laid.iter().map(Sql::physical)
+            .reduce(PhysicalType::common)
+            .ok_or_else(|| crate::CoreError::Internal("union without values".into()))?;
         // The fact read back keeps the shape the members share: the tagged
         // layout of facts of several bases, else the shape of a member.
-        let template = match super::layout::alike_tagged(&facts) {
-            true => Value {
-                sql: laid[0].clone(),
-                shape: super::layout::Access::EncodedIdentity,
-            },
-            false => Value {
-                sql: laid[0].clone(),
-                shape: facts[0].clone().without_part_proof().shape,
-            },
-        };
+        let layout = self.selection_type(facts.iter(), None);
+        let template = facts[0].clone().without_part_proof().with_sql(laid[0].clone());
+        let template = if tagged {
+            template.with_access(super::layout::Access::EncodedIdentity)
+        } else {
+            template
+        }.with_type(layout);
         let mut selects = Vec::new();
         for ((scope, _), fact) in inputs.into_iter().zip(laid) {
             selects.push(self.select(vec![fact.aliased("value")], scope)?);
@@ -1070,6 +1051,7 @@ impl Planner<'_> {
                 .iter()
                 .map(|projection| (projection.path.clone(), projection.field.clone()))
                 .collect();
+            if !rows.fact_value.is_empty() { rows.recovered_type = fact_type.clone(); }
             let excluded = populations
                 .iter()
                 .enumerate()
@@ -1158,7 +1140,12 @@ impl Planner<'_> {
             .iter()
             .map(|projection| (projection.path.clone(), projection.field.clone()))
             .collect();
-        rows.domain = self.recovered_domain(&recovery)?;
+        let recovered = self.recovery_type(&recovery)?;
+        rows.domain = match &recovered {
+            Some(dtype) => super::stored::nominal_domain(dtype)?,
+            None => None,
+        };
+        if !rows.fact_value.is_empty() { rows.recovered_type = recovered; }
         rows.whole = Some(key.to_owned());
         let id = self.add_rows(rows);
         self.recovered.insert(key.to_owned(), id);
@@ -1170,16 +1157,26 @@ impl Planner<'_> {
         &mut self,
         recovery: &crate::storage::bindings::Recovery,
     ) -> Result<Option<crate::semantic_plan::identity::BaseIdentity>> {
+        match self.recovery_type(recovery)? {
+            Some(dtype) => Ok(super::stored::nominal_domain(&dtype)?),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn recovery_type(
+        &mut self,
+        recovery: &crate::storage::bindings::Recovery,
+    ) -> Result<Option<Type>> {
         let target = recovery.target.cell(self.store)?;
-        let StaticType::Set(dtype) = self.fetch().read(&target)?.1.r#type else {
-            return Ok(None);
-        };
-        Ok(super::stored::nominal_domain(&dtype)?)
+        Ok(match self.fetch().read(&target)?.1.r#type {
+            StaticType::Set(dtype) => Some(dtype),
+            _ => None,
+        })
     }
 
     /// The relation of a physical read, registered for `finish`.
     pub(super) fn read(&mut self, binding: &str) -> Result<RelationRef> {
-        if let Some(read) = self.reads.reads.get(binding) {
+        if let Some(read) = self.reads.get(binding) {
             return Ok(RelationRef::Cte(read.name.clone()));
         }
         let store = self.store;
@@ -1235,6 +1232,17 @@ impl Planner<'_> {
             }
             Storage::Finite { rows } => (ReadStorage::Rows(rows), Vec::new()),
         };
+        if let ReadStorage::Rows(rows) = &storage {
+            // A catalog read is its rows and decoded columns. The nominal
+            // population is still carried by the fact recovered from them.
+            let identity = crate::storage::canonical_key(&(rows, &members))?;
+            if let Some(owner) = self.reads.catalogs.get(&identity) {
+                let relation = RelationRef::Cte(self.reads.reads[owner].name.clone());
+                self.reads.aliases.insert(binding.to_owned(), owner.clone());
+                return Ok(relation);
+            }
+            self.reads.catalogs.insert(identity, binding.to_owned());
+        }
         let name = self.cte_name(&format!("read_{}", &binding[..12.min(binding.len())]));
         self.reads.reads.insert(
             binding.to_owned(),
@@ -1261,7 +1269,7 @@ impl Planner<'_> {
         predicates: Vec<Sql>,
     ) -> Result<Option<RelationRef>> {
         let read =
-            self.reads.reads.get(binding).ok_or_else(|| {
+            self.reads.get(binding).ok_or_else(|| {
                 crate::CoreError::Internal("filter of an unregistered read".into())
             })?;
         if !matches!(read.storage, ReadStorage::Table(_))
@@ -1273,7 +1281,7 @@ impl Planner<'_> {
         }
         let name = self.cte_name(&format!("read_{}", &binding[..12.min(binding.len())]));
         let read =
-            self.reads.reads.get_mut(binding).ok_or_else(|| {
+            self.reads.get_mut(binding).ok_or_else(|| {
                 crate::CoreError::Internal("filter of an unregistered read".into())
             })?;
         let ReadStorage::Table(table) = &read.storage else {
@@ -1299,7 +1307,7 @@ impl Planner<'_> {
     /// The stored value of a column as it is, without reading its kinds.
     pub(super) fn raw_column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
         let read =
-            self.reads.reads.get_mut(binding).ok_or_else(|| {
+            self.reads.get_mut(binding).ok_or_else(|| {
                 crate::CoreError::Internal("column of an unregistered read".into())
             })?;
         let Some(column) = read.members.get(name) else {
@@ -1317,7 +1325,7 @@ impl Planner<'_> {
     /// A stored column of a read, demanded from its CTE.
     pub(super) fn column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
         let read =
-            self.reads.reads.get_mut(binding).ok_or_else(|| {
+            self.reads.get_mut(binding).ok_or_else(|| {
                 crate::CoreError::Internal("column of an unregistered read".into())
             })?;
         let Some(column) = read.members.get(name) else {
@@ -1343,6 +1351,8 @@ impl Planner<'_> {
 #[derive(Default)]
 pub(super) struct Reads {
     reads: BTreeMap<String, Read>,
+    catalogs: HashMap<Vec<u8>, String>,
+    aliases: HashMap<String, String>,
 }
 
 struct Read {
@@ -1365,6 +1375,16 @@ enum ReadStorage {
 }
 
 impl Reads {
+    fn get(&self, binding: &str) -> Option<&Read> {
+        let owner = self.aliases.get(binding).map_or(binding, String::as_str);
+        self.reads.get(owner)
+    }
+
+    fn get_mut(&mut self, binding: &str) -> Option<&mut Read> {
+        let owner = self.aliases.get(binding).map_or(binding, String::as_str);
+        self.reads.get_mut(owner)
+    }
+
     pub(super) fn physical_names(&self) -> HashSet<String> {
         self.reads.values().flat_map(|read| read.members.keys().cloned()).collect()
     }
@@ -1373,6 +1393,7 @@ impl Reads {
     pub(super) fn finish(
         self,
         used: &std::collections::HashSet<String>,
+        mut shape: impl FnMut(&[String]) -> crate::sql::relation::Shape,
     ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
         let mut reads = self.reads.into_values().collect::<Vec<_>>();
         reads.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1402,7 +1423,7 @@ impl Reads {
                                 .cloned(),
                         );
                     }
-                    let base = read.query(&common)?;
+                    let base = read.query(&common, &mut shape)?;
                     if !variants.is_empty() {
                         forwarded = base.forward_projection(alias)?;
                     }
@@ -1436,7 +1457,7 @@ impl Reads {
                         }
                         select.query()
                     } else {
-                        read.query(predicates)?
+                        read.query(predicates, &mut shape)?
                     };
                     ctes.push((name.clone(), input));
                 }
@@ -1486,9 +1507,10 @@ fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
                 )],
             },
         )]),
+        ..Reads::default()
     };
     let used = ["items".into(), "filtered".into()].into();
-    let ctes = reads.finish(&used).unwrap();
+    let ctes = reads.finish(&used, |_| crate::sql::relation::Shape::Product { roles: None, arity: 2 }).unwrap();
     let mut select = Select::new(vec![Sql::column("s", "id", PhysicalType::Int, false)]);
     select.from = Some(From::aliased(RelationRef::Cte("filtered".into()), "s"));
     super::super::relation::print(&ctes, &select.query()).unwrap();
@@ -1497,7 +1519,11 @@ fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
 impl Read {
     /// The projection of a column read from `raw`: a mixed column decoded
     /// by the kind of each value, any other column as stored.
-    fn projected(column: &Column, raw: Sql) -> std::result::Result<Sql, crate::CoreError> {
+    fn projected(
+        column: &Column,
+        raw: Sql,
+        shape: &mut impl FnMut(&[String]) -> crate::sql::relation::Shape,
+    ) -> std::result::Result<Sql, crate::CoreError> {
         let Some(layout) = &column.stored_key else {
             return Ok(raw.aliased(&column.name));
         };
@@ -1508,7 +1534,7 @@ impl Read {
                 .copied()
                 .fold(raw.clone(), crate::sql::stored_element);
             Some(Sql::call(crate::sql::relation::Call::Typeof, [value]).typed(PhysicalType::Text))
-        })?;
+        }, shape)?;
         Ok(decoded.aliased(&column.name))
     }
 
@@ -1527,6 +1553,7 @@ impl Read {
     fn query(
         &self,
         predicates: &[Sql],
+        shape: &mut impl FnMut(&[String]) -> crate::sql::relation::Shape,
     ) -> std::result::Result<Query, crate::CoreError> {
         let demanded = self
             .demanded
@@ -1545,7 +1572,7 @@ impl Read {
                 };
                 let mut projection = demanded
                     .iter()
-                    .map(|column| Self::projected(column, raw(column)?))
+                    .map(|column| Self::projected(column, raw(column)?, shape))
                     .collect::<std::result::Result<Vec<_>, crate::CoreError>>()?;
                 projection.extend(self.stored(&raw)?);
                 if projection.is_empty() {
@@ -1600,7 +1627,7 @@ impl Read {
                         catalog_value(column, values.get(&column.name).unwrap_or(&Datum::Null))
                     };
                     for column in &demanded {
-                        projection.push(Self::projected(column, raw(column)?)?);
+                        projection.push(Self::projected(column, raw(column)?, shape)?);
                     }
                     projection.extend(self.stored(&raw)?);
                     selects.push(row(projection, false));
@@ -1615,7 +1642,7 @@ impl Read {
                     };
                     let mut projection = demanded
                         .iter()
-                        .map(|column| Self::projected(column, missing(column)?))
+                        .map(|column| Self::projected(column, missing(column)?, shape))
                         .collect::<std::result::Result<Vec<_>, crate::CoreError>>()?;
                     projection.extend(self.stored(&missing)?);
                     selects.push(row(projection, true));

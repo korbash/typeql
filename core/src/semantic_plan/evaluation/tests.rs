@@ -559,7 +559,7 @@ fn saved_product_preserves_exact_literals_and_ordered_shape() {
         panic!("{result:?}")
     };
     let key = dtype.result.clone();
-    let Some(crate::sets::Node::Product { fields, .. }) = key.set_node() else {
+    let Some(crate::sets::Node::Product { fields, .. }) = key.logical_node() else {
         panic!("product")
     };
     assert_eq!(

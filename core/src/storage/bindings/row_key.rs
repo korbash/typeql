@@ -247,7 +247,7 @@ fn covered(
 
 /// Named fields of a product type or of the products of a union.
 fn named_fields(dtype: &Type) -> Vec<crate::sets::Component<Type>> {
-    match dtype.set_node() {
+    match dtype.logical_node() {
         Some(Node::Product { fields, .. }) => fields.clone(),
         Some(Node::Union { parts }) => parts
             .iter()
@@ -369,10 +369,9 @@ pub(crate) fn infer_row_key(
     if let Some(projections) = fact_projections(dtype, members, fetch)? {
         let mut parts = Vec::new();
         for (index, path) in projections {
-            let role_name = fields
-                .iter()
-                .find(|field| field.path == path)
-                .map(|field| field.name.clone());
+            let role_name = fields.iter().enumerate()
+                .find(|(position, _)| crate::semantics::packed_component(*position, fields.len()) == path)
+                .map(|(_, field)| field.name.clone());
             parts.push(part(index, path, role_name, fetch)?);
         }
         return Ok(RowKey {
@@ -398,8 +397,9 @@ pub(crate) fn infer_row_key(
             }
         }
     } else {
-        for field in &fields {
-            if !covered(&field.dtype, &mut field.path.clone(), &paths, &null)? {
+        for (index, field) in fields.iter().enumerate() {
+            let mut path = crate::semantics::packed_component(index, fields.len());
+            if !covered(&field.dtype, &mut path, &paths, &null)? {
                 missing.push(field.name.clone());
             }
         }
@@ -435,7 +435,7 @@ fn tuple_key(
         }
     }
     let fixed = match crate::semantic_plan::evaluation::Evaluator::filter_test(*domain, fetch)? {
-        Some((_, test)) if matches!(test.bound.set_node(), Some(Node::Literal { .. })) => {
+        Some((_, test)) if matches!(test.bound.logical_node(), Some(Node::Literal { .. })) => {
             match crate::recoverability::term(&test.subject, fetch)? {
                 Term::Project { parent, role } => match *parent {
                     Term::Leaf(parent) => Some((parent, role)),

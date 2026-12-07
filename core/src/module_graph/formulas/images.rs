@@ -71,16 +71,13 @@ impl Graph {
         };
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let fields = dtype.product_layout(&null)?;
-        let paths = match (names, fields) {
-            (None, Some(fields)) if fields.first().is_some_and(|field| field.name != "1") => fields
-                .iter()
-                .map(|field| (field.name.clone(), field.path.clone()))
-                .collect(),
+        let paths = match (names, fields.as_deref()) {
+            (None, Some(fields)) if fields.first().is_some_and(|field| field.name != "1") =>
+                named_paths(fields.iter().map(|field| field.name.clone()))?,
             (None, _) => Vec::new(),
             (Some(names), fields) => {
                 let mut paths = match fields {
-                    Some([]) => (0..2).map(|index| crate::semantics::packed_component(index, 2)).collect(),
-                    Some(fields) => fields.iter().map(|field| field.path.clone()).collect(),
+                    Some(fields) => (0..fields.len()).map(|index| crate::semantics::packed_component(index, fields.len())).collect(),
                     None => vec![Vec::new()],
                 };
                 paths.sort();
@@ -131,12 +128,12 @@ impl Graph {
         }
         let dtype = self.set_type_at(&domain)?;
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-        let paths = dtype
-            .product_layout(&null)?
-            .unwrap_or_default()
-            .iter()
-            .map(|field| (field.name.clone(), field.path.clone()))
-            .collect();
+        let roles = dtype.product_layout(&null)?.unwrap_or_default();
+        let paths = if roles.is_empty() {
+            Vec::new()
+        } else {
+            named_paths(roles.iter().map(|role| role.name.clone()))?
+        };
 
         self.project_local_dimension(site, domain, paths, "named product")
     }
@@ -361,9 +358,10 @@ fn unresolved_image_paths(
 
 fn named_paths(names: impl IntoIterator<Item = String>) -> Result<Vec<(String, Vec<String>)>> {
     let fields = names.into_iter().map(|name| (name, ())).collect::<Vec<_>>();
-    Ok(crate::semantics::product_fields(&fields)?
-        .into_iter()
-        .map(|field| (field.name, field.path))
+    let fields = crate::semantics::product_fields(&fields)?;
+    let count = fields.len();
+    Ok(fields.into_iter().enumerate()
+        .map(|(index, field)| (field.name, crate::semantics::packed_component(index, count)))
         .collect())
 }
 

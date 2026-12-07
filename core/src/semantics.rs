@@ -208,7 +208,7 @@ pub(crate) fn product_fields<T: Clone>(
     fields.sort_by(|a, b| a.0.cmp(&b.0));
     let mut components = Vec::new();
     let mut names = Vec::new();
-    for (i, field) in fields.iter().enumerate() {
+    for field in &fields {
         let name = field.0.as_str();
         if !identifier(name) {
             return Err("product field name must be an identifier".into());
@@ -220,15 +220,14 @@ pub(crate) fn product_fields<T: Clone>(
         components.push(Component {
             name: name.into(),
             dtype: field.1.clone(),
-            path: packed_component(i, fields.len()),
         });
     }
     Ok(components)
 }
 
-/// Path used by the legacy binary SQL representation of a product.
+/// Ordinal path used by saved prepared projections and stored keys.
 pub(crate) fn packed_component(index: usize, count: usize) -> Vec<String> {
-    let mut path = vec!["left".into(); count - (index + 1).max(2)];
+    let mut path = vec!["left".into(); count.max(2) - (index + 1).max(2)];
     path.push(if index == 0 { "left" } else { "right" }.into());
     path
 }

@@ -351,8 +351,13 @@ impl Planner<'_> {
             rows
         } else {
             let rows = self.without_part(rows);
-            let rows = if self.rows(rows).premises.is_empty() { rows } else {
-                self.derive(rows, "symbolic premises".into(), |other| other.premises.clear())
+            let rows = if self.rows(rows).premises.is_empty() && self.rows(rows).branch_start.is_none() {
+                rows
+            } else {
+                self.derive(rows, "symbolic premises".into(), |other| {
+                    other.premises.clear();
+                    other.clear_branch();
+                })
             };
             let domain = match &fact.shape {
                 Access::Fact { base, .. } => base.clone(),
@@ -409,15 +414,7 @@ impl Planner<'_> {
             if base.as_ref().is_some_and(|base| !known_bases.is_empty() && !known_bases.contains(base)) {
                 continue;
             }
-            let probe = if identity.tagged() {
-                self.tag(fact)
-            } else {
-                let probe = match base {
-                    Some(base) => self.payload(fact, &base, identity.sql.physical()),
-                    None => fact.sql.clone(),
-                };
-                self.meet(&Value::plain(probe), &Value::plain(identity.sql.clone())).0
-            };
+            let probe = self.lookup_key(fact, &identity)?;
             if super::layout::always_null(&probe) { continue; }
             let position = match self.metric_parts[part].positions.get(function).copied() {
                 Some(position) => position,
@@ -665,11 +662,7 @@ impl Planner<'_> {
         let Some((_, recovery)) = self.store.selected_recovery(key)? else {
             return Ok(None);
         };
-        let target = recovery.target.cell(self.store)?;
-        Ok(match self.fetch().read(&target)?.1.r#type {
-            StaticType::Set(dtype) => Some(dtype),
-            _ => None,
-        })
+        self.recovery_type(&recovery)
     }
 
     /// The population key of the facts a metric cell is evaluated on.
@@ -733,7 +726,7 @@ impl Planner<'_> {
         let Some(own) = fields.get(&identity) else {
             return defect("identity without a recovered field");
         };
-        let probe = self.cell(own, rows)?.sql;
+        let probe = self.cell(own, rows)?;
         // derive_recovery builds each join population from one published
         // table read and its row filters, never a product or union.
         let Some(binding) = self.read_of(joined)? else {
@@ -774,8 +767,9 @@ impl Planner<'_> {
                 let prototype = self.add_rows(rows.clone());
                 let column = self.cell(&theirs, prototype)?;
                 // The promised identity may be a decoded formula.
+                let key_column = self.write_key(&column).aliased("__typeql_identity");
                 let query = self.select(
-                    vec![Sql::all_columns(&alias), column.sql.aliased("__typeql_identity")],
+                    vec![Sql::all_columns(&alias), key_column],
                     super::scope::Scope::new(prototype),
                 )?;
                 self.record_target(key, query, rows, "joined")
@@ -783,6 +777,8 @@ impl Planner<'_> {
         };
         // Rows that may be missing (a lookup) keep a left join: an inner
         // join would drop the facts that hold them.
+        let target_identity = self.cell(&theirs, prototype)?;
+        let probe = self.lookup_key(&probe, &target_identity)?;
         let lookup = Lookup::equal(
             self.rows(prototype).relation.clone(),
             probe,

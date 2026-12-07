@@ -3,7 +3,7 @@
 //! union by the alternative each value takes. Display is applied only in the
 //! output projection.
 use super::scope::RowsId;
-use super::layout::{Access, Value};
+use super::layout::Value;
 use super::{Failure, Planner, Result};
 use crate::model::{FactDomain, StorageKind};
 use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind};
@@ -99,7 +99,7 @@ impl Planner<'_> {
             ));
         }
         let day = self.day();
-        match dtype.set_node() {
+        match dtype.logical_node() {
             Some(crate::sets::Node::Union { parts }) => {
                 self.displayed_union(value, parts, &unit, rows)
             }
@@ -113,18 +113,20 @@ impl Planner<'_> {
             _ if dtype.has_product_type() => {
                 self.displayed_tuple(value, &dtype, rows)
             }
-            _ if super::stored::nominal_domain(&dtype)?.is_some() => {
+            _ => {
+                let Some(base) = super::stored::nominal_domain(&dtype)? else {
+                    return type_error();
+                };
                 if let Some(identity) = self.reference_identity(&dtype)? {
                     if identity.display_scalar_kind(day.as_ref())?.is_none() {
-                        return self.displayed_identity(value, &identity, rows, false);
+                        return self.displayed_identity(value, &base, &identity, rows, false);
                     }
                 }
                 let (Some(_), Some(physical)) = self.reference_kind(&dtype)? else {
                     return type_error();
                 };
-                Ok(self.identity_of(&value, Some(physical), false))
+                Ok(self.displayed_payload(&value, &base, physical))
             }
-            _ => type_error(),
         }
     }
 
@@ -136,40 +138,24 @@ impl Planner<'_> {
         dtype: &Type,
         rows: RowsId,
     ) -> Result<Sql> {
-        let Some(crate::sets::Node::Product {
-            left,
-            right,
-            fields,
-        }) = dtype.set_node()
-        else {
-            return type_error();
-        };
-        let mut pieces = vec![Sql::text(if fields.is_empty() { "[" } else { "{" })];
-        if fields.is_empty() {
-            for (position, dtype) in [left, right].into_iter().enumerate() {
-                if position > 0 {
-                    pieces.push(Sql::text(","));
-                }
-                let part = self.component(
-                    &value,
-                    &[if position == 0 { "left" } else { "right" }.into()],
-                );
-                pieces.push(self.json_value(part, dtype, rows)?);
+        let null = Type::builtin(BuiltinKind::Null);
+        let fields = dtype.product_layout(&null)?.ok_or(Failure::Undisplayable)?;
+        let positional = fields.first().is_some_and(|field| field.name == "1");
+        let mut pieces = vec![Sql::text(if positional { "[" } else { "{" })];
+        for (index, field) in fields.iter().enumerate() {
+            if index > 0 {
+                pieces.push(Sql::text(","));
             }
-        } else {
-            for (position, field) in fields.iter().enumerate() {
-                if position > 0 {
-                    pieces.push(Sql::text(","));
-                }
+            if !positional {
                 pieces.push(Sql::text(format!(
                     "{}:",
                     serde_json::to_string(&field.name).expect("string JSON encoding")
                 )));
-                let part = self.component(&value, &field.path);
-                pieces.push(self.json_value(part, &field.dtype, rows)?);
             }
+            let part = self.role_value(&value, &field.name, PhysicalType::Variant);
+            pieces.push(self.json_value(part, &field.dtype, rows)?);
         }
-        pieces.push(Sql::text(if fields.is_empty() { "]" } else { "}" }));
+        pieces.push(Sql::text(if positional { "]" } else { "}" }));
         let shown = pieces
             .into_iter()
             .reduce(|left, right| Sql::binary(crate::formula::Operator::Concat, left, right, false))
@@ -196,7 +182,7 @@ impl Planner<'_> {
             let shown = self.label(&value, &setting, rows)?.0;
             return json_text_value(shown);
         }
-        if let Some(crate::sets::Node::Union { parts }) = dtype.set_node() {
+        if let Some(crate::sets::Node::Union { parts }) = dtype.logical_node() {
             let day = self.day();
             let mut scalar = true;
             for part in parts {
@@ -210,8 +196,10 @@ impl Planner<'_> {
             }
             return self.displayed_alternatives(value, parts, rows, true);
         }
-        if let Some(identity) = self.reference_identity(&dtype)? {
-            return self.displayed_identity(value, &identity, rows, true);
+        if let Some(base) = super::stored::nominal_domain(&dtype)? {
+            if let Some(identity) = self.reference_identity(&dtype)? {
+                return self.displayed_identity(value, &base, &identity, rows, true);
+            }
         }
         let product = dtype.has_product_type();
         let shown = self.displayed(value, &dtype, rows)?;
@@ -222,27 +210,32 @@ impl Planner<'_> {
         })
     }
 
+    /// The identity of one nominal root in its declared carrier.
+    fn displayed_payload(&mut self, value: &Value, base: &BaseIdentity, carrier: PhysicalType) -> Sql {
+        let payload = self.payload(value, base, carrier);
+        if super::layout::always_null(&payload) && !payload.may_raise() {
+            scalar::typed_null(carrier)
+        } else if carrier != PhysicalType::Variant && payload.physical() != carrier {
+            Sql::value(ValueOp::IdentityPayload { carrier, exact: false }, [payload])
+        } else {
+            payload
+        }
+    }
+
     fn displayed_identity(
         &mut self,
         value: Value,
+        base: &BaseIdentity,
         identity: &Type,
         rows: RowsId,
         json: bool,
     ) -> Result<Sql> {
-        if let Access::Routes(arms) = value.shape {
-            let mut shown = Vec::new();
-            for (when, arm) in arms.arms().iter().cloned() {
-                if !arm.always_null() {
-                    shown.push((when, self.displayed_identity(arm, identity, rows, json)?));
-                }
-            }
-            return Ok(Self::combine_display(shown, Self::missing_display(json)));
-        }
-        let key = self.identity_of(&value, Some(PhysicalType::logical(identity)?), false);
+        let key = self.displayed_payload(&value, base, PhysicalType::logical(identity)?);
+        let key = self.with_layout(Value::plain(key), identity)?;
         if json {
-            return self.json_value(Value::plain(key), identity, rows);
+            return self.json_value(key, identity, rows);
         }
-        self.displayed(Value::plain(key), identity, rows)
+        self.displayed(key, identity, rows)
     }
 
     fn missing_display(json: bool) -> Sql {
@@ -275,10 +268,10 @@ impl Planner<'_> {
             .iter()
             .filter(|part| part.has_product_type())
             .collect::<Vec<_>>();
-        let tag_path = Self::discriminator(&products);
+        let tag_path = Self::discriminator(&products)?;
         let tag = tag_path
             .as_ref()
-            .map(|path| self.component(&value, path).sql);
+            .map(|role| self.role_value(&value, role, PhysicalType::Variant).sql);
         let known_tag = tag
             .as_ref()
             .and_then(|tag| tag.constant());
@@ -287,18 +280,18 @@ impl Planner<'_> {
         });
         let mut arms = Vec::new();
         for part in parts {
-            let literal = tag_path.as_ref().and_then(|path| Self::literal_at(part, path));
+            let literal = tag_path.as_deref().map(|role| Self::role_literal(part, role)).transpose()?.flatten();
             let when = match (literal, &tag) {
                 (Some(literal), Some(tag)) => {
                     if let Some(known) = known_tag {
-                        if Some(known) != crate::sql::literal(literal)?.constant() {
+                        if Some(known) != crate::sql::literal(&literal)?.constant() {
                             continue;
                         }
                         Sql::bool(true)
                     } else {
                         let matches = Sql::value(
                             ValueOp::Equal(false),
-                            [tag.clone(), crate::sql::literal(literal)?],
+                            [tag.clone(), crate::sql::literal(&literal)?],
                         );
                         Sql::predicates(true, true, product.iter().cloned().chain([matches]))
                     }
@@ -324,23 +317,6 @@ impl Planner<'_> {
             }
         }
         Ok(Self::combine_display(arms, Self::missing_display(json)))
-    }
-
-    /// The identifying value of a fact: the payload of a fact whose layout
-    /// carries its base, the value itself when it is the identity.
-    fn identity_of(&mut self, value: &Value, carrier: Option<PhysicalType>, tagged: bool) -> Sql {
-        let scalar = carrier.is_some_and(|carrier| carrier != PhysicalType::Variant);
-        let tagged =
-            tagged || value.tagged() || (scalar && value.sql.physical() == PhysicalType::Variant);
-        if tagged {
-            let sql = self.tag(value);
-            Sql::value(
-                ValueOp::IdentityPayload(carrier.unwrap_or(PhysicalType::Variant)),
-                [sql],
-            )
-        } else {
-            value.sql.clone()
-        }
     }
 
     fn displayed_union(
@@ -415,7 +391,7 @@ impl Planner<'_> {
                 }
                 _ => {
                     let shape = self.shape(crate::formula::ValueShape::Domain(
-                        FactDomain::Nominal(base),
+                        FactDomain::Nominal(base.clone()),
                     ));
                     Sql::value(ValueOp::ShapeMatches(shape), [tagged.clone()])
                 }
@@ -436,14 +412,10 @@ impl Planner<'_> {
                 None => {
                     // A setting needs no scalar identity. Only the default
                     // display reads the payload in its identity's carrier.
-                    let (reference, carrier) = self.reference_kind(common)?;
-                    (
-                        Sql::case(
-                            [(when.clone(), self.identity_of(&value, carrier, true))],
-                            Sql::null(),
-                        ),
-                        reference.map_or_else(type_error, Ok)?,
-                    )
+                    let (Some(kind), Some(carrier)) = self.reference_kind(common)? else {
+                        return type_error();
+                    };
+                    (self.displayed_payload(&value, &base, carrier), kind)
                 }
             };
             kinds.insert(kind);

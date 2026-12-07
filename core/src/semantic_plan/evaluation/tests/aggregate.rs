@@ -101,7 +101,7 @@ fn saved_aggregates_have_key_domains_pre_group_null_filters_and_direct_tuple_inp
         panic!("{two_result:?}")
     };
     let domain_type = dtype.domain.clone();
-    let Some(crate::sets::Node::Product { left, right, .. }) = domain_type.set_node() else {
+    let Some(crate::sets::Node::Product { left, right, .. }) = domain_type.logical_node() else {
         panic!("product")
     };
     assert_eq!(

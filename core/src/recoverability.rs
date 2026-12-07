@@ -730,7 +730,7 @@ pub(crate) fn implementation(
         Recipe::Column { column } => build.column(column)?,
         Recipe::Constant { dtype } => {
             // A literal lifted onto the read population with its original carrier.
-            let Some(crate::sets::Node::Literal { value, .. }) = dtype.set_node() else {
+            let Some(crate::sets::Node::Literal { value, .. }) = dtype.logical_node() else {
                 return Err("constant recipe requires a singleton type".into());
             };
             let declared = build.complete(CellFormula {
@@ -1349,7 +1349,7 @@ impl Deriver<'_, '_> {
         }
         // Rule 7: a singleton type fixes the value, including a role of a
         // product narrowed by the part's filter.
-        if matches!(dtype.set_node(), Some(crate::sets::Node::Literal { .. })) {
+        if matches!(dtype.logical_node(), Some(crate::sets::Node::Literal { .. })) {
             return Ok(Ok((
                 Recipe::Constant {
                     dtype: dtype.clone(),
@@ -1489,7 +1489,7 @@ impl Deriver<'_, '_> {
             return Ok(None);
         };
         let mut fields = fields.to_vec();
-        if !matches!(present.set_node(), Some(Node::Product { .. })) {
+        if !matches!(present.logical_node(), Some(Node::Product { .. })) {
             // A part may retain several literal tags with the same payload.
             // Reassemble its roles only when their product still has the
             // promised type: independent projections must not widen a

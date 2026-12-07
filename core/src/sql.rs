@@ -82,6 +82,7 @@ fn decode_stored(
     layout: &crate::model::StoredKey,
     path: &mut Vec<usize>,
     discriminator: &impl Fn(&[usize]) -> Option<Sql>,
+    shape: &mut impl FnMut(&[String]) -> Shape,
 ) -> Result<Sql> {
     use crate::model::StoredKey;
     use PhysicalType as P;
@@ -114,24 +115,33 @@ fn decode_stored(
                 Sql::text("ARRAY"),
                 true,
             );
-            let product = decode_stored(value.clone(), product, path, discriminator)?;
-            let scalar = decode_stored(value, scalar, path, discriminator)?;
+            let product = decode_stored(value.clone(), product, path, discriminator, shape)?;
+            let scalar = decode_stored(value, scalar, path, discriminator, shape)?;
             Sql::case([(is_array, product)], scalar)
         }
-        StoredKey::Product { left, right, .. } => {
-            let mut parts = Vec::new();
-            for (position, layout) in [left, right].into_iter().enumerate() {
-                path.push(position);
-                let leaf = decode_stored(
-                    stored_element(value.clone(), position),
-                    layout,
-                    path,
-                    discriminator,
-                )?;
-                path.pop();
-                parts.push(leaf);
+        StoredKey::Product { roles, .. } => {
+            let count = roles.len().max(2);
+            let mut fields = Vec::with_capacity(count);
+            for index in 0..count {
+                // Stored arrays use the existing binary codec. Only this
+                // decoder follows its slots, then emits the logical roles.
+                let mut key = layout;
+                let mut element = value.clone();
+                let position = path.len();
+                let prefix = count - (index + 1).max(2);
+                for side in std::iter::repeat_n(0, prefix).chain([usize::from(index != 0)]) {
+                    let StoredKey::Product { left, right, .. } = key else {
+                        return Err(crate::CoreError::Internal("invalid storage tuple layout".into()));
+                    };
+                    key = if side == 0 { left } else { right };
+                    element = stored_element(element, side);
+                    path.push(side);
+                }
+                fields.push(decode_stored(element, key, path, discriminator, shape)?);
+                path.truncate(position);
             }
-            Sql::case([(value.is_null(true), Sql::product(parts))], Sql::null())
+            let product = Sql::value(ValueOp::Product(shape(roles)), fields);
+            Sql::case([(value.is_null(true), product)], Sql::null())
         }
     })
 }

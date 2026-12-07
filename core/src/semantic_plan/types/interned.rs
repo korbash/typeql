@@ -126,7 +126,6 @@ enum Recipe {
     Node(Node<Type>),
     Positioned {
         product: Node<Type>,
-        packed: Node<Type>,
     },
     Exclusion {
         base: Type,
@@ -189,8 +188,7 @@ impl InternedSet {
         let roles = fields.iter().map(|field| (&field.name, field.dtype.identity())).collect::<Vec<_>>();
         let id = TypeId::of(&("product roles", roles));
         Self::intern(id, size, Recipe::Positioned {
-            product: Node::Product { left: left.clone(), right: right.clone(), fields },
-            packed: Node::Product { left, right, fields: Vec::new() },
+            product: Node::Product { left, right, fields },
         })
     }
 
@@ -199,13 +197,6 @@ impl InternedSet {
             Some(fields)
         } else {
             None
-        }
-    }
-
-    pub(super) fn packed_node(&self) -> &Node<Type> {
-        match &self.0.recipe {
-            Recipe::Positioned { packed, .. } => packed,
-            _ => self.as_ref(),
         }
     }
 

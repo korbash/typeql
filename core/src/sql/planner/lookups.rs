@@ -117,10 +117,10 @@ impl Planner<'_> {
             let stored = self.cell(function, target)?;
             let (target, stored) = self.keyed(target, &stored)?;
             let probe = match probe.tagged() {
-                true => Value { sql: self.tag(&probe), shape: probe.shape.clone() },
+                true => probe.clone().with_sql(self.tag(&probe)),
                 false => probe.clone(),
             };
-            let Some(LookupKeys { keys, tests, witness }) = lookup_keys(&stored, &probe)? else {
+            let Some(LookupKeys { keys, tests, witness }) = lookup_keys(self, &stored, &probe)? else {
                 // The key never names a fact of these rows.
                 continue;
             };
@@ -209,7 +209,7 @@ impl Planner<'_> {
         use crate::recoverability::Term;
         use crate::semantic_plan::{identity::BuiltinKind, Type};
         let null = Type::builtin(BuiltinKind::Null);
-        let mut dtype = self.type_in_branch(term, dtype, rows)?;
+        let mut dtype = self.type_in_branch(term, dtype, rows, true)?;
         if let Term::Tuple(fields) = term {
             for (name, field) in fields {
                 let Some(projected) = dtype.role_projection(name, &null)? else { continue; };
@@ -534,7 +534,8 @@ impl Planner<'_> {
             {
                 continue;
             }
-            let (probe, member) = self.meet(probe, &member);
+            let probe = self.lookup_key(probe, &member)?;
+            let member = self.write_key(&member);
             scope.conditions.push(member.clone().is_null(true));
             let identity = CteRows::Members {
                 population: population.clone(),

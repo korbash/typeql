@@ -96,7 +96,7 @@ pub(crate) fn accepts(
     value: &Datum,
     types: &Types,
 ) -> Result<bool, crate::CoreError> {
-    if let Some(Node::Union { parts }) = target.set_node() {
+    if let Some(Node::Union { parts }) = target.logical_node() {
         for part in parts {
             if accepts(part, value, types)? {
                 return Ok(true);
@@ -104,7 +104,7 @@ pub(crate) fn accepts(
         }
         return Ok(false);
     }
-    if let Some(Node::Intersection { parts }) = target.set_node() {
+    if let Some(Node::Intersection { parts }) = target.logical_node() {
         for part in parts {
             if !accepts(part, value, types)? {
                 return Ok(false);
@@ -151,7 +151,7 @@ pub(crate) fn typed_literal(
     if !accepts(declared, value, types)? {
         return Err(invalid());
     }
-    let value = match exact.set_node() {
+    let value = match exact.logical_node() {
         Some(Node::Literal { primitive, value })
             if *primitive == Type::builtin(BuiltinKind::Time) =>
         {
@@ -178,13 +178,8 @@ pub(crate) enum Check {
     Intersection(Vec<Check>),
     Project {
         input: Box<Type>,
-        path: Vec<String>,
+        role: String,
         check: Box<Check>,
-    },
-    Product {
-        input: Box<Type>,
-        left: Box<Check>,
-        right: Box<Check>,
     },
     Integer,
     Parse(crate::sets::TextParser),
@@ -213,7 +208,7 @@ impl Carrier {
         if dtype.is_unit_carrier() {
             return Ok(Some(Self::Unit));
         }
-        if matches!(dtype.set_node(), Some(Node::Product { .. })) {
+        if matches!(dtype.logical_node(), Some(Node::Product { .. })) {
             return Ok(Some(Self::Product));
         }
         Ok(match dtype.storage_kind()? {
@@ -245,7 +240,7 @@ fn carriers(
     target: &Type,
     types: &Types,
 ) -> Result<Option<Check>, crate::CoreError> {
-    let Some(Node::Union { parts }) = clean.set_node() else {
+    let Some(Node::Union { parts }) = clean.logical_node() else {
         return Ok(None);
     };
     let mut groups = std::collections::BTreeMap::<Carrier, Type>::new();
@@ -283,79 +278,59 @@ fn carriers(
         _ => Check::Union(checks),
     }))
 }
-/// Products with the same named roles use the same physical component
-/// paths. Check those components without enumerating the product's facts.
+/// Products with the same roles can be checked component by component.
 fn product_check(
     input: &Type,
     target: &Type,
     types: &Types,
 ) -> Result<Option<Check>, crate::CoreError> {
-    let Some(Node::Product {
-        left,
-        right,
-        fields,
-    }) = target.logical_node()
-    else {
-        return Ok(None);
-    };
+    let null = types.require("Null")?;
+    let Some(fields) = target.product_layout(null)? else { return Ok(None); };
     let parts = match input.logical_node() {
         Some(Node::Union { parts }) => parts,
         _ => std::slice::from_ref(input),
     };
+    let mut layouts = Vec::new();
     for part in parts {
-        let Some(Node::Product { fields: actual, .. }) = part.logical_node() else {
-            return Ok(None);
-        };
-        if fields.len() != actual.len()
-            || fields
-                .iter()
-                .zip(actual)
-                .any(|(want, have)| want.name != have.name || want.path != have.path)
-        {
+        let Some(actual) = part.product_layout(null)? else { return Ok(None); };
+        if !actual.iter().map(|role| &role.name).eq(fields.iter().map(|role| &role.name)) {
             return Ok(None);
         }
+        layouts.push(actual);
     }
+
+    let project = |role: &str, check| Check::Project {
+        input: Box::new(input.clone()), role: role.to_owned(), check: Box::new(check),
+    };
     // A literal role can decide membership without reading any other
     // component when it separates the entire alternatives.
     if parts.len() > 1 {
         for (index, field) in fields.iter().enumerate() {
-            let Some(Node::Literal { value, .. }) = field.dtype.set_node() else {
-                continue;
-            };
-            let crate::datum::Datum::String(_) = value else {
+            let Some(Node::Literal { value: value @ crate::datum::Datum::String(_), .. }) = field.dtype.logical_node() else {
                 continue;
             };
             let mut distinguishes = true;
-            for part in parts {
-                let Some(Node::Product { fields: actual, .. }) = part.logical_node() else {
-                    unreachable!()
-                };
+            for (part, actual) in parts.iter().zip(&layouts) {
                 if !actual[index].dtype.disjoint(&field.dtype)? && !part.subtype(target)? {
                     distinguishes = false;
                     break;
                 }
             }
             if distinguishes {
-                return Ok(Some(Check::Project {
-                    input: Box::new(input.clone()),
-                    path: field.path.clone(),
-                    check: Box::new(Check::Equal(value.clone())),
-                }));
+                return Ok(Some(project(&field.name, Check::Equal(value.clone()))));
             }
         }
     }
-    let null = types.require("Null")?;
-    let left_input = input
-        .component("left", true, null)?
-        .ok_or("product has no left component")?;
-    let right_input = input
-        .component("right", true, null)?
-        .ok_or("product has no right component")?;
-    Ok(Some(Check::Product {
-        input: Box::new(input.clone()),
-        left: Box::new(symbolic(&left_input, left, types, false)?),
-        right: Box::new(symbolic(&right_input, right, types, false)?),
-    }))
+
+    let mut checks = Vec::new();
+    for (index, field) in fields.iter().enumerate() {
+        let mut actual = Type::empty();
+        for layout in &layouts {
+            actual = actual.union(&layout[index].dtype)?;
+        }
+        checks.push(project(&field.name, symbolic(&actual, &field.dtype, types, false)?));
+    }
+    Ok(Some(Check::Intersection(checks)))
 }
 
 pub(crate) fn symbolic(

@@ -415,7 +415,7 @@ impl Evaluator {
                             kind: ExpressionKind::Literal { value },
                         }))
                     };
-                    if matches!(exact.set_node(), Some(crate::sets::Node::Literal { primitive, .. }) if *primitive == Type::builtin(super::super::identity::BuiltinKind::Time))
+                    if matches!(exact.logical_node(), Some(crate::sets::Node::Literal { primitive, .. }) if *primitive == Type::builtin(super::super::identity::BuiltinKind::Time))
                     {
                         if declared.subtype(self.builtins.require("Day")?)? {
                             let date = value

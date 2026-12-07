@@ -119,6 +119,7 @@ pub(super) struct Rows {
     /// A fact that is the value of its key (a stored image): the recovered
     /// fields at their paths in the key's tuple, in place of `identity`.
     pub fact_value: Vec<(Vec<String>, String)>,
+    pub recovered_type: Option<crate::semantic_plan::Type>,
     /// The population whose every fact is a row here (a window over it is
     /// computed on these rows).
     pub whole: Option<String>,
@@ -127,14 +128,16 @@ pub(super) struct Rows {
     pub before_window: bool,
     /// The part of a recovered union the facts belong to.
     pub part: Option<Arc<Part>>,
-    /// Predicates in force at this reading position, in evaluation order.
-    pub premises: Vec<Arc<Premise>>,
+    /// Filters in force at this reading position, in evaluation order.
+    pub premises: Premises,
     /// The same bound rows before the current chain of CASE decisions.
     pub branch_start: Option<RowsId>,
-    pub branch_types: Arc<[(crate::recoverability::Term, crate::semantic_plan::Type)]>,
+    pub branch_types: Arc<[super::parts::BranchType]>,
     pub impossible: bool,
     /// The groups whose aggregates are computed on these rows (a stage).
     pub stage: Option<usize>,
+    /// Grouping that enumerates these rows, when the rows are an image.
+    pub image_stage: Option<usize>,
     /// Population of the explicit symbolic fact being evaluated here. This
     /// is distinct from `whole`: a reference does not enumerate its population.
     pub symbolic_population: Option<String>,
@@ -202,15 +205,35 @@ pub(super) struct Union {
     pub column_positions: std::collections::HashMap<Vec<Sql>, usize>,
 }
 
-/// The facts of the rows belong to one part of a recovered union: the
-/// values of the discriminator on them and the part's population.
-/// A predicate is a fact only on the rows and stage where it was decided.
-/// The row address includes the stage and the access path.
-pub(super) struct Premise {
-    pub predicate: CellId,
-    pub accepted: bool,
-    pub branch: bool,
-    pub about: crate::semantic_plan::evaluation::Assumption,
+/// Persistent filter assumptions carried by a row context.
+#[derive(Clone, Default)]
+pub(super) struct Premises {
+    facts: Arc<crate::semantic_plan::evaluation::FilterAssumptions>,
+    decisions: im::HashSet<(CellId, bool)>,
+}
+
+impl Premises {
+    pub fn is_empty(&self) -> bool { self.decisions.is_empty() }
+
+    pub fn contains(&self, predicate: CellId, accepted: bool) -> bool {
+        self.decisions.contains(&(predicate, accepted))
+    }
+
+    pub fn insert(
+        &mut self,
+        predicate: CellId,
+        accepted: bool,
+        term: crate::recoverability::Term,
+        bound: crate::semantic_plan::Type,
+    ) -> super::Result<()> {
+        Arc::make_mut(&mut self.facts).insert(term, bound)?;
+        self.decisions.insert((predicate, accepted));
+        Ok(())
+    }
+
+    pub fn facts(&self) -> &crate::semantic_plan::evaluation::FilterAssumptions { &self.facts }
+
+    pub fn clear(&mut self) { *self = Self::default(); }
 }
 
 #[derive(Clone)]
@@ -227,34 +250,11 @@ impl Union {
         if values.iter().all(|value| *value == values[0]) && super::layout::constant(&values[0]) {
             return Ok(values[0].clone());
         }
-        // Values of different kinds meet in the layout of their union: in
-        // each part a choice whose other alternatives are never taken.
-        // Null has no physical kind of its own. Null-only parts use an
-        // observed carrier before deciding whether the layout is compound.
-        let kinds = values
-            .iter()
+        let physical = values.iter()
             .filter(|value| !super::layout::always_null(value))
             .map(Sql::physical)
-            .collect::<std::collections::BTreeSet<_>>();
-        let carrier = kinds.iter().next().copied();
-        let values = values
-            .into_iter()
-            .map(|value| {
-                let value = match carrier {
-                    Some(kind) if super::layout::always_null(&value) => {
-                        crate::sql::scalar::typed_null(kind)
-                    }
-                    _ => value,
-                };
-                let others = kinds
-                    .iter()
-                    .filter(|kind| **kind != value.physical())
-                    .map(|kind| (Sql::bool(false), crate::sql::scalar::typed_null(*kind)))
-                    .collect::<Vec<_>>();
-                Sql::case(others, value)
-            })
-            .collect::<Vec<_>>();
-        let physical = values[0].physical();
+            .reduce(PhysicalType::common)
+            .unwrap_or(PhysicalType::Text);
         let nullable = values.iter().any(Sql::nullable);
         let position = *self.column_positions.entry(values.clone()).or_insert_with(|| {
             let position = self.columns.len();
@@ -279,6 +279,18 @@ impl Part {
 }
 
 impl Rows {
+    /// A clone of a branch's inherited premises identifies the same chain.
+    pub fn same_premises(&self, other: &Self) -> bool {
+        (self.premises.is_empty() && other.premises.is_empty())
+            || Arc::ptr_eq(&self.premises.facts, &other.premises.facts)
+    }
+
+    pub fn clear_branch(&mut self) {
+        self.branch_start = None;
+        self.branch_types = Arc::from([]);
+        self.impossible = false;
+    }
+
     pub fn new(relation: RelationRef, alias: &str, bindings: Vec<(String, Binding)>) -> Self {
         Self {
             origin: None,
@@ -291,14 +303,16 @@ impl Rows {
             identity: None,
             domain: None,
             fact_value: Vec::new(),
+            recovered_type: None,
             whole: None,
             before_window: false,
             part: None,
-            premises: Vec::new(),
+            premises: Premises::default(),
             branch_start: None,
             branch_types: Arc::from([]),
             impossible: false,
             stage: None,
+            image_stage: None,
             symbolic_population: None,
         }
     }

@@ -25,30 +25,60 @@ pub(crate) fn project(
     null: &Type,
 ) -> Result<(Expr, Type)> {
     let mut dtype = dtype.to_owned();
-    for side in path {
-        if !matches!(side.as_str(), "left" | "right") {
+    let mut remaining = path;
+    while !remaining.is_empty() {
+        let fields = dtype.product_layout(null)?.ok_or("not a product component")?;
+        if let Some((index, role, count)) = fields.iter().enumerate().find_map(|(index, field)| {
+            let saved = crate::semantics::packed_component(index, fields.len());
+            remaining.starts_with(&saved).then_some((index, field, saved.len()))
+        }) {
+            let result = dtype.role_projection(&role.name, null)?
+                .ok_or("invalid product role")?.dtype;
+            expression = projected_role(expression, index, &role.name, &result)?;
+            remaining = &remaining[count..];
+            dtype = result;
+        } else if remaining[0] == "left" && fields.len() > 2
+            && fields[0].name == "1"
+        {
+            // The public left projection of a flat positional tuple is its prefix.
+            let prefix = &fields[..fields.len() - 1];
+            let roles = prefix.iter().enumerate().map(|(index, field)| {
+                projected_role(expression.clone(), index, &field.name, &field.dtype)
+            }).collect::<Result<Vec<_>>>()?;
+            expression = Expr::call("tuple", roles);
+            dtype = Type::positioned(prefix.iter().map(|field| field.dtype.clone()).collect());
+            remaining = &remaining[1..];
+        } else {
             return Err("invalid product projection".into());
         }
-        dtype = dtype
-            .component(side, true, null)?
-            .ok_or("not a product component")?;
-        let physical_type = crate::sql::scalar::PhysicalType::logical(&dtype)?;
-        expression = Expr::Node(Box::new(Expression {
-            meta: Metadata {
-                physical_type: Some(physical_type),
-                product_field: Some(crate::formula::ProductField {
-                    position: usize::from(side == "right"),
-                    keyed: dtype.needs_fact_key(),
-                }),
-                ..Metadata::default()
-            },
-            kind: ExpressionKind::Call {
-                name: "product_field".into(),
-                arguments: vec![expression],
-            },
-        }));
     }
     Ok((expression, dtype))
+}
+
+pub(super) fn project_role(expression: Expr, dtype: &Type, name: &str, null: &Type) -> Result<Expr> {
+    let roles = dtype.product_layout(null)?.ok_or("projection has no product roles")?;
+    let (index, role) = roles.iter().enumerate().find(|(_, role)| role.name == name)
+        .ok_or("invalid product role")?;
+    let dtype = dtype.role_projection(name, null)?.map_or_else(|| role.dtype.clone(), |role| role.dtype);
+    projected_role(expression, index, name, &dtype)
+}
+
+fn projected_role(expression: Expr, index: usize, role: &str, dtype: &Type) -> Result<Expr> {
+    Ok(Expr::Node(Box::new(Expression {
+        meta: Metadata {
+            physical_type: Some(crate::sql::scalar::PhysicalType::logical(dtype)?),
+            field_name: Some(role.to_owned()),
+            product_field: Some(crate::formula::ProductField {
+                position: index,
+                keyed: dtype.needs_fact_key(),
+            }),
+            ..Metadata::default()
+        },
+        kind: ExpressionKind::Call {
+            name: "product_field".into(),
+            arguments: vec![expression],
+        },
+    })))
 }
 
 /// Select a role using the product layout when alternatives place it in
@@ -59,7 +89,9 @@ pub(crate) fn lower_projection(
     projection: super::types::FieldProjection,
     null: &Type,
 ) -> Result<(Expr, Type)> {
-    if let Some(path) = projection.uniform_path() {
+    if let Some(path) = projection.uniform_path().filter(|_| {
+        projection.alternatives.len() == 1
+    }) {
         let (expression, _) = project(expression, dtype, path, null)?;
         return Ok((expression, projection.dtype));
     }
@@ -136,11 +168,7 @@ pub(crate) fn apply(names: Option<&[String]>, values: Vec<Operand>) -> Result<Bi
         .iter()
         .map(|value| value.expression.clone())
         .collect::<Vec<_>>();
-    let mut parts = leaves.iter();
-    let mut result = parts.next().unwrap().clone();
-    for right in parts {
-        result = Expr::call("tuple", vec![result, right.clone()]);
-    }
+    let mut result = Expr::call("tuple", leaves.clone());
     if let (Some(names), Expr::Node(node)) = (names, &mut result) {
         node.meta_mut().named_fields = Some(
             names

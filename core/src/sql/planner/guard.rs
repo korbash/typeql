@@ -5,7 +5,7 @@
 //! (the keys of lookups, which become join keys) the condition of that
 //! branch. Translation itself never depends on a guard.
 use super::layout::Value;
-use crate::sql::relation::{Expression, Guard, GuardTest, Lookup, ValueOp};
+use crate::sql::relation::{Expression, Lookup, Unary, ValueOp};
 use crate::sql::Sql;
 use std::sync::Arc;
 
@@ -106,16 +106,19 @@ pub(super) fn guard_sql(sql: &Sql, condition: &Sql) -> Sql {
     }
 }
 
-/// The condition that a branch whose own test is `when` is selected after
-/// earlier branches failed (`outer`): the earlier tests are evaluated first.
-pub(super) fn branch(outer: Option<&Arc<Guard>>, when: &Sql, selected: bool) -> Arc<Guard> {
-    Arc::new(Guard {
-        outer: outer.cloned(),
-        test: GuardTest::Branch {
-            when: when.clone(),
-            selected,
-        },
-    })
+/// Extend the prefix of failed tests once, preserving their evaluation order.
+pub(super) fn reject(prefix: Option<Sql>, when: &Sql) -> Sql {
+    let no = Sql::bool(false).typed(crate::sql::scalar::PhysicalType::Bool);
+    let when = if when.nullable() {
+        Sql::value(ValueOp::Coalesce, [when.clone(), no.clone()])
+    } else {
+        when.clone()
+    };
+    let rejected = Sql::unary(Unary::Not, when, false);
+    match prefix {
+        Some(prefix) => Sql::case([(prefix, rejected)], no),
+        None => rejected,
+    }
 }
 
 #[cfg(test)]

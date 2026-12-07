@@ -17,7 +17,7 @@ pub(super) fn stored_key(dtype: &Type) -> Result<Option<StoredKey>> {
     if let Some(base) = nominal_domain(carrier)? {
         return Ok(Some(StoredKey::Nominal(base)));
     }
-    let alternatives = match carrier.set_node() {
+    let alternatives = match carrier.logical_node() {
         Some(Node::Union { parts }) => parts.iter().collect::<Vec<_>>(),
         _ => vec![&dtype],
     };
@@ -85,7 +85,7 @@ pub(super) fn stored_key(dtype: &Type) -> Result<Option<StoredKey>> {
     }
     let mut roles = None;
     for alternative in alternatives {
-        let Some(Node::Product { fields, .. }) = alternative.set_node() else {
+        let Some(Node::Product { fields, .. }) = alternative.logical_node() else {
             return Ok(None);
         };
         let names = fields
