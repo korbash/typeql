@@ -347,16 +347,13 @@ fn checked_function(
     cast_function(flavor, target, CastMode::Checked, args)
 }
 
-pub(super) fn named_physical_conversion(name: &str, args: &[Sql], proven: bool) -> Option<Sql> {
+pub(super) fn named_physical_conversion(name: &str, args: &[Sql]) -> Option<Sql> {
     let (flavor, target) = match name {
-        "to_date" => (CastFlavor::Date, PhysicalType::Date),
-        "to_time" => (CastFlavor::Time, PhysicalType::Time),
         "to_double" => (CastFlavor::Double, PhysicalType::Double),
         "to_timestamp_tz" => (CastFlavor::Timestamp, PhysicalType::Timestamp),
         _ => return None,
     };
-    let mode = if proven { CastMode::Proven } else { CastMode::Checked };
-    Some(cast_function(flavor, target, mode, args.iter().cloned()))
+    Some(checked_function(flavor, target, args.iter().cloned()))
 }
 
 pub(super) fn render_text(value: &Sql) -> Sql {
@@ -395,10 +392,6 @@ pub(super) fn model_cast(
         _ => guard.map_or(CastPolicy::Checked, CastPolicy::Guarded),
     };
     convert(value, source, target, policy)
-}
-
-pub(super) fn proven_text_cast(value: &Sql, target: PhysicalType) -> Sql {
-    cast_scalar(value, PhysicalType::Text, target, CastMode::Proven)
 }
 
 pub(super) fn refine(
@@ -691,7 +684,7 @@ pub(super) fn try_text(value: &Sql, parser: crate::sets::TextParser) -> Result<S
     })
 }
 
-pub(super) fn parse_number(value: &Sql, format: Option<&Sql>, mode: CastMode) -> Result<Sql> {
+fn parse_number(value: &Sql, format: Option<&Sql>, mode: CastMode) -> Result<Sql> {
     if mode != CastMode::Try {
         return Ok(cast_function(CastFlavor::Decimal, PhysicalType::Decimal, mode, [value.clone()]));
     }
@@ -710,6 +703,24 @@ pub(super) fn parse_number(value: &Sql, format: Option<&Sql>, mode: CastMode) ->
             CastPolicy::Try,
         )
     }
+}
+
+pub(super) fn parse_text(
+    value: &Sql,
+    format: Option<&Sql>,
+    parser: crate::sets::TextParser,
+    mode: CastMode,
+) -> Result<Sql> {
+    use crate::sets::TextParser;
+    let args = || [value.clone()].into_iter().chain(format.cloned());
+    Ok(match parser {
+        TextParser::Number => parse_number(value, format, mode)?,
+        TextParser::Date => cast_function(CastFlavor::Date, PhysicalType::Date, mode, args()),
+        TextParser::TimeOfDay => cast_function(CastFlavor::Time, PhysicalType::Time, mode, args()),
+        TextParser::Time => timestamp_text(value, format, mode),
+        TextParser::Bool => cast_scalar(value, PhysicalType::Text, PhysicalType::Bool, mode),
+        TextParser::Integer => return Err(crate::CoreError::Internal("integer text has no scalar parser".into())),
+    })
 }
 
 #[cfg(test)]

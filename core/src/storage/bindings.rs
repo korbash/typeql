@@ -704,29 +704,38 @@ pub(crate) fn columns(store: &Store, selection: &CellId) -> Result<Vec<(String, 
 }
 
 pub(crate) fn validate_direct_column_type(name: &str, dtype: &Type) -> Result<()> {
-    fn has_multiple_bases<'a>(
-        dtype: &'a Type,
-        first: &mut Option<&'a crate::semantic_plan::identity::BaseIdentity>,
-    ) -> bool {
-        use crate::{semantic_plan::identity::BaseIdentity, sets::Node};
+    use crate::{semantic_plan::identity::BaseIdentity, sets::Node};
+
+    #[derive(Default)]
+    struct Role<'a> {
+        base: Option<&'a BaseIdentity>,
+        fields: BTreeMap<&'a str, Role<'a>>,
+    }
+
+    // Alternatives at a role share the same stored value. Different
+    // roles have their own carriers and may name independent bases.
+    fn has_multiple_bases<'a>(dtype: &'a Type, role: &mut Role<'a>) -> bool {
         match dtype.carrier() {
-            Type::Base(base @ BaseIdentity::Declared(_)) => match first {
-                Some(first) => *first != base,
+            Type::Base(base @ BaseIdentity::Declared(_)) => match role.base {
+                Some(first) => first != base,
                 None => {
-                    *first = Some(base);
+                    role.base = Some(base);
                     false
                 }
             },
             Type::Set(node) => match node.as_ref() {
-                Node::Literal { primitive, .. } => has_multiple_bases(primitive, first),
-                Node::Union { parts } => parts.iter().any(|part| has_multiple_bases(part, first)),
+                Node::Literal { primitive, .. } => has_multiple_bases(primitive, role),
+                Node::Union { parts } => parts.iter().any(|part| has_multiple_bases(part, role)),
+                Node::Product { fields } => fields.iter().any(|field| {
+                    has_multiple_bases(&field.dtype, role.fields.entry(&field.name).or_default())
+                }),
                 _ => false,
             },
             _ => false,
         }
     }
 
-    if has_multiple_bases(dtype, &mut None) {
+    if has_multiple_bases(dtype, &mut Role::default()) {
         return Err(format!(
             "physical column {name} needs a discriminator for facts from multiple nominal bases"
         )

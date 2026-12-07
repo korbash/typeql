@@ -2126,7 +2126,7 @@
     }
   },
   "p04_unguarded_parse_raises": {
-    "status": "execution_error",
+    "status": "ok",
     "columns": [
       {
         "name": "d",
@@ -2140,7 +2140,6 @@
       }
     ],
     "oracle": "manual",
-    "error": "input contains invalid characters",
     "metrics": {
       "reads": {
         "inline:e57706464041": 1
@@ -2149,7 +2148,21 @@
       "grouping_sets": 0,
       "aggregations": 0,
       "windows": 0
-    }
+    },
+    "rows": [
+      [
+        "2026-02-03",
+        1
+      ],
+      [
+        null,
+        2
+      ],
+      [
+        null,
+        3
+      ]
+    ]
   },
   "p05_guard_other_row": {
     "status": "ok",

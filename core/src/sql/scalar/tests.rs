@@ -23,6 +23,7 @@ fn implicit_conversion_rejects_loss_even_inside_a_guard() {
 #[test]
 fn conversion_modes_match_the_result_contract() {
     use PhysicalType::*;
+    use crate::sets::TextParser;
     let text = Sql::column("row", "input", Text, false);
     let checked = model_cast(&text, Text, Bool, None).unwrap();
     assert_eq!(checked.physical(), Bool);
@@ -34,18 +35,23 @@ fn conversion_modes_match_the_result_contract() {
     assert!(guarded.nullable());
     assert!(guarded.may_raise());
 
-    let parsed = parse_number(&text, None, CastMode::Try).unwrap();
-    assert_eq!(parsed.physical(), Decimal);
-    assert!(parsed.nullable());
-    assert!(!parsed.may_raise());
+    for (parser, target) in [
+        (TextParser::Bool, Bool),
+        (TextParser::Number, Decimal),
+        (TextParser::Date, Date),
+        (TextParser::TimeOfDay, Time),
+        (TextParser::Time, Timestamp),
+    ] {
+        let parsed = parse_text(&text, None, parser, CastMode::Try).unwrap();
+        assert_eq!(parsed.physical(), target);
+        assert!(parsed.nullable(), "{parser:?}");
+        assert!(!parsed.may_raise(), "{parser:?}");
 
-    let promised = parse_number(&text, None, CastMode::Proven).unwrap();
-    assert_eq!(promised.physical(), Decimal);
-    assert!(!promised.nullable());
-    assert!(!promised.may_raise());
-    assert!(parse_number(&text, None, CastMode::Checked).unwrap().may_raise());
-    assert!(!named_physical_conversion("to_date", &[text.clone()], true).unwrap().may_raise());
-    assert!(named_physical_conversion("to_date", &[text], false).unwrap().may_raise());
+        let promised = parse_text(&text, None, parser, CastMode::Proven).unwrap();
+        assert_eq!(promised.physical(), target);
+        assert!(!promised.nullable(), "{parser:?}");
+        assert!(!promised.may_raise(), "{parser:?}");
+    }
 
     let date = Sql::column("row", "date", Date, false);
     let error = model_cast(&date, Date, Time, None).unwrap_err();

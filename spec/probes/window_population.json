@@ -1,6 +1,6 @@
 {
   "branch": {
-    "status": "execution_error",
+    "status": "ok",
     "oracle": "manual",
     "columns": [
       {
@@ -23,10 +23,14 @@
       "aggregations": 0,
       "windows": 1
     },
-    "error": "input contains invalid characters"
+    "rows": [
+      [1, null],
+      [2, null],
+      [3, null]
+    ]
   },
   "external_filter": {
-    "status": "execution_error",
+    "status": "ok",
     "oracle": "manual",
     "columns": [
       {
@@ -49,7 +53,10 @@
       "aggregations": 0,
       "windows": 1
     },
-    "error": "input contains invalid characters"
+    "rows": [
+      [1, null],
+      [3, null]
+    ]
   },
   "try_parse": {
     "status": "ok",
@@ -126,7 +133,7 @@
     ]
   },
   "aggregate": {
-    "status": "execution_error",
+    "status": "ok",
     "oracle": "manual",
     "columns": [
       {
@@ -149,6 +156,10 @@
       "aggregations": 1,
       "windows": 0
     },
-    "error": "input contains invalid characters"
+    "rows": [
+      [1, "2026-01-01"],
+      [2, null],
+      [3, "2026-01-01"]
+    ]
   }
 }

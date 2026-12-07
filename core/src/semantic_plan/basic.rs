@@ -32,6 +32,8 @@ pub(crate) fn method(
         return None;
     };
     let operation = match method {
+        BasicMethod::Operation(Operation::Call(ScalarCall::CastBoolean)) if kind == Kind::String =>
+            Operation::Call(ScalarCall::ParseBoolean),
         BasicMethod::Operation(operation) => operation,
         BasicMethod::Contains if kind == Kind::String => Operation::Call(ScalarCall::Contains),
         BasicMethod::ToString if argument_count == 0 => Operation::Call(if kind == Kind::Number {
@@ -273,11 +275,18 @@ pub(crate) fn apply(
             }
             crate::sql::scalar::validate_public_cast(&receiver.value.dtype, *function, types)?;
             returns = types.require(result)?.clone();
-            if matches!(function, ScalarCall::ToNumber) {
-                let promise = crate::sets::TextParser::Number.refinement();
-                nullable |= !arguments.is_empty()
-                    || !receiver.value.dtype.without_null(types.require("Null")?)?.subtype(&promise)?;
-            }
+        }
+    }
+    use crate::operations::{SqlCall, SqlSyntax};
+    let call = match operation {
+        Call(function) => Some(SqlCall::Scalar(*function)),
+        Date(_) => date_plan.as_ref().and_then(|plan| plan.call.as_deref()).and_then(SqlCall::from_name),
+        _ => None,
+    };
+    if let Some(SqlCall::Scalar(function)) = call {
+        if let SqlSyntax::Parse(parser) = function.syntax() {
+            nullable |= !arguments.is_empty()
+                || !parser.guaranteed_by(&receiver.value.dtype, types.require("Null")?)?;
         }
     }
     if let Some(public) = public {

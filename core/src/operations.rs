@@ -462,9 +462,8 @@ pub(crate) enum SqlSyntax {
     /// Whether a value is a product.
     IsProduct,
     Cast(crate::model::PhysicalType),
-    Number,
+    Parse(crate::sets::TextParser),
     TryText(crate::sets::TextParser),
-    Timestamp,
     ConvertTimezone,
     Tuple,
     FactKey,
@@ -623,19 +622,20 @@ builtins! {
         CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Text);
         NumberText => "number_text", "String", 1, 1, SqlSyntax::NumberText;
         ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Text;
-        ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Number;
+        ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::Number);
         YearNumber => "year_number", "Number", 1, 1, SqlSyntax::Function;
         CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Decimal);
         CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Bool);
+        ParseBoolean => "parse_boolean", "Bool", 1, 1, SqlSyntax::Parse(crate::sets::TextParser::Bool);
         CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Date);
         CastTime => "cast_time", "TimeOfDay", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Time);
         CastTimestamp => "cast_timestamp", "Time", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Timestamp);
-        ToDate => "to_date", "Date", 1, 2, SqlSyntax::Conversion;
+        ToDate => "to_date", "Date", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::Date);
         TryDateText => "try_date_text", "Date", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Date);
         TryTimeText => "try_time_text", "TimeOfDay", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::TimeOfDay);
         TryTimestampText => "try_timestamp_text", "Time", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Time);
         TryBooleanText => "try_boolean_text", "Bool", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Bool);
-        ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Conversion;
+        ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::TimeOfDay);
         ToDouble => "to_double", "Number", 1, 1, SqlSyntax::Conversion;
         ToTimestampTz => "to_timestamp_tz", "Time", 1, 1, SqlSyntax::Conversion;
         IsUnitKey => "is_unit_key", "Bool", 1, 1, SqlSyntax::IsUnit;
@@ -644,7 +644,7 @@ builtins! {
         IsArray => "is_array", "Bool", 1, 1, SqlSyntax::IsProduct;
         Mod => "mod", "Number", 2, 2, SqlSyntax::Function;
         Hour => "hour", "Number", 1, 1, SqlSyntax::Function;
-        ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Timestamp;
+        ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::Time);
         ConvertTimezone => "convert_timezone", "Time", 2, 2, SqlSyntax::ConvertTimezone;
         Tuple => "tuple", "", 1, usize::MAX, SqlSyntax::Tuple;
         FactKey => crate::model::FACT_KEY, "", 1, 1, SqlSyntax::FactKey;

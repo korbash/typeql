@@ -560,6 +560,11 @@ fn parse(s: &str) -> Result<DateTime<FixedOffset>, String> {
         })
         .map_err(|e| e.to_string())
 }
+fn parse_clock(text: &str) -> Result<chrono::NaiveTime, chrono::ParseError> {
+    let text = text.trim();
+    chrono::NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveTime::parse_from_str(text, "%H:%M"))
+}
 fn stamp(d: DateTime<FixedOffset>) -> Json {
     json!({
         "__snowflake_scalar": "TIMESTAMP_TZ",
@@ -806,10 +811,7 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             json!({"__snowflake_scalar": "DATE", "text": stamp.date_naive().to_string()})
         }),
         "TO_TIME" | "TRY_TO_TIME" => {
-            let value = text(0)?.trim();
-            let parsed = chrono::NaiveTime::parse_from_str(value, "%H:%M:%S%.f")
-                .or_else(|_| chrono::NaiveTime::parse_from_str(value, "%H:%M"));
-            match parsed {
+            match parse_clock(text(0)?) {
                 Ok(time) => json!(time.format("%H:%M:%S%.f").to_string()),
                 Err(_) if name == "TRY_TO_TIME" => Json::Null,
                 Err(error) => return Err(error.to_string()),
@@ -837,6 +839,8 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
             if a.len() == 2 {
                 match text(1)? {
                     "YYYY-MM-DD" => json!(date(0)?.format("%Y-%m-%d").to_string()),
+                    "HH24:MI:SS.FF9" => json!(parse_clock(text(0)?)
+                        .map_err(|error| error.to_string())?.format("%H:%M:%S%.9f").to_string()),
                     "YYYY-MM-DD\"T\"HH24:MI:SS.FF9TZH:TZM" => {
                         json!(date(0)?.to_rfc3339_opts(SecondsFormat::Nanos, false))
                     }
@@ -956,9 +960,9 @@ fn register(db: &Connection) {
         ("TRY_TO_TIMESTAMP_TZ", -1),
         ("DATE_PART", 2),
         ("TO_DATE", 1),
-        ("TRY_TO_DATE", 2),
+        ("TRY_TO_DATE", -1),
         ("TO_TIME", -1),
-        ("TRY_TO_TIME", 1),
+        ("TRY_TO_TIME", -1),
         ("TO_BOOLEAN", 1),
         ("TRY_TO_BOOLEAN", 1),
         ("TO_VARCHAR", -1),

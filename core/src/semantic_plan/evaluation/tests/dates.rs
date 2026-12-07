@@ -305,7 +305,7 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
             == Some("millisecond");
         let f = call(&receiver, method, args, &[]);
         let r = evaluate(&mut e, &f, &cells);
-        result_is(&mut e, &r, &types[expected], input == "Null");
+        result_is(&mut e, &r, &types[expected], matches!(input, "String" | "Null"));
         if input == "Number" && milliseconds {
             let Value::Metric(plan) = &r.value else {
                 panic!()
@@ -393,7 +393,7 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
         &[format],
     );
     let r = evaluate(&mut e, &f, &cells);
-    result_is(&mut e, &r, &types["Day"], false);
+    result_is(&mut e, &r, &types["Day"], true);
     let time = scalar(
         &mut cells,
         &domain,
@@ -414,6 +414,29 @@ fn saved_temporal_family_uses_owned_scalar_kernel_for_precision_options_and_null
     assert!(
         matches!(r.value,Value::Error(cause) if cause.contains("diff start expects a temporal metric"))
     );
+}
+
+#[test]
+fn text_parsers_require_a_promise_for_a_nonnullable_result() {
+    use crate::sets::TextParser;
+    let (types, item) = temporal_types();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let domain = domain(&mut cells, &item);
+    for (method, parser, target) in [
+        ("to_boolean", TextParser::Bool, "Bool"),
+        ("to_number", TextParser::Number, "Number"),
+        ("to_date", TextParser::Date, "Day"),
+        ("to_time", TextParser::TimeOfDay, "TimeOfDay"),
+        ("to_datetime", TextParser::Time, "Time"),
+    ] {
+        for (input, nullable) in [(types["String"].clone(), true), (parser.refinement(), false)] {
+            let receiver = application::field(&mut cells, &domain, &item, &input, method, false, false);
+            let formula = call(&receiver, method, vec![], &[]);
+            let result = evaluate(&mut evaluator, &formula, &cells);
+            result_is(&mut evaluator, &result, &types[target], nullable);
+        }
+    }
 }
 #[test]
 fn saved_temporal_errors_retain_causes_and_repair_and_equal_types_keep_distinct_sources() {

@@ -324,23 +324,24 @@ return out
 #[test]
 fn fallible_output_on_a_filtered_set_keeps_an_expression_guard() {
     use sqlparser::{
-        ast::{Expr, Visit, Visitor},
+        ast::{BinaryOperator, Expr, Visit, Visitor},
         dialect::SnowflakeDialect,
         parser::Parser,
     };
     let source = r#"
-local D,d=base('OutputDates',tq.Integer,{ok=tq.Bool,ds=tq.String},{
- {ID=1,OK=true,DS='2026-01-01'},{ID=2,OK=false,DS='bad'}})
+local D,d=base('OutputDivision',tq.Integer,{ok=tq.Bool,n=tq.Integer,z=tq.Integer},{
+ {ID=1,OK=true,N=6,Z=2},{ID=2,OK=false,N=6,Z=0}})
 s.Valid=D:filter(d.ok)
 local v=s.Valid:with_namespace(s)
 local out=s.Valid:with_namespace(O)
-out.id=v.id;out.day=v.ds:to_date();out.t=tq.tuple(v.ds:to_date(),v.id)
+local quotient=v.n/v.z
+out.id=v.id;out.value=quotient;out.t=tq.tuple(quotient,v.id)
 return out
 "#;
     #[derive(Default)]
     struct Calls {
         cases: usize,
-        dates: usize,
+        divisions: usize,
         unguarded: usize,
     }
     impl Visitor for Calls {
@@ -349,11 +350,9 @@ return out
             if matches!(expr, Expr::Case { .. }) {
                 self.cases += 1;
             }
-            if let Expr::Function(call) = expr {
-                if call.name.to_string().eq_ignore_ascii_case("TO_DATE") {
-                    self.dates += 1;
-                    self.unguarded += usize::from(self.cases == 0);
-                }
+            if matches!(expr, Expr::BinaryOp { op: BinaryOperator::Divide, .. }) {
+                self.divisions += 1;
+                self.unguarded += usize::from(self.cases == 0);
             }
             std::ops::ControlFlow::Continue(())
         }
@@ -369,11 +368,11 @@ return out
     let _ = Parser::parse_sql(&SnowflakeDialect {}, &sql)
         .unwrap()
         .visit(&mut calls);
-    assert!(calls.dates > 0);
+    assert!(calls.divisions > 0);
     assert_eq!(calls.unguarded, 0, "{sql}");
     rows(
         source,
-        json!([{"id":1,"day":"2026-01-01","t":"[\"2026-01-01\",1]"}]),
+        json!([{"id":1,"value":3,"t":"[3,1]"}]),
     );
 }
 
@@ -3403,7 +3402,7 @@ return out
 }
 
 #[test]
-fn mutually_guarded_lookups_keep_each_branches_evaluation_order() {
+fn mutually_guarded_total_lookups_share_their_keys() {
     let sql = sql_of(
         r#"
 local D,d=base('D',tq.Integer,{p=tq.Bool,q=tq.Bool,a=tq.String,b=tq.String},{
@@ -3421,7 +3420,7 @@ out.y=d.q:choose(b:is_not():choose(a,nil),nil)
 return out
 "#,
     );
-    assert_eq!(structural_joins(&sql), 4, "{sql}");
+    assert_eq!(structural_joins(&sql), 2, "{sql}");
     assert_sql_rows(
         &sql,
         json!([
@@ -3433,7 +3432,7 @@ return out
 }
 
 #[test]
-fn nested_mutual_lookup_guards_share_a_bounded_number_of_joins() {
+fn nested_mutual_guards_share_total_lookup_keys_at_each_depth() {
     let setup = r#"
 local D,d=base('D',tq.Integer,{k=tq.Integer,a=tq.String,b=tq.String},{
  {ID=1,K=1,A='2026-01-01',B='2026-01-01'},
@@ -3460,7 +3459,7 @@ end
 out.x=x
 return out
 "#));
-        assert_eq!(structural_joins(&sql), 4, "{sql}");
+        assert_eq!(structural_joins(&sql), 2, "{sql}");
         samples.push((sql.len(), sql_execution::expression_nodes(&sql)));
         assert_sql_rows(&sql, json!([
             {"id":1,"c1":"one","c2":"-","x":"ONE"},
@@ -3478,23 +3477,23 @@ return out
 }
 
 #[test]
-fn four_cyclic_lookup_orders_use_their_required_stages() {
+fn four_cyclic_fallible_lookup_orders_use_their_required_stages() {
     let source = r#"
-local data = {{ID=0,K=0,A='bad',B='bad',C='bad',E='bad'}}
+local data = {{ID=0,K=0,A=0,B=0,C=0,E=0}}
 local fields = {'A','B','C','E'}
 for i=1,4 do
  local success, broken = {ID=i,K=i}, {ID=i+4,K=i}
  for offset=0,3 do
    local field=fields[(i+offset-1)%4+1]
-   success[field]='2026-01-01'
-   broken[field]=({'2026-01-01','2026-01-02','bad','bad'})[offset+1]
+   success[field]=1
+   broken[field]=({1,2,0,0})[offset+1]
  end
  data[#data+1]=success
  data[#data+1]=broken
 end
-local D,d=base('D',tq.Integer,{k=tq.Integer,a=tq.String,b=tq.String,c=tq.String,e=tq.String},data)
-local C,c=base('Calendar',tq.Day,{label=tq.String},{{ID='2026-01-01',LABEL='one'}})
-local function lookup(value) return c.id:inverse(value:to_date()).label end
+local D,d=base('D',tq.Integer,{k=tq.Integer,a=tq.Integer,b=tq.Integer,c=tq.Integer,e=tq.Integer},data)
+local C,c=base('Rates',tq.Number,{label=tq.String},{{ID=1,LABEL='one'}})
+local function lookup(value) return c.id:inverse(1/value).label end
 local probes={lookup(d.a),lookup(d.b),lookup(d.c),lookup(d.e)}
 local arms={}
 for i=1,4 do
@@ -3519,7 +3518,7 @@ return out
 }
 
 #[test]
-fn guarded_lookup_uses_the_second_stage_only_on_its_remaining_rows() {
+fn guarded_total_lookups_reuse_keys_in_nested_conditions() {
     let sql = sql_of(r#"
 local E,e=base('Events',tq.Integer,{k=tq.Integer,a=tq.String,b=tq.String},{
  {ID=0,K=0,A='bad',B='bad'},
@@ -3540,7 +3539,7 @@ out.label=E:case{
 }
 return out
 "#);
-    assert_eq!(structural_joins(&sql), 4, "{sql}");
+    assert_eq!(structural_joins(&sql), 2, "{sql}");
     assert_sql_rows(&sql, json!([
         {"id":0,"label":null},
         {"id":1,"label":"2026-01-01"},
@@ -3596,7 +3595,7 @@ fn lookup_schedule(n: usize, ids: impl IntoIterator<Item = usize>, body: &str) -
 }
 
 #[test]
-fn lookup_rings_only_stage_available_regions() {
+fn rings_of_total_lookups_share_one_join_per_key() {
     let ring = r#"
 local function ring(start,width)
  local arms={}
@@ -3613,7 +3612,7 @@ end
         let source = lookup_schedule(width, [0, 1, width + 1], &format!("{ring}\nout.x=ring(1,n)\nreturn out"))
             .replace("local E,e=base", "data[3].K=1\ndata[3].D1='2026-01-02'\ndata[3].D2='bad'\nlocal E,e=base");
         let sql = sql_of(&source);
-        assert_eq!(structural_joins(&sql), 2 * width, "width {width}\n{sql}");
+        assert_eq!(structural_joins(&sql), width, "width {width}\n{sql}");
         samples.push((width, sql_execution::expression_nodes(&sql)));
         assert_sql_rows(&sql, json!([{"id":0,"x":null},{"id":1,"x":"one"},{"id":width+1,"x":"missing"}]));
     }
@@ -3627,7 +3626,7 @@ end
             "{ring}\nout.x=ring(1,{first})\nout.y=ring({}, {second})\nreturn out",
             first + 1,
         )));
-        assert_eq!(structural_joins(&sql), 2 * width, "{sql}");
+        assert_eq!(structural_joins(&sql), width, "{sql}");
         assert_sql_rows(&sql, json!([
             {"id":0,"x":null,"y":null},
             {"id":1,"x":"one","y":null},

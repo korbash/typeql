@@ -90,6 +90,14 @@ impl TextParser {
         Type::refined(parent, Predicate::Text(self))
     }
 
+    pub(crate) fn guaranteed_by(
+        self,
+        dtype: &crate::semantic_plan::Type,
+        null: &crate::semantic_plan::Type,
+    ) -> Result<bool> {
+        dtype.without_null(null)?.subtype(&self.refinement())
+    }
+
     fn accepts(self, text: &str) -> bool {
         match self {
             Self::Date => {

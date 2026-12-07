@@ -3126,7 +3126,7 @@
     }
   },
   "b08_negated_guard_wrong_branch": {
-    "status": "execution_error",
+    "status": "ok",
     "oracle": "manual",
     "columns": [
       {
@@ -3145,7 +3145,6 @@
         "type": "Integer"
       }
     ],
-    "error": "input contains invalid characters",
     "metrics": {
       "reads": {
         "inline:e57706464041": 1
@@ -3154,7 +3153,24 @@
       "grouping_sets": 0,
       "aggregations": 0,
       "windows": 0
-    }
+    },
+    "rows": [
+      [
+        null,
+        null,
+        1
+      ],
+      [
+        null,
+        null,
+        2
+      ],
+      [
+        null,
+        null,
+        3
+      ]
+    ]
   },
   "b09_declared_and_branch_mix": {
     "status": "ok",

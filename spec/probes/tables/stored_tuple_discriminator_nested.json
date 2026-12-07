@@ -1,0 +1,14 @@
+[
+  {
+    "database": "fixture",
+    "name": "STORED_DISCRIMINATOR",
+    "fields": [
+      {"name": "ID", "kind": "integer"},
+      {"name": "CODE", "kind": "any"}
+    ],
+    "rows": [
+      {"ID": 1, "CODE": [[true,[201,5]],7]},
+      {"ID": 2, "CODE": null}
+    ]
+  }
+]

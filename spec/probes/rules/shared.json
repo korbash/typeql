@@ -3850,5 +3850,16 @@
   "stored_tuple_refs/image_whole_nullable": ["stored_tuple_refs.lua"],
   "stored_tuple_refs/image_computed_control": ["support.lua"],
   "stored_tuple_refs/role_at_and_display": ["stored_tuple_refs.lua"],
-  "stored_tuple_refs/filter_role": ["stored_tuple_refs.lua"]
+  "stored_tuple_refs/filter_role": ["stored_tuple_refs.lua"],
+  "stored_tuple_discriminator/plain": ["support.lua","stored_tuple_discriminator.lua"],
+  "stored_tuple_discriminator/tuple": ["support.lua","stored_tuple_discriminator.lua"],
+  "stored_tuple_discriminator/nested": ["support.lua","stored_tuple_discriminator.lua"],
+  "stored_tuple_discriminator/tuple_alternatives": ["support.lua","stored_tuple_discriminator.lua"],
+  "stored_tuple_discriminator/single_base": ["support.lua","stored_tuple_discriminator.lua"],
+  "text_parse/projection": ["support.lua","text_parse.lua"],
+  "text_parse/promised": ["support.lua","text_parse.lua"],
+  "text_parse/tuple_case": ["support.lua","text_parse.lua"],
+  "text_parse/aggregate": ["support.lua","text_parse.lua"],
+  "text_parse/window": ["support.lua","text_parse.lua"],
+  "text_parse/formatted": ["support.lua","text_parse.lua"]
 }
