@@ -62,6 +62,8 @@ Key rules:
   Incomparable overlapping domains and unproved compatibility are distinct
   registration errors, even without readers.
 - Metric application uses only `x.name`; `x[metric]` and `metric(x)` are absent.
+  A positional tuple role is read as `x[n]` with a Lua integer literal `1..n`; `.left`/`.right` are absent.
+  The positional product of sets is flat and associative (`A * B * C` is a set of triples).
   Select full coverage before partial applicability, then the most specific domain.
   Ambiguity is an error; there is no per-fact dispatch, import-order priority or
   fallback on null. The selection is fixed in the expression. Builder methods remain.
