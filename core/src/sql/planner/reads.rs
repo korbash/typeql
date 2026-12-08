@@ -130,7 +130,7 @@ fn select_parts(
     'part: for (index, fact) in facts.iter().enumerate() {
         if fact.is_some() && !inputs.is_empty() {
             let assumption = crate::semantic_plan::evaluation::Assumption {
-                facts: fact.clone(),
+                facts: fact.iter().cloned().collect(),
                 part: None,
             };
             for dtype in evaluator

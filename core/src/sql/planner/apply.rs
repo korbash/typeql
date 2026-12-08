@@ -87,7 +87,8 @@ impl Planner<'_> {
             if current
                 .part
                 .as_ref()
-                .is_some_and(|part| part.population.excluded.contains(&key))
+                .and_then(|part| part.population.as_ref())
+                .is_some_and(|population| population.excluded.contains(&key))
             {
                 return Ok(Value::null());
             }
@@ -102,11 +103,11 @@ impl Planner<'_> {
             // The facts of a part of a recovered union that lie in a declared
             // set are facts of it: the metric reads the fact.
             if let (Some(part), Source::Nominal { domain }) = (current.part.clone(), &resolved) {
-                let inside = match part.population.contains(&key) {
+                let inside = match part.population.as_ref().and_then(|population| population.contains(&key)) {
                     Some(inside) => inside,
-                    None => match &part.facts {
-                        Some((_, facts)) => facts.subtype(domain)?,
-                        None => false,
+                    None => match part.facts.as_slice() {
+                        [(_, facts)] => facts.subtype(domain)?,
+                        _ => false,
                     },
                 };
                 if let (true, Some(own)) = (inside, current.recovered_key()) {
@@ -156,7 +157,8 @@ impl Planner<'_> {
                         || current
                             .part
                             .as_ref()
-                            .is_some_and(|part| part.population.contains(&key) == Some(true))
+                            .and_then(|part| part.population.as_ref())
+                            .is_some_and(|population| population.contains(&key) == Some(true))
                     {
                         return self.apply_on_fact(function, fact, rows);
                     }

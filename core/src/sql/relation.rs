@@ -1117,6 +1117,9 @@ pub(super) struct JoinKey {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum JoinClause {
     Cross(From),
+    /// The rows of one role of a product: every row of the select so far
+    /// is paired with every row of the role.
+    Role(From),
     Equal {
         target: From,
         keys: Vec<JoinKey>,
@@ -1132,7 +1135,10 @@ pub(super) enum JoinClause {
 impl JoinClause {
     pub(super) fn alias(&self) -> Option<&str> {
         match self {
-            Self::Cross(target) | Self::Equal { target, .. } | Self::Temporal { target, .. } => {
+            Self::Cross(target)
+            | Self::Role(target)
+            | Self::Equal { target, .. }
+            | Self::Temporal { target, .. } => {
                 target.alias.as_deref()
             }
         }
@@ -1140,7 +1146,10 @@ impl JoinClause {
 
     fn target(&self) -> &From {
         match self {
-            Self::Cross(target) | Self::Equal { target, .. } | Self::Temporal { target, .. } => {
+            Self::Cross(target)
+            | Self::Role(target)
+            | Self::Equal { target, .. }
+            | Self::Temporal { target, .. } => {
                 target
             }
         }
@@ -1148,7 +1157,7 @@ impl JoinClause {
 
     fn visit_columns(&self, visit: &mut impl FnMut(&ColumnRef)) {
         match self {
-            Self::Cross(_) => {}
+            Self::Cross(_) | Self::Role(_) => {}
             Self::Equal { target, keys, .. } => {
                 for key in keys {
                     key.probe.visit_columns(visit);
@@ -1169,7 +1178,7 @@ impl JoinClause {
 
     fn expressions_mut(&mut self, visit: &mut impl FnMut(&mut Sql)) {
         match self {
-            Self::Cross(_) => {}
+            Self::Cross(_) | Self::Role(_) => {}
             Self::Equal { keys, .. } => {
                 for key in keys {
                     visit(&mut key.probe);
@@ -1380,7 +1389,7 @@ impl Select {
             match join {
                 JoinClause::Equal { keys, .. } => keys.iter().map(|key| &key.probe).for_each(&mut visit),
                 JoinClause::Temporal { probe, .. } => visit(probe),
-                JoinClause::Cross(_) => {}
+                JoinClause::Cross(_) | JoinClause::Role(_) => {}
             }
         }
     }
@@ -1499,6 +1508,7 @@ impl Query {
                 for join in &mut select.joins {
                     match join {
                         JoinClause::Cross(from)
+                        | JoinClause::Role(from)
                         | JoinClause::Equal { target: from, .. }
                         | JoinClause::Temporal { target: from, .. } => rewrite(from),
                     }
@@ -1756,6 +1766,9 @@ fn rename_input_columns(query: &Query, aliases: &HashMap<String, HashMap<String,
 
 /// Both CTEs have already been laid out. A common FROM/join/filter/grain
 /// can compute the union of their projections without changing the rows.
+/// The aliases of a select are its own names for the relations it reads:
+/// two selects that differ only in them (the rows of one role read by two
+/// consumers, or by both roles of a self-product) are one select.
 fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, Query)>, Query) {
     let mut aliases = HashMap::<String, RelationRef>::new();
     let mut columns = HashMap::new();
@@ -1777,7 +1790,7 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
             result.push((name, input));
             continue;
         }
-        let mut skeleton = select.clone();
+        let mut skeleton = canonical_aliases(select);
         skeleton.projection.clear();
         if select.projection.iter().any(Sql::contains_group_aggregate)
             && !select
@@ -1787,58 +1800,101 @@ fn merge_projections(ctes: Vec<(String, Query)>, query: Query) -> (Vec<(String, 
         {
             skeleton.projection.push(Sql::text("aggregate"));
         }
-        let candidates = skeletons.entry(skeleton.query()).or_default();
-        let merge = candidates.iter().find_map(|index| {
-            let Node::Select(old) = result[*index].1 .0.as_ref() else {
+        let skeleton = skeleton.query();
+        // A select without input relations is a literal row, read as its own
+        // table: it is not given columns under new names.
+        let fresh = select.from.is_some();
+        let candidates = skeletons.entry(skeleton).or_default();
+        let merge = candidates.iter().find_map(|&index| {
+            let Node::Select(old) = result[index].1 .0.as_ref() else {
                 unreachable!()
             };
-            let existing = old
-                .projection
-                .iter()
-                .map(|value| (value.output_name().unwrap(), value))
-                .collect::<HashMap<_, _>>();
-            if select.projection.iter().any(|value| {
-                existing
-                    .get(value.output_name().unwrap())
-                    .is_some_and(|previous| *previous != value)
-            }) {
-                // The same lookup population can carry different visible
-                // columns at different levels. Reuse an existing superset
-                // even when a carried value received a different name.
-                let by_value = old.projection.iter().filter_map(|field| match field.0.as_ref() {
-                    Expression::Alias { name, value } => Some(((value, value.physical()), name)),
-                    _ => None,
-                }).collect::<HashMap<_, _>>();
-                let renamed = select.projection.iter().map(|field| match field.0.as_ref() {
-                    Expression::Alias { name, value } => by_value
-                        .get(&(value, value.physical()))
-                        .map(|previous| (name.clone(), (*previous).clone())),
-                    _ => None,
-                }).collect::<Option<HashMap<_, _>>>()?;
-                return Some((*index, old.clone().query(), renamed));
-            }
-            let mut merged = old.clone();
-            merged.projection.extend(
-                select
-                    .projection
-                    .iter()
-                    .filter(|value| !existing.contains_key(value.output_name().unwrap()))
-                    .cloned(),
-            );
-            Some((*index, merged.query(), HashMap::new()))
+            // The projection on the relations as the earlier select names them.
+            let names = input_aliases(old);
+            let ours = renamed_aliases(select, |position| names.get(&position).cloned());
+            projection_union(old, &ours.projection, fresh).map(|union| (index, union))
         });
-        if let Some((index, merged, renamed)) = merge {
-            if !renamed.is_empty() {
-                columns.insert(name.clone(), renamed);
+        match merge {
+            Some((index, (merged, renamed))) => {
+                if !renamed.is_empty() {
+                    columns.insert(name.clone(), renamed);
+                }
+                aliases.insert(name, RelationRef::Cte(result[index].0.clone()));
+                result[index].1 = merged.query();
             }
-            aliases.insert(name, RelationRef::Cte(result[index].0.clone()));
-            result[index].1 = merged;
-        } else {
-            candidates.push(result.len());
-            result.push((name, input));
+            None => {
+                candidates.push(result.len());
+                result.push((name, input));
+            }
         }
     }
     (result, rename_input_columns(&query, &columns).map_ctes(&|name| aliases.get(name).cloned()))
+}
+
+/// `old` with the fields of `fields` it lacks. A field whose value `old`
+/// already has under another name (the same lookup population can carry
+/// different visible columns at different levels), or whose name `old` uses
+/// for another value, is read under the name returned for it. Without
+/// `fresh` names a field whose name `old` uses for another value merges
+/// only when `old` has every value.
+fn projection_union(
+    old: &Select,
+    fields: &[Sql],
+    fresh: bool,
+) -> Option<(Select, HashMap<String, String>)> {
+    let value = |field: &Sql| match field.0.as_ref() {
+        Expression::Alias { value, .. } => value.clone(),
+        _ => field.clone(),
+    };
+    let mut merged = old.clone();
+    let mut names = HashSet::new();
+    let mut by_value = HashMap::new();
+    for field in &old.projection {
+        let name = field.output_name().unwrap().to_owned();
+        let value = value(field);
+        by_value.entry((value.physical(), value)).or_insert_with(|| name.clone());
+        names.insert(name);
+    }
+    if !fresh {
+        let named = old.projection.iter()
+            .map(|field| (field.output_name().unwrap(), value(field)))
+            .collect::<HashMap<_, _>>();
+        let conflict = fields.iter().any(|field| {
+            named.get(field.output_name().unwrap()).is_some_and(|known| *known != value(field))
+        });
+        let covered = fields.iter().all(|field| {
+            let value = value(field);
+            by_value.contains_key(&(value.physical(), value))
+        });
+        if conflict && !covered {
+            return None;
+        }
+    }
+    let mut renamed = HashMap::new();
+    for field in fields {
+        let name = field.output_name().unwrap().to_owned();
+        let value = value(field);
+        let kept = match by_value.get(&(value.physical(), value.clone())) {
+            Some(kept) => kept.clone(),
+            None => {
+                let mut fresh = name.clone();
+                while names.contains(&fresh) {
+                    fresh.push('_');
+                }
+                merged.projection.push(match fresh == name {
+                    true => field.clone(),
+                    false => value.clone().aliased(&fresh),
+                });
+                names.insert(fresh.clone());
+                by_value.insert((value.physical(), value), fresh.clone());
+                fresh
+            }
+        };
+        if kept != name {
+            renamed.insert(name, kept);
+        }
+    }
+    Some((merged, renamed))
 }
 
 /// Equal physical columns of one relation have one name. Composite lowering
@@ -1883,18 +1939,26 @@ fn share_projection_columns(
 
 /// `select` with the relations it reads renamed by position.
 fn canonical_aliases(select: &Select) -> Select {
+    renamed_aliases(select, |position| Some(format!("__level_input_{position}")))
+}
+
+/// `select` with the alias of the relation at each position (FROM is 0, the
+/// n-th join is n) renamed to `name(position)`, and every column it reads
+/// renamed with it.
+fn renamed_aliases(select: &Select, name: impl Fn(usize) -> Option<String>) -> Select {
     let mut select = select.clone();
     let mut names = HashMap::<String, String>::new();
-    if let Some(alias) = select.from.as_mut().and_then(|from| from.alias.as_mut()) {
-        names.insert(alias.clone(), "__level_input_0".into());
-        *alias = "__level_input_0".into();
-    }
-    for (index, join) in select.joins.iter_mut().enumerate() {
-        let (JoinClause::Cross(target)
-        | JoinClause::Equal { target, .. }
-        | JoinClause::Temporal { target, .. }) = join;
-        if let Some(alias) = target.alias.as_mut() {
-            let name = format!("__level_input_{}", index + 1);
+    let targets = select.from.iter_mut().map(|from| (0, from)).chain(
+        select.joins.iter_mut().enumerate().map(|(index, join)| {
+            let (JoinClause::Cross(target)
+            | JoinClause::Role(target)
+            | JoinClause::Equal { target, .. }
+            | JoinClause::Temporal { target, .. }) = join;
+            (index + 1, target)
+        }),
+    );
+    for (position, target) in targets {
+        if let (Some(alias), Some(name)) = (target.alias.as_mut(), name(position)) {
             names.insert(alias.clone(), name.clone());
             *alias = name;
         }
@@ -1907,6 +1971,15 @@ fn canonical_aliases(select: &Select) -> Select {
         })
     });
     select
+}
+
+/// The aliases of the relations `select` reads, by position.
+fn input_aliases(select: &Select) -> HashMap<usize, String> {
+    let from = select.from.iter().map(|from| (0, from));
+    let joins = select.joins.iter().enumerate().map(|(index, join)| (index + 1, join.target()));
+    from.chain(joins)
+        .filter_map(|(position, from)| Some((position, from.alias.clone()?)))
+        .collect()
 }
 
 fn grouping_input(select: &Select, inputs: &HashMap<&str, &Select>) -> Select {

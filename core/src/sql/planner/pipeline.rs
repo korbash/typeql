@@ -4,7 +4,7 @@
 //! can use the same joined rows.
 use super::{Planner, Result};
 use crate::sql::relation::{
-    Expression, From, Lookup, LookupKind, Query, RelationRef, Select, SqlId,
+    Expression, From, JoinClause, Lookup, LookupKind, Query, RelationRef, Select, SqlId,
 };
 use crate::sql::{scalar::PhysicalType, Sql};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -37,8 +37,8 @@ impl Pipeline {
         }
     }
 
-    fn observe(&mut self, select: &Select) {
-        for (lookup, fields) in uses(select) {
+    fn observe(&mut self, select: &Select, alias: &str) {
+        for (lookup, fields) in uses(select, alias) {
             let entry = self.lookups.entry(lookup).or_default();
             entry.readers += 1;
             entry
@@ -47,18 +47,21 @@ impl Pipeline {
         }
     }
 
+    /// Extend the input `input` of `select` (its rows, or the rows of one
+    /// role of a product) with the shared lookups found from those rows.
     fn extend(
         &mut self,
         planner: &mut Planner<'_>,
-        mut select: Select,
+        select: &mut Select,
+        input: Input,
         physical_names: &HashSet<String>,
-    ) -> Result<Query> {
-        let Some(alias) = select.from.as_ref().and_then(|from| from.alias.clone()) else {
-            return planner.lower_select(select);
+    ) -> Result<()> {
+        let Some(alias) = input.of(select).alias.clone() else {
+            return Ok(());
         };
         let mut latest = 0;
         let mut new = Vec::new();
-        for (lookup, _) in uses(&select) {
+        for (lookup, _) in uses(select, &alias) {
             let Some(demand) = self.lookups.get(&lookup).filter(|site| site.readers > 1) else {
                 continue;
             };
@@ -98,10 +101,8 @@ impl Pipeline {
             self.relations.push(name);
         }
         if latest > 0 {
-            select.from = Some(From::aliased(
-                RelationRef::Cte(self.relations[latest].clone()),
-                &alias,
-            ));
+            *input.of_mut(select) =
+                From::aliased(RelationRef::Cte(self.relations[latest].clone()), &alias);
             // All shared lookups a subtree reads have already been placed.
             // Their column names remain valid in every later input of these
             // rows, so a prefix read by many stages is rewritten only once.
@@ -121,7 +122,57 @@ impl Pipeline {
                 });
             });
         }
-        planner.lower_select(select)
+        Ok(())
+    }
+}
+
+/// An input relation of a select: its rows, or the rows of a product role.
+#[derive(Clone, Copy)]
+enum Input {
+    From,
+    Role(usize),
+}
+
+impl Input {
+    /// The inputs of `select` read from a named relation, with its name.
+    fn all(select: &Select) -> Vec<(Self, String)> {
+        let named = |from: &From| match &from.relation {
+            RelationRef::Cte(name) => Some(name.clone()),
+            _ => None,
+        };
+        let mut inputs = Vec::new();
+        if let Some(name) = select.from.as_ref().and_then(named) {
+            inputs.push((Self::From, name));
+        }
+        for (index, join) in select.joins.iter().enumerate() {
+            if let JoinClause::Role(target) = join {
+                if let Some(name) = named(target) {
+                    inputs.push((Self::Role(index), name));
+                }
+            }
+        }
+        inputs
+    }
+
+    fn of(self, select: &Select) -> &From {
+        match (self, &select.from) {
+            (Self::Role(index), _) => match &select.joins[index] {
+                JoinClause::Role(target) => target,
+                _ => unreachable!("a product role input"),
+            },
+            (Self::From, Some(from)) => from,
+            (Self::From, None) => unreachable!("a select input"),
+        }
+    }
+
+    fn of_mut(self, select: &mut Select) -> &mut From {
+        match self {
+            Self::Role(index) => match &mut select.joins[index] {
+                JoinClause::Role(target) => target,
+                _ => unreachable!("a product role input"),
+            },
+            Self::From => select.from.as_mut().expect("a select input"),
+        }
     }
 }
 
@@ -168,22 +219,9 @@ fn prepare_keys(
     (name, probes)
 }
 
-fn input(select: &Select) -> Option<&str> {
-    let From {
-        relation: RelationRef::Cte(name),
-        ..
-    } = select.from.as_ref()?
-    else {
-        return None;
-    };
-    Some(name)
-}
-
-fn uses(select: &Select) -> LookupUses {
+/// The lookups found from the rows `alias` of `select`.
+fn uses(select: &Select, alias: &str) -> LookupUses {
     let mut uses = LookupUses::new();
-    let Some(alias) = select.from.as_ref().and_then(|from| from.alias.as_deref()) else {
-        return uses;
-    };
     select.visit_expressions(|value| {
         value.visit_found(&mut |lookup, column| {
             // A probe that needs another row operator or a guard stays where
@@ -245,19 +283,24 @@ impl Planner<'_> {
             .chain(std::iter::once(root))
         {
             query.visit_selects(&mut |select| {
-                if let Some(pipeline) = input(select).and_then(|name| pipelines.get_mut(name)) {
-                    pipeline.observe(select);
+                for (input, name) in Input::all(select) {
+                    let alias = input.of(select).alias.clone();
+                    if let (Some(pipeline), Some(alias)) = (pipelines.get_mut(&name), alias) {
+                        pipeline.observe(select, &alias);
+                    }
                 }
             });
         }
         let physical_names = self.reads.physical_names();
         let lower =
             |planner: &mut Self, pipelines: &mut HashMap<String, Pipeline>, query: &Query| {
-                query.try_rewrite_selects(&mut |select| match input(&select)
-                    .and_then(|name| pipelines.get_mut(name))
-                {
-                    Some(pipeline) => pipeline.extend(planner, select, &physical_names),
-                    None => planner.lower_select(select),
+                query.try_rewrite_selects(&mut |mut select| {
+                    for (input, name) in Input::all(&select) {
+                        if let Some(pipeline) = pipelines.get_mut(&name) {
+                            pipeline.extend(planner, &mut select, input, &physical_names)?;
+                        }
+                    }
+                    planner.lower_select(select)
                 })
             };
         for (name, query) in ctes.into_iter().filter(|(name, _)| used.contains(name)) {

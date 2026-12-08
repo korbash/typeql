@@ -2943,7 +2943,7 @@ fn lower(
             output.joins.clear();
             for join in &select.joins {
                 let join = match join {
-                    JoinClause::Cross(_) => join.clone(),
+                    JoinClause::Cross(_) | JoinClause::Role(_) => join.clone(),
                     JoinClause::Equal { target, keys, inner } => {
                         stages.keys(keys.clone(), target.clone(), *inner, &scopes)?
                     }

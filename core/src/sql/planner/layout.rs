@@ -211,8 +211,10 @@ impl Value {
     }
 
     pub fn from_part(mut self, part: Option<&super::scope::Part>) -> Self {
-        if let (Access::Fact { parts, .. }, Some(part)) = (&mut self.shape, part) {
-            *parts = Some(Arc::from([part.population.included.clone()]));
+        if let (Access::Fact { parts, .. }, Some(population)) =
+            (&mut self.shape, part.and_then(|part| part.population.as_ref()))
+        {
+            *parts = Some(Arc::from([population.included.clone()]));
         }
         self
     }
@@ -237,8 +239,8 @@ impl Value {
     /// on that part might return.
     pub fn can_name_part(&self, part: Option<&super::scope::Part>) -> bool {
         match (self.possible_parts(), part) {
-            (Some(known), Some(part)) =>
-                known.iter().any(|key| !part.population.excluded.contains(key)),
+            (Some(known), Some(super::scope::Part { population: Some(population), .. })) =>
+                known.iter().any(|key| !population.excluded.contains(key)),
             _ => true,
         }
     }

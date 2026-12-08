@@ -184,6 +184,7 @@ fn compile_view(
         found_rows: HashMap::new(),
         lookup_targets: HashMap::new(),
         row_inputs: HashMap::new(),
+        role_inputs: HashSet::new(),
         metric_populations: HashMap::new(),
         metric_parts: Vec::new(),
         recovered: HashMap::new(),
@@ -311,6 +312,8 @@ pub(super) struct Planner<'a> {
     found_rows: HashMap<(RowsId, std::sync::Arc<super::relation::Lookup>, bool), RowsId>,
     lookup_targets: HashMap<LookupTarget, RowsId>,
     row_inputs: HashMap<RowInput, String>,
+    /// Row inputs read as the rows of a product role.
+    role_inputs: HashSet<String>,
     /// The rows of each recovered population, interned by its key (their
     /// relation is read once per query).
     recovered: HashMap<String, RowsId>,
@@ -570,14 +573,10 @@ impl Planner<'_> {
 
     /// The rows `id` whose facts belong to `part`.
     fn in_part(&mut self, id: RowsId, part: std::sync::Arc<scope::Part>) -> RowsId {
-        let what = format!(
-            "part:{}:{:?}:{:?}:{:?}:{:?}",
-            part.population.included,
-            part.population.parents,
-            part.population.excluded,
-            part.population.domain,
-            part.facts
-        );
+        let population = part.population.as_ref().map(|population| {
+            (&population.included, &population.parents, &population.excluded, &population.domain)
+        });
+        let what = format!("part:{population:?}:{:?}", part.facts);
         self.derive(id, what, |rows| rows.part = Some(part))
     }
 
@@ -971,8 +970,11 @@ impl Planner<'_> {
     }
 
     /// A scope may feed a grouping, an earlier window and the final output.
-    /// All consumers start from the same row input; deciding which columns
-    /// the input supplies is left to the ordinary demand walk.
+    /// All consumers start from the same row input, which identifies the
+    /// rows shared lookups extend; deciding which columns the input supplies
+    /// is left to the ordinary demand walk. The input itself is a name for
+    /// the relation; a role's input, or one read once, is forwarded to the
+    /// relation when the query is finished.
     fn row_input(
         &mut self,
         rows: RowsId,
@@ -1024,8 +1026,15 @@ impl Planner<'_> {
         }
         let reachable = reads.into_inner();
         let counts = counts.into_inner();
+        // A row input passes its relation through unchanged; the shared
+        // lookups it gathered are separate CTEs over it. A product role
+        // reads its relation itself, so each pairing that scans the role's
+        // rows is visible as a read of them.
         let forwarded = self.row_inputs.iter()
-            .filter(|(_, name)| counts.get(*name).copied().unwrap_or_default() <= 1)
+            .filter(|(_, name)| {
+                self.role_inputs.contains(*name)
+                    || counts.get(*name).copied().unwrap_or_default() <= 1
+            })
             .map(|(input, name)| (name.clone(), input.relation.clone()))
             .collect::<HashMap<_, _>>();
         let forward = |name: &str| forwarded.get(name).cloned();

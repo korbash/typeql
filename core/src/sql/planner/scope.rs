@@ -236,10 +236,13 @@ impl Premises {
     pub fn clear(&mut self) { *self = Self::default(); }
 }
 
+/// What is known about the facts of rows read from parts: the values of
+/// terms on them and, for the facts of one population, the part it is in.
+/// The pairs of a product carry the facts of the parts of all their roles.
 #[derive(Clone)]
 pub(super) struct Part {
-    pub facts: Option<(crate::recoverability::Term, crate::semantic_plan::Type)>,
-    pub population: crate::semantic_plan::evaluation::PartPopulation,
+    pub facts: Vec<(crate::recoverability::Term, crate::semantic_plan::Type)>,
+    pub population: Option<crate::semantic_plan::evaluation::PartPopulation>,
 }
 
 impl Union {
@@ -273,7 +276,7 @@ impl Part {
     pub fn assumption(&self) -> crate::semantic_plan::evaluation::Assumption {
         crate::semantic_plan::evaluation::Assumption {
             facts: self.facts.clone(),
-            part: Some(self.population.clone()),
+            part: self.population.clone(),
         }
     }
 }

@@ -3861,5 +3861,17 @@
   "text_parse/tuple_case": ["support.lua","text_parse.lua"],
   "text_parse/aggregate": ["support.lua","text_parse.lua"],
   "text_parse/window": ["support.lua","text_parse.lua"],
-  "text_parse/formatted": ["support.lua","text_parse.lua"]
+  "text_parse/formatted": ["support.lua","text_parse.lua"],
+  "product_filter/all_sets": ["product_filter.lua"],
+  "product_filter/base": ["product_filter.lua"],
+  "product_filter/chain": ["product_filter.lua"],
+  "product_filter/first_sale": ["product_filter.lua"],
+  "product_filter/left_lookup": ["product_filter.lua"],
+  "product_filter/pairs": ["product_filter.lua"],
+  "product_filter/parted": ["product_filter.lua"],
+  "product_filter/parted_control": ["product_filter.lua"],
+  "product_filter/right_lookup": ["product_filter.lua"],
+  "product_filter/role_condition": ["product_filter.lua"],
+  "product_filter/three_roles": ["product_filter.lua"],
+  "product_filter/two_steps": ["product_filter.lua"]
 }

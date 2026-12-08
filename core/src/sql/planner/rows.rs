@@ -105,7 +105,7 @@ impl Planner<'_> {
                     // the predicate `false` pass no filter; on those where it
                     // types it `true` the filter holds without a condition.
                     let holds = match self.rows(scope.rows).part.clone() {
-                        Some(part) => self.decided_on_part(predicate, &part)?,
+                        Some(part) => self.decided_on_part(formula, predicate, &part)?,
                         None => None,
                     };
                     match holds {
@@ -195,23 +195,33 @@ impl Planner<'_> {
     }
 
     /// Whether the narrowing engine decides a filter predicate on the facts
-    /// of a part (`false`: the part passes no filter).
+    /// of a part (`false`: the part passes no filter): it is false when one
+    /// of its conjuncts is, true when all of them are.
     fn decided_on_part(
         &mut self,
+        formula: &CellFormula,
         predicate: &crate::semantic_plan::Expr,
         part: &Arc<super::scope::Part>,
     ) -> Result<Option<bool>> {
-        let crate::semantic_plan::Expr::Input(cell) = predicate else {
-            return Ok(None);
-        };
         let truth =
             crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool)
                 .literal(&true.into())?;
-        Ok(match self.assuming(&[*cell], part)?.pop().flatten() {
-            Some(dtype) if dtype.disjoint(&truth)? => Some(false),
-            Some(dtype) if dtype.subtype(&truth)? => Some(true),
-            _ => None,
-        })
+        let mut cells = Vec::new();
+        let mut holds = Some(true);
+        for (_, conjunct) in self.conjuncts(formula, predicate)? {
+            match conjunct {
+                crate::semantic_plan::Expr::Input(cell) => cells.push(cell),
+                _ => holds = None,
+            }
+        }
+        for dtype in self.assuming(&cells, part)? {
+            match dtype {
+                Some(dtype) if dtype.disjoint(&truth)? => return Ok(Some(false)),
+                Some(dtype) if dtype.subtype(&truth)? => {}
+                _ => holds = None,
+            }
+        }
+        Ok(holds)
     }
 
     /// The select `scope` with the conditions of a filter predicate, read on
@@ -319,12 +329,17 @@ impl Planner<'_> {
         roles: &[String],
     ) -> Result<Vec<Scope>> {
         let layout = self.shape(crate::formula::ValueShape::Roles(roles.to_vec()));
-        let mut combinations = vec![(None, Vec::new())];
+        let product = formula.id()?;
+        let mut combinations = vec![(None, Vec::new(), Vec::new())];
         let mut position = 0;
         for (part, count) in parts {
             let sides = self.product_side(formula, part, key, position)?;
+            let role = (*count == 1).then(|| roles[position].clone());
             position += count;
-            let extend = |planner: &mut Self, scope, mut fields: Vec<Value>, (side, fact)| -> Result<_> {
+            let extend = |planner: &mut Self, scope, mut fields: Vec<Value>, mut parts: Vec<_>, (side, fact): (Option<Scope>, Value)| -> Result<_> {
+                if let Some(part) = side.as_ref().and_then(|side| planner.rows(side.rows).part.clone()) {
+                    parts.push((role.clone(), part));
+                }
                 let scope = planner.cross_product(scope, side)?;
                 if *count == 1 {
                     fields.push(fact);
@@ -333,18 +348,18 @@ impl Planner<'_> {
                         fields.push(planner.field_value(&fact, index, PhysicalType::Variant));
                     }
                 }
-                Ok((scope, fields))
+                Ok((scope, fields, parts))
             };
             combinations = match sides.as_slice() {
                 [] => return Ok(Vec::new()),
-                [side] => combinations.into_iter().map(|(scope, fields)| {
-                    extend(self, scope, fields, side.clone())
+                [side] => combinations.into_iter().map(|(scope, fields, parts)| {
+                    extend(self, scope, fields, parts, side.clone())
                 }).collect::<Result<_>>()?,
                 _ => {
                     let mut next = Vec::new();
-                    for (scope, fields) in combinations {
+                    for (scope, fields, parts) in combinations {
                         for side in &sides {
-                            next.push(extend(self, scope.clone(), fields.clone(), side.clone())?);
+                            next.push(extend(self, scope.clone(), fields.clone(), parts.clone(), side.clone())?);
                         }
                     }
                     next
@@ -352,16 +367,63 @@ impl Planner<'_> {
             };
         }
         let mut scopes = Vec::with_capacity(combinations.len());
-        for (scope, fields) in combinations {
+        for (scope, fields, parts) in combinations {
             let mut scope = match scope {
                 Some(scope) => scope,
                 None => self.unit(Source::Unit.population_key()?),
             };
+            scope.rows = self.in_roles(scope.rows, product, parts)?;
             let fact = self.construct_product(layout, fields);
             scope.rows = self.bind(scope.rows, key, Binding::Product { fact });
             scopes.push(scope);
         }
         Ok(scopes)
+    }
+
+    /// The pairs of a product are a combination of the parts of their roles:
+    /// what a part states about its facts holds for that role of each pair,
+    /// so a filter is typed under the parts of all roles at once. The
+    /// population of a part describes one role's facts; only a single parted
+    /// role keeps it, as the facts of that role.
+    fn in_roles(
+        &mut self,
+        rows: RowsId,
+        product: CellId,
+        parts: Vec<(Option<String>, Arc<super::scope::Part>)>,
+    ) -> Result<RowsId> {
+        use crate::recoverability::Term;
+        use crate::storage::{cell_operation::Operation, CellInput};
+        let mut facts = match parts.as_slice() {
+            [(_, part)] => part.facts.clone(),
+            _ => Vec::new(),
+        };
+        for (role, part) in &parts {
+            let Some(role) = role else { continue };
+            // A named role is the prepared projection of the product's facts.
+            let projection = CellFormula {
+                operation: Operation::PreparedProjection(vec![role.clone()]),
+                inputs: vec![CellInput::Cell(product)],
+            };
+            let receiver = Arc::new(Term::Leaf(projection.id()?));
+            for (subject, bound) in &part.facts {
+                if let Term::Leaf(selected) = subject {
+                    let applied = Term::Apply {
+                        function: Arc::new(subject.clone()),
+                        selected: *selected,
+                        receiver: receiver.clone(),
+                    };
+                    facts.push((applied, bound.clone()));
+                }
+            }
+        }
+        let population = match parts.as_slice() {
+            [(_, part)] => part.population.clone(),
+            _ => None,
+        };
+        if facts.is_empty() && population.is_none() {
+            return Ok(self.without_part(rows));
+        }
+        Ok(self.in_part(rows, Arc::new(super::scope::Part { facts, population })))
     }
 
     fn cross_product(&mut self, left: Option<Scope>, right: Option<Scope>) -> Result<Option<Scope>> {
@@ -370,19 +432,17 @@ impl Planner<'_> {
             (left, right) => return Ok(left.or(right)),
         };
         let theirs = self.rows(other.rows);
-        let part = theirs.part.clone();
-        let alias = theirs.alias().ok_or_else(|| {
-            crate::CoreError::Internal("product operand without rows".into())
-        })?;
-        combined.joins.push(crate::sql::relation::JoinClause::Cross(
-            From::aliased(theirs.relation.clone(), alias),
-        ));
-        // A part carried by two operands describes only the individual roles.
-        match (self.rows(combined.rows).part.is_some(), part) {
-            (false, Some(part)) => combined.rows = self.in_part(combined.rows, part),
-            (true, Some(_)) => combined.rows = self.without_part(combined.rows),
-            _ => {}
+        let alias = theirs
+            .alias()
+            .ok_or_else(|| crate::CoreError::Internal("product operand without rows".into()))?
+            .to_owned();
+        // Each role is read from its own row input, which shared lookups
+        // found from its rows extend, as they extend the first role.
+        let relation = self.row_input(other.rows, theirs.relation.clone(), &alias);
+        if let crate::sql::relation::RelationRef::Cte(name) = &relation {
+            self.role_inputs.insert(name.clone());
         }
+        combined.joins.push(crate::sql::relation::JoinClause::Role(From::aliased(relation, &alias)));
         combined.joins.append(&mut other.joins);
         combined.conditions.append(&mut other.conditions);
         combined.conditions.append(&mut other.read_conditions);
@@ -533,23 +593,24 @@ impl Planner<'_> {
                 scope.rows = self.bind(scope.rows, key, binding);
                 // A part of a member (a nested union) keeps its own part and
                 // is outside the other members too.
-                let part = match self.rows(scope.rows).part.clone() {
-                    Some(part) => {
-                        let mut part = (*part).clone();
-                        part.population.excluded.extend(others.iter().cloned());
-                        part.population.parents.push(key.to_owned());
-                        part
+                let mut part = match self.rows(scope.rows).part.clone() {
+                    Some(part) => (*part).clone(),
+                    None => super::scope::Part { facts: Vec::new(), population: None },
+                };
+                match &mut part.population {
+                    Some(population) => {
+                        population.excluded.extend(others.iter().cloned());
+                        population.parents.push(key.to_owned());
                     }
-                    None => super::scope::Part {
-                        facts: None,
-                        population: crate::semantic_plan::evaluation::PartPopulation {
+                    None => {
+                        part.population = Some(crate::semantic_plan::evaluation::PartPopulation {
                             included: keys[index].clone(),
                             parents: vec![key.to_owned()],
                             domain: Some(types[index].clone()),
                             excluded: others.clone(),
-                        },
-                    },
-                };
+                        });
+                    }
+                }
                 scope.rows = self.in_part(scope.rows, Arc::new(part));
                 scopes.push(scope);
             }
@@ -1061,13 +1122,13 @@ impl Planner<'_> {
                 .map(|(_, (_, _, key, _))| key.clone())
                 .collect();
             rows.part = Some(Arc::new(super::scope::Part {
-                facts: facts[index].clone(),
-                population: crate::semantic_plan::evaluation::PartPopulation {
+                facts: facts[index].iter().cloned().collect(),
+                population: Some(crate::semantic_plan::evaluation::PartPopulation {
                     included: part_key,
                     parents: vec![key.to_owned(), union_key.clone()],
                     domain: fact_type.clone(),
                     excluded,
-                },
+                }),
             }));
             scope.rows = self.add_rows(rows);
             self.parts.insert(identity, scope.rows);

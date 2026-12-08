@@ -33,6 +33,8 @@ pub(in crate::sql) fn finish_select(
         ));
     }
 
+    split_roles(&mut select, cte, temporal_lookup)?;
+
     let mut stage_index = 0;
     while let Some(position) = {
         let mut joined = HashSet::new();
@@ -163,6 +165,183 @@ pub(in crate::sql) fn finish_select(
     }
 
     Ok(select.query())
+}
+
+/// The rows of each role of a product are found before the sets are formed.
+/// A lookup belongs to the role whose rows its key reads (directly or through
+/// another lookup of that role); a condition reading only one role's rows
+/// belongs to it as well. A role with lookups becomes a stage of its own,
+/// finished like any select, and the product pairs the stages, so a
+/// condition between roles reads values already placed on their rows.
+/// Lookups and conditions reading several roles stay with the pairs.
+fn split_roles(
+    select: &mut Select,
+    cte: &mut dyn FnMut(&Query, &str) -> RelationRef,
+    temporal_lookup: &mut dyn FnMut(
+        RelationRef,
+        RelationRef,
+        &str,
+        crate::formula::AsofFallback,
+        PhysicalType,
+    ) -> Result<RelationRef>,
+) -> Result<()> {
+    if !select.joins.iter().any(|join| matches!(join, JoinClause::Role(_))) {
+        return Ok(());
+    }
+    // The role of each alias: `None` for rows reading several roles (or none).
+    let mut owner = HashMap::<String, Option<usize>>::new();
+    let mut inputs = Vec::new();
+    if let Some(alias) = select.from.as_ref().and_then(|from| from.alias.clone()) {
+        owner.insert(alias, Some(0));
+        inputs.push(None);
+    }
+    let role_of = |value: &Sql, owner: &HashMap<String, Option<usize>>| {
+        let mut role = None;
+        let mut single = true;
+        value.visit_columns(&mut |column| match owner.get(&column.relation) {
+            Some(Some(found)) if role.is_none() || role == Some(*found) => role = Some(*found),
+            _ => single = false,
+        });
+        role.filter(|_| single)
+    };
+    let mut members = vec![Vec::new()];
+    for (index, join) in select.joins.iter_mut().enumerate() {
+        let Some(alias) = join.alias().map(str::to_owned) else {
+            continue;
+        };
+        if matches!(join, JoinClause::Role(_)) {
+            owner.insert(alias, Some(members.len()));
+            inputs.push(Some(index));
+            members.push(Vec::new());
+            continue;
+        }
+        let mut role = None;
+        let mut single = matches!(join, JoinClause::Equal { .. } | JoinClause::Temporal { .. });
+        join.expressions_mut(&mut |probe| {
+            // A fallible key is computed only where its reader needs it.
+            single &= !probe.row_may_raise() && !probe.contains_window();
+            match role_of(probe, &owner) {
+                Some(found) if role.is_none() || role == Some(found) => role = Some(found),
+                _ => single = false,
+            }
+        });
+        let role = role.filter(|_| single);
+        if let Some(role) = role {
+            members[role].push(index);
+        }
+        owner.insert(alias, role);
+    }
+    // A role read as a whole keeps its rows in the product.
+    let mut whole = HashSet::new();
+    for value in &select.projection {
+        if let Expression::AllColumns(alias) = value.0.as_ref() {
+            whole.insert(alias.clone());
+        }
+    }
+    let staged = members
+        .iter()
+        .enumerate()
+        .filter(|(role, joins)| {
+            !joins.is_empty()
+                && !owner
+                    .iter()
+                    .any(|(alias, owner)| *owner == Some(*role) && whole.contains(alias))
+        })
+        .map(|(role, _)| role)
+        .collect::<Vec<_>>();
+    if staged.is_empty() {
+        return Ok(());
+    }
+    let mut names = owner.keys().cloned().collect::<HashSet<_>>();
+    let mut moved = HashSet::new();
+    let mut stages = Vec::new();
+    for role in staged {
+        // A fallible condition is evaluated only on the pairs its reader keeps.
+        let mut conditions = Vec::new();
+        for clause in &mut select.clauses {
+            if let Clause::Where(predicates) = clause {
+                predicates.retain(|predicate| {
+                    let own = !predicate.row_may_raise()
+                        && !predicate.contains_window()
+                        && role_of(predicate, &owner) == Some(role);
+                    if own {
+                        conditions.push(predicate.clone());
+                    }
+                    !own
+                });
+            }
+        }
+        select
+            .clauses
+            .retain(|clause| !matches!(clause, Clause::Where(terms) if terms.is_empty()));
+        let mut stage_alias = numbered_name("r", role + 1);
+        while names.contains(&stage_alias) {
+            stage_alias.push('_');
+        }
+        names.insert(stage_alias.clone());
+        let input = match inputs[role] {
+            None => select.from.clone(),
+            Some(index) => Some(select.joins[index].target().clone()),
+        };
+        let joins = members[role]
+            .iter()
+            .map(|&index| select.joins[index].clone())
+            .collect::<Vec<_>>();
+        moved.extend(members[role].iter().copied());
+        stages.push((role, stage_alias, input, joins, conditions));
+    }
+    select.joins = std::mem::take(&mut select.joins)
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| !moved.contains(index))
+        .map(|(_, join)| join)
+        .collect();
+    for (role, stage_alias, input, joins, conditions) in stages {
+        let in_role = |column: &ColumnRef| owner.get(&column.relation) == Some(&Some(role));
+        let mut carried = BTreeMap::<ColumnRef, String>::new();
+        select.expressions_mut(|expression| {
+            expression.visit_columns(&mut |column| {
+                if in_role(column) {
+                    let next = carried.len() + 1;
+                    carried
+                        .entry(column.clone())
+                        .or_insert_with(|| numbered_name("c", next));
+                }
+            });
+        });
+        select.expressions_mut(|expression| {
+            expression.map_columns(&|column| {
+                carried.get(column).map(|name| column.at(&stage_alias, name))
+            });
+        });
+        let mut projection = carried
+            .into_iter()
+            .map(|(column, name)| column.at(&column.relation, &column.name).aliased(&name))
+            .collect::<Vec<_>>();
+        if projection.is_empty() {
+            projection.push(Sql::int(1).aliased("c1"));
+        }
+        let mut stage = Select::new(projection);
+        stage.from = input;
+        stage.joins = joins;
+        if !conditions.is_empty() {
+            stage.clauses.push(Clause::Where(conditions));
+        }
+        let stage = finish_select(stage, cte, temporal_lookup)?;
+        let rows = From::aliased(cte(&stage, "role_rows"), &stage_alias);
+        match inputs[role] {
+            None => select.from = Some(rows),
+            Some(_) => {
+                let position = select
+                    .joins
+                    .iter()
+                    .position(|join| matches!(join, JoinClause::Role(target) if owner.get(target.alias.as_deref().unwrap_or_default()) == Some(&Some(role))))
+                    .ok_or_else(|| crate::CoreError::Internal("product role without its rows".into()))?;
+                select.joins[position] = JoinClause::Role(rows);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn grouped(select: &Select) -> bool {

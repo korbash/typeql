@@ -50,6 +50,18 @@ pub(crate) fn projection_relative_to(subject: &Term, parent: &Term, path: &mut V
     if subject == parent {
         return true;
     }
+    // A metric applied to a value is its formula on that value: a function
+    // that projects another's result, applied to the same receiver, projects
+    // that application (`x.source` with `source = id.src` is `x.id.src`).
+    if let (
+        Term::Apply { function, receiver, .. },
+        Term::Apply { function: applied, receiver: argument, .. },
+    ) = (subject, parent)
+    {
+        if receiver == argument && projection_relative_to(function, applied, path) {
+            return true;
+        }
+    }
     if let Term::Project {
         parent: inner,
         role,
@@ -188,10 +200,10 @@ struct BranchBounds {
 }
 
 /// What `types_assuming` knows about the facts it types its inputs on: the
-/// values of a term on them, and the part of a recovered union they belong
+/// values of terms on them, and the part of a recovered union they belong
 /// to.
 pub(crate) struct Assumption {
-    pub facts: Option<(Term, Type)>,
+    pub facts: Vec<(Term, Type)>,
     pub part: Option<PartPopulation>,
 }
 
@@ -721,11 +733,15 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<Vec<Option<Type>>> {
         self.types_assuming_bounds(
-            inputs, assumption.part.clone(), assumption.facts.is_some(), fetch,
+            inputs, assumption.part.clone(), !assumption.facts.is_empty(), fetch,
             |subject, null| {
-                let Some((parent, bound)) = &assumption.facts else { return Ok(None); };
                 let mut path = Vec::new();
-                if !projection_relative_to(subject, parent, &mut path) { return Ok(None); }
+                let Some((_, bound)) = assumption.facts.iter().find(|(parent, _)| {
+                    path.clear();
+                    projection_relative_to(subject, parent, &mut path)
+                }) else {
+                    return Ok(None);
+                };
                 let mut dtype = bound.clone();
                 for role in &path {
                     let Some(projected) = dtype.role_projection(role, null)? else { return Ok(None); };

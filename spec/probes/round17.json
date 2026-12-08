@@ -2125,7 +2125,7 @@
         5
       ]
     ],
-    "metrics": {"joins":4,"grouping_sets":0,"reads":{"inline:517c91726d71":2,"inline:63035df5462c":1,"inline:a1bcc3995fdc":2}}
+    "metrics": {"joins":4,"grouping_sets":0,"reads":{"inline:517c91726d71":2,"inline:63035df5462c":1,"inline:a1bcc3995fdc":1}}
   },
   "k03d_show_fact_int_number": {
     "status": "ok",
@@ -2278,11 +2278,7 @@
     "metrics": {
       "joins": 2,
       "grouping_sets": 0,
-      "reads": {
-        "inline:517c91726d71": 1,
-        "inline:63035df5462c": 1,
-        "inline:a1bcc3995fdc": 1
-      }
+      "reads": {"inline:517c91726d71":1,"inline:63035df5462c":1,"inline:a1bcc3995fdc":1}
     }
   },
   "k03g_show_fact_int_str": {
@@ -2625,10 +2621,7 @@
     "metrics": {
       "joins": 2,
       "grouping_sets": 0,
-      "reads": {
-        "inline:63035df5462c": 1,
-        "inline:96b7db079073": 2
-      }
+      "reads": {"inline:63035df5462c":1,"inline:96b7db079073":1}
     }
   },
   "s_absorb_16": {

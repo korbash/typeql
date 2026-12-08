@@ -415,7 +415,7 @@ impl Planner<'_> {
                 None => declared,
             };
             if !premises.is_empty() {
-                let part = part.as_ref().map(|part| part.population.clone());
+                let part = part.as_ref().and_then(|part| part.population.clone());
                 let inferred = self.evaluator
                     .types_on_filter(&[*cell], premises.facts(), part, &mut self.fetch)?
                     .pop().flatten();
@@ -593,7 +593,7 @@ impl Planner<'_> {
             _ => (formula.clone(), candidate.clone()),
         };
         let key = self.population_key(&candidate, &formula)?;
-        if let Some(inside) = part.population.contains(&key) {
+        if let Some(inside) = part.population.as_ref().and_then(|population| population.contains(&key)) {
             return Ok(Some(inside));
         }
         let assumption = part.assumption();

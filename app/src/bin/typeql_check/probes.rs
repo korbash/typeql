@@ -96,8 +96,9 @@ impl SharedModules {
     }
 }
 
-const STRUCTURE_METRICS: [&str; 6] = [
-    "joins", "reads", "grouping_sets", "read_count", "aggregations", "windows",
+const STRUCTURE_METRICS: [&str; 8] = [
+    "joins", "reads", "grouping_sets", "read_count", "aggregations", "windows", "pair_equalities",
+    "pair_conditions",
 ];
 
 impl Case {
@@ -1030,6 +1031,28 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_equalities_count_role_keys_where_pairs_are_formed() {
+        let pairs = |sql: &str| sql::ProbeQuery::parse(sql).metrics(false)["pair_equalities"].clone();
+        // A role's value found after the pairs is not a key of the pairing.
+        let late = r#"WITH "p" AS (SELECT "a"."k" AS "k", "b"."id" AS "id", "b"."item" AS "item" FROM "t" AS "a" CROSS JOIN "u" AS "b" WHERE ("a"."s" = "b"."s") AND ("a"."at" < "b"."at")) SELECT "p"."id" FROM "p" LEFT JOIN "v" AS "c" ON "p"."item" = "c"."key" WHERE "p"."k" = "c"."k""#;
+        assert_eq!(pairs(late), json!(1));
+        let placed = r#"SELECT "a"."id" FROM "t" AS "a" CROSS JOIN "u" AS "b" WHERE ("a"."s" = "b"."s") AND (CASE WHEN "a"."x" IS NOT NULL THEN "a"."k" END = "b"."k") AND ("a"."k" = 1)"#;
+        assert_eq!(pairs(placed), json!(2));
+    }
+
+    #[test]
+    fn pair_conditions_count_conditions_evaluated_on_pairs() {
+        let conditions =
+            |sql: &str| sql::ProbeQuery::parse(sql).metrics(false)["pair_conditions"].clone();
+        // A one-role condition after the pairing, read through a CTE of pairs.
+        let late = r#"WITH "p" AS (SELECT "a"."k" AS "k", "b"."id" AS "id", "b"."item" AS "item" FROM "t" AS "a" CROSS JOIN "u" AS "b" WHERE ("a"."s" = "b"."s")), "g" AS (SELECT "p"."id" AS "id", COUNT(1) AS "n" FROM "p" LEFT JOIN "v" AS "c" ON "p"."item" = "c"."key" WHERE ("c"."x" = 10) GROUP BY "p"."id") SELECT "g"."id" FROM "g" WHERE "g"."n" > 1"#;
+        assert_eq!(conditions(late), json!(2));
+        // The same condition on the role's rows before the pairing.
+        let placed = r#"WITH "r" AS (SELECT "u"."id" AS "id", "u"."s" AS "s" FROM "u" LEFT JOIN "v" AS "c" ON "u"."item" = "c"."key" WHERE ("c"."x" = 10)), "g" AS (SELECT "b"."id" AS "id", COUNT(1) AS "n" FROM "t" AS "a" CROSS JOIN "r" AS "b" WHERE ("a"."s" = "b"."s") GROUP BY "b"."id") SELECT "g"."id" FROM "g" WHERE "g"."n" > 1"#;
+        assert_eq!(conditions(placed), json!(1));
+    }
 
     fn fixture() -> Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

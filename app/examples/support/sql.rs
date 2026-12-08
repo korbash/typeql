@@ -1047,6 +1047,134 @@ pub struct Profile {
     service_windows: usize,
     unions: usize,
     union_alls: usize,
+    pair_equalities: usize,
+}
+
+/// Equalities between two relations a select pairs with CROSS JOIN, each side
+/// reading one of them: a join key available where the pairs are formed.
+fn pair_equalities(select: &Select) -> usize {
+    let alias = |factor: &TableFactor| match factor {
+        TableFactor::Table { name, alias, .. } => Some(
+            alias.as_ref().map_or_else(|| name.to_string(), |alias| alias.name.value.clone()),
+        ),
+        _ => None,
+    };
+    let mut paired = BTreeSet::new();
+    for table in &select.from {
+        paired.extend(alias(&table.relation));
+        for join in &table.joins {
+            if matches!(join.join_operator, JoinOperator::CrossJoin(_)) {
+                paired.extend(alias(&join.relation));
+            }
+        }
+    }
+    if paired.len() < 2 {
+        return 0;
+    }
+    fn relations(value: &Expr, found: &mut BTreeSet<String>) {
+        let _ = visit_expressions(value, |node| {
+            if let Expr::CompoundIdentifier(parts) = node {
+                if parts.len() == 2 {
+                    found.insert(parts[0].value.clone());
+                }
+            }
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    fn count(predicate: &Expr, paired: &BTreeSet<String>) -> usize {
+        match predicate {
+            Expr::Nested(inner) => count(inner, paired),
+            Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
+                count(left, paired) + count(right, paired)
+            }
+            Expr::BinaryOp { left, op: BinaryOperator::Eq, right } => {
+                let (mut ours, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+                relations(left, &mut ours);
+                relations(right, &mut theirs);
+                let single = |side: &BTreeSet<String>| side.len() == 1 && side.is_subset(paired);
+                usize::from(single(&ours) && single(&theirs) && ours != theirs)
+            }
+            _ => 0,
+        }
+    }
+    select.selection.as_ref().map_or(0, |predicate| count(predicate, &paired))
+}
+
+/// Conjuncts of WHERE evaluated on the pairs of a product: in a select that
+/// pairs relations with CROSS JOIN, or that reads such pairs (a CTE that kept
+/// them without grouping). A condition on one role's rows placed before the
+/// pairing is not counted; the same condition evaluated on pairs is.
+fn pair_conditions(statements: &[Statement]) -> usize {
+    fn conjuncts(predicate: &Expr) -> usize {
+        match predicate {
+            Expr::Nested(inner) => conjuncts(inner),
+            Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
+                conjuncts(left) + conjuncts(right)
+            }
+            _ => 1,
+        }
+    }
+    /// The conditions on pairs in `body` and whether its rows are pairs.
+    fn pairs_in(set: &SetExpr, paired: &BTreeSet<String>) -> (usize, bool) {
+        match set {
+            SetExpr::Select(select) => {
+                let name = |factor: &TableFactor| match factor {
+                    TableFactor::Table { name, .. } => Some(name.to_string()),
+                    _ => None,
+                };
+                let mut pairs = false;
+                for table in &select.from {
+                    pairs |= name(&table.relation).is_some_and(|name| paired.contains(&name));
+                    for join in &table.joins {
+                        if matches!(join.join_operator, JoinOperator::CrossJoin(_)) {
+                            pairs = true;
+                        }
+                    }
+                }
+                let grouped = matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if !keys.is_empty())
+                    || select.projection.iter().any(|item| {
+                        visit_expressions(item, |value| match group_aggregate(value) {
+                            true => ControlFlow::Break(()),
+                            false => ControlFlow::Continue(()),
+                        })
+                        .is_break()
+                    });
+                let count = match (pairs, &select.selection) {
+                    (true, Some(predicate)) => conjuncts(predicate),
+                    _ => 0,
+                };
+                (count, pairs && !grouped)
+            }
+            SetExpr::SetOperation { left, right, .. } => {
+                let (left, left_pairs) = pairs_in(left, paired);
+                let (right, right_pairs) = pairs_in(right, paired);
+                (left + right, left_pairs || right_pairs)
+            }
+            SetExpr::Query(query) => query_pairs(query, &mut paired.clone()),
+            _ => (0, false),
+        }
+    }
+    fn query_pairs(query: &Query, paired: &mut BTreeSet<String>) -> (usize, bool) {
+        let mut count = 0;
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                let (conditions, pairs) = pairs_in(&cte.query.body, paired);
+                count += conditions;
+                if pairs {
+                    paired.insert(cte.alias.name.to_string());
+                }
+            }
+        }
+        let (conditions, pairs) = pairs_in(&query.body, paired);
+        (count + conditions, pairs)
+    }
+    statements
+        .iter()
+        .map(|statement| match statement {
+            Statement::Query(statement) => query_pairs(statement, &mut BTreeSet::new()).0,
+            _ => 0,
+        })
+        .sum()
 }
 
 fn column_equalities(predicate: &Expr) -> bool {
@@ -1171,6 +1299,7 @@ impl Profile {
     fn set(&mut self, relation: &SetExpr) {
         match relation {
             SetExpr::Select(select) => {
+                self.pair_equalities += pair_equalities(select);
                 if let Some(predicate) = &select.selection {
                     self.count("clause", "where");
                     self.filter(select, predicate);
@@ -2176,6 +2305,8 @@ impl ProbeQuery {
             "windows": profile.windows,
             "grouping_sets": profile.occurrences("clause:grouping_sets"),
             "row_deduplication": profile.occurrences("clause:distinct") + profile.unions,
+            "pair_equalities": profile.pair_equalities,
+            "pair_conditions": pair_conditions(&self.statements),
             "ctes": profile.ctes,
         });
         if count_growth_nodes {

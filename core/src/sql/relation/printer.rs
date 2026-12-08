@@ -99,7 +99,7 @@ impl fmt::Display for From {
 impl fmt::Display for JoinClause {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Cross(target) => write!(out, "CROSS JOIN {target}"),
+            Self::Cross(target) | Self::Role(target) => write!(out, "CROSS JOIN {target}"),
             Self::Equal {
                 target,
                 keys,
