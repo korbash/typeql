@@ -158,8 +158,11 @@ fn compile_view(
     // The readers' restrictions of stage inputs, found before any SQL
     // (docs/sql-generation.md §7); their predicate cells join the overlay.
     let mut evaluator = crate::module_graph::cell_evaluator()?;
+    // The pass reports nothing: on any error it gives no restrictions, and
+    // the planner meets the error on its own path, with its own context.
     let mut reader_conditions =
-        conditions::collect(store, &mut temporary, &mut evaluator, root, columns, &formulas)?;
+        conditions::collect(store, &mut temporary, &mut evaluator, root, columns, &formulas)
+            .unwrap_or_default();
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
     // makes one more stage whole, so the retries are bounded.
