@@ -124,6 +124,28 @@ impl FilterBound {
         }
     }
 
+    /// `subject < literal` and its relatives: the subject, the literal and
+    /// which side of it the subject lies on (`below`, `inclusive`).
+    pub(crate) fn literal_comparison(&self) -> Option<(&Term, &Type, bool, bool)> {
+        let (Proposition::Comparison(operator, Compared::Expression(subject), Compared::Literal(literal)), truth) =
+            &self.proposition
+        else {
+            return None;
+        };
+        let truth = truth.finite_literals().and_then(|values| match values.as_slice() {
+            [(_, crate::datum::Datum::Boolean(truth))] => Some(*truth),
+            _ => None,
+        })?;
+        // `x < v` (true), `x >= v` (false), `x <= v` (true), `x > v` (false).
+        match (operator, truth) {
+            (Operator::Less, true) => Some((subject, literal, true, false)),
+            (Operator::Less, false) => Some((subject, literal, false, true)),
+            (Operator::LessEqual, true) => Some((subject, literal, true, true)),
+            (Operator::LessEqual, false) => Some((subject, literal, false, false)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> Result<bool> {
         if let Some((_, range)) = &self.value {
             if range.is_empty()? {
@@ -480,12 +502,53 @@ impl FilterConstraints {
 /// Exact bounds established by the filters of a SQL row context. The
 /// index is persistent across a chain of filters. Each subject has one
 /// combined bound regardless of the number of filters that mention it.
+/// Ranges of ordered scalars established by comparisons with literals sit
+/// beside the exact bounds: they are knowledge about the rows, not types.
 #[derive(Clone, Default)]
 pub(crate) struct FilterAssumptions {
     exact: im::HashMap<TermKey, im::Vector<(Term, Type)>>,
+    ranges: im::HashMap<TermKey, im::Vector<(Term, super::premises::Interval)>>,
 }
 
 impl FilterAssumptions {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.ranges.is_empty()
+    }
+
+    /// Both ranges hold for the subject.
+    pub(crate) fn insert_range(&mut self, subject: Term, range: super::premises::Interval) {
+        let terms = self.ranges.entry(FilterConstraints::key(&subject)).or_default();
+        if let Some((_, known)) = terms.iter_mut().find(|(term, _)| term == &subject) {
+            *known = known.intersect(&range);
+        } else {
+            terms.push_back((subject, range));
+        }
+    }
+
+    /// The range established for exactly this subject.
+    pub(crate) fn range(&self, subject: &Term) -> Option<super::premises::Interval> {
+        self.ranges.get(&FilterConstraints::key(subject))
+            .and_then(|terms| terms.iter().find(|(term, _)| term == subject))
+            .map(|(_, range)| range.clone())
+    }
+
+    /// The subjects with an exact bound or a range.
+    pub(crate) fn subjects(&self) -> impl Iterator<Item = &Term> {
+        self.exact.values().flat_map(|terms| terms.iter().map(|(term, _)| term))
+            .chain(self.ranges.values().flat_map(|terms| terms.iter().map(|(term, _)| term)))
+    }
+
+    /// Every fact satisfies both sets of assumptions.
+    pub(crate) fn extend(&mut self, other: &Self) -> Result<()> {
+        for (subject, bound) in other.exact.values().flat_map(|terms| terms.iter()) {
+            self.insert(subject.clone(), bound.clone())?;
+        }
+        for (subject, range) in other.ranges.values().flat_map(|terms| terms.iter()) {
+            self.insert_range(subject.clone(), range.clone());
+        }
+        Ok(())
+    }
+
     pub(crate) fn insert(&mut self, subject: Term, bound: Type) -> Result<()> {
         let terms = self.exact.entry(FilterConstraints::key(&subject)).or_default();
         if let Some((_, known)) = terms.iter_mut().find(|(term, _)| term == &subject) {
@@ -1478,6 +1541,14 @@ impl Evaluator {
         }))
     }
 
+    /// The exact literal a literal cell denotes (`x:literal(v, T)`, a typed
+    /// or lifted literal), as a comparison with it reads it.
+    pub(crate) fn exact_literal(&mut self, cell: CellId, fetch: &mut Fetch<'_>) -> Result<Option<Type>> {
+        let (formula, value) = fetch.read(&cell)?;
+        let input = Input { cell, formula, value };
+        self.comparison_literal_type(&cell_operation::Argument::Input(0), &[input], fetch)
+    }
+
     /// A typed literal keeps its carrier and normalized value in a comparison.
     fn comparison_literal_type(
         &mut self,
@@ -1493,8 +1564,12 @@ impl Evaluator {
                 };
                 let mut formula = input.formula.clone();
                 let mut value = input.value.clone();
-                if let (Operation::LiftLiteral, Some(CellInput::Cell(literal))) =
-                    (&formula.operation, formula.inputs.get(1))
+                // A lifted literal and `x:literal(v, T)` carry their literal
+                // as the second input.
+                if let (
+                    Operation::LiftLiteral | Operation::Call { method: Method::Literal, .. },
+                    Some(CellInput::Cell(literal)),
+                ) = (&formula.operation, formula.inputs.get(1))
                 {
                     (formula, value) = fetch.read(literal)?;
                 }

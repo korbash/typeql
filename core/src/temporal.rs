@@ -331,7 +331,7 @@ pub(crate) fn method(
         .transpose()
 }
 
-fn utc_instant(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn utc_instant(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, Timelike, Utc};
     let bytes = value.as_bytes();
     if bytes.len() < 10

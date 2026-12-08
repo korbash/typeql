@@ -58,7 +58,7 @@ mod project;
 mod references;
 #[cfg(test)]
 mod tests;
-pub(crate) use cell_build::cell_evaluator;
+pub(crate) use cell_build::{cell_evaluator, type_cell_for};
 use cell_build::*;
 pub(crate) use executor::{
     advance_saved_wave, finish_names, module_failure, stage_saved_bindings, unresolved_call,

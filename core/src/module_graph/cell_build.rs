@@ -153,7 +153,7 @@ pub(super) fn shape_type_hash(formula: &CellFormula) -> Result<String> {
         .collect::<Result<Vec<_>>>()?;
     hash(&(&formula.operation, inputs))
 }
-pub(super) fn type_cell_for(
+pub(crate) fn type_cell_for(
     dtype: &crate::semantic_plan::Type,
     finish: &mut impl FnMut(CellFormula) -> Result<CellId>,
 ) -> Result<CellId> {

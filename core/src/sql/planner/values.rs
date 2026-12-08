@@ -195,10 +195,9 @@ impl Planner<'_> {
         // A metric of groups read outside the stage of its groups is read
         // from that stage, on the current fact.
         if let Plan::Metric(plan) = &value.value {
-            if let crate::semantic_plan::values::Source::Group { .. } = &plan.source {
-                let population = self.population_key(&plan.source, formula)?;
-                let key = StageKey::Group {
-                    population,
+            if let crate::semantic_plan::values::Source::Group { input, group_key } = &plan.source {
+                let key = StageKey {
+                    input: super::scope::StageInput::group(input, group_key.as_ref(), formula, self.fetch())?,
                     level: self.aggregate_depth(id)?,
                 };
                 let own_stage = self.rows(rows).stage.is_some_and(|stage| {

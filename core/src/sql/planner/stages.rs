@@ -3,9 +3,11 @@
 //! with a window computed over all of them. A stage is one CTE per grouped
 //! population; a fact reads a column of it by a lookup on its group (or its
 //! identity).
-use super::scope::{Binding, CteRows, Rows, RowsId, Scope, StageKey, Union};
+use super::scope::{Binding, CteRows, Rows, RowsId, Scope, StageInput, StageKey, Union};
 use super::layout::{always_null, Access, Value};
+use super::conditions::Conjunction;
 use super::{defect, Planner, Result};
+use crate::semantic_plan::evaluation::FilterAssumptions;
 use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
@@ -31,6 +33,9 @@ pub(super) struct Stage {
     name: String,
     /// The parts of the input, when it has several.
     union: Option<Union>,
+    /// What the stage is computed over; its reads are checked against the
+    /// restriction of this input.
+    input: StageInput,
 }
 
 #[derive(Clone)]
@@ -98,6 +103,72 @@ impl Planner<'_> {
         Some(guard)
     }
 
+    /// A read of the stage `index` by a reader that needs the rows of
+    /// `reader` (`None`: every row). A restricted stage serves it only if
+    /// its restriction covers the reader (docs/sql-generation.md §7 p. 0);
+    /// otherwise the query is planned again with the stage whole.
+    pub(super) fn check_read(&self, index: usize, reader: &Option<Conjunction>) -> Result<()> {
+        self.check_input(&self.stages[index].input, reader)
+    }
+
+    fn check_input(&self, stage: &StageInput, reader: &Option<Conjunction>) -> Result<()> {
+        match self.reader_conditions.get(stage) {
+            Some(restricted) if !super::conditions::covers(&restricted.conjunctions, reader) => {
+                Err(super::Failure::Uncovered(stage.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The premises of the population the rows enumerate, computed once.
+    pub(super) fn rows_facts(&mut self, rows: RowsId) -> Result<Arc<FilterAssumptions>> {
+        let Some(key) = self.rows(rows).whole.clone() else { return Ok(Arc::default()) };
+        if let Some(known) = self.population_facts.get(&key) {
+            return Ok(known.clone());
+        }
+        let facts = match self.population_sources.get(&key).cloned() {
+            Some(source) => self.evaluator.source_premises(&source, &mut self.fetch)?,
+            None => Arc::default(),
+        };
+        self.population_facts.insert(key, facts.clone());
+        Ok(facts)
+    }
+
+    /// What a read of the restricted group stage `stage` by `key` on `rows`
+    /// needs: the roles of the receiver's value, or of the image fact the
+    /// rows hold (the transfer rule of `conditions`). Computed only for a
+    /// restricted stage.
+    fn group_reader(
+        &mut self,
+        stage: &StageInput,
+        key: &Expr,
+        receiver: Option<(&CellFormula, &crate::semantic_plan::values::Completed)>,
+        rows: RowsId,
+    ) -> Result<Option<Conjunction>> {
+        if !self.reader_conditions.contains_key(stage) {
+            return Ok(None);
+        }
+        let facts = self.rows_facts(rows)?;
+        let roles = match receiver {
+            Some((formula, value)) if matches!(value.value, Plan::Metric(_) | Plan::Literal { .. }) => {
+                super::conditions::value_roles(&mut self.evaluator, &mut self.fetch, &formula.id()?, &facts)?
+            }
+            _ => {
+                let image = self.rows(rows).bindings.iter()
+                    .find(|(_, binding)| matches!(binding, Binding::Value { .. }))
+                    .map(|(key, _)| key.clone());
+                let own = receiver.is_none() && self.rows(rows).recovered_key().is_some()
+                    && self.rows(rows).value_binding().is_none();
+                match image.filter(|_| !own) {
+                    Some(image) => super::conditions::image_roles(&mut self.evaluator, &mut self.fetch, &image, &facts)?,
+                    None => return Ok(None),
+                }
+            }
+        };
+        let components = super::conditions::components(&mut self.fetch, key)?;
+        Ok(super::conditions::conjunction(&mut self.fetch, &components, roles)?)
+    }
+
     /// An aggregate `function` on the current fact of `rows` (or on the key
     /// value of `receiver`, `total:at(key)`): a column of the stage that
     /// groups the function's input by its key.
@@ -107,15 +178,22 @@ impl Planner<'_> {
         receiver: Option<(&CellFormula, &crate::semantic_plan::values::Completed)>,
         rows: RowsId,
     ) -> Result<Value> {
-        let (_, value) = self.fetch().read(function)?;
+        let (function_formula, value) = self.fetch().read(function)?;
         let Plan::Metric(plan) = &value.value else {
             return defect("aggregate of a non-metric");
         };
         let Source::Group {
-            group_key: group, ..
+            input, group_key: group,
         } = &plan.source
         else {
             return defect("aggregate of an ungrouped metric");
+        };
+        let reader = match group {
+            Some(key) => {
+                let stage = StageInput::group(input, Some(key), &function_formula, self.fetch())?;
+                self.group_reader(&stage, key, receiver, rows)?
+            }
+            None => None,
         };
         let fact = match (group, receiver) {
             // `total:at(key)` reads the group of a key value.
@@ -134,7 +212,7 @@ impl Planner<'_> {
             // Without a key the stage is one row.
             (None, _) => None,
         };
-        self.aggregate_at(function, fact, rows)
+        self.aggregate_at(function, fact, rows, reader)
     }
 
     /// The aggregate `function` of the group whose key is `fact` (the only
@@ -144,8 +222,10 @@ impl Planner<'_> {
         function: &CellId,
         fact: Option<Value>,
         rows: RowsId,
+        reader: Option<Conjunction>,
     ) -> Result<Value> {
         let (index, position) = self.stage_column(function)?;
+        self.check_read(index, &reader)?;
         let physical = self.stage_physical(index, position);
         let column = format!("__value_{}", position + 1);
         let current = self.rows(rows).clone();
@@ -186,11 +266,9 @@ impl Planner<'_> {
         let Source::Group { input, group_key } = &plan.source else {
             return defect("metric of groups without a grouped source");
         };
-        let population = self.population_key(&plan.source, &formula)?;
-        let key = StageKey::Group {
-            population: population.clone(),
-            level: self.aggregate_depth(function)?,
-        };
+        let input_key = StageInput::group(input, group_key.as_ref(), &formula, self.fetch())?;
+        let population = input_key.population().to_owned();
+        let key = StageKey { input: input_key.clone(), level: self.aggregate_depth(function)? };
         let mut existing = self.stage_indices.get(&key).copied();
         if existing.is_none()
             && self.pending_images.contains_key(&population)
@@ -202,7 +280,7 @@ impl Planner<'_> {
             Some(index) => index,
             None => {
                 let (scope, group, union) =
-                    self.stage_input(&formula, input, group_key.as_ref(), false)?;
+                    self.stage_input(&formula, input, group_key.as_ref(), false, &input_key)?;
                 let name = self.cte_name("aggregate");
                 self.stages.push(Stage {
                     scope,
@@ -213,6 +291,7 @@ impl Planner<'_> {
                     column_positions: Default::default(),
                     name,
                     union,
+                    input: input_key.clone(),
                 });
                 self.stages.len() - 1
             }
@@ -230,7 +309,7 @@ impl Planner<'_> {
     /// rows (or a previous measure of them). Giving those readers the
     /// still-unbuilt image would make its input depend on its own output.
     fn reads_earlier_groups(&mut self, value: &Plan, group: &StageKey) -> Result<bool> {
-        let StageKey::Group { population, level } = group else {
+        let (StageInput::Group(population), level) = (&group.input, group.level) else {
             return defect("an image measure without a group key");
         };
         let mut pending = Vec::new();
@@ -250,15 +329,11 @@ impl Planner<'_> {
                 _ => None,
             };
             let earlier = match source {
-                Some(source @ Source::Group { .. }) if self.depths[&id] < *level => {
+                Some(source @ Source::Group { .. }) if self.depths[&id] < level => {
                     self.population_key(source, &formula)? == *population
                 }
                 Some(Source::Image { input, key }) => {
-                    let group = Source::Group {
-                        input: input.clone(),
-                        group_key: Some(key.clone()),
-                    };
-                    self.population_key(&group, &formula)? == *population
+                    StageInput::group(input, Some(key), &formula, self.fetch())?.population() == population.as_str()
                 }
                 _ => false,
             };
@@ -364,13 +439,27 @@ impl Planner<'_> {
     /// null has no group; several remaining parts meet in a union whose
     /// columns are the values each part gives. The groups of an image are
     /// its rows, so its key is never replaced by the stored key behind it.
+    /// When every reader of the stage knows the key it reads only within a
+    /// literal set or range (`conditions`), the input is that filter of the
+    /// population: an ordinary filter, so a range reaches the table read
+    /// and the parts it rules out are not read.
     pub(super) fn stage_input(
         &mut self,
         formula: &CellFormula,
         input: &Source,
         key: Option<&Expr>,
         image: bool,
+        stage: &StageInput,
     ) -> Result<(Scope, Option<Value>, Option<Union>)> {
+        let restricted = self.reader_conditions.get(stage).map(|restricted| Source::Filter {
+            input: Box::new(input.clone()),
+            predicate: Expr::Input(restricted.predicate),
+            proof: None,
+        });
+        if restricted.is_some() {
+            self.restricted_inputs += 1;
+        }
+        let input = restricted.as_ref().unwrap_or(input);
         let mut parts = Vec::new();
         let mut empty = None;
         for mut scope in self.rows_of(formula, input, &[])? {
@@ -553,16 +642,24 @@ impl Planner<'_> {
         source: &Source,
         input: &Source,
         key: &Expr,
+        conditions: &[CellId],
     ) -> Result<Scope> {
         let image = self.population_key(source, formula)?;
-        let grouped = self.population_key(
-            &Source::Group {
-                input: Box::new(input.clone()),
-                group_key: Some(key.clone()),
-            },
-            formula,
-        )?;
-        let (scope, group, union) = self.stage_input(formula, input, Some(key), true)?;
+        let input_key = StageInput::group(input, Some(key), formula, self.fetch())?;
+        // The image rows are read by the filters above them (`conditions`):
+        // they need only the groups those filters admit.
+        if self.reader_conditions.contains_key(&input_key) {
+            let mut facts = FilterAssumptions::default();
+            for condition in conditions {
+                self.evaluator.add_predicate_premises(*condition, &mut facts, &mut self.fetch)?;
+            }
+            let roles = super::conditions::image_roles(&mut self.evaluator, &mut self.fetch, &image, &facts)?;
+            let components = super::conditions::components(&mut self.fetch, key)?;
+            let reader = super::conditions::conjunction(&mut self.fetch, &components, roles)?;
+            self.check_input(&input_key, &reader)?;
+        }
+        let grouped = input_key.population().to_owned();
+        let (scope, group, union) = self.stage_input(formula, input, Some(key), true, &input_key)?;
         let group =
             group.ok_or_else(|| crate::CoreError::Internal("image without a key".into()))?;
         let name = self.cte_name("image");
@@ -598,6 +695,7 @@ impl Planner<'_> {
             column_positions: Default::default(),
             name,
             union,
+            input: input_key,
         });
         let rows = self.add_rows(rows);
         Ok(Scope::new(rows))
@@ -746,11 +844,12 @@ impl Planner<'_> {
             );
             Ok(())
         })?;
-        let stage_key = StageKey::Window { population: key.to_owned(), level: depth };
+        let input_key = StageInput::Window(key.to_owned());
+        let stage_key = StageKey { input: input_key.clone(), level: depth };
         let index = match self.stage_indices.get(&stage_key).copied() {
             Some(index) => index,
             None => {
-                let (scope, _, mut union) = self.stage_input(formula, population, None, false)?;
+                let (scope, _, mut union) = self.stage_input(formula, population, None, false, &input_key)?;
                 let identity = match &mut union {
                     Some(union) => {
                         let mut facts = Vec::new();
@@ -771,12 +870,21 @@ impl Planner<'_> {
                     column_positions: Default::default(),
                     name,
                     union,
+                    input: input_key.clone(),
                 });
                 let index = self.stages.len() - 1;
                 self.stage_indices.insert(stage_key, index);
                 index
             }
         };
+        if self.reader_conditions.contains_key(&self.stages[index].input) {
+            let ExpressionKind::Window { partition_by, .. } = &node.kind else {
+                return defect("window of another expression");
+            };
+            let facts = self.rows_facts(rows)?;
+            let reader = super::conditions::partition_reader(&mut self.evaluator, &mut self.fetch, partition_by, &facts)?;
+            self.check_read(index, &reader)?;
+        }
         // The window on the stage rows: each operand computed in every part.
         let scope = self.stages[index].scope.clone();
         let window = self.window(node, &mut |planner, expr| {
@@ -812,7 +920,11 @@ impl Planner<'_> {
         let probe = self.lookup_key(&fact, &identity)?;
         let relation = RelationRef::Cte(self.stages[index].name.clone());
         let column = format!("__value_{}", position + 1);
-        if depth == 0 && self.stages[index].union.is_none() {
+        // A restricted stage holds only the partitions its readers need;
+        // an inline reader of the whole population never reads it.
+        if depth == 0 && self.stages[index].union.is_none()
+            && !self.reader_conditions.contains_key(&self.stages[index].input)
+        {
             // A direct reader may have translated this same window before a
             // later reader needed its result as input to another row stage.
             // Once the stage exists, the direct reader takes its own row's

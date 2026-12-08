@@ -40,9 +40,50 @@ pub(super) struct RowInput {
 /// A new grain of rows obtained from a population. The dependency level
 /// separates stages that consume the result of earlier row operations.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum StageKey {
-    Group { population: String, level: usize },
-    Window { population: String, level: usize },
+pub(super) struct StageKey {
+    pub input: StageInput,
+    pub level: usize,
+}
+
+/// What a stage is computed over: the groups of a population by a key (an
+/// aggregate, an image) or all facts of a population (a window). Stages of
+/// every level over one input read the same input rows; the readers'
+/// restriction of a stage input (`conditions`) is keyed by this.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::sql) enum StageInput {
+    Group(String),
+    Window(String),
+}
+
+impl StageInput {
+    /// The groups of `input` by `key` read in the context of `formula`.
+    pub fn group(
+        input: &crate::semantic_plan::values::Source,
+        key: Option<&crate::semantic_plan::Expr>,
+        formula: &crate::storage::CellFormula,
+        fetch: impl crate::storage::ReadCells,
+    ) -> std::result::Result<Self, crate::CoreError> {
+        let groups = crate::semantic_plan::values::Source::Group {
+            input: Box::new(input.clone()),
+            group_key: key.cloned(),
+        };
+        Ok(Self::Group(crate::semantic_plan::values::population_key(&groups, formula, fetch)?))
+    }
+
+    /// All facts of `population` read in the context of `formula`.
+    pub fn window(
+        population: &crate::semantic_plan::values::Source,
+        formula: &crate::storage::CellFormula,
+        fetch: impl crate::storage::ReadCells,
+    ) -> std::result::Result<Self, crate::CoreError> {
+        Ok(Self::Window(crate::semantic_plan::values::population_key(population, formula, fetch)?))
+    }
+
+    pub fn population(&self) -> &str {
+        match self {
+            Self::Group(population) | Self::Window(population) => population,
+        }
+    }
 }
 
 /// Rows prepared as a lookup target. Keys refer to the unlowered population

@@ -1,0 +1,31 @@
+[
+  {
+    "database": "fixture",
+    "name": "EF_LINES",
+    "fields": [
+      {"name": "NATIVE_ID", "kind": "integer"},
+      {"name": "AT", "kind": "integer"},
+      {"name": "INSTANCE", "kind": "integer"}
+    ],
+    "rows": [
+      {"NATIVE_ID": 1, "AT": 10, "INSTANCE": 7},
+      {"NATIVE_ID": 2, "AT": 20, "INSTANCE": 7},
+      {"NATIVE_ID": 3, "AT": 30, "INSTANCE": 8},
+      {"NATIVE_ID": 4, "AT": 40, "INSTANCE": 8}
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "EF_ORDERS",
+    "fields": [
+      {"name": "NATIVE_ID", "kind": "integer"},
+      {"name": "AT", "kind": "integer"},
+      {"name": "INSTANCE", "kind": "integer"}
+    ],
+    "rows": [
+      {"NATIVE_ID": 1, "AT": 15, "INSTANCE": 7},
+      {"NATIVE_ID": 2, "AT": 25, "INSTANCE": 8},
+      {"NATIVE_ID": 3, "AT": 35, "INSTANCE": 7}
+    ]
+  }
+]

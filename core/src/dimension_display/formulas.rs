@@ -31,6 +31,11 @@ impl DisplayFormulas {
         self.by_type.get(dtype)
     }
 
+    /// The display formulas of types, read on facts of those types.
+    pub(crate) fn by_type(&self) -> impl Iterator<Item = &DisplayFormula> {
+        self.by_type.values()
+    }
+
     pub(crate) fn prepare(
         store: &Store,
         root: &CellId,

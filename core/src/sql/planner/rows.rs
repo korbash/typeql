@@ -70,6 +70,10 @@ impl Planner<'_> {
         if let Some(scopes) = self.populations.get(&identity) {
             return Ok(scopes.clone());
         }
+        if !self.reader_conditions.is_empty() {
+            // Readers of restricted stages are checked against its premises.
+            self.population_sources.entry(key.clone()).or_insert_with(|| source.clone());
+        }
         let mut scopes = self.selects_of(formula, source, &key, conditions)?;
         for scope in &mut scopes {
             scope.rows = self.whole(scope.rows, &key);
@@ -153,13 +157,13 @@ impl Planner<'_> {
                 let below = self.population_key(&source, &inner)?;
                 (self.rows_with_conditions(&inner, &source, conditions)?, below)
             }
-            Source::Image { input, key: image } => return Ok(vec![self.image(formula, source, input, image)?]),
+            Source::Image { input, key: image } => return Ok(vec![self.image(formula, source, input, image, conditions)?]),
             // The groups of a population: the image of its key (one group
             // without a key).
             Source::Group {
                 input,
                 group_key: Some(group),
-            } => return Ok(vec![self.image(formula, source, input, group)?]),
+            } => return Ok(vec![self.image(formula, source, input, group, conditions)?]),
             Source::Union(members) => return self.union_rows(formula, key, members, conditions),
             Source::Product { parts, roles } => return self.product_rows(formula, key, parts, roles),
             Source::Read { binding } => {

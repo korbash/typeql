@@ -381,6 +381,8 @@ impl Planner<'_> {
     ) -> Result<Value> {
         let probe = self.cell(receiver, rows)?.sql;
         let (index, column) = self.stage_column(function)?;
+        // A temporal lookup may read any group.
+        self.check_read(index, &None)?;
         let physical = self.stage_physical(index, column);
         let stage = crate::sql::relation::RelationRef::Cte(self.stage_name(index));
         let group = self

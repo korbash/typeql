@@ -21,6 +21,10 @@ mod aggregate;
 mod application;
 mod basic;
 mod case;
+mod premises;
+pub(crate) use premises::Interval;
+#[cfg(test)]
+pub(crate) use premises::End;
 pub(crate) use case::{
     current_fact_input, projection_relative_to, same_fact_population, Assumption, FilterAssumptions, FilterBound, PartPopulation,
     PredicateProof,

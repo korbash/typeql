@@ -12,6 +12,7 @@
 //! is translated once per rows.
 mod apply;
 mod calls;
+mod conditions;
 mod display;
 mod guard;
 mod lookups;
@@ -60,6 +61,8 @@ pub(super) enum Failure {
     /// A displayed value whose type has no common SQL scalar form
     /// (semantics §7.8); the display column names it.
     Undisplayable,
+    /// A read of a restricted stage input the restriction does not cover.
+    Uncovered(scope::StageInput),
     Error(crate::CoreError),
 }
 
@@ -101,6 +104,10 @@ impl Failure {
                 })
             }
             Self::Undisplayable => crate::CoreError::from(display::DISPLAY_TYPE_ERROR),
+            Self::Uncovered(stage) => crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
+                message: format!("SQL planner defect: an uncovered read of the restricted stage {}", stage.population()),
+                location: None,
+            }),
             Self::NoStorage { message, .. } => message.into(),
             Self::Error(error) => error,
         }
@@ -148,13 +155,51 @@ fn compile_view(
         Ok(formulas) => (formulas, None),
         Err(error) => (DisplayFormulas::default(), Some(error)),
     };
+    // The readers' restrictions of stage inputs, found before any SQL
+    // (docs/sql-generation.md §7); their predicate cells join the overlay.
+    let mut evaluator = crate::module_graph::cell_evaluator()?;
+    let mut reader_conditions =
+        conditions::collect(store, &mut temporary, &mut evaluator, root, columns, &formulas)?;
+    // A read that the restriction of its stage does not cover is never
+    // served: the query is planned again with that stage whole. Each retry
+    // makes one more stage whole, so the retries are bounded.
+    let view = View { root, columns, places, population_place, diagnostic_path };
+    loop {
+        match plan(store, &temporary, &formulas, &reader_conditions, &view, display_error.clone()) {
+            Err(Failure::Uncovered(stage)) if reader_conditions.remove(&stage).is_some() => {
+                crate::interrupt::count_work(crate::interrupt::WorkKind::ReaderConditionMisses);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The request a view is planned for.
+struct View<'a> {
+    root: &'a CellId,
+    columns: &'a [(String, Option<(CellFormula, Completed)>)],
+    places: &'a [Option<DeclarationLocation>],
+    population_place: Option<&'a DisplayedPopulation>,
+    diagnostic_path: Option<&'a str>,
+}
+
+/// One plan of a view with the given restrictions of stage inputs.
+fn plan(
+    store: &Store,
+    temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
+    formulas: &DisplayFormulas,
+    reader_conditions: &HashMap<scope::StageInput, conditions::Restricted>,
+    view: &View<'_>,
+    display_error: Option<crate::CoreError>,
+) -> Result<CompiledQuery> {
+    let View { root, columns, places, population_place, diagnostic_path } = *view;
     let mut planner = Planner {
         store,
-        display_formulas: &formulas,
+        display_formulas: formulas,
         diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
         fetch: CellOverlay {
             store,
-            local: &temporary,
+            local: temporary,
         },
         reads: rows::Reads::default(),
         ctes: Vec::new(),
@@ -162,6 +207,10 @@ fn compile_view(
         names: 0,
         aliases: 0,
         evaluator: crate::module_graph::cell_evaluator()?,
+        reader_conditions,
+        population_facts: HashMap::new(),
+        population_sources: HashMap::new(),
+        restricted_inputs: 0,
         parameters: Vec::new(),
         shapes: HashMap::new(),
         field_roles: HashMap::new(),
@@ -207,6 +256,10 @@ fn compile_view(
     };
     let (mut query, result_columns) = planner.display(root, columns, places, population_place, display_error)?;
     let ctes = planner.finish(&mut query)?;
+    crate::interrupt::count_work_units(
+        crate::interrupt::WorkKind::RestrictedStageInputs,
+        planner.restricted_inputs,
+    );
     use crate::{formula::ValueShape, model::FactDomain, semantic_plan::identity::BaseIdentity};
     let mut roles = super::relation::Roles::default();
     let mut entity_names = HashMap::<&str, usize>::new();
@@ -288,6 +341,14 @@ pub(super) struct Planner<'a> {
     /// columns; their CTEs are built when the query is finished.
     stages: Vec<stages::Stage>,
     stage_indices: HashMap<StageKey, usize>,
+    /// The filter predicate of each stage input restricted by its readers.
+    reader_conditions: &'a HashMap<scope::StageInput, conditions::Restricted>,
+    /// The premises of each enumerated population (by key), for the check
+    /// of reads of restricted stages.
+    population_facts: HashMap<String, Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
+    population_sources: HashMap<String, crate::semantic_plan::values::Source>,
+    /// Stage inputs built with a reader restriction (a probe metric).
+    restricted_inputs: u64,
     pending_images: HashMap<String, usize>,
     /// Key reads supplied by the row operator, indexed by the expression
     /// node and row origin that produced them.
@@ -1005,12 +1066,12 @@ impl Planner<'_> {
     fn finish(
         &mut self,
         root: &mut Query,
-    ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
-        self.finish_metric_parts().map_err(Failure::into_error)?;
-        self.finish_stages(root).map_err(Failure::into_error)?;
+    ) -> Result<Vec<(String, Query)>> {
+        self.finish_metric_parts()?;
+        self.finish_stages(root)?;
         self.use_live_windows(root);
         let raw = dependency_order(std::mem::take(&mut self.ctes))?;
-        *root = self.lower_rows(raw, root).map_err(Failure::into_error)?;
+        *root = self.lower_rows(raw, root)?;
         let stages = dependency_order(std::mem::take(&mut self.ctes))?;
         let reads = std::cell::RefCell::new(HashSet::new());
         let counts = std::cell::RefCell::new(HashMap::<String, usize>::new());

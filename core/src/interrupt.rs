@@ -97,10 +97,15 @@ pub enum WorkKind {
     InvertibilityProofs,
     RecoveryTerms,
     SourceRecipes,
+    /// Reads of a restricted stage input that the restriction did not
+    /// cover; each replans the query with that stage whole.
+    ReaderConditionMisses,
+    /// Stage inputs built with the restriction of their readers.
+    RestrictedStageInputs,
 }
 
 #[derive(Clone, Default)]
-pub struct WorkCounters(Arc<[AtomicU64; WorkKind::SourceRecipes as usize + 1]>);
+pub struct WorkCounters(Arc<[AtomicU64; WorkKind::RestrictedStageInputs as usize + 1]>);
 
 impl WorkCounters {
     pub fn current() -> Option<Self> {

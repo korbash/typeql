@@ -376,6 +376,8 @@ fn observe(
             json!(compiled.sql.split_whitespace().count() as f64 / reference as f64);
     }
     observed["metrics"]["unread_cte_columns"] = json!(work.count(WorkKind::UnreadCteColumns));
+    observed["metrics"]["reader_condition_misses"] = json!(work.count(WorkKind::ReaderConditionMisses));
+    observed["metrics"]["restricted_stage_inputs"] = json!(work.count(WorkKind::RestrictedStageInputs));
     timing.inspect_sql = inspect_sql.elapsed();
     if case.expected["status"] == "plan_only" {
         observed["status"] = json!("plan_only");
@@ -1062,6 +1064,23 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
         if words as f64 > reference as f64 * REFERENCE_WORDS_RATIO {
             differences.push(format!(
                 "{words} SQL words exceed {REFERENCE_WORDS_RATIO} x {reference} words of the hand-written reference"
+            ));
+        }
+    }
+    // A read of a restricted stage that the pass did not foresee is planned
+    // again with the stage whole: rows stay right, the drift must be seen.
+    let misses = expected.get("reader_condition_misses").cloned().unwrap_or(json!(0));
+    if actual.get("reader_condition_misses").is_some_and(|count| *count != misses) {
+        differences.push(format!(
+            "reader_condition_misses expected {misses}, got {}",
+            actual["reader_condition_misses"]
+        ));
+    }
+    if let Some(restricted) = expected.get("restricted_stage_inputs") {
+        if actual["restricted_stage_inputs"] != *restricted {
+            differences.push(format!(
+                "restricted_stage_inputs expected {restricted}, got {}",
+                actual["restricted_stage_inputs"]
             ));
         }
     }

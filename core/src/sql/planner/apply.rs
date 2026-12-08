@@ -169,7 +169,7 @@ impl Planner<'_> {
             if self.grouped(function)? && matches!(resolved, Source::Image { .. }) {
                 if let Some(own) = current.recovered_key() {
                     let fact = self.fact_of(&own, rows)?;
-                    return self.aggregate_at(function, Some(fact), rows);
+                    return self.aggregate_at(function, Some(fact), rows, None);
                 }
             }
             // The read of another table of the set of the current rows.

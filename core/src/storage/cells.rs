@@ -137,6 +137,7 @@ pub(crate) struct Cell {
     pub metric_leaves: OnceLock<crate::invertibility::MetricLeaves>,
     pub inverse_functions: OnceLock<Arc<[CellId]>>,
     pub static_test: OnceLock<crate::semantic_plan::evaluation::PredicateProof>,
+    pub set_premises: OnceLock<Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
     pub population_identity: OnceLock<CellId>,
 }
 
@@ -154,6 +155,7 @@ impl Cell {
             metric_leaves: OnceLock::new(),
             inverse_functions: OnceLock::new(),
             static_test: OnceLock::new(),
+            set_premises: OnceLock::new(),
             population_identity: OnceLock::new(),
         })
     }
