@@ -217,6 +217,208 @@ impl Visitor for Validate {
     }
 }
 struct Translate;
+
+/// Snowflake reads an earlier select-list alias by its bare name in later
+/// items and in WHERE (a lateral column alias). SQLite has no such
+/// reference. Emulate it with a chain of CTEs, one per dependency level:
+/// the values WHERE reads are computed on every input row, the filter is
+/// applied, and the remaining values are computed on the rows it keeps,
+/// as in Snowflake. Generated SQL qualifies every input column, so a bare
+/// identifier naming an alias of the same select is a lateral reference.
+fn expand_lateral_aliases(query: &mut Query) {
+    if let Some(with) = &mut query.with {
+        let mut expanded = Vec::with_capacity(with.cte_tables.len());
+        for mut cte in with.cte_tables.drain(..) {
+            if let Some((chain, body)) = lateral_chain(&cte.alias.name.value, &cte.query) {
+                expanded.extend(chain);
+                *cte.query = body;
+            }
+            expanded.push(cte);
+        }
+        with.cte_tables = expanded;
+    }
+    // The chain reads only the body, order and limit of the result.
+    if let Some((chain, body)) = lateral_chain("__lateral_result", query) {
+        let with = query.with.as_mut().expect("a result with lateral aliases reads a CTE");
+        with.cte_tables.extend(chain);
+        query.body = body.body;
+        query.order_by = body.order_by;
+        query.limit_clause = body.limit_clause;
+    }
+}
+
+/// The CTEs that compute the lateral aliases of `query` and the select
+/// that replaces it, reading the last of them.
+fn lateral_chain(name: &str, query: &Query) -> Option<(Vec<Cte>, Query)> {
+    let select = match query.body.as_ref() {
+        SetExpr::Select(select) => select,
+        branches => {
+            // The emulation covers a plain select; a branch must not need it.
+            let _ = visit_expressions(branches, |value| {
+                if let Expr::Identifier(ident) = value {
+                    assert!(
+                        ident.quote_style.is_none(),
+                        "lateral column alias in a set operation: {ident}"
+                    );
+                }
+                ControlFlow::<()>::Continue(())
+            });
+            return None;
+        }
+    };
+    let items = select
+        .projection
+        .iter()
+        .map(|item| match item {
+            SelectItem::ExprWithAlias { expr, alias } => Some((alias.value.clone(), expr)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let aliases = items.iter().map(|(name, _)| name.as_str()).collect::<BTreeSet<_>>();
+    fn bare(value: &Expr, aliases: &BTreeSet<&str>) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let _ = visit_expressions(value, |value| {
+            if let Expr::Identifier(ident) = value {
+                if aliases.contains(ident.value.as_str()) {
+                    found.insert(ident.value.clone());
+                }
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        found
+    }
+    let dependencies = items
+        .iter()
+        .map(|(name, value)| {
+            let mut used = bare(value, &aliases);
+            used.remove(name);
+            (name.clone(), used)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let filter = select.selection.as_ref().map(|value| bare(value, &aliases)).unwrap_or_default();
+    // Generated SQL reads no lateral alias in a window and none of a window.
+    for (name, value) in &items {
+        let mut windowed = false;
+        let _ = visit_expressions(*value, |inner| {
+            windowed |= matches!(inner, Expr::Function(function) if function.over.is_some());
+            ControlFlow::<()>::Continue(())
+        });
+        assert!(
+            !windowed || (dependencies[name].is_empty() && !dependencies.values().any(|used| used.contains(name))),
+            "lateral column alias around a window: {name}"
+        );
+    }
+    if filter.is_empty() && dependencies.values().all(BTreeSet::is_empty) {
+        return None;
+    }
+    assert!(
+        select.distinct.is_none()
+            && select.having.is_none() && select.qualify.is_none()
+            && matches!(&select.group_by, GroupByExpr::Expressions(keys, _) if keys.is_empty()),
+        "lateral column aliases outside a plain projection: {select}"
+    );
+
+    // Values read before the filter, then the rest.
+    let mut before = BTreeSet::new();
+    let mut pending = filter.iter().cloned().collect::<Vec<_>>();
+    while let Some(name) = pending.pop() {
+        if before.insert(name.clone()) {
+            pending.extend(dependencies[&name].iter().cloned());
+        }
+    }
+    let mut level = BTreeMap::<String, usize>::new();
+    for (name, _) in &items {
+        fn depth(name: &str, dependencies: &BTreeMap<String, BTreeSet<String>>, level: &mut BTreeMap<String, usize>) -> usize {
+            if let Some(&known) = level.get(name) {
+                return known;
+            }
+            let value = dependencies[name].iter().map(|next| depth(next, dependencies, level) + 1).max().unwrap_or(0);
+            level.insert(name.to_owned(), value);
+            value
+        }
+        depth(name, &dependencies, &mut level);
+    }
+
+    // Qualified input columns and other bare names are carried by name.
+    let mut carried = BTreeMap::<String, String>::new();
+    let mut rename = |value: &Expr| -> Expr {
+        let mut value = value.clone();
+        let _ = visit_expressions_mut(&mut value, |value| {
+            match value {
+                Expr::CompoundIdentifier(parts) => {
+                    let key = Expr::CompoundIdentifier(parts.clone()).to_string();
+                    let next = carried.len();
+                    let name = carried.entry(key).or_insert_with(|| format!("__lateral_input_{next}")).clone();
+                    *value = Expr::Identifier(Ident::with_quote('"', name));
+                }
+                Expr::Identifier(ident) if !aliases.contains(ident.value.as_str()) => {
+                    carried.entry(ident.to_string()).or_insert_with(|| ident.value.clone());
+                }
+                _ => {}
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        value
+    };
+    let values = items.iter().map(|(name, value)| (name.clone(), rename(value))).collect::<BTreeMap<_, _>>();
+    let condition = select.selection.as_ref().map(&mut rename);
+    let mut order = query.order_by.clone();
+    if let Some(OrderBy { kind: OrderByKind::Expressions(keys), .. }) = &mut order {
+        for key in keys {
+            key.expr = rename(&key.expr);
+        }
+    }
+
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let base_name = |index: usize| format!("{name}__lateral_{index}");
+    let mut stages = Vec::new();
+    let from = select.from.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+    stages.push(format!(
+        "SELECT {} FROM {from}",
+        if carried.is_empty() {
+            "1 AS \"__lateral_row\"".to_owned()
+        } else {
+            carried.iter().map(|(source, name)| format!("{source} AS {}", quote(name))).collect::<Vec<_>>().join(", ")
+        }
+    ));
+    let add_levels = |names: Vec<&String>, stages: &mut Vec<String>| {
+        let deepest = names.iter().map(|name| level[*name]).max();
+        for depth in 0..=deepest.unwrap_or(0) {
+            let computed = names
+                .iter()
+                .filter(|name| level[**name] == depth)
+                .map(|name| format!("{} AS {}", values[*name], quote(name)))
+                .collect::<Vec<_>>();
+            if !computed.is_empty() {
+                stages.push(format!("SELECT *, {} FROM {{previous}}", computed.join(", ")));
+            }
+        }
+    };
+    add_levels(items.iter().map(|(name, _)| name).filter(|name| before.contains(*name)).collect(), &mut stages);
+    if let Some(condition) = condition {
+        stages.push(format!("SELECT * FROM {{previous}} WHERE {condition}"));
+    }
+    add_levels(items.iter().map(|(name, _)| name).filter(|name| !before.contains(*name)).collect(), &mut stages);
+    let mut text = Vec::new();
+    for (index, stage) in stages.iter().enumerate() {
+        let stage = stage.replace("{previous}", &quote(&base_name(index.saturating_sub(1))));
+        text.push(format!("{} AS ({stage})", quote(&base_name(index))));
+    }
+    let last = quote(&base_name(stages.len() - 1));
+    let outputs = items.iter().map(|(name, _)| format!("{} AS {}", quote(name), quote(name))).collect::<Vec<_>>();
+    let mut final_select = format!("SELECT {} FROM {last}", outputs.join(", "));
+    if let Some(order) = &order {
+        final_select.push_str(&format!(" {order}"));
+    }
+    if let Some(limit) = &query.limit_clause {
+        final_select.push_str(&format!(" {limit}"));
+    }
+    let mut parsed = parse_sql(&format!("WITH {} {final_select}", text.join(", "))).expect("lateral expansion");
+    let Statement::Query(mut replacement) = parsed.remove(0) else { unreachable!() };
+    let chain = replacement.with.take().expect("lateral CTEs").cte_tables;
+    Some((chain, *replacement))
+}
+
 /// Snowflake sorts nulls last in ascending and first in descending order
 /// unless the order names it; SQLite does the opposite.
 fn snowflake_null_order(order: &mut [OrderByExpr]) {
@@ -282,6 +484,10 @@ impl VisitorMut for Translate {
         // Keep explicit evaluation sites in this test backend, including
         // ordinary arithmetic DAGs. This is not an expression guard and is
         // never printed into production Snowflake SQL.
+        // Only the outer query has WITH; its CTE bodies are expanded there.
+        if query.with.is_some() {
+            expand_lateral_aliases(query);
+        }
         if let Some(with) = &mut query.with {
             for cte in &mut with.cte_tables {
                 cte.materialized = Some(CteAsMaterialized::Materialized);
@@ -2309,6 +2515,10 @@ impl ProbeQuery {
             "pair_conditions": pair_conditions(&self.statements),
             "ctes": profile.ctes,
         });
+        let readability = readability(&self.statements);
+        for (key, value) in readability {
+            metrics[key] = json!(value);
+        }
         if count_growth_nodes {
             metrics["nodes"] = json!(count_expression_nodes(&self.statements));
         }
@@ -2360,6 +2570,197 @@ impl Visitor for InlineReads {
         }
         ControlFlow::Continue(())
     }
+}
+
+/// Readability defects of generated SQL that a person would not write:
+/// a CTE that only renames or carries columns of one other CTE, a column
+/// copied unchanged through such a layer, a CASE that re-encodes a value
+/// as itself (`CASE WHEN x = 'a' THEN 'a' ... END`), a CASE whose test is
+/// decided by literals alone, and other operations decided by literals
+/// (`'a' = 'b'`, `TRUE AND x`, `COALESCE(TRUE, x)`).
+#[cfg(feature = "sql-check")]
+fn readability(statements: &[Statement]) -> [(&'static str, usize); 5] {
+    #[derive(Default)]
+    struct Readability {
+        projection_ctes: usize,
+        passthrough_columns: usize,
+        identity_cases: usize,
+        literal_cases: usize,
+        foldable_constants: usize,
+    }
+
+    fn literal(value: &Expr) -> bool {
+        match value {
+            Expr::Value(value) => !matches!(value.value, Value::Placeholder(_)),
+            Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => literal(inner),
+            Expr::UnaryOp { expr, .. } => literal(expr),
+            _ => false,
+        }
+    }
+
+    fn boolean_literal(value: &Expr) -> bool {
+        match value {
+            Expr::Value(value) => matches!(value.value, Value::Boolean(_)),
+            Expr::Nested(inner) => boolean_literal(inner),
+            _ => false,
+        }
+    }
+
+    fn null_literal(value: &Expr) -> bool {
+        match value {
+            Expr::Value(value) => matches!(value.value, Value::Null),
+            Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => null_literal(inner),
+            _ => false,
+        }
+    }
+
+    fn unnested(value: &Expr) -> &Expr {
+        match value {
+            Expr::Nested(inner) => unnested(inner),
+            _ => value,
+        }
+    }
+
+    fn column(value: &Expr) -> bool {
+        matches!(unnested(value), Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+    }
+
+    fn identity_case(operand: &Option<Box<Expr>>, conditions: &[CaseWhen], fallback: &Option<Box<Expr>>) -> bool {
+        if operand.is_some() || conditions.is_empty() || fallback.as_deref().is_some_and(|value| !null_literal(value)) {
+            return false;
+        }
+        let mut subject = None;
+        conditions.iter().all(|arm| {
+            let Expr::BinaryOp { left, op: BinaryOperator::Eq, right } = unnested(&arm.condition) else {
+                return false;
+            };
+            let (value, tag) = if literal(right) { (left, right) } else { (right, left) };
+            if literal(value) || !literal(tag) || unnested(tag) != unnested(&arm.result) {
+                return false;
+            }
+            subject.get_or_insert(unnested(value)) == &unnested(value)
+        })
+    }
+
+    impl Visitor for Readability {
+        type Break = ();
+
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            let Some(with) = &query.with else {
+                return ControlFlow::Continue(());
+            };
+            let names = with.cte_tables.iter().map(|cte| cte.alias.name.value.as_str()).collect::<BTreeSet<_>>();
+            for cte in &with.cte_tables {
+                let SetExpr::Select(select) = cte.query.body.as_ref() else {
+                    continue;
+                };
+                let grouped = match &select.group_by {
+                    GroupByExpr::All(_) => true,
+                    GroupByExpr::Expressions(keys, modifiers) => !keys.is_empty() || !modifiers.is_empty(),
+                };
+                let single_cte_input = matches!(select.from.as_slice(), [input]
+                    if input.joins.is_empty() && matches!(&input.relation,
+                        TableFactor::Table { name, args: None, .. }
+                            if name.0.len() == 1 && names.contains(name.to_string().trim_matches('"'))));
+                let mut windowed = false;
+                let _ = select.projection.visit(&mut WindowSearch(&mut windowed));
+                if !single_cte_input || grouped || windowed || select.selection.is_some()
+                    || select.having.is_some() || select.qualify.is_some() || select.distinct.is_some()
+                {
+                    continue;
+                }
+                self.projection_ctes += 1;
+                self.passthrough_columns += select.projection.iter().filter(|item| match item {
+                    SelectItem::UnnamedExpr(value) | SelectItem::ExprWithAlias { expr: value, .. } => column(value),
+                    _ => true,
+                }).count();
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, value: &Expr) -> ControlFlow<()> {
+            match value {
+                Expr::Case { operand, conditions, else_result, .. } => {
+                    if identity_case(operand, conditions, else_result) {
+                        self.identity_cases += 1;
+                    }
+                    if operand.as_deref().is_some_and(literal)
+                        || conditions.iter().any(|arm| constant(&arm.condition))
+                    {
+                        self.literal_cases += 1;
+                    }
+                }
+                Expr::BinaryOp { left, op, right } => {
+                    let comparison = matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq
+                        | BinaryOperator::Lt | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq);
+                    let logical = matches!(op, BinaryOperator::And | BinaryOperator::Or);
+                    if (comparison && literal(left) && literal(right))
+                        || (logical && (boolean_literal(left) || boolean_literal(right)))
+                    {
+                        self.foldable_constants += 1;
+                    }
+                }
+                Expr::UnaryOp { op: UnaryOperator::Not, expr } if boolean_literal(expr) => {
+                    self.foldable_constants += 1;
+                }
+                Expr::Function(function) if function.name.to_string().eq_ignore_ascii_case("COALESCE") => {
+                    if args(function).first().is_some_and(|first| literal(first) && !null_literal(first)) {
+                        self.foldable_constants += 1;
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    /// A test made of literals only, including functions over literals.
+    fn constant(value: &Expr) -> bool {
+        struct Search(bool);
+        impl Visitor for Search {
+            type Break = ();
+            fn pre_visit_expr(&mut self, value: &Expr) -> ControlFlow<()> {
+                let variable = match value {
+                    Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Subquery(_) | Expr::Exists { .. } => true,
+                    Expr::Value(value) => matches!(value.value, Value::Placeholder(_)),
+                    Expr::Function(function) => function.over.is_some(),
+                    _ => false,
+                };
+                if variable {
+                    self.0 = false;
+                    return ControlFlow::Break(());
+                }
+                ControlFlow::Continue(())
+            }
+        }
+        let mut search = Search(true);
+        let _ = value.visit(&mut search);
+        search.0
+    }
+
+    struct WindowSearch<'a>(&'a mut bool);
+    impl Visitor for WindowSearch<'_> {
+        type Break = ();
+        fn pre_visit_expr(&mut self, value: &Expr) -> ControlFlow<()> {
+            if matches!(value, Expr::Function(function) if function.over.is_some()) {
+                *self.0 = true;
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    let mut found = Readability::default();
+    for statement in statements {
+        let _ = statement.visit(&mut found);
+    }
+    [
+        ("projection_ctes", found.projection_ctes),
+        ("passthrough_columns", found.passthrough_columns),
+        ("identity_cases", found.identity_cases),
+        ("literal_cases", found.literal_cases),
+        ("foldable_constants", found.foldable_constants),
+    ]
 }
 
 fn list(value: &Json) -> &[Json] {

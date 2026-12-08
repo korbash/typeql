@@ -96,6 +96,21 @@ impl SharedModules {
     }
 }
 
+/// Text that a person would not write. The counters are observed in every
+/// probe and are a requirement only for the probes with a hand-written
+/// reference: elsewhere the text shape is not a defect by itself.
+const READABILITY_METRICS: [(&str, &str); 5] = [
+    ("projection_ctes", "CTEs only project one other CTE"),
+    ("passthrough_columns", "columns copied through a projection-only CTE"),
+    ("identity_cases", "CASE expressions re-encode a value as itself"),
+    ("literal_cases", "CASE expressions are decided by literals"),
+    ("foldable_constants", "operations are decided by literals"),
+];
+
+/// Generated words over hand-written words: a size aim. Only a multiple
+/// beyond this bound signals a lost simplification.
+const REFERENCE_WORDS_RATIO: f64 = 3.0;
+
 const STRUCTURE_METRICS: [&str; 8] = [
     "joins", "reads", "grouping_sets", "read_count", "aggregations", "windows", "pair_equalities",
     "pair_conditions",
@@ -104,6 +119,11 @@ const STRUCTURE_METRICS: [&str; 8] = [
 impl Case {
     fn id(&self) -> String {
         format!("{}/{}", self.suite, self.name)
+    }
+
+    /// Hand-written SQL for the same result, the reference for its size.
+    fn reference(&self, corpus: &Path) -> PathBuf {
+        corpus.join(&self.suite).join(format!("{}.reference.sql", self.name))
     }
 
     fn source(&self, corpus: &Path, sdk: &Path) -> PathBuf {
@@ -332,6 +352,11 @@ fn observe(
         return Ok(observed);
     };
     let inspect_sql = Instant::now();
+    if let Some(directory) = std::env::var_os("TYPEQL_PROBE_SQL_DIR") {
+        // Inspection aid: keep the generated Snowflake SQL of each probe.
+        let path = Path::new(&directory).join(format!("{}.sql", case.id().replace('/', "-")));
+        fs::write(path, &compiled.sql)?;
+    }
     let query = sql::ProbeQuery::parse(&compiled.sql);
     let mut observed = json!({
         "columns": compiled.result_columns,
@@ -344,6 +369,12 @@ fn observe(
             .extend(measured);
     }
     observed["metrics"]["words"] = json!(compiled.sql.split_whitespace().count());
+    if let Some(reference) = case.expected["reference_words"].as_u64() {
+        // Reported size aim: generated over hand-written words.
+        observed["metrics"]["reference_words"] = json!(reference);
+        observed["metrics"]["reference_ratio"] =
+            json!(compiled.sql.split_whitespace().count() as f64 / reference as f64);
+    }
     observed["metrics"]["unread_cte_columns"] = json!(work.count(WorkKind::UnreadCteColumns));
     timing.inspect_sql = inspect_sql.elapsed();
     if case.expected["status"] == "plan_only" {
@@ -472,6 +503,7 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
         let mut models = BTreeSet::new();
         let mut private_modules = BTreeSet::new();
         let mut row_files = BTreeSet::new();
+        let mut reference_files = BTreeSet::new();
         let directory = corpus.join(&suite);
         for (name, expected) in manifest
             .as_object()
@@ -494,6 +526,13 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
                 models.insert(source);
             }
             private_modules.insert(directory.join(format!("{name}.d")));
+            if case.expected["reference_sql"] == true {
+                let path = case.reference(corpus);
+                let text = fs::read_to_string(&path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                case.expected["reference_words"] = json!(text.split_whitespace().count());
+                reference_files.insert(path);
+            }
             if case.expected["rows_file"] == true {
                 let path = directory.join(format!("{name}.rows.json"));
                 if case.expected.get("rows").is_some() {
@@ -511,6 +550,12 @@ fn suite_cases(corpus: &Path, sdk: &Path) -> Result<Vec<Case>, String> {
                     || (path.is_dir() && !private_modules.contains(&path))
                 {
                     return Err(format!("{}: no manifest entry", path.display()));
+                }
+                if path.to_string_lossy().ends_with(".reference.sql") && !reference_files.contains(&path) {
+                    return Err(format!(
+                        "{}: no manifest entry with reference_sql: true",
+                        path.display()
+                    ));
                 }
                 if path.to_string_lossy().ends_with(".rows.json") && !row_files.contains(&path) {
                     return Err(format!(
@@ -730,7 +775,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         .unwrap_or("probe panicked")})
                         }
                     };
-                    if observe_only {
+                    // Inspection aid: TYPEQL_PROBE_PRINT also prints observations of a checked run.
+                    if observe_only || std::env::var_os("TYPEQL_PROBE_PRINT").is_some() {
                         println!("{}", json!({"case":case.id(),"actual":actual}));
                     }
                     results.lock().unwrap().push((index, actual, timing));
@@ -1002,6 +1048,22 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
     let mut differences = Vec::new();
     if actual["unread_cte_columns"].as_u64().is_some_and(|count| count != 0) {
         differences.push(format!("{} unread CTE columns", actual["unread_cte_columns"]));
+    }
+    if case["reference_sql"] == true {
+        for (key, defect) in READABILITY_METRICS {
+            if actual[key].as_u64().is_some_and(|count| count != 0) {
+                differences.push(format!("{} {defect}", actual[key]));
+            }
+        }
+    }
+    if let (Some(words), Some(reference)) =
+        (actual["words"].as_u64(), case["reference_words"].as_u64())
+    {
+        if words as f64 > reference as f64 * REFERENCE_WORDS_RATIO {
+            differences.push(format!(
+                "{words} SQL words exceed {REFERENCE_WORDS_RATIO} x {reference} words of the hand-written reference"
+            ));
+        }
     }
     let debt = &case["structure_debt"];
     for key in STRUCTURE_METRICS {

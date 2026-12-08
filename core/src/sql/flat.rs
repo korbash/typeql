@@ -891,6 +891,12 @@ fn typed_slot_proofs(slots: &mut BTreeMap<Slot, SlotLayout>, inputs: &[BTreeMap<
     }
 }
 
+/// The code column of text literals holds the literals themselves: the
+/// code of a text literal is its text (`literal_label`).
+fn text_codes(labels: &[Arc<Literal>]) -> bool {
+    labels.iter().all(|literal| matches!(literal.as_ref(), Literal::Text(_)))
+}
+
 fn literal_label(literal: &Literal) -> String {
     match literal {
         Literal::Boolean(value) => value.to_string(),
@@ -1146,6 +1152,9 @@ impl Layout {
                                 }),
                                 Sql::null(),
                             ),
+                            LabelLayout::Codes(labels) if text_codes(labels) => {
+                                values[&Slot::label_code(&slot.path)].clone()
+                            }
                             LabelLayout::Codes(labels) => {
                                 let tag = &values[&Slot::label_code(&slot.path)];
                                 scalar_case(labels.iter().map(|literal| {
@@ -1372,7 +1381,10 @@ impl Value {
                         Some((leaf, labels))
                     });
                     if let Some((leaf, labels)) = label {
-                        if let Some(value) = values.get(leaf) {
+                        if let Some(value) = values.get(leaf).filter(|_| text_codes(labels)) {
+                            // A text literal is its own code.
+                            value.clone()
+                        } else if let Some(value) = values.get(leaf) {
                             scalar_case(labels.iter().map(|literal| {
                                 let test = Sql::binary(
                                     Operator::Equal, value.clone(), Sql::literal(literal.as_ref().clone()), false,

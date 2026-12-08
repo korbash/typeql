@@ -10,6 +10,8 @@ mod lookup;
 mod printer;
 #[path = "relation/share.rs"]
 mod share;
+#[path = "relation/simplify.rs"]
+mod simplify;
 pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
 #[cfg(test)]
 pub(super) use printer::indent;
@@ -1292,6 +1294,28 @@ impl Select {
         self.joins.reverse();
     }
 
+    /// The needed outputs and the items they or the clauses read by a bare
+    /// name (a lateral alias). Such a reference points to an earlier item.
+    fn lateral_reads(&self, needed: &HashSet<String>) -> HashSet<String> {
+        let mut read = needed.clone();
+        let note = |value: &Sql, read: &mut HashSet<String>| {
+            value.visit_columns(&mut |column| {
+                if column.relation.is_empty() {
+                    read.insert(column.name.clone());
+                }
+            });
+        };
+        for value in self.clauses.iter().flat_map(Clause::expressions) {
+            note(value, &mut read);
+        }
+        for value in self.projection.iter().rev() {
+            if value.output_name().is_some_and(|name| read.contains(name)) {
+                note(value, &mut read);
+            }
+        }
+        read
+    }
+
     pub(super) fn expressions_mut(&mut self, mut visit: impl FnMut(&mut Sql)) {
         for item in &mut self.projection {
             visit(item);
@@ -1577,6 +1601,10 @@ impl Query {
 
     fn unread_columns(&self, needed: &Columns) -> u64 {
         let Columns::Named(needed) = needed else { return 0 };
+        let needed = match self.0.as_ref() {
+            Node::Select(select) => &select.lateral_reads(needed),
+            Node::Union { .. } => needed,
+        };
         self.output_projection().into_iter().flatten().filter(|value| {
             value.output_name().is_none_or(|name| name != "__row" && !needed.contains(name))
         }).count() as u64
@@ -1642,7 +1670,8 @@ impl Query {
                         });
                         let single_group = !has_group
                             && select.projection.iter().any(Sql::contains_group_aggregate);
-                        select.projection.retain(|value| needed.contains(value.output_name().unwrap()));
+                        let read = select.lateral_reads(needed);
+                        select.projection.retain(|value| read.contains(value.output_name().unwrap()));
                         if single_group && !select.projection.iter().any(Sql::contains_group_aggregate) {
                             // Ungrouped aggregation has one row even for an empty input.
                             // Keep that cardinality when all of the actual measures are dead.
@@ -2400,6 +2429,84 @@ fn combine_grouping_sets(
     (normalized, output)
 }
 
+/// A CTE that only copies columns of another CTE under their own names is
+/// read through by its single reader, under the same alias. A copy with
+/// several readers is their common input and keeps one read of its source.
+fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
+    let mut readers = HashMap::<String, usize>::new();
+    for query in ctes.iter().map(|(_, query)| query).chain([&output]) {
+        query.rewrite_selects(&mut |select| {
+            for input in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
+                if let RelationRef::Cte(name) = &input.relation {
+                    *readers.entry(name.clone()).or_default() += 1;
+                }
+            }
+            select.query()
+        });
+    }
+    fn copied(query: &Query) -> Option<RelationRef> {
+        let Node::Select(select) = query.0.as_ref() else {
+            return None;
+        };
+        let from = select.from.as_ref()?;
+        // A common row input keeps one read for its consumers.
+        if !select.joins.is_empty() || !select.clauses.is_empty() || select.distinct || select.inline
+            || select.shared_rows
+        {
+            return None;
+        }
+        let RelationRef::Cte(name) = &from.relation else {
+            return None;
+        };
+        let alias = from.alias.as_deref().unwrap_or(name);
+        select
+            .projection
+            .iter()
+            .all(|item| {
+                let value = match item.0.as_ref() {
+                    Expression::Alias { value, .. } => value,
+                    _ => item,
+                };
+                matches!(value.0.as_ref(), Expression::Column(column)
+                    if column.relation == alias && item.output_name() == Some(column.name.as_str()))
+            })
+            .then(|| from.relation.clone())
+    }
+    let mut sources = HashMap::<String, RelationRef>::new();
+    let read_through = |query: &Query, sources: &HashMap<String, RelationRef>| {
+        query.map_selects(&mut |mut select| {
+            let mut rewrite = |from: &mut From| {
+                if let RelationRef::Cte(name) = &from.relation {
+                    if let Some(source) = sources.get(name) {
+                        from.alias.get_or_insert_with(|| name.clone());
+                        from.relation = source.clone();
+                    }
+                }
+            };
+            select.from.iter_mut().for_each(&mut rewrite);
+            for join in &mut select.joins {
+                match join {
+                    JoinClause::Cross(from)
+                    | JoinClause::Role(from)
+                    | JoinClause::Equal { target: from, .. }
+                    | JoinClause::Temporal { target: from, .. } => rewrite(from),
+                }
+            }
+            select
+        })
+    };
+    let mut result = Vec::with_capacity(ctes.len());
+    for (name, query) in ctes {
+        let query = read_through(&query, &sources);
+        if let Some(source) = copied(&query).filter(|_| readers.get(&name) == Some(&1)) {
+            sources.insert(name.clone(), source);
+        }
+        result.push((name, query));
+    }
+    let output = read_through(&output, &sources);
+    (result, output)
+}
+
 #[cfg(test)]
 pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
     print_with_roles(ctes, query, &flat::Roles::default(), &[])
@@ -2410,6 +2517,14 @@ pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &
     let (ctes, query) = share_projection_columns(ctes, query);
     let (ctes, query) = merge_projections(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
+    let (ctes, query) = read_through_copies(ctes, query);
+    // After merged projections have brought literal columns to their readers.
+    let mut simplifier = simplify::Simplifier::default();
+    let ctes = ctes
+        .into_iter()
+        .map(|(name, query)| Ok((name, simplifier.query(&query)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let query = simplifier.query(&query)?;
     let (ctes, query) = share::share_physical_expressions(ctes, query)?;
     let mut requirements = HashMap::new();
     let mut stages = DistinctInputs::default();

@@ -360,9 +360,19 @@ pub(super) fn share_physical_expressions(
 ) -> Result<(Vec<(String, Query)>, Query)> {
     let mut placed = Vec::new();
     let mut sequence = 0;
-    let mut place = |query: Query, placed: &mut Vec<(String, Query)>| {
+    let mut known = HashMap::<String, HashSet<String>>::new();
+    let mut place = |query: Query,
+                     exact: bool,
+                     placed: &mut Vec<(String, Query)>,
+                     known: &HashMap<String, HashSet<String>>| {
+        // Branches of UNION ALL are read by position.
+        let reading = match (exact, query.0.as_ref()) {
+            (_, Node::Union { .. }) => Order::Branch,
+            (true, _) => Order::Result,
+            (false, _) => Order::Free,
+        };
         query.try_rewrite_selects(&mut |select| {
-            place_select(select, &mut |query| {
+            place_select(select, reading, known, &mut |query| {
                 sequence += 1;
                 let name = numbered_name("__typeql_value_", sequence);
                 placed.push((name.clone(), query));
@@ -371,11 +381,50 @@ pub(super) fn share_physical_expressions(
         })
     };
     for (name, query) in ctes {
-        let query = place(query, &mut placed)?;
+        let query = place(query, false, &mut placed, &known)?;
+        remember(&mut known, &name, &query);
         placed.push((name, query));
     }
-    let output = place(output, &mut placed)?;
+    let output = place(output, true, &mut placed, &known)?;
     Ok((placed, output))
+}
+
+/// Whether repeating every shared value at each of its readers stays
+/// within a small multiple of the expression graph.
+fn expansion_is_small(roots: &[Sql], selected: &HashSet<SqlId>) -> bool {
+    const LIMIT: usize = 4096;
+    fn size(value: &Sql, memo: &mut HashMap<SqlId, usize>) -> usize {
+        if let Some(&known) = memo.get(&value.1) {
+            return known;
+        }
+        let total = inputs(value)
+            .iter()
+            .fold(1usize, |total, part| total.saturating_add(size(part, memo)))
+            .min(LIMIT);
+        memo.insert(value.1, total);
+        total
+    }
+    let mut graph = HashSet::new();
+    let mut order = Vec::new();
+    for root in roots {
+        if postorder(root, &mut graph, &mut order).is_err() {
+            return false;
+        }
+    }
+    let mut memo = HashMap::new();
+    let expanded = roots.iter().fold(0usize, |total, root| {
+        total.saturating_add(size(root, &mut memo))
+    });
+    !selected.is_empty() && expanded <= 3 * graph.len() + 64
+}
+
+fn remember(known: &mut HashMap<String, HashSet<String>>, name: &str, query: &Query) {
+    if let Some(names) = query.output_names() {
+        known.insert(
+            name.to_owned(),
+            names.into_iter().map(str::to_owned).collect(),
+        );
+    }
 }
 
 pub(super) fn inputs(value: &Sql) -> &[Sql] {
@@ -616,7 +665,344 @@ fn replace_inputs(
     result
 }
 
-fn place_select(mut select: Select, cte: &mut dyn FnMut(Query) -> RelationRef) -> Result<Query> {
+/// Columns of the relations a select reads, as far as they are known.
+/// A physical table may have columns that no binding mentions.
+struct Inputs {
+    columns: HashSet<String>,
+    opaque: bool,
+}
+
+impl Inputs {
+    fn of(select: &Select, known: &HashMap<String, HashSet<String>>) -> Self {
+        let mut inputs = Self {
+            columns: HashSet::new(),
+            opaque: false,
+        };
+        for input in select
+            .from
+            .iter()
+            .chain(select.joins.iter().map(JoinClause::target))
+        {
+            match &input.relation {
+                RelationRef::Cte(name) => match known.get(name) {
+                    Some(columns) => inputs.columns.extend(columns.iter().cloned()),
+                    None => inputs.opaque = true,
+                },
+                _ => inputs.opaque = true,
+            }
+        }
+        inputs
+    }
+
+    /// A lateral alias is read by its bare name. Snowflake resolves a bare
+    /// name to an input column first, so the alias must not repeat one.
+    fn fresh(&self, taken: &mut HashSet<String>) -> String {
+        let prefix = if self.opaque { "__v" } else { "v" };
+        let name = (1..)
+            .map(|index| format!("{prefix}{index}"))
+            .find(|name| !self.columns.contains(name) && !taken.contains(name))
+            .unwrap();
+        taken.insert(name.clone());
+        name
+    }
+}
+
+/// A reference to an earlier item of the same select list.
+fn lateral(name: &str, value: &Sql) -> Sql {
+    Sql::column_like("", name, value)
+}
+
+/// How the select list is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// By name: the list can carry extra columns in any order.
+    Free,
+    /// By position, as the query result.
+    Result,
+    /// By position, as a branch of UNION ALL. A lateral alias is not used
+    /// there, so each branch stays a plain select list.
+    Branch,
+}
+
+fn place_select(
+    mut select: Select,
+    reading: Order,
+    known: &HashMap<String, HashSet<String>>,
+    cte: &mut dyn FnMut(Query) -> RelationRef,
+) -> Result<Query> {
+    let mut filter = Vec::new();
+    select.clauses.retain(|clause| {
+        if let Clause::Where(terms) = clause {
+            filter.extend(terms.iter().cloned());
+            false
+        } else {
+            true
+        }
+    });
+    let roots = select
+        .projection
+        .iter()
+        .chain(select.clauses.iter().flat_map(Clause::expressions))
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    let mut order = Vec::new();
+    for root in roots.iter().chain(&filter) {
+        postorder(root, &mut seen, &mut order)?;
+    }
+    let grouped = grouped(&select);
+    let selected = common(&order, &roots, &filter, grouped);
+    if selected.is_empty() {
+        if !filter.is_empty() {
+            select.clauses.insert(0, Clause::Where(filter));
+        }
+        return Ok(select.query());
+    }
+    // Postorder: every value follows the values it reads.
+    let definitions = order
+        .into_iter()
+        .filter(|value| selected.contains(&value.1))
+        .cloned()
+        .collect::<Vec<_>>();
+    // No lateral alias is printed for a window or read by one. A shared
+    // window keeps qualified reads by depth; a window that reads a shared
+    // value reads it as a qualified column of the input layer.
+    if definitions.iter().any(|value| value.any_node(window)) {
+        if !filter.is_empty() {
+            select.clauses.insert(0, Clause::Where(filter));
+        }
+        return place_by_depth(select, cte);
+    }
+    let window_reads_shared = roots.iter().chain(&filter).any(|root| {
+        root.any_node(|node| {
+            window(node)
+                && self::inputs(node)
+                    .iter()
+                    .any(|part| part.any_node(|inner| selected.contains(&inner.1)))
+        })
+    });
+    let inputs = Inputs::of(&select, known);
+    let mut taken = select
+        .projection
+        .iter()
+        .filter_map(|value| value.output_name().map(str::to_owned))
+        .collect::<HashSet<_>>();
+
+    // An output whose value is shared keeps its own name for it.
+    let mut absorbed = HashMap::<SqlId, (usize, String)>::new();
+    if !inputs.opaque {
+        for (index, item) in select.projection.iter().enumerate() {
+            if let Expression::Alias { name, value } = item.0.as_ref() {
+                if selected.contains(&value.1) && !inputs.columns.contains(name) {
+                    absorbed
+                        .entry(value.1)
+                        .or_insert_with(|| (index, name.clone()));
+                }
+            }
+        }
+    }
+    // A select list read by position keeps its order: it can define the
+    // shared values only if they are its own outputs, each after those it reads.
+    let in_order = || {
+        definitions
+            .iter()
+            .all(|value| absorbed.contains_key(&value.1))
+            && select.projection.iter().enumerate().all(|(index, item)| {
+                let mut ordered = true;
+                let mut seen = HashSet::new();
+                let own = match item.0.as_ref() {
+                    Expression::Alias { value, .. } => value,
+                    _ => item,
+                };
+                let mut check = |used: &Sql| {
+                    ordered &= absorbed.get(&used.1).is_some_and(|(at, _)| *at < index)
+                        || !selected.contains(&used.1);
+                };
+                if selected.contains(&own.1) {
+                    for part in self::inputs(own) {
+                        dependencies(part, &selected, &mut seen, &mut check);
+                    }
+                } else {
+                    dependencies(own, &selected, &mut seen, &mut check);
+                }
+                ordered
+            })
+    };
+    let single = !grouped
+        && !window_reads_shared
+        && !select.distinct
+        && match reading {
+            Order::Free => true,
+            Order::Result => in_order(),
+            Order::Branch => false,
+        };
+    if !single
+        && select.joins.is_empty()
+        && filter.is_empty()
+        // Repeating a window or an aggregate would repeat work on rows.
+        && !definitions.iter().any(|value| value.any_node(|node| aggregate(node) || window(node)))
+        && expansion_is_small(&roots, &selected)
+    {
+        // A layer would only project its input: repeat the small values.
+        return Ok(select.query());
+    }
+    if single {
+        // One select: each shared value is an item of the select list,
+        // read by later items and by WHERE through its alias.
+        let mut named = HashMap::new();
+        let mut memo = HashMap::new();
+        let none = BTreeMap::new();
+        let mut projection = Vec::new();
+        for definition in &definitions {
+            let name = match absorbed.get(&definition.1) {
+                Some((_, name)) => name.clone(),
+                None => inputs.fresh(&mut taken),
+            };
+            let value = replace_inputs(definition, &named, &none, None, &mut memo);
+            named.insert(definition.1, lateral(&name, &value));
+            projection.push(value.aliased(&name));
+        }
+        let skipped = absorbed
+            .values()
+            .map(|(index, _)| *index)
+            .collect::<HashSet<_>>();
+        if reading == Order::Result {
+            // Every shared value is an output, already in dependency order.
+            let mut by_index = definitions
+                .iter()
+                .zip(projection.drain(..))
+                .map(|(value, item)| (absorbed[&value.1].0, item))
+                .collect::<BTreeMap<_, _>>();
+            for (index, item) in std::mem::take(&mut select.projection)
+                .into_iter()
+                .enumerate()
+            {
+                let item = by_index.remove(&index).unwrap_or_else(|| {
+                    let rewritten = replace_inputs(&item, &named, &none, None, &mut memo);
+                    match item.output_name() {
+                        Some(name) if rewritten.output_name() != Some(name) => {
+                            rewritten.aliased(name)
+                        }
+                        _ => rewritten,
+                    }
+                });
+                projection.push(item);
+            }
+        }
+        for (index, item) in std::mem::take(&mut select.projection)
+            .into_iter()
+            .enumerate()
+        {
+            if skipped.contains(&index) {
+                continue;
+            }
+            let rewritten = replace_inputs(&item, &named, &none, None, &mut memo);
+            projection.push(match item.output_name() {
+                Some(name) if rewritten.output_name() != Some(name) => rewritten.aliased(name),
+                _ => rewritten,
+            });
+        }
+        // A join condition cannot read the select list.
+        for clause in &mut select.clauses {
+            if let Clause::Group(parts) | Clause::Order(parts) = clause {
+                for part in parts {
+                    *part = replace_inputs(part, &named, &none, None, &mut memo);
+                }
+            }
+        }
+        select.projection = projection;
+        if !filter.is_empty() {
+            let terms = filter
+                .iter()
+                .map(|term| replace_inputs(term, &named, &none, None, &mut memo))
+                .collect();
+            select.clauses.insert(0, Clause::Where(terms));
+        }
+        return Ok(select.query());
+    }
+
+    // The select list is fixed or grouped: one input layer computes the
+    // shared values over the original rows and filter, and carries the
+    // columns the select still reads directly.
+    let mut layer_taken = HashSet::new();
+    let mut named = HashMap::new();
+    let mut memo = HashMap::new();
+    let none = BTreeMap::new();
+    let mut projection = Vec::new();
+    let mut outer = HashMap::new();
+    let alias = "v";
+    for value in &definitions {
+        // A shared output keeps its name across the layer.
+        let name = match absorbed.get(&value.1) {
+            Some((_, name)) if layer_taken.insert(name.clone()) => name.clone(),
+            _ => inputs.fresh(&mut layer_taken),
+        };
+        let rewritten = replace_inputs(value, &named, &none, None, &mut memo);
+        named.insert(value.1, lateral(&name, &rewritten));
+        outer.insert(value.1, Sql::column_like(alias, &name, &rewritten));
+        projection.push(rewritten.aliased(&name));
+    }
+    let mut carried = BTreeMap::<SqlId, (Sql, String, usize)>::new();
+    let mut seen = HashSet::new();
+    for root in &roots {
+        dependencies(root, &selected, &mut seen, &mut |used| {
+            if !selected.contains(&used.1) && !carried.contains_key(&used.1) {
+                // A carried input column keeps its own name where it is free.
+                let name = used
+                    .as_column()
+                    .map(|column| column.name.clone())
+                    .filter(|name| !layer_taken.contains(name))
+                    .unwrap_or_else(|| {
+                        (1..)
+                            .map(|index| format!("c{index}"))
+                            .find(|name| !layer_taken.contains(name))
+                            .unwrap()
+                    });
+                layer_taken.insert(name.clone());
+                carried.insert(used.1, (used.clone(), name, 0));
+            }
+        });
+    }
+    projection.extend(
+        carried
+            .values()
+            .map(|(value, name, _)| value.clone().aliased(name)),
+    );
+    let mut layer = Select::new(projection);
+    layer.from = select.from.take();
+    layer.joins = std::mem::take(&mut select.joins);
+    if !filter.is_empty() {
+        let terms = filter
+            .iter()
+            .map(|term| replace_inputs(term, &named, &none, None, &mut memo))
+            .collect();
+        layer.clauses.push(Clause::Where(terms));
+    }
+    let relation = cte(layer.query());
+
+    let mut memo = HashMap::new();
+    let projection = std::mem::take(&mut select.projection);
+    select.expressions_mut(|value| {
+        *value = replace_inputs(value, &outer, &carried, Some(alias), &mut memo);
+    });
+    select.projection = projection
+        .iter()
+        .map(|value| {
+            let rewritten = replace_inputs(value, &outer, &carried, Some(alias), &mut memo);
+            match value.output_name() {
+                Some(name) if rewritten.output_name() != Some(name) => rewritten.aliased(name),
+                _ => rewritten,
+            }
+        })
+        .collect();
+    select.from = Some(From::aliased(relation, alias));
+    Ok(select.query())
+}
+
+/// Shared values around a window: one CTE per dependency depth, read by
+/// qualified columns. A lateral alias is not printed for a window or for a
+/// value that a window reads.
+fn place_by_depth(mut select: Select, cte: &mut dyn FnMut(Query) -> RelationRef) -> Result<Query> {
     let mut filter = Vec::new();
     select.clauses.retain(|clause| {
         if let Clause::Where(terms) = clause {

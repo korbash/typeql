@@ -3873,5 +3873,22 @@
   "product_filter/right_lookup": ["product_filter.lua"],
   "product_filter/role_condition": ["product_filter.lua"],
   "product_filter/three_roles": ["product_filter.lua"],
-  "product_filter/two_steps": ["product_filter.lua"]
+  "product_filter/two_steps": ["product_filter.lua"],
+  "readable_nulls/m01_lookup_miss_coalesce": ["support.lua", "rr.lua"],
+  "readable_nulls/m02_lookup_bool": ["support.lua", "rr.lua"],
+  "readable_nulls/m03_filter_lookup_bool": ["support.lua", "rr.lua"],
+  "readable_nulls/m03b_filter_lookup_not": ["support.lua", "rr.lua"],
+  "readable_nulls/m04_filter_coalesce_lookup": ["support.lua", "rr.lua"],
+  "readable_nulls/m06_nullable_bool_out": ["support.lua", "rr.lua"],
+  "readable_nulls/m06b_filter_not_bool": ["support.lua", "rr.lua"],
+  "readable_nulls/m06c_filter_bool_is_false": ["support.lua", "rr.lua"],
+  "readable_nulls/m08b_group_lookup_bool": ["support.lua", "rr.lua"],
+  "readable_nulls/m08c_group_coalesce_lookup": ["support.lua", "rr.lua"],
+  "readable_nulls/m15_case_presence": ["support.lua", "rr.lua"],
+  "readable_nulls/m15b_case_presence_filter": ["support.lua", "rr.lua"],
+  "readable_nulls/m16_lookup_presence": ["support.lua", "rr.lua"],
+  "readable_nulls/m16b_filter_lookup_present": ["support.lua", "rr.lua"],
+  "readable_nulls/m17_and_or": ["support.lua", "rr.lua"],
+  "readable_nulls/m18_choose_lookup_bool": ["support.lua", "rr.lua"],
+  "readable_nulls/p05_phys_filter_key_coalesce": ["support.lua"]
 }

@@ -1,0 +1,146 @@
+[
+  {
+    "database": "fixture",
+    "name": "RR_U",
+    "fields": [
+      {
+        "name": "UID",
+        "kind": "integer"
+      },
+      {
+        "name": "NAME",
+        "kind": "string"
+      },
+      {
+        "name": "FLAG",
+        "kind": "boolean"
+      }
+    ],
+    "rows": [
+      {
+        "UID": 1,
+        "NAME": "a",
+        "FLAG": true
+      },
+      {
+        "UID": null,
+        "NAME": "ghost",
+        "FLAG": false
+      },
+      {
+        "UID": 2,
+        "NAME": "b",
+        "FLAG": false
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RR_S",
+    "fields": [
+      {
+        "name": "SEQ",
+        "kind": "integer"
+      },
+      {
+        "name": "UID",
+        "kind": "integer"
+      },
+      {
+        "name": "AMT",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "SEQ": 1,
+        "UID": 1,
+        "AMT": 5
+      },
+      {
+        "SEQ": 2,
+        "UID": null,
+        "AMT": 7
+      },
+      {
+        "SEQ": 3,
+        "UID": 3,
+        "AMT": 1
+      },
+      {
+        "SEQ": null,
+        "UID": 1,
+        "AMT": 100
+      },
+      {
+        "SEQ": 4,
+        "UID": 2,
+        "AMT": null
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RR_E1",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "HI",
+        "kind": "boolean"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "HI": true
+      },
+      {
+        "ID": 2,
+        "HI": false
+      },
+      {
+        "ID": 3,
+        "HI": true
+      },
+      {
+        "ID": 4,
+        "HI": false
+      },
+      {
+        "ID": null,
+        "HI": true
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RR_E2",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "NOTE",
+        "kind": "string"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "NOTE": "x"
+      },
+      {
+        "ID": 3,
+        "NOTE": "zz"
+      },
+      {
+        "ID": null,
+        "NOTE": "q"
+      }
+    ]
+  }
+]

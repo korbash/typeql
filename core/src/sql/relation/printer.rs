@@ -57,6 +57,10 @@ impl fmt::Display for Sql {
             Expression::AllColumns(relation) => write!(out, "{}.*", quote(relation)),
             Expression::GroupAggregate(value) => value.fmt(out),
             Expression::Value(operation, parts) => print_value(*operation, parts, out),
+            // A bare name reads an earlier item of the same select list.
+            Expression::Column(column) if column.relation.is_empty() => {
+                write!(out, "{}", quote(&column.name))
+            }
             Expression::Column(column) => {
                 write!(out, "{}.{}", quote(&column.relation), quote(&column.name))
             }

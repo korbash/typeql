@@ -1,0 +1,16 @@
+WITH
+items AS (
+  SELECT 1 AS ID, ' abc ' AS CODE
+  UNION ALL
+  SELECT 2 AS ID, '  ' AS CODE
+  UNION ALL
+  SELECT 3 AS ID, CAST(NULL AS VARCHAR) AS CODE
+  UNION ALL
+  SELECT 4 AS ID, 'xy' AS CODE
+)
+SELECT
+  ID AS id,
+  UPPER(TRIM(CODE)) AS norm,
+  norm = 'ABC' AS is_abc
+FROM items
+WHERE norm <> ''

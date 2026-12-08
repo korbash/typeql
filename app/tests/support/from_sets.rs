@@ -282,6 +282,8 @@ fn typed_union_parameters_compare_payloads_of_the_same_kind() {
                 };
                 Some((&qualifier.value, &name.value))
             }
+            // An earlier item of the same select list (lateral alias).
+            Expr::Identifier(name) => Some(("", &name.value)),
             Expr::Cast { expr, .. } | Expr::Nested(expr) => column(expr),
             _ => None,
         }
