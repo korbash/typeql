@@ -114,6 +114,12 @@ impl Planner<'_> {
         };
         let mut found = Vec::new();
         for target in targets {
+            // The probe is the key of the current row of these very rows:
+            // the found fact is that row, read without a join.
+            if let Some(identity) = self.same_rows_fact(&key, function, &probe, target, rows)? {
+                found.push((identity.sql.clone().is_null(true), identity));
+                continue;
+            }
             let stored = self.cell(function, target)?;
             let (target, stored) = self.keyed(target, &stored)?;
             let probe = match probe.tagged() {
@@ -153,6 +159,58 @@ impl Planner<'_> {
             1 => found.pop().expect("one fact").1,
             _ => self.choice(found, Value::null()),
         })
+    }
+
+    /// The fact of the lookup target found on the current row itself. Every
+    /// row of a lookup target's relation is a fact of its population; when
+    /// the current rows read the same relation and the target's key computed
+    /// on the current row is the probe (the same SQL node), the key's
+    /// injectivity makes the current row the only row it finds when the probe
+    /// is present. The fact is then the target's rows read under the current
+    /// access.
+    fn same_rows_fact(
+        &mut self,
+        key: &str,
+        function: &CellId,
+        probe: &Value,
+        target: RowsId,
+        rows: RowsId,
+    ) -> Result<Option<Value>> {
+        let (current, wanted) = (self.rows(rows), self.rows(target));
+        if current.relation != wanted.relation
+            || wanted.alias().is_none()
+            || wanted.lookup_filter
+            || wanted.pending_population_guard
+            || wanted.binding(key).is_none()
+        {
+            return Ok(None);
+        }
+        let held = match self.same_rows.get(&(target, rows)) {
+            Some(&held) => held,
+            None => {
+                let mut held = wanted.clone();
+                held.access = current.access.clone();
+                held.optional = current.optional;
+                // Translations of a read are shared by the rows of one origin
+                // (one alias of one relation): these rows are read under the
+                // current alias.
+                held.origin = current.origin;
+                held.whole = None;
+                let id = self.add_rows(held);
+                self.same_rows.insert((target, rows), id);
+                id
+            }
+        };
+        if self.cell(function, held)?.sql.decided() != probe.sql.decided() {
+            return Ok(None);
+        }
+        // A missing probe finds no fact: `f(null)` is null.
+        let fact = self.fact_of(key, held)?;
+        Ok(Some(if probe.sql.nullable() {
+            self.choice(vec![(super::layout::missing(probe, true), fact)], Value::null())
+        } else {
+            fact
+        }))
     }
 
     /// A recovered reference can retain its nominal type while its identity

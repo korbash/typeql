@@ -111,9 +111,9 @@ const READABILITY_METRICS: [(&str, &str); 5] = [
 /// beyond this bound signals a lost simplification.
 const REFERENCE_WORDS_RATIO: f64 = 3.0;
 
-const STRUCTURE_METRICS: [&str; 8] = [
+const STRUCTURE_METRICS: [&str; 10] = [
     "joins", "reads", "grouping_sets", "read_count", "aggregations", "windows", "pair_equalities",
-    "pair_conditions",
+    "pair_conditions", "repeated_conditions", "tautologies",
 ];
 
 impl Case {
@@ -1133,6 +1133,18 @@ mod tests {
         // The same condition on the role's rows before the pairing.
         let placed = r#"WITH "r" AS (SELECT "u"."id" AS "id", "u"."s" AS "s" FROM "u" LEFT JOIN "v" AS "c" ON "u"."item" = "c"."key" WHERE ("c"."x" = 10)), "g" AS (SELECT "b"."id" AS "id", COUNT(1) AS "n" FROM "t" AS "a" CROSS JOIN "r" AS "b" WHERE ("a"."s" = "b"."s") GROUP BY "b"."id") SELECT "g"."id" FROM "g" WHERE "g"."n" > 1"#;
         assert_eq!(conditions(placed), json!(1));
+    }
+
+    #[test]
+    fn repeated_conditions_count_a_condition_evaluated_again_on_one_input() {
+        let repeated =
+            |sql: &str| sql::ProbeQuery::parse(sql).metrics(false)["repeated_conditions"].clone();
+        // A storage filter written in two selects over the same read.
+        let twice = r#"WITH "r" AS (SELECT "t"."id" AS "id", "t"."k" AS "k" FROM "t" AS "t"), "a" AS (SELECT "q"."id" AS "id" FROM "r" AS "q" WHERE ("q"."k" <> 'skip') AND "q"."id" > 1), "b" AS (SELECT "p"."id" AS "id" FROM "r" AS "p" WHERE ("p"."k" <> 'skip')) SELECT "a"."id" FROM "a" JOIN "b" ON "a"."id" = "b"."id""#;
+        assert_eq!(repeated(twice), json!(1));
+        // The same text over two different inputs is not a repetition.
+        let apart = r#"WITH "a" AS (SELECT "q"."id" AS "id" FROM "t" AS "q" WHERE ("q"."k" <> 'skip')), "b" AS (SELECT "p"."id" AS "id" FROM "u" AS "p" WHERE ("p"."k" <> 'skip')) SELECT "a"."id" FROM "a" JOIN "b" ON "a"."id" = "b"."id""#;
+        assert_eq!(repeated(apart), json!(0));
     }
 
     fn fixture() -> Scratch {

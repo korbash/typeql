@@ -3,6 +3,10 @@
 use super::super::numbered_name;
 use super::*;
 
+/// The joins one select carries before a chain of joins on columns of
+/// earlier joined relations starts a new stage.
+const JOINS_PER_SELECT: usize = 32;
+
 /// Project lookup operands before joining. If an operand reads a prior
 /// lookup, only the columns still used above that lookup cross the new
 /// relation boundary.
@@ -12,7 +16,7 @@ pub(in crate::sql) fn finish_select(
     temporal_lookup: &mut dyn FnMut(
         RelationRef,
         RelationRef,
-        &str,
+        &[String],
         crate::formula::AsofFallback,
         PhysicalType,
     ) -> Result<RelationRef>,
@@ -20,6 +24,16 @@ pub(in crate::sql) fn finish_select(
     select.prune_lookups();
     if select.joins.is_empty() {
         return Ok(select.query());
+    }
+    // A key that its literals reduce to a column is that column: it needs
+    // no projection before the join, and joining on it starts no stage.
+    for join in &mut select.joins {
+        for key in join.equality_keys() {
+            let decided = key.probe.decided();
+            if decided.as_column().is_some() {
+                key.probe = decided;
+            }
+        }
     }
 
     if select
@@ -38,16 +52,24 @@ pub(in crate::sql) fn finish_select(
     let mut stage_index = 0;
     while let Some(position) = {
         let mut joined = HashSet::new();
+        let mut index = 0;
         select.joins.iter_mut().position(|join| {
+            index += 1;
             let new_stage = matches!(join, JoinClause::Temporal { .. })
                 || join.equality_keys().iter().any(|key| {
+                    // A column of an earlier joined relation is already a
+                    // column of these rows: `ON` reads it, up to a bound on
+                    // the length of such a chain in one select (databases
+                    // bound the tables of one join; SQLite: 64). A computed
+                    // key gets its column on the rows before the join.
                     let mut dependent = false;
                     key.probe.visit_columns(&mut |column| {
                         dependent |= joined.contains(&column.relation);
                     });
-                    dependent
-                        || (key.probe.as_column().is_none()
-                            && key.probe.physical() != PhysicalType::Variant)
+                    match key.probe.as_column() {
+                        Some(_) => dependent && index > JOINS_PER_SELECT,
+                        None => dependent || key.probe.physical() != PhysicalType::Variant,
+                    }
                 });
             if let Some(alias) = join.alias() {
                 joined.insert(alias.to_owned());
@@ -93,40 +115,54 @@ pub(in crate::sql) fn finish_select(
             }
         }
 
+        // The value of a metric at a probe depends only on its observations
+        // and fallback: every temporal lookup of this stage with the same
+        // ones, whose probe the stage rows already have, reads one timeline.
         if let JoinClause::Temporal {
             target,
             probe,
             fallback,
         } = &following[0]
         {
-            let alias = target.alias.clone().ok_or_else(|| {
-                crate::CoreError::Internal("temporal lookup needs a target alias".into())
-            })?;
-            let column = "__typeql_temporal_probe";
-            operands.insert(probe.clone(), column.to_owned());
-            temporal = Some((
-                target.relation.clone(),
-                alias,
-                *fallback,
-                column,
-                probe.physical(),
-            ));
+            let (relation, fallback, carrier) = (target.relation.clone(), *fallback, probe.physical());
+            let mut probes = Vec::new();
+            for (index, join) in following.iter().enumerate() {
+                let JoinClause::Temporal { target, probe, fallback: other } = join else { continue };
+                let mut available = true;
+                probe.visit_columns(&mut |column| available &= scope.contains(column.relation.as_str()));
+                if target.relation != relation || *other != fallback || probe.physical() != carrier
+                    || !(available || index == 0)
+                {
+                    continue;
+                }
+                let alias = target.alias.clone().ok_or_else(|| {
+                    crate::CoreError::Internal("temporal lookup needs a target alias".into())
+                })?;
+                let column = operands
+                    .entry(probe.clone())
+                    .or_insert_with(|| match probes.len() {
+                        0 => "__typeql_temporal_probe".to_owned(),
+                        n => format!("__typeql_temporal_probe_{}", n + 1),
+                    })
+                    .clone();
+                probes.push((index, alias, column));
+            }
+            temporal = Some((relation, fallback, carrier, probes));
         }
         let scope = scope.into_iter().map(str::to_owned).collect::<HashSet<_>>();
         let preceding = std::mem::replace(&mut select.joins, following);
         let conditions =
             select.take_input_conditions(&|column| scope.contains(column.relation.as_str()));
-        let mut carried = BTreeMap::<ColumnRef, String>::new();
+        let mut read = Vec::new();
         select.expressions_mut(|expression| {
             expression.visit_columns(&mut |column| {
                 if scope.contains(column.relation.as_str()) {
-                    let next = carried.len() + 1;
-                    carried
-                        .entry(column.clone())
-                        .or_insert_with(|| numbered_name("c", next));
+                    read.push(column.clone());
                 }
             });
         });
+        let reserved = operands.values().cloned().collect::<HashSet<_>>();
+        let carried = carried_names(read, &reserved);
         select.expressions_mut(|expression| {
             expression.map_columns(&|column| {
                 carried
@@ -152,14 +188,18 @@ pub(in crate::sql) fn finish_select(
         }
         let stage = stage.query();
         let input = cte(&stage, "lookup_keys");
-        if let Some((target, target_alias, fallback, key, carrier)) = temporal {
-            let values = temporal_lookup(input.clone(), target, key, fallback, carrier)?;
-            select.joins[0] = JoinClause::equal(
-                values,
-                &target_alias,
-                Sql::column(&stage_alias, key, carrier, true),
-                "__key",
-            );
+        if let Some((target, fallback, carrier, probes)) = temporal {
+            let mut keys = probes.iter().map(|(_, _, column)| column.clone()).collect::<Vec<_>>();
+            keys.dedup();
+            let values = temporal_lookup(input.clone(), target, &keys, fallback, carrier)?;
+            for (index, target_alias, key) in probes {
+                select.joins[index] = JoinClause::equal(
+                    values.clone(),
+                    &target_alias,
+                    Sql::column(&stage_alias, &key, carrier, true),
+                    "__key",
+                );
+            }
         }
         select.from = Some(From::aliased(input, &stage_alias));
     }
@@ -180,7 +220,7 @@ fn split_roles(
     temporal_lookup: &mut dyn FnMut(
         RelationRef,
         RelationRef,
-        &str,
+        &[String],
         crate::formula::AsofFallback,
         PhysicalType,
     ) -> Result<RelationRef>,
@@ -298,17 +338,15 @@ fn split_roles(
         .collect();
     for (role, stage_alias, input, joins, conditions) in stages {
         let in_role = |column: &ColumnRef| owner.get(&column.relation) == Some(&Some(role));
-        let mut carried = BTreeMap::<ColumnRef, String>::new();
+        let mut read = Vec::new();
         select.expressions_mut(|expression| {
             expression.visit_columns(&mut |column| {
                 if in_role(column) {
-                    let next = carried.len() + 1;
-                    carried
-                        .entry(column.clone())
-                        .or_insert_with(|| numbered_name("c", next));
+                    read.push(column.clone());
                 }
             });
         });
+        let carried = carried_names(read, &HashSet::new());
         select.expressions_mut(|expression| {
             expression.map_columns(&|column| {
                 carried.get(column).map(|name| column.at(&stage_alias, name))
@@ -1219,12 +1257,30 @@ fn mark_read(
 pub(in crate::sql) fn temporal_lookup(
     input: RelationRef,
     target: RelationRef,
-    key: &str,
+    keys: &[String],
     fallback: crate::formula::AsofFallback,
     key_carrier: PhysicalType,
     cte: &mut dyn FnMut(&Query, &str) -> RelationRef,
 ) -> RelationRef {
-    let probe = Sql::column("p", key, key_carrier, true);
+    // The distinct probes of every key column, grouped once over all of
+    // them: a value probed by two columns is one point of the timeline.
+    let (input, key) = match keys {
+        [key] => (input, key.clone()),
+        _ => {
+            let columns = keys
+                .iter()
+                .map(|key| {
+                    let mut select = Select::new(vec![
+                        Sql::column("p", key, key_carrier, true).aliased("__key"),
+                    ]);
+                    select.from = Some(From::aliased(input.clone(), "p"));
+                    select.query()
+                })
+                .collect();
+            (cte(&Query::union(columns, true), "probes"), "__key".to_owned())
+        }
+    };
+    let probe = Sql::column("p", &key, key_carrier, true);
     let mut probes = Select::new(vec![
         probe.clone().aliased("__key"),
         Sql::null().aliased("__observation"),
@@ -1235,6 +1291,7 @@ pub(in crate::sql) fn temporal_lookup(
     probes
         .clauses
         .push(Clause::Where(vec![probe.is_null(true)]));
+    let mut probe_selects = vec![probes.query()];
 
     let key = Sql::column("o", "__key", key_carrier, true);
     let value = Sql::logical_column("o", "__value");
@@ -1252,7 +1309,8 @@ pub(in crate::sql) fn temporal_lookup(
         Sql::bool(false).aliased("__probe"),
     ]);
     observed.from = Some(From::aliased(observations.clone(), "o"));
-    let union = Query::union(vec![probes.query(), observed.query()], true);
+    probe_selects.push(observed.query());
+    let union = Query::union(probe_selects, true);
 
     let key = Sql::column("t", "__key", key_carrier, false);
     let probe = Sql::column("t", "__probe", PhysicalType::Bool, false);

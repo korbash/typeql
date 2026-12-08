@@ -1172,15 +1172,52 @@ impl Planner<'_> {
             if projection.is_empty() {
                 projection.push(Sql::int(1).aliased("__row"));
             }
-            let clauses = group
-                .map(|group| crate::sql::relation::Clause::Group(vec![group]))
-                .into_iter()
-                .collect();
+            // Groups by the whole row key of one read are its rows: each
+            // group is one row, and an aggregate of one value is that value.
+            let single = match &group {
+                Some(group) if self.groups_rows(group, &scope) => projection
+                    .iter()
+                    .map(single_row_value)
+                    .collect::<Option<Vec<_>>>(),
+                _ => None,
+            };
+            let clauses = match single {
+                Some(single) => {
+                    projection = single;
+                    Vec::new()
+                }
+                None => group
+                    .map(|group| crate::sql::relation::Clause::Group(vec![group]))
+                    .into_iter()
+                    .collect(),
+            };
             let query = self.select_with(projection, scope, clauses)?;
             self.record_cte(stage.name, query);
         }
         Ok(())
     }
+    /// Whether `group` is the whole row key of the one read `scope` selects
+    /// from, without joins or lookups: every group is one row of the read.
+    fn groups_rows(&self, group: &Sql, scope: &Scope) -> bool {
+        let rows = self.rows(scope.rows);
+        let (Some(alias), Some(column)) = (rows.alias(), group.as_column()) else {
+            return false;
+        };
+        if !scope.joins.is_empty()
+            || column.relation != alias
+            || scope.conditions.iter().any(Sql::reads_lookup)
+        {
+            return false;
+        }
+        rows.bindings.iter().any(|(_, binding)| match binding {
+            Binding::Read { binding } => self
+                .reads
+                .row_key(binding, &rows.relation)
+                .is_some_and(|key| key == [column.name.as_str()]),
+            _ => false,
+        })
+    }
+
     /// An unrestricted key lookup may group by the probe. Any group that
     /// has no corresponding fact remains inaccessible to readers. Filtered
     /// targets and recovered parts must keep the presence test.
@@ -1194,6 +1231,38 @@ impl Planner<'_> {
         }
         stored_key(group, scope)
     }
+}
+
+/// A projected value of a group that is one row: an aggregate that returns
+/// its only value (`MIN`, `MAX`, and `SUM` of the same carrier) is that value.
+/// Other aggregates (a count, an average) keep the grouping.
+fn single_row_value(value: &Sql) -> Option<Sql> {
+    use crate::sql::relation::{Call, Expression, NativeOp};
+    if value.reads_lookup() || value.contains_window() {
+        return None;
+    }
+    let mut failed = false;
+    let single = value.rewrite(&mut |node| {
+        let Expression::GroupAggregate(inner) = node.0.as_ref() else { return None };
+        let stripped = inner.rewrite(&mut |call| match call.0.as_ref() {
+            Expression::Native(NativeOp::Call(Call::Min | Call::Max), args) if args.len() == 1 => {
+                Some(args[0].clone())
+            }
+            Expression::Native(NativeOp::Call(Call::Sum), args)
+                if args.len() == 1 && call.physical() == args[0].physical() =>
+            {
+                Some(args[0].clone())
+            }
+            _ => None,
+        });
+        failed |= stripped.contains(|expression| matches!(
+            expression,
+            Expression::Native(NativeOp::Call(Call::Min | Call::Max | Call::Sum | Call::Avg | Call::Count), _)
+                | Expression::Value(ValueOp::Count | ValueOp::DistinctCount, _)
+        ));
+        Some(stripped)
+    });
+    (!failed).then_some(single)
 }
 
 fn stored_key(group: Value, scope: &mut Scope) -> Value {

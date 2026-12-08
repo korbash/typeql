@@ -1091,10 +1091,10 @@ impl Planner<'_> {
             let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
                 return defect("a part of a recovered union of several selects");
             };
-            // The inverse chooses this logical part of a shared carrier.
-            // Its membership test stays with the part; later population
-            // filters still enter the physical scan through their own channel.
-            scope.conditions.append(&mut scope.local_read_conditions);
+            // The inverse chooses this logical part of a shared carrier. Its
+            // total membership test is a predicate of the part's table scan,
+            // like a time range: one read variant, whichever select reads it.
+            let scanned = self.scanned(&mut scope)?;
             let identity = (scope.rows, key.to_owned(), index);
             if let Some(&known) = self.parts.get(&identity) {
                 scope.rows = known;
@@ -1109,6 +1109,9 @@ impl Planner<'_> {
                 joins: Arc::new(Vec::new()),
             };
             let mut rows = self.rows(scope.rows).clone();
+            if let Some(relation) = scanned {
+                rows.relation = relation;
+            }
             rows.bindings.push((union_key.clone(), recovered.clone()));
             rows.bindings.push((key.to_owned(), recovered));
             rows.identity = Some(recovery.identity.clone()).filter(|identity| !identity.is_empty());
@@ -1144,6 +1147,32 @@ impl Planner<'_> {
         Ok(parts)
     }
 
+    /// Move the scan conditions of a population's scope (its storage
+    /// inverse and time ranges over stored columns) into a read variant of
+    /// its table: the relation of rows whose every row is a fact. Conditions
+    /// the scan cannot evaluate remain conditions of the scope.
+    fn scanned(&mut self, scope: &mut Scope) -> Result<Option<RelationRef>> {
+        let mut pushed = std::mem::take(&mut scope.read_conditions);
+        pushed.append(&mut scope.local_read_conditions);
+        scope.guarded_read_conditions = (0, 0);
+        if pushed.is_empty() {
+            return Ok(None);
+        }
+        let rows = self.rows(scope.rows).clone();
+        let binding = rows.bindings.iter().find_map(|(_, binding)| match binding {
+            Binding::Read { binding } => Some(binding.clone()),
+            _ => None,
+        });
+        let relation = match (binding, rows.alias()) {
+            (Some(binding), Some(alias)) => {
+                self.filtered_read(&binding, &rows.relation, alias, &mut pushed)?
+            }
+            _ => None,
+        };
+        scope.conditions.append(&mut pushed);
+        Ok(relation)
+    }
+
     /// The rows of a recovered population: the read its recovery selects,
     /// bound to the population and to the read. Interned per population.
     pub(super) fn recovered_rows(&mut self, key: &str) -> Result<RowsId> {
@@ -1174,12 +1203,15 @@ impl Planner<'_> {
             return defect("a recovered population of several selects");
         };
         // A storage inverse defines the source's own facts, just as a part
-        // inverse does. It is not a later population filter on that source.
-        scope.conditions.append(&mut scope.local_read_conditions);
+        // inverse does: its total predicates are the scan of the read.
         if !scope.joins.is_empty() || self.rows(scope.rows).part.is_some() {
             return defect("a recovered population whose rows are joined");
         }
+        let scanned = self.scanned(&mut scope)?;
         let mut rows = self.rows(scope.rows).clone();
+        if let Some(relation) = scanned {
+            rows.relation = relation;
+        }
         if !scope.conditions.is_empty() || scope.has_read_conditions() {
             let alias = rows
                 .alias()
@@ -1312,6 +1344,31 @@ impl Planner<'_> {
             }
             self.reads.catalogs.insert(identity, binding.to_owned());
         }
+        // Bindings of one stored table are one read when they agree on its
+        // row key and on every column they both declare: their rows are the
+        // same rows, and one scan predicate is one variant of that read.
+        if let ReadStorage::Table(table) = &storage {
+            if let Some(owner) = self.reads.tables.get(table).cloned() {
+                let read = self.reads.reads.get_mut(&owner).expect("registered table read");
+                let compatible = read.key == key
+                    && members.iter().all(|(name, column)| {
+                        read.members.get(name).is_none_or(|known| {
+                            crate::storage::canonical_key(known).ok()
+                                == crate::storage::canonical_key(column).ok()
+                        })
+                    });
+                if compatible {
+                    for (name, column) in members {
+                        read.members.entry(name).or_insert(column);
+                    }
+                    let relation = RelationRef::Cte(read.name.clone());
+                    self.reads.aliases.insert(binding.to_owned(), owner);
+                    return Ok(relation);
+                }
+            } else {
+                self.reads.tables.insert(table.clone(), binding.to_owned());
+            }
+        }
         let name = self.cte_name(&format!("read_{}", &binding[..12.min(binding.len())]));
         self.reads.reads.insert(
             binding.to_owned(),
@@ -1341,13 +1398,19 @@ impl Planner<'_> {
             self.reads.get(binding).ok_or_else(|| {
                 crate::CoreError::Internal("filter of an unregistered read".into())
             })?;
-        if !matches!(read.storage, ReadStorage::Table(_))
-            || source != &RelationRef::Cte(read.name.clone())
-        {
-            // Do not replace an already filtered/materialized population or
-            // cross a window boundary by returning to its original carrier.
-            return Ok(None);
-        }
+        // A read variant already carries its own scan predicates: a later
+        // pushed predicate narrows the same scan.
+        let base = match source {
+            _ if !matches!(read.storage, ReadStorage::Table(_)) => return Ok(None),
+            RelationRef::Cte(name) if name == &read.name => Vec::new(),
+            RelationRef::Cte(name) => match read.variants.iter().find(|(variant, _)| variant == name) {
+                Some((_, predicates)) => predicates.clone(),
+                // Do not replace an already filtered/materialized population or
+                // cross a window boundary by returning to its original carrier.
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
         let (pushed, decoded): (Vec<_>, Vec<_>) = std::mem::take(predicates)
             .into_iter()
             .partition(|predicate| {
@@ -1371,15 +1434,15 @@ impl Planner<'_> {
             unreachable!("checked above");
         };
         let raw = crate::sql::table_alias(table);
-        let predicates = pushed
-            .into_iter()
-            .map(|mut predicate| {
-                predicate.map_columns(&|column| {
-                    (column.relation == alias).then(|| column.at(&raw, &column.name))
-                });
-                predicate
-            })
-            .collect();
+        let mut predicates = base;
+        for mut predicate in pushed {
+            predicate.map_columns(&|column| {
+                (column.relation == alias).then(|| column.at(&raw, &column.name))
+            });
+            if !predicates.contains(&predicate) {
+                predicates.push(predicate);
+            }
+        }
         if let Some((name, _)) = read.variants.iter().find(|(_, conditions)| conditions == &predicates) {
             return Ok(Some(RelationRef::Cte(name.clone())));
         }
@@ -1435,6 +1498,8 @@ impl Planner<'_> {
 pub(super) struct Reads {
     reads: BTreeMap<String, Read>,
     catalogs: HashMap<Vec<u8>, String>,
+    /// The binding owning the read of each stored table.
+    tables: HashMap<String, String>,
     aliases: HashMap<String, String>,
 }
 
@@ -1466,6 +1531,18 @@ impl Reads {
     fn get_mut(&mut self, binding: &str) -> Option<&mut Read> {
         let owner = self.aliases.get(binding).map_or(binding, String::as_str);
         self.reads.get_mut(owner)
+    }
+
+    /// The physical row key of a table read when `relation` is that read
+    /// or one of its scan variants (each row a distinct stored row).
+    pub(super) fn row_key(&self, binding: &str, relation: &RelationRef) -> Option<Vec<&str>> {
+        let read = self.get(binding)?;
+        if !matches!(read.storage, ReadStorage::Table(_)) {
+            return None;
+        }
+        let RelationRef::Cte(name) = relation else { return None };
+        (name == &read.name || read.variants.iter().any(|(variant, _)| variant == name))
+            .then(|| read.key.iter().map(String::as_str).collect())
     }
 
     pub(super) fn physical_names(&self) -> HashSet<String> {
@@ -1666,6 +1743,7 @@ impl Read {
                 // A row whose whole scalar key is null is not a fact.
                 let mut conditions = predicates.to_vec();
                 if let [key] = self.key.as_slice() {
+                    let key_name = key;
                     if let Some(column) = self.members.get(key) {
                         let key = Sql::column(
                             &alias,
@@ -1673,6 +1751,17 @@ impl Read {
                             column.physical_type.unwrap_or(PhysicalType::Variant),
                             column.nullable,
                         );
+                        // A pushed predicate may already be this test.
+                        let tested = |condition: &Sql| match condition.0.as_ref() {
+                            crate::sql::relation::Expression::Native(NativeOp::IsNull { negated: true, .. }, operands)
+                            | crate::sql::relation::Expression::Value(crate::sql::relation::ValueOp::IsNull(true), operands) => {
+                                operands[0].as_column().is_some_and(|column| {
+                                    column.relation == alias && &column.name == key_name
+                                })
+                            }
+                            _ => false,
+                        };
+                        conditions.retain(|condition| !tested(condition));
                         conditions.insert(
                             0,
                             Sql::native(

@@ -234,6 +234,7 @@ fn plan(
         parts: HashMap::new(),
         derived: HashMap::new(),
         found_rows: HashMap::new(),
+        same_rows: HashMap::new(),
         lookup_targets: HashMap::new(),
         row_inputs: HashMap::new(),
         role_inputs: HashSet::new(),
@@ -374,6 +375,9 @@ pub(super) struct Planner<'a> {
     /// Rows reached through a lookup, by the rows of the target, the
     /// lookup and whether a fact may have no row.
     found_rows: HashMap<(RowsId, std::sync::Arc<super::relation::Lookup>, bool), RowsId>,
+    /// A lookup target read on the current row of the same relation
+    /// (target, current rows).
+    same_rows: HashMap<(RowsId, RowsId), RowsId>,
     lookup_targets: HashMap<LookupTarget, RowsId>,
     row_inputs: HashMap<RowInput, String>,
     /// Row inputs read as the rows of a product role.

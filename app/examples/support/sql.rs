@@ -1383,6 +1383,67 @@ fn pair_conditions(statements: &[Statement]) -> usize {
         .sum()
 }
 
+/// Conjuncts of WHERE evaluated again in another select over the same input
+/// relation: the same condition over the same column names, whatever alias
+/// qualifies them. A storage filter written in every select over its table
+/// read counts once for each repetition.
+fn repeated_conditions(statements: &[Statement]) -> usize {
+    fn conjuncts(predicate: &Expr, input: &str, found: &mut Vec<String>) {
+        match predicate {
+            Expr::Nested(inner) => conjuncts(inner, input, found),
+            Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
+                conjuncts(left, input, found);
+                conjuncts(right, input, found);
+            }
+            other => {
+                let mut other = other.clone();
+                let _ = visit_expressions_mut(&mut other, |value| {
+                    if let Expr::CompoundIdentifier(parts) = value {
+                        if let Some(last) = parts.last().cloned() {
+                            *value = Expr::Identifier(last);
+                        }
+                    }
+                    ControlFlow::<()>::Continue(())
+                });
+                found.push(format!("{input}: {other}"));
+            }
+        }
+    }
+    #[derive(Default)]
+    struct Conditions(Vec<String>);
+    impl Visitor for Conditions {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            fn body(set: &SetExpr, found: &mut Vec<String>) {
+                match set {
+                    SetExpr::Select(select) => {
+                        let input = select.from.first().map(|table| match &table.relation {
+                            TableFactor::Table { name, .. } => name.to_string(),
+                            other => other.to_string(),
+                        });
+                        if let (Some(predicate), Some(input)) = (&select.selection, input) {
+                            conjuncts(predicate, &input, found);
+                        }
+                    }
+                    SetExpr::SetOperation { left, right, .. } => {
+                        body(left, found);
+                        body(right, found);
+                    }
+                    _ => {}
+                }
+            }
+            body(&query.body, &mut self.0);
+            ControlFlow::Continue(())
+        }
+    }
+    let mut found = Conditions::default();
+    for statement in statements {
+        let _ = statement.visit(&mut found);
+    }
+    let mut seen = BTreeSet::new();
+    found.0.into_iter().filter(|condition| !seen.insert(condition.clone())).count()
+}
+
 fn column_equalities(predicate: &Expr) -> bool {
     let column =
         |operand: &Expr| matches!(operand, Expr::Identifier(_) | Expr::CompoundIdentifier(_));
@@ -2513,8 +2574,10 @@ impl ProbeQuery {
             "row_deduplication": profile.occurrences("clause:distinct") + profile.unions,
             "pair_equalities": profile.pair_equalities,
             "pair_conditions": pair_conditions(&self.statements),
+            "repeated_conditions": repeated_conditions(&self.statements),
             "ctes": profile.ctes,
         });
+        metrics["tautologies"] = json!(tautologies(&self.statements));
         let readability = readability(&self.statements);
         for (key, value) in readability {
             metrics[key] = json!(value);
@@ -2570,6 +2633,180 @@ impl Visitor for InlineReads {
         }
         ControlFlow::Continue(())
     }
+}
+
+/// Work in the text that a rule removes without changing any value: an
+/// `OR` term of an `AND` list containing another term of that list (and
+/// dually), `CASE WHEN x IS NOT NULL THEN x END`, an `OR` of equalities of
+/// one operand with literals (an `IN` list), a typed `NULL` fallback that
+/// another arm already types, a comparison of a literal with a `CASE` whose
+/// arms are literals but at most one, and a `LEFT JOIN` whose missing row a
+/// top-level `WHERE` conjunct rejects.
+#[cfg(feature = "sql-check")]
+fn tautologies(statements: &[Statement]) -> usize {
+    use std::collections::HashSet;
+    fn unnested(value: &Expr) -> &Expr {
+        match value {
+            Expr::Nested(inner) => unnested(inner),
+            _ => value,
+        }
+    }
+    fn literal(value: &Expr) -> bool {
+        match unnested(value) {
+            Expr::Value(value) => !matches!(value.value, Value::Placeholder(_) | Value::Null),
+            Expr::UnaryOp { expr, .. } => literal(expr),
+            _ => false,
+        }
+    }
+    fn null(value: &Expr) -> bool {
+        match unnested(value) {
+            Expr::Value(value) => matches!(value.value, Value::Null),
+            Expr::Cast { expr, .. } => null(expr),
+            _ => false,
+        }
+    }
+    fn chain<'a>(value: &'a Expr, op: &BinaryOperator, terms: &mut Vec<&'a Expr>, seen: &mut std::collections::HashSet<*const Expr>) {
+        match unnested(value) {
+            Expr::BinaryOp { left, op: inner, right } if inner == op => {
+                seen.insert(unnested(value) as *const Expr);
+                chain(left, op, terms, seen);
+                chain(right, op, terms, seen);
+            }
+            other => terms.push(other),
+        }
+    }
+    fn qualifier(value: &Expr) -> Option<String> {
+        match unnested(value) {
+            Expr::CompoundIdentifier(parts) if parts.len() == 2 => Some(parts[0].value.clone()),
+            _ => None,
+        }
+    }
+    #[derive(Default)]
+    struct Found {
+        count: usize,
+        seen: HashSet<*const Expr>,
+    }
+    impl Visitor for Found {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            fn selects<'a>(set: &'a SetExpr, found: &mut Vec<&'a Select>) {
+                match set {
+                    SetExpr::Select(select) => found.push(select),
+                    SetExpr::SetOperation { left, right, .. } => {
+                        selects(left, found);
+                        selects(right, found);
+                    }
+                    _ => {}
+                }
+            }
+            let mut found = Vec::new();
+            selects(&query.body, &mut found);
+            for select in found {
+                let Some(predicate) = &select.selection else { continue };
+                let mut conjuncts = Vec::new();
+                chain(predicate, &BinaryOperator::And, &mut conjuncts, &mut HashSet::new());
+                let rejected = conjuncts
+                    .iter()
+                    .filter_map(|term| match term {
+                        Expr::IsNotNull(value) => qualifier(value),
+                        Expr::BinaryOp { left, op, right } if matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq
+                            | BinaryOperator::Lt | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq) =>
+                            qualifier(left).or_else(|| qualifier(right)),
+                        _ => None,
+                    })
+                    .collect::<HashSet<_>>();
+                for table in &select.from {
+                    for join in &table.joins {
+                        let left = matches!(join.join_operator, JoinOperator::LeftOuter(_) | JoinOperator::Left(_));
+                        let alias = match &join.relation {
+                            TableFactor::Table { alias: Some(alias), .. } => Some(alias.name.value.clone()),
+                            _ => None,
+                        };
+                        if left && alias.is_some_and(|alias| rejected.contains(&alias)) {
+                            self.count += 1;
+                        }
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        }
+
+        fn pre_visit_expr(&mut self, value: &Expr) -> ControlFlow<()> {
+            if self.seen.contains(&(value as *const Expr)) {
+                return ControlFlow::Continue(());
+            }
+            match value {
+                Expr::BinaryOp { op: op @ (BinaryOperator::And | BinaryOperator::Or), .. } => {
+                    let mut terms = Vec::new();
+                    chain(value, op, &mut terms, &mut self.seen);
+                    let other = if *op == BinaryOperator::And { BinaryOperator::Or } else { BinaryOperator::And };
+                    let texts = terms.iter().map(|term| term.to_string()).collect::<HashSet<_>>();
+                    for term in &terms {
+                        let mut parts = Vec::new();
+                        chain(term, &other, &mut parts, &mut HashSet::new());
+                        if parts.len() > 1 && parts.iter().any(|part| texts.contains(&part.to_string())) {
+                            self.count += 1;
+                        }
+                    }
+                    if *op == BinaryOperator::Or {
+                        let mut operands = BTreeMap::<String, usize>::new();
+                        for term in &terms {
+                            if let Expr::BinaryOp { left, op: BinaryOperator::Eq, right } = term {
+                                let operand = match (literal(left), literal(right)) {
+                                    (false, true) => left,
+                                    (true, false) => right,
+                                    _ => continue,
+                                };
+                                *operands.entry(operand.to_string()).or_default() += 1;
+                            }
+                        }
+                        self.count += operands.values().filter(|count| **count > 1).count();
+                    }
+                }
+                Expr::BinaryOp { left, op, right } if matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq
+                    | BinaryOperator::Lt | BinaryOperator::LtEq | BinaryOperator::Gt | BinaryOperator::GtEq) =>
+                {
+                    let case = match (unnested(left), unnested(right)) {
+                        (case @ Expr::Case { operand: None, .. }, other) | (other, case @ Expr::Case { operand: None, .. })
+                            if literal(other) => Some(case),
+                        _ => None,
+                    };
+                    if let Some(Expr::Case { conditions, else_result, .. }) = case {
+                        let open = conditions
+                            .iter()
+                            .map(|arm| &arm.result)
+                            .chain(else_result.as_deref())
+                            .filter(|result| !literal(result) && !null(result))
+                            .count();
+                        if open <= 1 {
+                            self.count += 1;
+                        }
+                    }
+                }
+                Expr::Case { operand: None, conditions, else_result, .. } => {
+                    if let ([arm], true) = (conditions.as_slice(), else_result.as_deref().is_none_or(null)) {
+                        if let Expr::IsNotNull(tested) = unnested(&arm.condition) {
+                            if unnested(tested) == unnested(&arm.result) {
+                                self.count += 1;
+                            }
+                        }
+                    }
+                    if else_result.as_deref().is_some_and(|value| matches!(unnested(value), Expr::Cast { .. }) && null(value))
+                        && conditions.iter().any(|arm| !null(&arm.result))
+                    {
+                        self.count += 1;
+                    }
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut found = Found::default();
+    for statement in statements {
+        let _ = statement.visit(&mut found);
+    }
+    found.count
 }
 
 /// Readability defects of generated SQL that a person would not write:

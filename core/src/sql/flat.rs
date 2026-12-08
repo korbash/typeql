@@ -2875,19 +2875,18 @@ impl LookupStages {
             select.expressions_mut(reuse_probe);
             conditions
                 .extend(select.take_input_conditions(&|column| scope.contains(&column.relation)));
-            let mut carried = BTreeMap::<ColumnRef, String>::new();
+            let mut read = Vec::new();
             let mut carry = |column: &ColumnRef| {
                 if scope.contains(&column.relation) {
-                    let next = carried.len() + 1;
-                    carried
-                        .entry(column.clone())
-                        .or_insert_with(|| numbered_name("c", next));
+                    read.push(column.clone());
                 }
             };
             for (_, value) in values.iter_mut() {
                 value.rewrite_scalars(|value| value.visit_columns(&mut carry));
             }
             select.expressions_mut(|value| value.visit_columns(&mut carry));
+            let reserved = operands.values().cloned().collect::<HashSet<_>>();
+            let carried = super::carried_names(read, &reserved);
 
             let map = |column: &ColumnRef| {
                 carried

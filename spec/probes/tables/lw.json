@@ -1,0 +1,254 @@
+[
+ {
+  "database": "fixture",
+  "name": "LW_A",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "X",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "KIND": "k",
+    "X": 10
+   },
+   {
+    "ID": 2,
+    "KIND": "skip",
+    "X": 20
+   },
+   {
+    "ID": 3,
+    "KIND": "k",
+    "X": null
+   },
+   {
+    "ID": 4,
+    "KIND": "k",
+    "X": 40
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "LW_B",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "X",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "KIND": "k",
+    "X": 100
+   },
+   {
+    "ID": 5,
+    "KIND": "skip",
+    "X": 500
+   },
+   {
+    "ID": 6,
+    "KIND": "k",
+    "X": 600
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "LW_O",
+  "fields": [
+   {
+    "name": "SEQ",
+    "kind": "integer"
+   },
+   {
+    "name": "SRC",
+    "kind": "string"
+   },
+   {
+    "name": "NID",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "SEQ": 1,
+    "SRC": "a",
+    "NID": 1
+   },
+   {
+    "SEQ": 2,
+    "SRC": "a",
+    "NID": 2
+   },
+   {
+    "SEQ": 3,
+    "SRC": "b",
+    "NID": 6
+   },
+   {
+    "SEQ": 4,
+    "SRC": "b",
+    "NID": 7
+   },
+   {
+    "SEQ": 5,
+    "SRC": "a",
+    "NID": null
+   },
+   {
+    "SEQ": 6,
+    "SRC": "c",
+    "NID": 1
+   },
+   {
+    "SEQ": 7,
+    "SRC": "a",
+    "NID": 3
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "LW_EA",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "MOMENT",
+    "kind": "datetime"
+   },
+   {
+    "name": "V",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "KIND": "k",
+    "MOMENT": "2024-01-01T10:00:00Z",
+    "V": 1
+   },
+   {
+    "ID": 2,
+    "KIND": "k",
+    "MOMENT": "2024-01-03T10:00:00Z",
+    "V": 2
+   },
+   {
+    "ID": 3,
+    "KIND": "skip",
+    "MOMENT": "2024-01-03T10:00:00Z",
+    "V": 4
+   },
+   {
+    "ID": 4,
+    "KIND": "m",
+    "MOMENT": "2024-01-04T10:00:00Z",
+    "V": 8
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "LW_EB",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "MOMENT",
+    "kind": "datetime"
+   },
+   {
+    "name": "V",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "KIND": "k",
+    "MOMENT": "2024-01-05T10:00:00Z",
+    "V": 16
+   },
+   {
+    "ID": 2,
+    "KIND": "m",
+    "MOMENT": "2024-01-01T10:00:00Z",
+    "V": null
+   },
+   {
+    "ID": 5,
+    "KIND": "skip",
+    "MOMENT": "2024-01-05T10:00:00Z",
+    "V": 64
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "LW_D",
+  "fields": [
+   {
+    "name": "DAY",
+    "kind": "integer"
+   },
+   {
+    "name": "V",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "DAY": 1,
+    "V": 10
+   },
+   {
+    "DAY": 3,
+    "V": null
+   },
+   {
+    "DAY": 4,
+    "V": 40
+   },
+   {
+    "DAY": 6,
+    "V": 60
+   }
+  ]
+ }
+]

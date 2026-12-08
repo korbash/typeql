@@ -1465,7 +1465,7 @@
         "inline:6c665c451ce7": 1,
         "inline:855dbe478b00": 2
       },
-      "joins": 7,
+      "joins": 6,
       "grouping_sets": 0,
       "aggregations": 2,
       "windows": 1

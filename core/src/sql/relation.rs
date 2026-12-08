@@ -927,6 +927,27 @@ impl Sql {
         }
     }
 
+    /// The columns the value reads itself, not those the keys of a lookup
+    /// it reads read.
+    pub(super) fn visit_columns_outside_lookups(&self, visit: &mut impl FnMut(&ColumnRef)) {
+        fn walk(value: &Sql, visit: &mut impl FnMut(&ColumnRef), seen: &mut HashSet<SqlId>) {
+            if !seen.insert(value.1) {
+                return;
+            }
+            match value.0.as_ref() {
+                Expression::Column(column) => visit(column),
+                Expression::Alias { value, .. } | Expression::GroupAggregate(value) => walk(value, visit, seen),
+                Expression::Value(_, parts) | Expression::Native(_, parts) => {
+                    for part in parts {
+                        walk(part, visit, seen);
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(self, visit, &mut HashSet::new());
+    }
+
     pub(super) fn visit_columns(&self, visit: &mut impl FnMut(&ColumnRef)) {
         fn walk(
             value: &Sql,
@@ -2432,19 +2453,70 @@ fn combine_grouping_sets(
 /// A CTE that only copies columns of another CTE under their own names is
 /// read through by its single reader, under the same alias. A copy with
 /// several readers is their common input and keeps one read of its source.
+/// Names of the columns a new stage carries from its input rows: each keeps
+/// its own name where that name is free in the stage, in a fixed order (of
+/// two inputs' columns with one name, the first in that order keeps it); the
+/// rest take the first free `c{n}`. `reserved` are the stage's other names.
+pub(in crate::sql) fn carried_names(
+    columns: impl IntoIterator<Item = ColumnRef>,
+    reserved: &HashSet<String>,
+) -> BTreeMap<ColumnRef, String> {
+    let columns = columns.into_iter().collect::<BTreeSet<_>>();
+    let mut taken = reserved.clone();
+    let mut names = BTreeMap::new();
+    let mut rest = Vec::new();
+    for column in columns {
+        if taken.insert(column.name.clone()) {
+            names.insert(column.clone(), column.name.clone());
+        } else {
+            rest.push(column);
+        }
+    }
+    let mut next = 0;
+    for column in rest {
+        let name = loop {
+            next += 1;
+            let name = numbered_name("c", next);
+            if !taken.contains(&name) {
+                break name;
+            }
+        };
+        taken.insert(name.clone());
+        names.insert(column, name);
+    }
+    names
+}
+
 fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
     let mut readers = HashMap::<String, usize>::new();
+    // CTEs read by name rather than by column: all columns, or a temporal
+    // lookup's fixed columns. Their copies are read through only unrenamed.
+    let mut by_name = HashSet::<String>::new();
     for query in ctes.iter().map(|(_, query)| query).chain([&output]) {
         query.rewrite_selects(&mut |select| {
-            for input in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
+            let inputs = select
+                .from
+                .iter()
+                .map(|from| (from, false))
+                .chain(select.joins.iter().map(|join| (join.target(), matches!(join, JoinClause::Temporal { .. }))));
+            for (input, temporal) in inputs {
                 if let RelationRef::Cte(name) = &input.relation {
                     *readers.entry(name.clone()).or_default() += 1;
+                    let alias = input.alias.as_deref().unwrap_or(name);
+                    let starred = select.projection.iter().any(|item| {
+                        item.contains(|expression| matches!(expression, Expression::AllColumns(relation) if relation == alias))
+                    });
+                    if temporal || starred {
+                        by_name.insert(name.clone());
+                    }
                 }
             }
             select.query()
         });
     }
-    fn copied(query: &Query) -> Option<RelationRef> {
+    /// A select that only reads columns of one CTE, possibly renamed or
+    /// repeated: its input and the input column of each output.
+    fn copied(query: &Query) -> Option<(RelationRef, HashMap<String, String>)> {
         let Node::Select(select) = query.0.as_ref() else {
             return None;
         };
@@ -2459,38 +2531,57 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
             return None;
         };
         let alias = from.alias.as_deref().unwrap_or(name);
-        select
-            .projection
-            .iter()
-            .all(|item| {
-                let value = match item.0.as_ref() {
-                    Expression::Alias { value, .. } => value,
-                    _ => item,
-                };
-                matches!(value.0.as_ref(), Expression::Column(column)
-                    if column.relation == alias && item.output_name() == Some(column.name.as_str()))
-            })
-            .then(|| from.relation.clone())
+        let mut columns = HashMap::new();
+        for item in &select.projection {
+            let value = match item.0.as_ref() {
+                Expression::Alias { value, .. } => value,
+                _ => item,
+            };
+            let Expression::Column(column) = value.0.as_ref() else {
+                return None;
+            };
+            if column.relation != alias {
+                return None;
+            }
+            columns.insert(item.output_name()?.to_owned(), column.name.clone());
+        }
+        Some((from.relation.clone(), columns))
     }
-    let mut sources = HashMap::<String, RelationRef>::new();
-    let read_through = |query: &Query, sources: &HashMap<String, RelationRef>| {
+    let mut sources = HashMap::<String, (RelationRef, HashMap<String, String>)>::new();
+    let read_through = |query: &Query, sources: &HashMap<String, (RelationRef, HashMap<String, String>)>| {
         query.map_selects(&mut |mut select| {
-            let mut rewrite = |from: &mut From| {
-                if let RelationRef::Cte(name) = &from.relation {
-                    if let Some(source) = sources.get(name) {
-                        from.alias.get_or_insert_with(|| name.clone());
-                        from.relation = source.clone();
+            // The readers of a copy read its input under the copy's alias,
+            // with each column renamed back to the input column it copies.
+            let mut renamed = HashMap::<String, HashMap<String, String>>::new();
+            let mut rewrite = |from: &mut From, keys: Option<&mut [JoinKey]>| {
+                let RelationRef::Cte(name) = &from.relation else { return };
+                let Some((source, columns)) = sources.get(name) else { return };
+                let alias = from.alias.get_or_insert_with(|| name.clone()).clone();
+                from.relation = source.clone();
+                for key in keys.into_iter().flatten() {
+                    if let Some(original) = columns.get(&key.column) {
+                        key.column = original.clone();
                     }
                 }
+                renamed.insert(alias, columns.clone());
             };
-            select.from.iter_mut().for_each(&mut rewrite);
+            if let Some(from) = select.from.as_mut() {
+                rewrite(from, None);
+            }
             for join in &mut select.joins {
                 match join {
-                    JoinClause::Cross(from)
-                    | JoinClause::Role(from)
-                    | JoinClause::Equal { target: from, .. }
-                    | JoinClause::Temporal { target: from, .. } => rewrite(from),
+                    JoinClause::Cross(from) | JoinClause::Role(from) => rewrite(from, None),
+                    JoinClause::Equal { target, keys, .. } => rewrite(target, Some(keys)),
+                    JoinClause::Temporal { target, .. } => rewrite(target, None),
                 }
+            }
+            if !renamed.is_empty() {
+                select.expressions_mut(|value| {
+                    value.map_columns(&|column| {
+                        let original = renamed.get(&column.relation)?.get(&column.name)?;
+                        (original != &column.name).then(|| column.at(&column.relation, original))
+                    });
+                });
             }
             select
         })
@@ -2498,12 +2589,28 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
     let mut result = Vec::with_capacity(ctes.len());
     for (name, query) in ctes {
         let query = read_through(&query, &sources);
-        if let Some(source) = copied(&query).filter(|_| readers.get(&name) == Some(&1)) {
+        let renames = |columns: &HashMap<String, String>| columns.iter().any(|(output, input)| output != input);
+        if let Some(source) = copied(&query).filter(|(_, columns)| {
+            readers.get(&name) == Some(&1) && !(by_name.contains(&name) && renames(columns))
+        }) {
             sources.insert(name.clone(), source);
         }
         result.push((name, query));
     }
     let output = read_through(&output, &sources);
+    // A copy read through no longer has readers.
+    let mut used = HashSet::new();
+    output.visit_inputs(&mut |input| {
+        used.insert(input.to_owned());
+    });
+    for (name, query) in result.iter().rev() {
+        if used.contains(name) {
+            query.visit_inputs(&mut |input| {
+                used.insert(input.to_owned());
+            });
+        }
+    }
+    result.retain(|(name, _)| used.contains(name));
     (result, output)
 }
 
@@ -2517,7 +2624,6 @@ pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &
     let (ctes, query) = share_projection_columns(ctes, query);
     let (ctes, query) = merge_projections(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
-    let (ctes, query) = read_through_copies(ctes, query);
     // After merged projections have brought literal columns to their readers.
     let mut simplifier = simplify::Simplifier::default();
     let ctes = ctes
@@ -2525,6 +2631,8 @@ pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &
         .map(|(name, query)| Ok((name, simplifier.query(&query)?)))
         .collect::<Result<Vec<_>>>()?;
     let query = simplifier.query(&query)?;
+    // A key or value the simplifier reduced to a column can leave a copy.
+    let (ctes, query) = read_through_copies(ctes, query);
     let (ctes, query) = share::share_physical_expressions(ctes, query)?;
     let mut requirements = HashMap::new();
     let mut stages = DistinctInputs::default();
@@ -2542,6 +2650,10 @@ pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &
             normalized.extend(stages.pending.drain(..).rev());
         }
     }
+    // Pruning can leave a CTE that copies the surviving columns of another.
+    normalized.reverse();
+    let (mut normalized, query) = read_through_copies(normalized, query);
+    normalized.reverse();
     for (_, input) in &normalized {
         input.validate_joins()?;
     }

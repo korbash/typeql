@@ -189,6 +189,48 @@ impl Sql {
         walk(self, visit, &mut HashSet::new());
     }
 
+    /// The value with the work its literals decide removed and without
+    /// typing annotations (`Scalar` over the carrier the operand already
+    /// has): a key projected from a tuple whose tag is a literal of the
+    /// current part is the key column itself. Every rewrite keeps the value.
+    pub(in crate::sql) fn decided(&self) -> Sql {
+        let same_kind = |a: &Sql, b: &Sql| match (a.constant(), b.constant()) {
+            (Some(a), Some(b)) => (std::mem::discriminant(a) == std::mem::discriminant(b)).then(|| a == b),
+            _ => None,
+        };
+        self.rewrite(&mut |node| match node.0.as_ref() {
+            Expression::Value(ValueOp::Scalar { carrier, .. }, operands)
+                if operands[0].physical() == *carrier =>
+            {
+                Some(operands[0].clone())
+            }
+            Expression::Value(ValueOp::Equal(_), operands) if operands.len() == 2 => {
+                same_kind(&operands[0], &operands[1]).map(Sql::bool)
+            }
+            Expression::Native(NativeOp::Coalesce, operands)
+                if operands.first().is_some_and(|first| first.constant().is_some() && !first.is_literal_null()) =>
+            {
+                Some(operands[0].clone())
+            }
+            Expression::Value(ValueOp::Case, parts) if parts.len() % 2 == 1 => {
+                let (branches, fallback) = parts.split_at(parts.len() - 1);
+                let mut kept = Vec::new();
+                for pair in branches.chunks(2) {
+                    match pair[0].constant_bool() {
+                        Some(false) => continue,
+                        Some(true) if kept.is_empty() => return Some(pair[1].clone()),
+                        _ => kept.push((pair[0].clone(), pair[1].clone())),
+                    }
+                }
+                if kept.is_empty() {
+                    return Some(fallback[0].clone());
+                }
+                (kept.len() * 2 != branches.len()).then(|| Sql::case(kept, fallback[0].clone()))
+            }
+            _ => None,
+        })
+    }
+
     /// Whether the value reads the row of some lookup.
     pub(in crate::sql) fn reads_lookup(&self) -> bool {
         let mut found = false;
@@ -209,12 +251,13 @@ impl Sql {
         self.rewrite_memo(true, false, map, &mut HashMap::new())
     }
 
-    pub(in crate::sql) fn rewrite_in_scope(
+    /// `rewrite_in_scope` whose `map` also sees each original node.
+    pub(in crate::sql) fn rewrite_original_in_scope(
         &self,
         memo: &mut HashMap<SqlId, Sql>,
-        map: &mut dyn FnMut(&Sql) -> Option<Sql>,
+        map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
     ) -> Sql {
-        self.rewrite_memo(true, false, &mut |_, rebuilt| map(rebuilt), memo)
+        self.rewrite_memo(true, false, map, memo)
     }
 
     pub(in crate::sql) fn rewrite_local(

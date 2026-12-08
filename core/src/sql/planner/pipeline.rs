@@ -60,29 +60,47 @@ impl Pipeline {
             return Ok(());
         };
         let mut latest = 0;
+        // Each pass places the shared lookups whose keys read only the input
+        // rows and the lookups already placed: a chain of lookups is one join
+        // per link, below every reader.
+        loop {
         let mut new = Vec::new();
         for (lookup, _) in uses(select, &alias) {
             let Some(demand) = self.lookups.get(&lookup).filter(|site| site.readers > 1) else {
                 continue;
             };
             latest = latest.max(demand.level);
-            if demand.level == 0 {
+            let mut dependencies = Vec::new();
+            lookup.visit_probes(&mut |probe| direct_lookups(probe, &mut dependencies));
+            let placed = dependencies
+                .iter()
+                .all(|dependency| self.lookups.get(dependency).is_some_and(|site| site.level > 0));
+            if demand.level == 0 && placed && !new.contains(&lookup) {
                 new.push(lookup);
             }
         }
-        if !new.is_empty() {
+        if new.is_empty() {
+            break;
+        }
+        {
             latest = self.relations.len();
             let input = self.relations.last().expect("pipeline input").clone();
-            let (input_name, probes) = prepare_keys(planner, &new, input, &alias, physical_names);
+            // A key reading a placed lookup reads its column of the input.
+            let resolved = new
+                .iter()
+                .map(|lookup| lookup.map_probes(&mut |probe| self.placed_columns(probe, &alias)))
+                .collect::<Vec<_>>();
+            let (input_name, probes) = prepare_keys(planner, &resolved, input, &alias, physical_names);
             let mut projected = vec![Sql::all_columns(&alias)];
-            for lookup in new {
+            for (lookup, resolved) in new.into_iter().zip(resolved) {
                 let demand = self.lookups.get_mut(&lookup).expect("demanded lookup");
                 demand.level = latest;
+                let lookup = resolved;
                 let lookup = match probes.is_empty() {
-                    true => lookup,
+                    true => lookup.map_probes(&mut |value| simple_probe(value)),
                     false => lookup.map_probes(&mut |value| {
                         probes.get(value).map_or_else(
-                            || value.clone(),
+                            || simple_probe(value),
                             |name| Sql::column_like(&alias, name, value),
                         )
                     }),
@@ -100,6 +118,7 @@ impl Pipeline {
             planner.ctes.push((name.clone(), query));
             self.relations.push(name);
         }
+        }
         if latest > 0 {
             *input.of_mut(select) =
                 From::aliased(RelationRef::Cte(self.relations[latest].clone()), &alias);
@@ -107,7 +126,9 @@ impl Pipeline {
             // Their column names remain valid in every later input of these
             // rows, so a prefix read by many stages is rewritten only once.
             select.expressions_mut(|value| {
-                *value = value.rewrite_in_scope(&mut self.rewritten, &mut |node| {
+                // A lookup is recognized by its original node: a chained
+                // lookup's key has already been rewritten below it.
+                *value = value.rewrite_original_in_scope(&mut self.rewritten, &mut |node, _| {
                     let Expression::Found(lookup, column) = node.0.as_ref() else {
                         return None;
                     };
@@ -123,6 +144,23 @@ impl Pipeline {
             });
         }
         Ok(())
+    }
+}
+
+impl Pipeline {
+    /// `value` with each column of a placed lookup read as the input's
+    /// column that carries it.
+    fn placed_columns(&self, value: &Sql, alias: &str) -> Sql {
+        value.rewrite(&mut |node| {
+            let Expression::Found(lookup, column) = node.0.as_ref() else {
+                return None;
+            };
+            let demand = self.lookups.get(lookup).filter(|site| site.level > 0)?;
+            demand
+                .fields
+                .get(&(column.name.clone(), column.physical))
+                .map(|name| column.at(alias, name))
+        })
     }
 }
 
@@ -184,6 +222,15 @@ fn column_name(planner: &mut Planner<'_>, physical_names: &HashSet<String>) -> S
     name
 }
 
+/// A key that its literals reduce to a column of the rows is read as it.
+fn simple_probe(probe: &Sql) -> Sql {
+    let decided = probe.decided();
+    match decided.as_column() {
+        Some(_) => decided,
+        None => probe.clone(),
+    }
+}
+
 /// Compute the join keys on the input rows before they gain the columns of
 /// the joined relation. Keep the existing columns available to later stages.
 fn prepare_keys(
@@ -196,7 +243,7 @@ fn prepare_keys(
     let mut probes = BTreeMap::new();
     for lookup in lookups {
         lookup.visit_probes(&mut |probe| {
-            if probe.as_column().is_none() {
+            if simple_probe(probe).as_column().is_none() {
                 probes
                     .entry(probe.clone())
                     .or_insert_with(|| column_name(planner, physical_names));
@@ -219,33 +266,72 @@ fn prepare_keys(
     (name, probes)
 }
 
+/// The lookups a value reads directly: not those only the keys of another
+/// lookup it reads read.
+fn direct_lookups(value: &Sql, found: &mut Vec<Arc<Lookup>>) {
+    fn walk(value: &Sql, found: &mut Vec<Arc<Lookup>>, seen: &mut HashSet<SqlId>) {
+        if !seen.insert(value.1) {
+            return;
+        }
+        match value.0.as_ref() {
+            Expression::Found(lookup, _) => {
+                if !found.contains(lookup) {
+                    found.push(lookup.clone());
+                }
+            }
+            Expression::Alias { value, .. } | Expression::GroupAggregate(value) => walk(value, found, seen),
+            Expression::Value(_, parts) | Expression::Native(_, parts) => {
+                for part in parts {
+                    walk(part, found, seen);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(value, found, &mut HashSet::new());
+}
+
+/// Whether a lookup extends the rows `alias` without changing them: found
+/// by keys computed totally on those rows, possibly through other such
+/// lookups (a chain). Each lookup is decided once.
+fn eligible(lookup: &Arc<Lookup>, alias: &str, known: &mut HashMap<Arc<Lookup>, bool>) -> bool {
+    if let Some(&decided) = known.get(lookup) {
+        return decided;
+    }
+    let decided = match &lookup.kind {
+        LookupKind::Single => true,
+        LookupKind::Keys { keys, inner: false } => keys.iter().all(|key| {
+            let probe = &key.probe;
+            if let Some(column) = probe.as_column() {
+                return column.relation == alias;
+            }
+            let mut dependencies = Vec::new();
+            direct_lookups(probe, &mut dependencies);
+            let mut local = true;
+            probe.visit_columns_outside_lookups(&mut |column| local &= column.relation == alias);
+            local
+                && dependencies.iter().all(|dependency| eligible(dependency, alias, known))
+                && probe.physical() != PhysicalType::Variant
+                && !probe.row_may_raise()
+                && !probe.contains_window()
+                && !probe.contains_group_aggregate()
+        }),
+        _ => false,
+    };
+    known.insert(lookup.clone(), decided);
+    decided
+}
+
 /// The lookups found from the rows `alias` of `select`.
 fn uses(select: &Select, alias: &str) -> LookupUses {
     let mut uses = LookupUses::new();
+    let mut known = HashMap::new();
     select.visit_expressions(|value| {
         value.visit_found(&mut |lookup, column| {
             // A probe that needs another row operator or a guard stays where
             // its dependencies and demand are available. A no-key aggregate
             // is one row, so reading its result preserves the population too.
-            let eligible = match &lookup.kind {
-                LookupKind::Single => true,
-                LookupKind::Keys { keys, inner: false } => keys.iter().all(|key| {
-                    let probe = &key.probe;
-                    if let Some(column) = probe.as_column() {
-                        return column.relation == alias;
-                    }
-                    let mut local = true;
-                    probe.visit_columns(&mut |column| local &= column.relation == alias);
-                    local
-                        && probe.physical() != PhysicalType::Variant
-                        && !probe.row_may_raise()
-                        && !probe.reads_lookup()
-                        && !probe.contains_window()
-                        && !probe.contains_group_aggregate()
-                }),
-                _ => false,
-            };
-            if eligible {
+            if eligible(lookup, alias, &mut known) {
                 uses.entry(lookup.clone())
                     .or_default()
                     .insert((column.name.clone(), column.physical));
