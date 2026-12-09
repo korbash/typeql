@@ -53,6 +53,13 @@ impl fmt::Display for Sql {
             Expression::Literal(value) => value.fmt(out),
             Expression::Parameter { name, .. } => write!(out, ":{name}"),
             Expression::Native(op, parts) => op.print(parts, out),
+            // A column under its own name needs no alias.
+            Expression::Alias { name, value }
+                if matches!(value.0.as_ref(), Expression::Column(column)
+                    if !column.relation.is_empty() && column.name == *name) =>
+            {
+                value.fmt(out)
+            }
             Expression::Alias { name, value } => write!(out, "{value} AS {}", quote(name)),
             Expression::AllColumns(relation) => write!(out, "{}.*", quote(relation)),
             Expression::GroupAggregate(value) => value.fmt(out),

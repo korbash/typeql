@@ -226,19 +226,24 @@ struct Translate;
 /// as in Snowflake. Generated SQL qualifies every input column, so a bare
 /// identifier naming an alias of the same select is a lateral reference.
 fn expand_lateral_aliases(query: &mut Query) {
+    let mut outputs = BTreeMap::<String, Vec<String>>::new();
     if let Some(with) = &mut query.with {
         let mut expanded = Vec::with_capacity(with.cte_tables.len());
         for mut cte in with.cte_tables.drain(..) {
-            if let Some((chain, body)) = lateral_chain(&cte.alias.name.value, &cte.query) {
+            if let Some((chain, body)) = lateral_chain(&cte.alias.name.value, &cte.query, &outputs) {
+                for link in &chain {
+                    outputs.insert(link.alias.name.value.clone(), output_names(&link.query, &outputs));
+                }
                 expanded.extend(chain);
                 *cte.query = body;
             }
+            outputs.insert(cte.alias.name.value.clone(), output_names(&cte.query, &outputs));
             expanded.push(cte);
         }
         with.cte_tables = expanded;
     }
     // The chain reads only the body, order and limit of the result.
-    if let Some((chain, body)) = lateral_chain("__lateral_result", query) {
+    if let Some((chain, body)) = lateral_chain("__lateral_result", query, &outputs) {
         let with = query.with.as_mut().expect("a result with lateral aliases reads a CTE");
         with.cte_tables.extend(chain);
         query.body = body.body;
@@ -249,7 +254,63 @@ fn expand_lateral_aliases(query: &mut Query) {
 
 /// The CTEs that compute the lateral aliases of `query` and the select
 /// that replaces it, reading the last of them.
-fn lateral_chain(name: &str, query: &Query) -> Option<(Vec<Cte>, Query)> {
+/// The relations a select reads, by the alias it gives them.
+fn select_inputs(select: &Select) -> BTreeMap<String, String> {
+    let mut inputs = BTreeMap::new();
+    let mut add = |factor: &TableFactor| {
+        if let TableFactor::Table { name, alias, .. } = factor {
+            let relation = name.0.last().map(|part| part.to_string().trim_matches('"').to_owned()).unwrap_or_default();
+            let alias = alias.as_ref().map(|alias| alias.name.value.clone()).unwrap_or_else(|| relation.clone());
+            inputs.insert(alias, relation);
+        }
+    };
+    for table in &select.from {
+        add(&table.relation);
+        for join in &table.joins {
+            add(&join.relation);
+        }
+    }
+    inputs
+}
+
+/// The ordered output names of a query whose inputs' outputs are known.
+fn output_names(query: &Query, outputs: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut body = query.body.as_ref();
+    while let SetExpr::SetOperation { left, .. } = body {
+        body = left;
+    }
+    let SetExpr::Select(select) = body else {
+        return Vec::new();
+    };
+    select_items(select, outputs).into_iter().flat_map(|items| items.into_iter().map(|(name, _)| name)).collect()
+}
+
+/// The named values of a select's projection: an alias, a qualified column
+/// under its own name, or each output of a CTE read by `alias.*`. `None` for another
+/// form, which no emulation may skip silently.
+fn select_items(select: &Select, outputs: &BTreeMap<String, Vec<String>>) -> Option<Vec<(String, Expr)>> {
+    let inputs = select_inputs(select);
+    let mut items = Vec::new();
+    for item in &select.projection {
+        match item {
+            SelectItem::ExprWithAlias { expr, alias } => items.push((alias.value.clone(), expr.clone())),
+            SelectItem::UnnamedExpr(expr @ Expr::CompoundIdentifier(parts)) => {
+                items.push((parts.last()?.value.clone(), expr.clone()))
+            }
+            SelectItem::QualifiedWildcard(SelectItemQualifiedWildcardKind::ObjectName(name), _) => {
+                let alias = name.0.last()?.to_string().trim_matches('"').to_owned();
+                for column in outputs.get(inputs.get(&alias)?)? {
+                    let parts = vec![Ident::with_quote('"', alias.clone()), Ident::with_quote('"', column.clone())];
+                    items.push((column.clone(), Expr::CompoundIdentifier(parts)));
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(items)
+}
+
+fn lateral_chain(name: &str, query: &Query, outputs: &BTreeMap<String, Vec<String>>) -> Option<(Vec<Cte>, Query)> {
     let select = match query.body.as_ref() {
         SetExpr::Select(select) => select,
         branches => {
@@ -266,14 +327,26 @@ fn lateral_chain(name: &str, query: &Query) -> Option<(Vec<Cte>, Query)> {
             return None;
         }
     };
-    let items = select
-        .projection
-        .iter()
-        .map(|item| match item {
-            SelectItem::ExprWithAlias { expr, alias } => Some((alias.value.clone(), expr)),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let Some(owned) = select_items(select, outputs) else {
+        // A lateral reference is a bare name of another item; a select of
+        // another form must read none, or its emulation would be skipped.
+        let aliases = select
+            .projection
+            .iter()
+            .filter_map(|item| match item {
+                SelectItem::ExprWithAlias { alias, .. } => Some(alias.value.clone()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let _ = visit_expressions(&select.projection, |value| {
+            if let Expr::Identifier(ident) = value {
+                assert!(!aliases.contains(&ident.value), "lateral alias beside an unsupported select item: {select}");
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        return None;
+    };
+    let items = owned.iter().map(|(name, value)| (name.clone(), value)).collect::<Vec<_>>();
     let aliases = items.iter().map(|(name, _)| name.as_str()).collect::<BTreeSet<_>>();
     fn bare(value: &Expr, aliases: &BTreeSet<&str>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
@@ -1533,12 +1606,19 @@ impl Profile {
                     self.count("clause", "distinct");
                 }
                 for item in &select.projection {
-                    if let SelectItem::ExprWithAlias { alias, expr } = item {
-                        self.count("alias", &alias.value);
-                        if let Expr::CompoundIdentifier(parts) = expr {
-                            if let Some(column) = parts.last() {
-                                self.count("projection", &column.value);
-                            }
+                    // A column printed without `AS` keeps its own name.
+                    let (alias, expr) = match item {
+                        SelectItem::ExprWithAlias { alias, expr } => (alias.value.as_str(), expr),
+                        SelectItem::UnnamedExpr(expr @ Expr::CompoundIdentifier(parts)) => match parts.last() {
+                            Some(last) => (last.value.as_str(), expr),
+                            None => continue,
+                        },
+                        _ => continue,
+                    };
+                    self.count("alias", alias);
+                    if let Expr::CompoundIdentifier(parts) = expr {
+                        if let Some(column) = parts.last() {
+                            self.count("projection", &column.value);
                         }
                     }
                 }
@@ -1630,11 +1710,17 @@ impl Visitor for Profile {
         if let Some(with) = &query.with {
             self.ctes += with.cte_tables.len();
             for cte in &with.cte_tables {
-                if cte.alias.name.value.ends_with("_members") {
-                    self.count("stage", "members");
-                }
-                if cte.alias.name.value.ends_with("_candidates") {
-                    self.count("stage", "candidates");
+                // The kind of a stage is the meaning its CTE is named by,
+                // with or without a numeric suffix.
+                let name = cte.alias.name.value.as_str();
+                let stem = match name.rsplit_once('_') {
+                    Some((stem, counter)) if !counter.is_empty() && counter.bytes().all(|byte| byte.is_ascii_digit()) => stem,
+                    _ => name,
+                };
+                for kind in ["members", "candidates"] {
+                    if stem == kind || stem.ends_with(&format!("_{kind}")) {
+                        self.count("stage", kind);
+                    }
                 }
             }
         }
@@ -2254,8 +2340,19 @@ fn check_profile(query: &Json, sql: &str, parsed: &Profile) {
     }
 }
 
-fn seeded(tables: &Json) -> Connection {
+/// A connection where a double-quoted name is only an identifier: SQLite
+/// would otherwise read an unresolved one as a string literal, so a form the
+/// emulation misses gives silently wrong rows instead of an error.
+fn strict_connection() -> Connection {
+    use rusqlite::config::DbConfig;
     let db = Connection::open_in_memory().unwrap();
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false).unwrap();
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false).unwrap();
+    db
+}
+
+fn seeded(tables: &Json) -> Connection {
+    let db = strict_connection();
     register(&db);
     let mut schemas = BTreeSet::new();
     for t in list(tables) {
@@ -2543,7 +2640,8 @@ impl Visitor for InlineReads {
         if let Some(with) = &query.with {
             for cte in &with.cte_tables {
                 let name = &cte.alias.name.value;
-                let Some((_, identity)) = name.split_once("_read_") else {
+                // An inline catalog read keeps its binding identity in its name.
+                let Some(identity) = name.strip_prefix("read_").or_else(|| name.split_once("_read_").map(|(_, identity)| identity)) else {
                     continue;
                 };
                 fn literal(body: &SetExpr) -> bool {
@@ -2916,7 +3014,7 @@ mod tests {
     }
 
     fn run(sql: &str) -> Result<Vec<Json>, String> {
-        let db = Connection::open_in_memory().unwrap();
+        let db = strict_connection();
         register(&db);
         let sql = translate(sql, &json!([]), &json!({}));
         let mut statement = db.prepare(&sql).map_err(|e| e.to_string())?;
@@ -2968,7 +3066,7 @@ mod tests {
                 ControlFlow::Continue(())
             }
         }
-        let db = Connection::open_in_memory().unwrap();
+        let db = strict_connection();
         let mut materialized = Vec::new();
         let mut inlined = Vec::new();
         for depth in [4, 8, 12] {

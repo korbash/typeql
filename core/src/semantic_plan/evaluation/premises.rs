@@ -128,6 +128,70 @@ impl Interval {
     }
 }
 
+/// A comparison of a truncated instant with a literal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TruncationTest {
+    Equal,
+    Greater,
+    GreaterEqual,
+    Less,
+    LessEqual,
+}
+
+/// The raw instants whose UTC truncation to `unit` passes `test` against
+/// `literal`: a half-open range `[lower, upper)` with optional ends. Exact
+/// for any instant, since truncation is monotone and idempotent:
+/// `trunc(t) <= t < next(trunc(t))`. A NULL instant fails both sides alike.
+/// `None` where no range is exact: equality with an unaligned literal (never
+/// TRUE), or an end beyond the calendar.
+pub(crate) fn truncation_preimage(
+    unit: crate::semantic_plan::dates::Unit,
+    test: TruncationTest,
+    literal: chrono::DateTime<chrono::Utc>,
+) -> Option<(Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>)> {
+    use crate::semantic_plan::dates::Unit;
+    use chrono::{Datelike, Duration, Months, NaiveDate, TimeZone, Timelike, Utc};
+    let truncate = |at: chrono::DateTime<Utc>| -> Option<chrono::DateTime<Utc>> {
+        let day = |date: NaiveDate| Some(Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0)?));
+        let date = at.date_naive();
+        match unit {
+            Unit::Second => at.with_nanosecond(0),
+            Unit::Minute => at.with_nanosecond(0)?.with_second(0),
+            Unit::Hour => at.with_nanosecond(0)?.with_second(0)?.with_minute(0),
+            Unit::Day => day(date),
+            Unit::Week => day(date - Duration::days(date.weekday().num_days_from_monday().into())),
+            Unit::Month => day(date.with_day(1)?),
+            Unit::Quarter => day(NaiveDate::from_ymd_opt(date.year(), (date.month0() / 3) * 3 + 1, 1)?),
+            Unit::Year => day(NaiveDate::from_ymd_opt(date.year(), 1, 1)?),
+        }
+    };
+    let next = |start: chrono::DateTime<Utc>| -> Option<chrono::DateTime<Utc>> {
+        let end = match unit {
+            Unit::Second => start + Duration::seconds(1),
+            Unit::Minute => start + Duration::minutes(1),
+            Unit::Hour => start + Duration::hours(1),
+            Unit::Day => start + Duration::days(1),
+            Unit::Week => start + Duration::days(7),
+            Unit::Month => start.checked_add_months(Months::new(1))?,
+            Unit::Quarter => start.checked_add_months(Months::new(3))?,
+            Unit::Year => start.checked_add_months(Months::new(12))?,
+        };
+        (end.year() <= 9999).then_some(end)
+    };
+    let start = truncate(literal)?;
+    let aligned = start == literal;
+    // The least aligned instant not below the literal.
+    let ceil = || if aligned { Some(start) } else { next(start) };
+    Some(match test {
+        TruncationTest::Equal if aligned => (Some(start), Some(next(start)?)),
+        TruncationTest::Equal => return None,
+        TruncationTest::GreaterEqual => (Some(ceil()?), None),
+        TruncationTest::Greater => (Some(next(start)?), None),
+        TruncationTest::Less => (None, Some(ceil()?)),
+        TruncationTest::LessEqual => (None, Some(next(start)?)),
+    })
+}
+
 /// What a filter predicate proves about every fact that passes it.
 #[derive(Default)]
 pub(crate) struct Premise {
@@ -267,5 +331,48 @@ mod tests {
         let text = Type::builtin(crate::semantic_plan::identity::BuiltinKind::String);
         let word = |value: &str| text.literal(&Datum::String(value.into())).unwrap();
         assert_eq!(literal_order(&word("a"), &word("b")), None);
+    }
+}
+
+#[cfg(test)]
+mod truncation_tests {
+    use super::{truncation_preimage, TruncationTest as T};
+    use crate::semantic_plan::dates::Unit;
+
+    fn at(text: &str) -> chrono::DateTime<chrono::Utc> {
+        crate::temporal::utc_instant(text).unwrap()
+    }
+
+    fn range(unit: Unit, test: T, literal: &str) -> Option<(Option<String>, Option<String>)> {
+        let show = |end: Option<chrono::DateTime<chrono::Utc>>| end.map(|end| end.to_rfc3339());
+        truncation_preimage(unit, test, at(literal)).map(|(lower, upper)| (show(lower), show(upper)))
+    }
+
+    fn end(text: &str) -> Option<String> {
+        Some(at(text).to_rfc3339())
+    }
+
+    #[test]
+    fn a_truncated_instant_compared_with_a_literal_is_a_range_of_raw_instants() {
+        assert_eq!(range(Unit::Day, T::Equal, "2024-02-29"), Some((end("2024-02-29"), end("2024-03-01"))));
+        assert_eq!(range(Unit::Month, T::Equal, "2024-02-01"), Some((end("2024-02-01"), end("2024-03-01"))));
+        assert_eq!(range(Unit::Year, T::Equal, "2023-01-01"), Some((end("2023-01-01"), end("2024-01-01"))));
+        assert_eq!(range(Unit::Quarter, T::Equal, "2024-10-01"), Some((end("2024-10-01"), end("2025-01-01"))));
+        // 2024-02-26 is a Monday.
+        assert_eq!(range(Unit::Week, T::Equal, "2024-02-26"), Some((end("2024-02-26"), end("2024-03-04"))));
+        assert_eq!(range(Unit::Week, T::Equal, "2024-02-27"), None);
+        assert_eq!(range(Unit::Day, T::Equal, "2024-02-29T00:30:00Z"), None);
+        assert_eq!(range(Unit::Day, T::GreaterEqual, "2024-02-29"), Some((end("2024-02-29"), None)));
+        assert_eq!(range(Unit::Day, T::Greater, "2024-02-28"), Some((end("2024-02-29"), None)));
+        assert_eq!(range(Unit::Day, T::Less, "2024-03-01"), Some((None, end("2024-03-01"))));
+        assert_eq!(range(Unit::Day, T::LessEqual, "2024-02-28"), Some((None, end("2024-02-29"))));
+        // An unaligned literal: the least aligned instant above it.
+        assert_eq!(range(Unit::Hour, T::Less, "2024-02-29T00:30:00Z"), Some((None, end("2024-02-29T01:00:00Z"))));
+        assert_eq!(range(Unit::Hour, T::GreaterEqual, "2024-02-29T00:30:00Z"), Some((end("2024-02-29T01:00:00Z"), None)));
+        assert_eq!(range(Unit::Hour, T::Greater, "2024-02-29T00:30:00Z"), Some((end("2024-02-29T01:00:00Z"), None)));
+        assert_eq!(range(Unit::Hour, T::LessEqual, "2024-02-29T00:30:00Z"), Some((None, end("2024-02-29T01:00:00Z"))));
+        assert_eq!(range(Unit::Month, T::LessEqual, "2024-01-31"), Some((None, end("2024-02-01"))));
+        // No end beyond the calendar.
+        assert_eq!(range(Unit::Year, T::Equal, "9999-01-01"), None);
     }
 }

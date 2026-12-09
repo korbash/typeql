@@ -1540,12 +1540,18 @@ fn universal_literal_formulas_are_source_free_and_nominal_formulas_retain_their_
         panic!("null constant must not need a physical source")
     })
     .unwrap();
+    // Every relation it reads is one of its CTEs: no physical source.
+    let ctes = graph
+        .sql
+        .lines()
+        .filter_map(|line| line.strip_suffix(" AS (").map(str::to_owned))
+        .collect::<Vec<_>>();
     assert!(
         graph
             .sql
             .lines()
-            .filter(|line| line.trim_start().starts_with("FROM "))
-            .all(|line| line.contains("\"__typeql_")),
+            .filter_map(|line| line.trim_start().strip_prefix("FROM "))
+            .all(|from| ctes.iter().any(|cte| from.starts_with(cte.as_str()))),
         "{}",
         graph.sql
     );

@@ -3,6 +3,8 @@ use super::{numbered_name, PhysicalType, Result};
 use crate::formula::{Operator, Window};
 #[path = "relation/scalar_nodes.rs"]
 mod scalar_nodes;
+#[path = "relation/facts.rs"]
+mod facts;
 pub(super) use scalar_nodes::{Binary, Call, FormatMask, Literal, NativeOp, Unary};
 #[path = "relation/lookup.rs"]
 mod lookup;
@@ -756,26 +758,9 @@ impl Sql {
     }
 
     pub(super) fn case(branches: impl IntoIterator<Item = (Self, Self)>, fallback: Self) -> Self {
-        fn carrier(value: &Sql) -> &Sql {
-            match value.0.as_ref() {
-                Expression::Value(ValueOp::Scalar { .. }, parts) => carrier(&parts[0]),
-                _ => value,
-            }
-        }
         let branches = branches.into_iter().collect::<Vec<_>>();
         if branches.iter().all(|(_, value)| value == &fallback) {
             return fallback;
-        }
-        // Restricting a scalar by its own presence leaves that scalar.
-        // Composite identities still need their separate row witness.
-        if fallback.is_literal_null() {
-            if let [(when, then)] = branches.as_slice() {
-                if let Expression::Value(ValueOp::IsNull(true), parts) = carrier(when).0.as_ref() {
-                    if carrier(&parts[0]) == carrier(then) {
-                        return then.clone();
-                    }
-                }
-            }
         }
         Self::value(
             ValueOp::Case,
@@ -850,6 +835,14 @@ impl Sql {
 
     pub(super) fn group_aggregate(self) -> Self {
         Self::new(Expression::GroupAggregate(self))
+    }
+
+    /// The value of an aliased item.
+    fn unaliased(&self) -> &Self {
+        match self.0.as_ref() {
+            Expression::Alias { value, .. } => value,
+            _ => self,
+        }
     }
 
     fn output_name(&self) -> Option<&str> {
@@ -2647,12 +2640,7 @@ pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &
     let (ctes, query) = merge_projections(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
     // After merged projections have brought literal columns to their readers.
-    let mut simplifier = simplify::Simplifier::default();
-    let ctes = ctes
-        .into_iter()
-        .map(|(name, query)| Ok((name, simplifier.query(&query)?)))
-        .collect::<Result<Vec<_>>>()?;
-    let query = simplifier.query(&query)?;
+    let (ctes, query) = facts::simplify_with_facts(ctes, query)?;
     // A key or value the simplifier reduced to a column can leave a copy.
     let (ctes, query) = read_through_copies(ctes, query);
     let (ctes, query) = share::share_physical_expressions(ctes, query)?;
@@ -2679,7 +2667,162 @@ pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &
     for (_, input) in &normalized {
         input.validate_joins()?;
     }
+    let (normalized, query) = assign_names(normalized, query);
+    let (normalized, query) = star_projections(normalized, query);
     printer::print_query(&normalized, &query)
+}
+
+/// The one naming pass before printing: CTE names say what the CTE holds
+/// instead of the planner's unique internal names (`__typeql_<n>_<hint>`).
+/// A table read is named by its table, an inline catalog read keeps its
+/// binding identity, any other CTE by its hint; equal names get a numeric
+/// suffix in the order of definition. The renaming is one-to-one, so it
+/// changes no reference. `ctes` is in reverse dependency order.
+fn assign_names(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
+    fn hint(name: &str) -> String {
+        let mut hint = name.strip_prefix("__typeql_").unwrap_or(name);
+        if let Some((counter, rest)) = hint.split_once('_') {
+            if !counter.is_empty() && counter.bytes().all(|byte| byte.is_ascii_digit()) {
+                hint = rest;
+            }
+        }
+        // A read's binding identity is not a counter.
+        if hint.starts_with("read_") {
+            return hint.to_owned();
+        }
+        if let Some((rest, counter)) = hint.rsplit_once('_') {
+            if !counter.is_empty() && counter.bytes().all(|byte| byte.is_ascii_digit()) && !rest.is_empty() {
+                hint = rest;
+            }
+        }
+        hint.to_owned()
+    }
+    fn table(query: &Query) -> Option<String> {
+        let Node::Select(select) = query.0.as_ref() else {
+            return None;
+        };
+        let Some(From { relation: RelationRef::Table(table), .. }) = &select.from else {
+            return None;
+        };
+        let last = table.rsplit('.').next()?.trim_matches('"');
+        (!last.is_empty()).then(|| last.to_owned())
+    }
+    // A CTE name equal to a table read without its database would shadow
+    // that table in later CTEs: physical names are taken in advance.
+    let mut taken = HashSet::new();
+    for query in ctes.iter().map(|(_, query)| query).chain([&output]) {
+        query.rewrite_selects(&mut |select| {
+            let tables = select
+                .from
+                .iter()
+                .chain(select.joins.iter().map(JoinClause::target))
+                .filter_map(|input| match &input.relation {
+                    RelationRef::Table(table) => Some(table.clone()),
+                    _ => None,
+                });
+            for table in tables {
+                taken.extend(table.split('.').map(|part| part.trim_matches('"').to_owned()));
+                taken.insert(table);
+            }
+            select.query()
+        });
+    }
+    let mut names = HashMap::<String, String>::new();
+    for (name, query) in ctes.iter().rev() {
+        let mut wanted = hint(name);
+        if wanted.starts_with("read_") {
+            if let Some(table) = table(query) {
+                wanted = table.to_lowercase();
+            }
+        }
+        let mut display = wanted.clone();
+        let mut next = 1;
+        while !taken.insert(display.clone()) {
+            next += 1;
+            display = format!("{wanted}_{next}");
+        }
+        names.insert(name.clone(), display);
+    }
+    let rename = |query: &Query| {
+        // A CTE read without an alias is qualified by its name: keep that
+        // name as the alias so its columns read the same relation.
+        query
+            .rewrite_selects(&mut |mut select| {
+                let mut keep = |from: &mut From| {
+                    if let (RelationRef::Cte(name), None) = (&from.relation, &from.alias) {
+                        if names.contains_key(name) {
+                            from.alias = Some(name.clone());
+                        }
+                    }
+                };
+                select.from.iter_mut().for_each(&mut keep);
+                for join in &mut select.joins {
+                    match join {
+                        JoinClause::Cross(from)
+                        | JoinClause::Role(from)
+                        | JoinClause::Equal { target: from, .. }
+                        | JoinClause::Temporal { target: from, .. } => keep(from),
+                    }
+                }
+                select.query()
+            })
+            .map_ctes(&|name| names.get(name).map(|display| RelationRef::Cte(display.clone())))
+    };
+    let ctes = ctes
+        .into_iter()
+        .map(|(name, query)| (names[&name].clone(), rename(&query)))
+        .collect();
+    (ctes, rename(&output))
+}
+
+/// A select whose projection starts with every output of its input CTE,
+/// in order and under the same names, reads them as `p.*`. Only over a CTE
+/// (a physical table's columns are not fully known), never in a grouped or
+/// distinct select, and only when no later item repeats one of the names.
+/// The last step before printing: it changes the text, not a column.
+fn star_projections(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
+    let outputs = ctes
+        .iter()
+        .filter_map(|(name, query)| {
+            let names = query.output_names()?.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            Some((name.clone(), names))
+        })
+        .collect::<HashMap<_, _>>();
+    let starred = |query: &Query| {
+        query.rewrite_selects(&mut |mut select| {
+            let grouped = select.distinct
+                || select.clauses.iter().any(|clause| {
+                    matches!(clause, Clause::Group(_) | Clause::GroupingSets { .. })
+                })
+                || select.projection.iter().any(Sql::contains_group_aggregate);
+            let Some(From { relation: RelationRef::Cte(input), alias }) = &select.from else {
+                return select.query();
+            };
+            let alias = alias.clone().unwrap_or_else(|| input.clone());
+            let Some(names) = outputs.get(input).filter(|names| !names.is_empty()) else {
+                return select.query();
+            };
+            let leading = select.projection.len() >= names.len()
+                && select.projection.iter().zip(names).all(|(item, name)| {
+                    item.output_name() == Some(name.as_str())
+                        && matches!(item.unaliased().0.as_ref(), Expression::Column(column)
+                            if column.relation == alias && column.name == *name)
+                });
+            let repeated = select.projection[names.len().min(select.projection.len())..]
+                .iter()
+                .any(|item| item.output_name().is_some_and(|other| names.iter().any(|name| name == other)));
+            if grouped || !leading || repeated {
+                return select.query();
+            }
+            select.projection.splice(..names.len(), [Sql::all_columns(&alias)]);
+            select.query()
+        })
+    };
+    let ctes = ctes.into_iter().map(|(name, query)| {
+        let query = starred(&query);
+        (name, query)
+    }).collect();
+    (ctes, starred(&output))
 }
 
 #[cfg(test)]

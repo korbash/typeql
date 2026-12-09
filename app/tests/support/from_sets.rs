@@ -2030,7 +2030,8 @@ return out
     let shape = sql_execution::profile(&sql);
     assert!(shape.occurrences("function:SUM") == 0, "{sql}");
     assert!(
-        shape.occurrences("date_add:day:1") > 0 && shape.occurrences("function:DATE_TRUNC") == 0,
+        // A UTC day of a raw instant is a range of it: nothing is truncated per row.
+        shape.occurrences("function:DATE_TRUNC") == 0,
         "{sql}"
     );
     assert_eq!(

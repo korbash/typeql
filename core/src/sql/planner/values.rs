@@ -832,12 +832,8 @@ impl Planner<'_> {
         operator: Operator,
         rows: RowsId,
     ) -> Result<Value> {
-        if operator == Operator::Equal {
-            for (day, target) in [(left, right), (right, left)] {
-                if let Some(range) = self.utc_day_range(formula, day, target, rows)? {
-                    return Ok(Value::plain(range));
-                }
-            }
+        if let Some((_, range)) = self.truncation_range(formula, left, right, operator, rows)? {
+            return Ok(Value::plain(range));
         }
         let left = self.expr(formula, left, rows)?;
         let right = self.expr(formula, right, rows)?;
@@ -872,60 +868,161 @@ impl Planner<'_> {
         Ok((formula, expr))
     }
 
-    /// `instant:to_day() = day` as a range of instants on that UTC day.
-    fn utc_day_range(
+    /// `instant:to_unit() operator literal` as the range of instants whose
+    /// UTC truncation passes it (`truncation_preimage`): exact, the same in
+    /// three-valued logic. Returns the receiver instant's expression with
+    /// the range over it; `None` where the comparison is not of that form or
+    /// no range is exact (`<>`, an unaligned equality, text parsed as a day).
+    fn truncation_range(
         &mut self,
         formula: &CellFormula,
-        day: &Expr,
-        target: &Expr,
+        left: &Expr,
+        right: &Expr,
+        operator: Operator,
+        rows: RowsId,
+    ) -> Result<Option<((CellFormula, Expr), Sql)>> {
+        use crate::semantic_plan::evaluation::{truncation_preimage, TruncationTest as T};
+        let flipped = |test: T| match test {
+            T::Greater => T::Less,
+            T::GreaterEqual => T::LessEqual,
+            T::Less => T::Greater,
+            T::LessEqual => T::GreaterEqual,
+            T::Equal => T::Equal,
+        };
+        let test = match operator {
+            Operator::Equal => T::Equal,
+            Operator::Greater => T::Greater,
+            Operator::GreaterEqual => T::GreaterEqual,
+            Operator::Less => T::Less,
+            Operator::LessEqual => T::LessEqual,
+            _ => return Ok(None),
+        };
+        for (truncated, literal, test) in [(left, right, test), (right, left, flipped(test))] {
+            let Some((instant_formula, unit, instant)) = self.truncation(formula, truncated)? else {
+                continue;
+            };
+            let Some(literal) = self.instant_literal(formula, literal)? else {
+                continue;
+            };
+            let Some((lower, upper)) = truncation_preimage(unit, test, literal) else {
+                return Ok(None);
+            };
+            let field = self.sql(&instant_formula, &instant, rows)?;
+            // An end in the receiver's own type: a day receiver meets a
+            // midnight as a date, anything else as a widened instant.
+            let bound = |operator, end: chrono::DateTime<chrono::Utc>| -> Result<Sql> {
+                use chrono::Timelike;
+                let midnight = end.num_seconds_from_midnight() == 0 && end.nanosecond() == 0;
+                if field.physical() == PhysicalType::Date && midnight {
+                    let day = end.format("%Y-%m-%d").to_string();
+                    let literal = scalar::date_literal(&Sql::text(&day), &crate::datum::Datum::String(day.clone()))
+                        .ok_or_else(|| crate::CoreError::Internal("a calendar day literal".into()))?;
+                    return Ok(Sql::binary(operator, &field, literal, false));
+                }
+                let stamp = scalar::timestamp_literal(&end.format("%Y-%m-%dT%H:%M:%S%.f+00:00").to_string());
+                let (left, right) = scalar_pair(field.clone(), stamp)?;
+                Ok(Sql::binary(operator, left, right, false))
+            };
+            if !matches!(field.physical(), PhysicalType::Date | PhysicalType::Timestamp) {
+                return Ok(None);
+            }
+            let bounds = lower
+                .map(|lower| bound(Operator::GreaterEqual, lower))
+                .into_iter()
+                .chain(upper.map(|upper| bound(Operator::Less, upper)))
+                .collect::<Result<Vec<_>>>()?;
+            return Ok(Some(((instant_formula, instant), Sql::predicates(true, true, bounds))));
+        }
+        Ok(None)
+    }
+
+    /// The raw instant behind `predicate` when it compares a truncation of
+    /// `raw:to_timezone(zone)` with a literal: the range over `raw` that
+    /// every row passing the predicate satisfies. Only implied (a NULL or
+    /// invalid zone makes the predicate NULL where the range holds), so it is
+    /// a conjunct added beside the predicate of a filter, never a value.
+    pub(super) fn implied_raw_range(
+        &mut self,
+        formula: &CellFormula,
+        predicate: &Expr,
         rows: RowsId,
     ) -> Result<Option<Sql>> {
-        let (day_formula, day) = self.resolved(formula, day)?;
-        let (_, target) = self.resolved(formula, target)?;
-        let (Expr::Node(day), Expr::Node(target)) = (&day, &target) else {
+        let (formula, predicate) = self.resolved(formula, predicate)?;
+        let Expr::Node(node) = &predicate else {
             return Ok(None);
         };
-        let (
-            ExpressionKind::Call { name, arguments },
-            ExpressionKind::Call {
-                name: cast,
-                arguments: date,
-            },
-        ) = (&day.kind, &target.kind)
+        let ExpressionKind::Compare { left, right, operator } = &node.kind else {
+            return Ok(None);
+        };
+        let Some(((instant_formula, instant), range)) =
+            self.truncation_range(&formula, left, right, *operator, rows)?
         else {
             return Ok(None);
         };
-        let ([instant], [date], "utc_period_day", "cast_date") = (
-            arguments.as_slice(),
-            date.as_slice(),
-            name.as_str(),
-            cast.as_str(),
-        ) else {
+        let (raw_formula, zoned) = self.resolved(&instant_formula, &instant)?;
+        let Expr::Node(zoned) = &zoned else {
             return Ok(None);
         };
-        let Expr::Node(date) = date else {
+        let ExpressionKind::Call { name, arguments } = &zoned.kind else {
             return Ok(None);
         };
-        let ExpressionKind::Literal {
-            value: crate::datum::Datum::String(date),
-        } = &date.kind
-        else {
+        let ("convert_timezone", [raw, _]) = (name.as_str(), arguments.as_slice()) else {
             return Ok(None);
         };
-        let start = scalar::timestamp_literal(&format!("{date}T00:00:00+00:00"));
-        let field = self.sql(&day_formula, instant, rows)?;
-        let end = Sql::call(
-            Call::DateAdd,
-            [Sql::text("day"), Sql::int(1), start.clone()],
-        );
-        Ok(Some(Sql::predicates(
-            true,
-            true,
-            [
-                Sql::binary(Operator::GreaterEqual, &field, start, false),
-                Sql::binary(Operator::Less, field, end, false),
-            ],
-        )))
+        let raw = raw.clone();
+        // The same bounds, over the raw instant instead of the zoned one.
+        let zoned = self.sql(&instant_formula, &instant, rows)?;
+        let raw = self.sql(&raw_formula, &raw, rows)?;
+        Ok(Some(range.rewrite(&mut |node| (*node == zoned).then(|| raw.clone()))))
+    }
+
+    /// `instant:to_unit()` as its unit and receiver instant.
+    fn truncation(
+        &mut self,
+        formula: &CellFormula,
+        expr: &Expr,
+    ) -> Result<Option<(CellFormula, crate::semantic_plan::dates::Unit, Expr)>> {
+        let (formula, expr) = self.resolved(formula, expr)?;
+        let Expr::Node(node) = &expr else {
+            return Ok(None);
+        };
+        let ExpressionKind::Call { name, arguments } = &node.kind else {
+            return Ok(None);
+        };
+        // A day read as the instant of its UTC midnight is the same instant.
+        if let ("utc_date", [day]) = (name.as_str(), arguments.as_slice()) {
+            return self.truncation(&formula, day);
+        }
+        let unit = match name.strip_prefix("utc_period_") {
+            Some(unit) => crate::semantic_plan::dates::Unit::parse(unit).ok(),
+            None => (name == "utc_week").then_some(crate::semantic_plan::dates::Unit::Week),
+        };
+        Ok(match (unit, arguments.as_slice()) {
+            (Some(unit), [instant]) => Some((formula, unit, instant.clone())),
+            _ => None,
+        })
+    }
+
+    /// A typed instant or day literal as its UTC instant.
+    fn instant_literal(
+        &mut self,
+        formula: &CellFormula,
+        expr: &Expr,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        let (_, expr) = self.resolved(formula, expr)?;
+        let Expr::Node(node) = &expr else {
+            return Ok(None);
+        };
+        let ExpressionKind::Call { name, arguments } = &node.kind else {
+            return Ok(None);
+        };
+        let ("cast_date" | "to_timestamp", [Expr::Node(text)]) = (name.as_str(), arguments.as_slice()) else {
+            return Ok(None);
+        };
+        let ExpressionKind::Literal { value: crate::datum::Datum::String(text) } = &text.kind else {
+            return Ok(None);
+        };
+        Ok(crate::temporal::utc_instant(text))
     }
 }
 

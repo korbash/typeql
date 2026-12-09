@@ -7,7 +7,7 @@ use crate::datum::Datum;
 use crate::model::{Column, StorageKind};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
-use crate::sql::relation::{Clause, From, NativeOp, Query, RelationRef, Select};
+use crate::sql::relation::{Clause, Expression, From, NativeOp, Query, RelationRef, Select};
 use crate::sql::{scalar::PhysicalType, Sql};
 use crate::storage::bindings::{columns, Contract, Storage};
 use crate::storage::{CellFormula, CellId};
@@ -242,10 +242,23 @@ impl Planner<'_> {
         // computed over its population before the filter, never in `WHERE`.
         let rows = self.before_window(scope.rows);
         let mut parts = Vec::new();
+        // Total ranges of a raw instant that the conjuncts imply: scan
+        // predicates beside them, whatever order the conjuncts keep.
+        let mut implied = Vec::new();
         for (formula, predicate) in &conjuncts {
             let condition = self.expr(formula, predicate, rows)?.sql;
-            let range = self.time_range(formula, predicate, &condition, rows)?;
-            parts.push((condition, range));
+            // The bounds of a range are separate conjuncts: each one is a
+            // scan predicate of the stored instant.
+            let terms = match condition.0.as_ref() {
+                Expression::Native(NativeOp::Predicates { and: true, .. }, terms)
+                    if !condition.row_may_raise() => terms.clone(),
+                _ => vec![condition],
+            };
+            implied.extend(self.implied_raw_range(formula, predicate, rows)?);
+            for term in terms {
+                let range = self.time_range(&term, rows);
+                parts.push((term, range));
+            }
         }
         // A total conjunct already enforced at the input is TRUE on every
         // fact of this population. Remove it before constructing the
@@ -271,6 +284,10 @@ impl Planner<'_> {
         {
             let condition = self.expr(formula, predicate, rows)?.sql;
             parts = vec![(condition, false)];
+        }
+        for term in implied {
+            let range = self.time_range(&term, rows);
+            parts.push((term, range));
         }
         for (mut condition, mut range) in parts {
             // SQL AND does not guard evaluation. An inner fallible filter
@@ -925,41 +942,35 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// Whether a filter condition compares a stored instant column of the
-    /// current read with a value that reads no column (`<`, `<=`, `>`,
-    /// `>=`), and reads no other row.
-    fn time_range(
-        &mut self,
-        formula: &CellFormula,
-        predicate: &crate::semantic_plan::Expr,
-        condition: &Sql,
-        rows: RowsId,
-    ) -> Result<bool> {
-        use crate::formula::{ExpressionKind, Operator};
+    /// Whether a condition bounds a stored instant of the current read by a
+    /// constant: a time range of its scan.
+    fn time_range(&self, condition: &Sql, rows: RowsId) -> bool {
+        use crate::{formula::Operator, sql::relation::Binary};
         if condition.reads_lookup() {
-            return Ok(false);
+            return false;
         }
-        let (formula, predicate) = self.resolved(formula, predicate)?;
-        let crate::semantic_plan::Expr::Node(node) = &predicate else {
-            return Ok(false);
-        };
-        let ExpressionKind::Compare {
-            operator:
-                Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual,
-            left,
-            right,
-        } = &node.kind
+        let Expression::Native(
+            NativeOp::Binary {
+                op:
+                    Binary::Operator(
+                        Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual,
+                    ),
+                ..
+            },
+            sides,
+        ) = condition.0.as_ref()
         else {
-            return Ok(false);
+            return false;
         };
-        let left = self.expr(&formula, left, rows)?.sql;
-        let right = self.expr(&formula, right, rows)?.sql;
-        let current = self.rows(rows).clone();
-        let alias = current.alias().map(str::to_owned);
+        let [left, right] = sides.as_slice() else {
+            return false;
+        };
+        let current = self.rows(rows);
+        let alias = current.alias();
         let stored = |value: &Sql| {
             value
                 .as_column()
-                .is_some_and(|column| Some(column.relation.as_str()) == alias.as_deref())
+                .is_some_and(|column| Some(column.relation.as_str()) == alias)
                 && value.physical() == PhysicalType::Timestamp
         };
         let free = super::layout::constant;
@@ -967,7 +978,7 @@ impl Planner<'_> {
             .bindings
             .iter()
             .any(|(_, binding)| matches!(binding, Binding::Read { .. }));
-        Ok(read && ((stored(&left) && free(&right)) || (stored(&right) && free(&left))))
+        read && ((stored(left) && free(right)) || (stored(right) && free(left)))
     }
 
     /// The selects over a recovered population: its rows, or the rows of

@@ -772,11 +772,12 @@ fn case(
     // A typed NULL fallback is only a type, and an arm of the same carrier
     // already gives it: `CASE` without `ELSE` is NULL of that type. Only for
     // carriers whose every value prints with the one SQL type of the cast; a
-    // decimal literal arm, for one, is a fixed-point number, not DECFLOAT.
+    // decimal literal arm is a fixed-point number, not DECFLOAT, and an
+    // integer or text arm gives its own precision or length.
     let one_sql_type = |physical| {
         matches!(
             physical,
-            PhysicalType::Bool | PhysicalType::Int | PhysicalType::Text | PhysicalType::Date
+            PhysicalType::Bool | PhysicalType::Date
         )
     };
     let fallback = match fallback {
@@ -963,12 +964,12 @@ mod tests {
 
     #[test]
     fn a_typed_null_fallback_given_by_an_arm_is_not_printed() {
-        let code = Sql::column("t", "code", PhysicalType::Int, true);
+        let day = Sql::column("t", "day", PhysicalType::Date, true);
         let flag = Sql::column("t", "flag", PhysicalType::Bool, true);
         let value = Sql::native_case(
             None,
-            [(flag, code)],
-            Some(crate::sql::scalar::typed_null(PhysicalType::Int)),
+            [(flag, day)],
+            Some(crate::sql::scalar::typed_null(PhysicalType::Date)),
         );
         let result = simplified(value, false);
         assert!(

@@ -314,68 +314,6 @@ impl Sql {
     }
 }
 
-/// A presence test that only restates where the value is null:
-/// `CASE WHEN x IS NOT NULL THEN y END` is `y` when `y` is `x`, or when `x`
-/// is a key column of the row a lookup finds and `y` a column of that row
-/// (null wherever no row is found).
-pub(in crate::sql) fn without_redundant_presence(value: &Sql) -> Sql {
-    fn bare(value: &Sql) -> &Sql {
-        match value.0.as_ref() {
-            Expression::Value(ValueOp::Scalar { .. }, parts) => bare(&parts[0]),
-            _ => value,
-        }
-    }
-    value.rewrite(&mut |node| {
-        let Expression::Value(ValueOp::Case, arms) = node.0.as_ref() else {
-            return None;
-        };
-        let [test, then, otherwise] = arms.as_slice() else {
-            return None;
-        };
-        if !otherwise.is_literal_null() {
-            return None;
-        }
-        let Expression::Value(ValueOp::IsNull(true), tested) = bare(test).0.as_ref() else {
-            return None;
-        };
-        let (tested, then_bare) = (bare(&tested[0]), bare(then));
-        let redundant = tested == then_bare
-            || match tested.0.as_ref() {
-                Expression::Found(lookup, key) => {
-                    matches!(&lookup.kind, LookupKind::Keys { keys, .. }
-                        if keys.iter().any(|joined| joined.column == key.name && !joined.null_safe))
-                        && null_without(then, lookup)
-                }
-                _ => false,
-            };
-        (redundant && then.physical() == node.physical()).then(|| then.clone())
-    })
-}
-
-/// Whether `value` is null wherever `lookup` finds no row: a column of that
-/// row, a column of a row found by a key that is null then, or a choice of
-/// such values.
-fn null_without(value: &Sql, lookup: &Arc<Lookup>) -> bool {
-    match value.0.as_ref() {
-        Expression::Alias { value: inner, .. } => {
-            null_without(inner, lookup)
-        }
-        Expression::Value(ValueOp::Scalar { .. }, parts) => null_without(&parts[0], lookup),
-        Expression::Value(ValueOp::Case, arms) => arms
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .chain(arms.last())
-            .all(|result| result.is_literal_null() || null_without(result, lookup)),
-        Expression::Found(found, _) => {
-            found == lookup
-                || matches!(&found.kind, LookupKind::Keys { keys, .. }
-                    if keys.iter().any(|key| !key.null_safe && null_without(&key.probe, lookup)))
-        }
-        _ => value.is_literal_null(),
-    }
-}
-
 enum DemandNode {
     Value(Vec<usize>),
     Population(Vec<usize>),
@@ -1479,7 +1417,6 @@ pub(in crate::sql) fn hoist_lookups(
     let mut expressions = Vec::new();
     select.expressions_mut(|value| {
         if value.reads_lookup() {
-            *value = without_redundant_presence(value);
             expressions.push(value.clone());
         }
     });
@@ -1619,28 +1556,5 @@ mod tests {
         })
         .unwrap();
         assert_eq!(joined.joins.len(), 1);
-    }
-    #[test]
-    fn presence_is_removed_only_when_the_result_is_null_without_the_row() {
-        let lookup = Lookup::equal(
-            RelationRef::Cte("target".into()),
-            Sql::int(1),
-            "id",
-            false,
-            "q",
-        );
-        let key = Sql::found(&lookup, "id", PhysicalType::Int);
-        let value = Sql::found(&lookup, "value", PhysicalType::Text);
-        assert!(null_without(&value, &lookup));
-        assert!(!null_without(&Sql::text("constant"), &lookup));
-        assert_eq!(
-            without_redundant_presence(&Sql::case(
-                [(key.clone().is_null(true), value.clone())],
-                Sql::null()
-            )),
-            value
-        );
-        let constant = Sql::case([(key.is_null(true), Sql::text("constant"))], Sql::null());
-        assert_eq!(without_redundant_presence(&constant), constant);
     }
 }

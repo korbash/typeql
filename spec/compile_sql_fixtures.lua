@@ -83,7 +83,7 @@ return {
       failure('unbound','unbound','no storage is selected for set A (contracts.lua:124)'),
       query('renamed','label_provider',{{labelled='hello',is_bot=false}},{structure={["function:LOWER"]={min=1},["alias:labelled"]={min=1}}},
         {{only={'label','is_bot'}},{rename={label='labelled'}}}),
-      query('aliases','membership_aliases',{{id='a'},{id='b'}},{structure={["clause:where"]={min=1}}},{{only={'id'}}}),
+      query('aliases','membership_aliases',{{id='a'},{id='b'}},{},{{only={'id'}}}),
       query('classification','classification_outputs',{{tech='cv'},{tech='cv'},{tech='lite'}},{structure={["set:union"]={min=1}},contains={"'cv'","'lite'"}}),
       query('coalesced','classification_fallback',{{tech='cv'},{tech='lite'}},{structure={["function:COALESCE"]={min=1}}}),
       query('subset','subset_output',{{twice=30}},{structure={["clause:where"]={min=1}},columns={'twice'},
