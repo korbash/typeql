@@ -275,6 +275,13 @@ pub(crate) fn apply(
             }
             crate::sql::scalar::validate_public_cast(&receiver.value.dtype, *function, types)?;
             returns = types.require(result)?.clone();
+            // The text of an integer is a string that parses as an integer
+            // (`tq.String(tq.Integer)`): no other text literal equals it.
+            if matches!(function, ScalarCall::CastString | ScalarCall::NumberText)
+                && receiver.value.dtype.without_null(types.require("Null")?)?.subtype(types.require("Integer")?)?
+            {
+                returns = crate::sets::TextParser::Integer.refinement();
+            }
         }
     }
     use crate::operations::{SqlCall, SqlSyntax};

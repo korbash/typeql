@@ -119,7 +119,17 @@ impl Planner<'_> {
                             if empty.is_none() { empty = Some(scope); }
                         },
                         Some(true) => kept.push(scope),
-                        None => kept.push(self.filter(formula, predicate, scope)?),
+                        None => {
+                            let population = self.rows(scope.rows).whole.clone();
+                            if let Some(population) = &population {
+                                self.outer_conditions.push((population.clone(), conditions.clone()));
+                            }
+                            let filtered = self.filter(formula, predicate, scope);
+                            if population.is_some() {
+                                self.outer_conditions.pop();
+                            }
+                            kept.push(filtered?);
+                        }
                     }
                 }
                 let no_facts = kept.is_empty();
@@ -1555,6 +1565,14 @@ impl Reads {
         let RelationRef::Cte(name) = relation else { return None };
         (name == &read.name || read.variants.iter().any(|(variant, _)| variant == name))
             .then(|| read.key.iter().map(String::as_str).collect())
+    }
+
+    /// Whether `relation` is the read of a stored table itself (every
+    /// stored row), not a scan variant of it.
+    pub(super) fn is_whole_read(&self, binding: &str, relation: &RelationRef) -> bool {
+        let Some(read) = self.get(binding) else { return false };
+        matches!(read.storage, ReadStorage::Table(_))
+            && matches!(relation, RelationRef::Cte(name) if name == &read.name)
     }
 
     pub(super) fn physical_names(&self) -> HashSet<String> {

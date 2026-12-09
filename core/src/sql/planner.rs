@@ -214,6 +214,8 @@ fn plan(
         population_facts: HashMap::new(),
         population_sources: HashMap::new(),
         restricted_inputs: 0,
+        outer_conditions: Vec::new(),
+        outer_facts: HashMap::new(),
         parameters: Vec::new(),
         shapes: HashMap::new(),
         field_roles: HashMap::new(),
@@ -354,6 +356,11 @@ pub(super) struct Planner<'a> {
     population_sources: HashMap<String, crate::semantic_plan::values::Source>,
     /// Stage inputs built with a reader restriction (a probe metric).
     restricted_inputs: u64,
+    /// While a filter predicate is planned on the rows of a population (by
+    /// key): the predicates of the filters over it.
+    outer_conditions: Vec<(String, Vec<CellId>)>,
+    /// The premises of rows of a population under outer filters, once each.
+    outer_facts: HashMap<(String, Vec<CellId>), Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
     pending_images: HashMap<String, usize>,
     /// Key reads supplied by the row operator, indexed by the expression
     /// node and row origin that produced them.

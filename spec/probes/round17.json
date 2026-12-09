@@ -2310,8 +2310,8 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:c7ddcf1643a9": 1,
-        "inline:ef910ef28a62": 1
+        "inline:9d15cbd0e95a": 1,
+        "inline:c7ddcf1643a9": 1
       }
     }
   },
@@ -2621,7 +2621,7 @@
     "metrics": {
       "joins": 2,
       "grouping_sets": 0,
-      "reads": {"inline:3102011554a2":1,"inline:f3036fffcf01":1}
+      "reads": {"inline:3102011554a2":1,"inline:a82aa5068ed6":1}
     }
   },
   "s_absorb_16": {

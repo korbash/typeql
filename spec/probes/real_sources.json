@@ -1,0 +1,720 @@
+{
+ "s01_chain_one_source": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A chain of four stages read for one source of four: every stage input keeps only that source (rows of the other sources are never read).",
+  "columns": [
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "resale",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "time",
+    "nullable": false,
+    "type": "DateTime"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    2,
+    "2026-01-01T00:00:00Z"
+   ],
+   [
+    7,
+    8,
+    "2026-01-06T00:00:00Z"
+   ]
+  ],
+  "metrics": {
+   "joins": 11,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 4,
+   "windows": 0,
+   "restricted_stage_inputs": 4
+  }
+ },
+ "s02_chain_two_sources": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "The chain read for two sources of four: the stages keep those two.",
+  "columns": [
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "resale",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    2,
+    "a"
+   ],
+   [
+    1,
+    null,
+    "c"
+   ],
+   [
+    7,
+    8,
+    "a"
+   ]
+  ],
+  "metrics": {
+   "joins": 20,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_c\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 4,
+   "windows": 0,
+   "restricted_stage_inputs": 4
+  }
+ },
+ "s03_chain_unrestricted": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A reader that knows no source: every stage stays whole.",
+  "columns": [
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "resale",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    2,
+    "a"
+   ],
+   [
+    1,
+    2,
+    "b"
+   ],
+   [
+    3,
+    4,
+    "b"
+   ],
+   [
+    7,
+    8,
+    "a"
+   ]
+  ],
+  "metrics": {
+   "joins": 40,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 4,
+   "windows": 0
+  }
+ },
+ "s04_reference_key_at_set": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A stage keyed by a reference read on the current fact (:at(Set)): restricted by the identity of the current fact.",
+  "columns": [
+   {
+    "name": "m",
+    "nullable": true,
+    "type": "DateTime"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "2026-01-02T00:00:00Z",
+    1
+   ],
+   [
+    "2026-01-07T00:00:00Z",
+    7
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 1,
+   "windows": 0,
+   "restricted_stage_inputs": 1
+  }
+ },
+ "s05_reference_key_by_inverse": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A stage keyed by a reference read through an inverse lookup of the identity: restricted by the tuple components.",
+  "columns": [
+   {
+    "name": "m",
+    "nullable": true,
+    "type": "DateTime"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "2026-01-02T00:00:00Z",
+    1
+   ],
+   [
+    "2026-01-07T00:00:00Z",
+    7
+   ]
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 1,
+   "windows": 0,
+   "restricted_stage_inputs": 1
+  }
+ },
+ "s06_filtered_product_scalar": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A stage over a filtered product with a scalar key: the ruled-out branches are dropped, not kept with WHERE FALSE.",
+  "columns": [
+   {
+    "name": "m",
+    "nullable": true,
+    "type": "DateTime"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "2026-01-06T00:00:00Z",
+    2
+   ],
+   [
+    "2026-01-06T00:00:00Z",
+    3
+   ],
+   [
+    "2026-01-06T00:00:00Z",
+    5
+   ],
+   [
+    "2026-01-06T00:00:00Z",
+    8
+   ]
+  ],
+  "metrics": {
+   "joins": 5,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 1,
+   "windows": 0,
+   "restricted_stage_inputs": 1
+  }
+ },
+ "s07_filtered_product_tuple": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A stage over a filtered product with a tuple key.",
+  "columns": [
+   {
+    "name": "m",
+    "nullable": true,
+    "type": "DateTime"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "2026-01-01T00:00:00Z",
+    2
+   ],
+   [
+    "2026-01-01T00:00:00Z",
+    3
+   ],
+   [
+    "2026-01-01T00:00:00Z",
+    5
+   ],
+   [
+    "2026-01-06T00:00:00Z",
+    8
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 1,
+   "windows": 0,
+   "restricted_stage_inputs": 1
+  }
+ },
+ "s08_product_scalar": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A stage over a bare product with a scalar key.",
+  "columns": [
+   {
+    "name": "m",
+    "nullable": true,
+    "type": "DateTime"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "2026-01-06T00:00:00Z",
+    2
+   ],
+   [
+    "2026-01-06T00:00:00Z",
+    3
+   ],
+   [
+    "2026-01-06T00:00:00Z",
+    5
+   ],
+   [
+    "2026-01-06T00:00:00Z",
+    8
+   ]
+  ],
+  "metrics": {
+   "joins": 5,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 1,
+   "windows": 0,
+   "restricted_stage_inputs": 1
+  }
+ },
+ "s09_role_metric_on_derived": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A metric declared on a derived set read on product roles.",
+  "columns": [
+   {
+    "name": "first",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "second",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    2,
+    "a"
+   ],
+   [
+    2,
+    3,
+    "a"
+   ],
+   [
+    8,
+    9,
+    "d"
+   ]
+  ],
+  "metrics": {
+   "joins": 24,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s10_status_chain": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "Two levels of status normalization by case.",
+  "columns": [
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    2,
+    "c"
+   ],
+   [
+    3,
+    "a"
+   ],
+   [
+    4,
+    "b"
+   ],
+   [
+    5,
+    "a"
+   ],
+   [
+    8,
+    "a"
+   ],
+   [
+    8,
+    "d"
+   ],
+   [
+    9,
+    "d"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s11_to_string_literal": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "to_string of an integer compared with a numeric text literal: the comparison is not decided by the type.",
+  "columns": [
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    2,
+    "c"
+   ],
+   [
+    3,
+    "a"
+   ],
+   [
+    4,
+    "b"
+   ],
+   [
+    5,
+    "a"
+   ],
+   [
+    8,
+    "a"
+   ],
+   [
+    8,
+    "d"
+   ],
+   [
+    9,
+    "d"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s12_nullable_scalar_key": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A nullable scalar key restricted by a literal.",
+  "columns": [
+   {
+    "name": "m",
+    "nullable": true,
+    "type": "DateTime"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "2026-01-03T00:00:00Z",
+    1,
+    "a"
+   ],
+   [
+    "2026-01-03T00:00:00Z",
+    1,
+    "b"
+   ]
+  ],
+  "metrics": {
+   "joins": 4,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 1,
+   "windows": 0,
+   "restricted_stage_inputs": 1
+  }
+ },
+ "s13_case_arm_returns_input": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A case arm that returns the text equal to the default arm's value.",
+  "columns": [
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    1,
+    "b"
+   ],
+   [
+    1,
+    "c"
+   ],
+   [
+    2,
+    "a"
+   ],
+   [
+    2,
+    "b"
+   ],
+   [
+    2,
+    "c"
+   ],
+   [
+    3,
+    "a"
+   ],
+   [
+    3,
+    "b"
+   ],
+   [
+    4,
+    "b"
+   ],
+   [
+    5,
+    "a"
+   ],
+   [
+    6,
+    "a"
+   ],
+   [
+    7,
+    "a"
+   ],
+   [
+    7,
+    "d"
+   ],
+   [
+    8,
+    "a"
+   ],
+   [
+    8,
+    "d"
+   ],
+   [
+    9,
+    "d"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 0,
+   "windows": 0
+  }
+ }
+}

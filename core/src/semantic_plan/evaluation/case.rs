@@ -559,6 +559,12 @@ impl FilterAssumptions {
         Ok(())
     }
 
+    /// The exact bound established for a subject, with those its parents
+    /// give its roles.
+    pub(crate) fn bound_of(&self, subject: &Term) -> Result<Option<Type>> {
+        self.bound(subject, &Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
+    }
+
     fn bound(&self, subject: &Term, null: &Type) -> Result<Option<Type>> {
         let direct = self.exact.get(&FilterConstraints::key(subject))
             .and_then(|terms| terms.iter().find(|(term, _)| term == subject))

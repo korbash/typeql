@@ -38,14 +38,85 @@ pub(super) fn simplify_with_facts(
     let mut simplifier = Simplifier::default();
     let mut rows = 0;
     let mut known = HashMap::<String, Facts>::new();
+    let mut empty = HashSet::<String>::new();
     let mut result = Vec::with_capacity(ctes.len());
     for (name, query) in ctes {
         let query = with_facts(&query, &known, &mut simplifier, &mut rows)?;
+        let (query, none) = without_empty_branches(query, &empty);
+        if none {
+            empty.insert(name.clone());
+        }
         known.insert(name.clone(), output_facts(&query, &known, &mut rows));
         result.push((name, query));
     }
     let output = with_facts(&output, &known, &mut simplifier, &mut rows)?;
+    let (output, _) = without_empty_branches(output, &empty);
     Ok((result, output))
+}
+
+/// A select has no rows when WHERE is FALSE or a relation every output row
+/// reads (FROM, an inner join or a product) has none, unless it aggregates
+/// without grouping keys (one row even over no input). A `UNION ALL` keeps
+/// its branches that may have rows, the first one when none may; the
+/// survivor in first position takes the output names of the old first
+/// branch, which name the union's columns. Returns whether no row remains.
+fn without_empty_branches(query: Query, empty: &HashSet<String>) -> (Query, bool) {
+    match query.0.as_ref() {
+        Node::Select(select) => {
+            let none = select_is_empty(select, empty);
+            (query, none)
+        }
+        Node::Union { inputs, all: true } => {
+            let mut kept = Vec::new();
+            for input in inputs {
+                let (input, none) = without_empty_branches(input.clone(), empty);
+                if !none {
+                    kept.push(input);
+                }
+            }
+            if kept.is_empty() {
+                return (inputs[0].clone(), true);
+            }
+            if kept.len() == inputs.len() {
+                return (query, false);
+            }
+            let names = inputs[0].output_names().map(|names| names.into_iter().map(str::to_owned).collect::<Vec<_>>());
+            if let (Some(names), Node::Select(first)) = (names, kept[0].0.as_ref()) {
+                let mut first = first.clone();
+                if first.projection.len() == names.len() {
+                    for (item, name) in first.projection.iter_mut().zip(&names) {
+                        if item.output_name() != Some(name.as_str()) {
+                            *item = item.unaliased().clone().aliased(name);
+                        }
+                    }
+                    kept[0] = first.query();
+                }
+            }
+            (Query::union(kept, true), false)
+        }
+        Node::Union { .. } => (query, false),
+    }
+}
+
+fn select_is_empty(select: &Select, empty: &HashSet<String>) -> bool {
+    let grouped = select.clauses.iter().any(|clause| matches!(clause, Clause::Group(keys) if !keys.is_empty()));
+    let ungrouped = select.clauses.iter().any(|clause| matches!(clause, Clause::GroupingSets { .. }))
+        || (!grouped && select.projection.iter().any(Sql::contains_group_aggregate));
+    if ungrouped {
+        return false;
+    }
+    let false_where = select.clauses.iter().any(|clause| match clause {
+        Clause::Where(parts) => parts.iter().any(|part| *part == Sql::bool(false)),
+        _ => false,
+    });
+    let reads_empty = |input: &From| matches!(&input.relation, RelationRef::Cte(name) if empty.contains(name));
+    false_where
+        || select.from.as_ref().is_some_and(reads_empty)
+        || select.joins.iter().any(|join| match join {
+            JoinClause::Cross(target) | JoinClause::Role(target) => reads_empty(target),
+            JoinClause::Equal { target, inner: true, .. } => reads_empty(target),
+            _ => false,
+        })
 }
 
 fn with_facts(
@@ -102,6 +173,7 @@ fn select_with_facts(
         }
     }
     apply(&mut select, &present, Scope::All);
+    without_constant_keys(&mut select, &present, &optional);
     let mut query = simplifier.query(&select.query())?;
     // Left joins that the simplifier made inner: their targets are present.
     let Node::Select(simplified) = query.0.as_ref() else {
@@ -132,6 +204,42 @@ fn select_with_facts(
     apply(&mut select, &rows, Scope::Rows);
     query = simplifier.query(&select.query())?;
     Ok(query)
+}
+
+/// A join probe that is a non-null column known constant is that literal, compared
+/// in the join itself (the column then has no reader). A key whose probe and
+/// target column are one known constant holds on every pair: it selects
+/// nothing and is dropped while another key remains.
+fn without_constant_keys(select: &mut Select, present: &HashMap<String, Facts>, optional: &HashMap<String, Facts>) {
+    for join in &mut select.joins {
+        let JoinClause::Equal { target, keys, .. } = join else { continue };
+        // A column's literal is its value where it is not NULL: only a
+        // non-null column is that literal on every row.
+        for key in keys.iter_mut() {
+            if key.probe.as_column().is_some() && !key.probe.nullable() {
+                if let Some(literal) = key.probe.known_literal().cloned() {
+                    key.probe = Sql::literal((*literal).clone());
+                }
+            }
+        }
+        let Some(alias) = target.alias.clone().or_else(|| match &target.relation {
+            RelationRef::Cte(name) => Some(name.clone()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(facts) = present.get(&alias).or_else(|| optional.get(&alias)) else { continue };
+        let constant = |key: &JoinKey| {
+            let probe = key.probe.constant().cloned().or_else(|| {
+                key.probe.known_literal().filter(|_| !key.probe.nullable()).map(|literal| (**literal).clone())
+            });
+            let target = facts.get(&key.column).and_then(|facts| facts.constant.as_deref().cloned());
+            probe.is_some() && probe == target
+        };
+        if keys.iter().any(|key| !constant(key)) {
+            keys.retain(|key| !constant(key));
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -429,4 +537,35 @@ fn without_presence_guards(mut select: Select, known: &HashMap<String, Facts>, r
     let rows = JoinRows { groups };
     select.expressions_mut(|value| *value = super::presence::without_presence_guards(value, &rows));
     select
+}
+
+#[cfg(test)]
+mod empty_tests {
+    use super::*;
+
+    #[test]
+    fn a_union_drops_a_branch_that_reads_no_rows() {
+        let mut none = Select::new(vec![Sql::column("t", "a", PhysicalType::Int, true).aliased("a")]);
+        none.from = Some(From::aliased(RelationRef::Table("input".into()), "t"));
+        none.clauses.push(Clause::Where(vec![Sql::bool(false)]));
+        let reads = |relation: &str| {
+            let mut select = Select::new(vec![Sql::column(relation, "a", PhysicalType::Int, true).aliased("a")]);
+            select.from = Some(From::plain(RelationRef::Cte(relation.into())));
+            select.query()
+        };
+        let mut some = Select::new(vec![Sql::column("t", "a", PhysicalType::Int, true).aliased("a")]);
+        some.from = Some(From::aliased(RelationRef::Table("input".into()), "t"));
+        let ctes = vec![
+            ("none".to_owned(), none.query()),
+            ("some".to_owned(), some.query()),
+            ("both".to_owned(), Query::union(vec![reads("none"), reads("some")], true)),
+        ];
+        let output = reads("both");
+        let (ctes, _) = simplify_with_facts(ctes, output).unwrap();
+        assert!(matches!(ctes[2].1 .0.as_ref(), Node::Select(_)), "one branch remains");
+        // An aggregate without keys has a row even over no input.
+        let mut total = Select::new(vec![Sql::column("none", "a", PhysicalType::Int, true).group_aggregate().aliased("n")]);
+        total.from = Some(From::plain(RelationRef::Cte("none".into())));
+        assert!(!select_is_empty(&total, &HashSet::from(["none".to_owned()])));
+    }
 }

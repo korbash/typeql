@@ -59,14 +59,23 @@ impl Simplifier {
                         self.trust = true;
                         let terms = terms?;
                         *parts = junction_terms(true, terms);
-                        rejected.extend(parts.iter().filter_map(null_rejected));
+                        rejected.extend(parts.iter().flat_map(null_rejected));
                         if parts.iter().all(|part| part.constant_bool() == Some(true)) {
                             parts.clear();
                         }
                     }
-                    Clause::Group(parts)
-                    | Clause::Order(parts)
-                    | Clause::GroupingSets { keys: parts, .. } => {
+                    Clause::Group(parts) => {
+                        for part in parts.iter_mut() {
+                            *part = self.value(part)?;
+                        }
+                        // A literal key is one value on every row: it splits
+                        // no group while another key remains (alone it still
+                        // makes an empty input give no row).
+                        if parts.iter().any(|part| part.constant().is_none()) {
+                            parts.retain(|part| part.constant().is_none());
+                        }
+                    }
+                    Clause::Order(parts) | Clause::GroupingSets { keys: parts, .. } => {
                         for part in parts {
                             *part = self.value(part)?;
                         }
@@ -237,12 +246,13 @@ impl Simplifier {
     }
 }
 
-/// The relation one top-level WHERE conjunct rejects a NULL row of: a
-/// presence test or a comparison reading a column of that relation directly.
-fn null_rejected(term: &Sql) -> Option<String> {
+/// The relations one top-level WHERE conjunct rejects a NULL row of: a
+/// presence test, or a comparison of columns read directly (a comparison
+/// is never true on NULL, so it rejects both sides).
+fn null_rejected(term: &Sql) -> Vec<String> {
     let column = |value: &Sql| value.as_column().map(|column| column.relation.clone());
     match term.0.as_ref() {
-        Expression::Native(NativeOp::IsNull { negated: true, .. }, parts) => column(&parts[0]),
+        Expression::Native(NativeOp::IsNull { negated: true, .. }, parts) => column(&parts[0]).into_iter().collect(),
         Expression::Native(NativeOp::Binary { op: Binary::Operator(operator), .. }, parts)
             if matches!(
                 operator,
@@ -254,9 +264,9 @@ fn null_rejected(term: &Sql) -> Option<String> {
                     | Operator::GreaterEqual
             ) =>
         {
-            column(&parts[0]).or_else(|| column(&parts[1]))
+            parts.iter().filter_map(column).collect()
         }
-        _ => None,
+        _ => Vec::new(),
     }
 }
 
@@ -342,10 +352,53 @@ fn junction_terms(and: bool, terms: Vec<Sql>) -> Vec<Sql> {
             _ => true,
         })
         .collect::<Vec<_>>();
-    if !and {
+    if and {
+        terms = without_excluded_literals(terms);
+    } else {
         terms = in_lists(terms);
     }
     Sql::predicate_terms(and, terms)
+}
+
+/// `x = 'a' AND NOT (x = 'b')` → `x = 'a'` (and `NOT (x IN (...))` without
+/// `'a'`): where the equality holds the negation is TRUE, and where it does
+/// not the conjunction is not TRUE either way (FALSE or NULL alike).
+fn without_excluded_literals(terms: Vec<Sql>) -> Vec<Sql> {
+    let equal = |term: &Sql| match term.0.as_ref() {
+        Expression::Native(NativeOp::Binary { op: Binary::Operator(Operator::Equal), .. }, parts) => {
+            match (parts[0].constant(), parts[1].constant()) {
+                (None, Some(literal)) => Some((plain(&parts[0]), literal.clone())),
+                (Some(literal), None) => Some((plain(&parts[1]), literal.clone())),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let known = terms.iter().filter(|term| !term.may_raise()).filter_map(equal).collect::<Vec<_>>();
+    if known.is_empty() {
+        return terms;
+    }
+    let excluded = |term: &Sql| {
+        let Expression::Native(NativeOp::Unary { op: Unary::Not, .. }, parts) = term.0.as_ref() else { return false };
+        let negated = &parts[0];
+        if negated.may_raise() {
+            return false;
+        }
+        let (value, literals) = match negated.0.as_ref() {
+            Expression::Native(NativeOp::In { .. }, parts) => {
+                (plain(&parts[0]), parts[1..].iter().map(|part| part.constant().cloned()).collect::<Option<Vec<_>>>())
+            }
+            _ => match equal(negated) {
+                Some((value, literal)) => (value, Some(vec![literal])),
+                None => return false,
+            },
+        };
+        let Some(literals) = literals else { return false };
+        known.iter().any(|(subject, literal)| {
+            *subject == value && literals.iter().all(|other| other.physical() == literal.physical() && other != literal)
+        })
+    };
+    terms.into_iter().filter(|term| !excluded(term)).collect()
 }
 
 /// `x = 'a' OR x = 'b'` → `x IN ('a', 'b')`: the same value under SQL
@@ -634,6 +687,16 @@ fn case(
     trust: bool,
 ) -> Sql {
     let mut arms = arms;
+    let mut fallback = fallback;
+    // Only the truth of a boolean CASE is read: a NULL result reads as FALSE.
+    if reader == Reader::Truth
+        && base.is_none()
+        && arms.iter().map(|(_, then)| then).chain(fallback.iter()).any(|value| value.physical() == PhysicalType::Bool)
+    {
+        let falsy = |value: Sql| if value.is_literal_null() { Sql::bool(false) } else { value };
+        arms = arms.into_iter().map(|(when, then)| (when, falsy(then))).collect();
+        fallback = Some(fallback.map_or_else(|| Sql::bool(false), falsy));
+    }
     // A simple CASE over literals selects its arm now.
     if let Some(subject) = base.as_ref().and_then(Sql::constant) {
         let mut chosen = None;
@@ -824,6 +887,67 @@ mod tests {
             value.0.as_ref(),
             Expression::Native(NativeOp::Case { .. }, _)
         )
+    }
+
+    #[test]
+    fn an_equality_makes_the_negation_of_another_literal_redundant() {
+        let kind = Sql::column("t", "kind", PhysicalType::Text, true);
+        let is = |text: &str| Sql::binary(Operator::Equal, kind.clone(), Sql::text(text), false);
+        let not = |value: Sql| Sql::unary(Unary::Not, value, false);
+        let kept = simplified(Sql::predicates(true, false, [not(is("market")), is("fast")]), true);
+        assert_eq!(Sql::predicate_terms(true, vec![kept]).len(), 1);
+        // The same literal is a contradiction, not a redundancy: both stay.
+        let same = simplified(Sql::predicates(true, false, [not(is("fast")), is("fast")]), true);
+        assert_eq!(Sql::predicate_terms(true, vec![same]).len(), 2);
+    }
+
+    #[test]
+    fn a_null_result_reads_as_false_only_where_truth_is_read() {
+        let flag = Sql::column("t", "flag", PhysicalType::Bool, true);
+        let present = Sql::native(NativeOp::IsNull { negated: true, wrapped: false }, [flag]);
+        let value = Sql::native_case(None, [(present, Sql::bool(true))], None);
+        assert!(!is_case(&simplified(value.clone(), true)));
+        assert!(is_case(&simplified(value, false)));
+    }
+
+    #[test]
+    fn a_comparison_rejects_a_missing_row_on_either_side() {
+        let mut select = Select::new(vec![Sql::column("l", "v", PhysicalType::Int, true).aliased("out")]);
+        select.from = Some(From::aliased(RelationRef::Cte("left".into()), "l"));
+        select.joins.push(JoinClause::Equal {
+            target: From::aliased(RelationRef::Cte("right".into()), "r"),
+            keys: vec![JoinKey { probe: Sql::column("l", "k", PhysicalType::Int, true), column: "k".into(), null_safe: false }],
+            inner: false,
+        });
+        let compared = Sql::binary(
+            Operator::Equal,
+            Sql::column("l", "v", PhysicalType::Int, true),
+            Sql::column("r", "v", PhysicalType::Int, true),
+            false,
+        );
+        select.clauses.push(Clause::Where(vec![compared]));
+        let query = Simplifier::default().query(&select.query()).unwrap();
+        let Node::Select(select) = query.0.as_ref() else { unreachable!() };
+        assert!(matches!(select.joins[0], JoinClause::Equal { inner: true, .. }));
+    }
+
+    #[test]
+    fn a_literal_grouping_key_goes_while_another_remains() {
+        let grouped = |keys: Vec<Sql>| {
+            let mut select = Select::new(vec![Sql::column("t", "v", PhysicalType::Int, true).group_aggregate().aliased("out")]);
+            select.from = Some(From::aliased(RelationRef::Table("input".into()), "t"));
+            select.clauses.push(Clause::Group(keys));
+            let query = Simplifier::default().query(&select.query()).unwrap();
+            let Node::Select(select) = query.0.as_ref() else { unreachable!() };
+            match &select.clauses[0] {
+                Clause::Group(keys) => keys.len(),
+                _ => unreachable!(),
+            }
+        };
+        let key = Sql::column("t", "k", PhysicalType::Int, true);
+        assert_eq!(grouped(vec![Sql::bool(true), key]), 1);
+        // Alone it keeps an empty input without rows.
+        assert_eq!(grouped(vec![Sql::bool(true)]), 1);
     }
 
     #[test]

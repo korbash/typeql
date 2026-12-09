@@ -1,0 +1,74 @@
+local n = tq.namespace("n")
+local w = tq.namespace("w")
+local inputs = tq.namespace("inp")
+local links = tq.file_namespace("links")
+tq.use(n)
+local O = tq.file_namespace("output")
+local sources = {"a", "b", "c", "d"}
+n.Deal = tq.dimension()
+local Deal = n.Deal:with_namespace(n)
+local key
+for _, s in ipairs(sources) do
+  local k = tq.product{source = tq.value(tq.String, s), native_id = tq.Integer}
+  key = key and (key | k) or k
+end
+Deal:declare("id", key, {inverse = true})
+Deal:declare("created_at", tq.Time)
+local filter_input = n.Deal:with_namespace(inputs)
+filter_input:declare("flag", tq.Integer)
+local parts, contexts = {}, {}
+for _, s in ipairs(sources) do
+  local part = n.Deal:filter(Deal.id.source:eq(s))
+  local phys = part:materialized_as{database = "fixture", table = "RS_" .. s, key = {"ID"}}
+  phys.ID = phys.id.native_id
+  phys.CREATED_AT = Deal.created_at
+  inputs[s] = tq.dimension()
+  local ctx = inputs[s]:with_namespace(inputs)
+  ctx:declare("native_id", tq.Integer, {inverse = true})
+  ctx:declare("item", tq.Integer | nil)
+  ctx:declare("status", tq.Integer)
+  ctx:declare("flag", tq.Integer)
+  local det = inputs[s]:materialized_as{database = "fixture", table = "RS_" .. s, key = {"ID"}}
+  det.ID = ctx.native_id
+  det.ITEM = ctx.item
+  det.STATUS = ctx.status
+  det.FLAG = ctx.flag
+  if s == "a" then
+    phys.FLAG = filter_input.flag
+    phys:with_inverse(function(r) return r:filter(r.FLAG:eq(1):not_()) end)
+    det:with_inverse(function(r) return r:filter(r.FLAG:eq(1):not_()) end)
+  else
+    phys.FLAG = tq.unused
+  end
+  w["D_" .. s] = phys
+  parts[#parts + 1] = w["D_" .. s]
+  w["C_" .. s] = det
+  ctx:from{w["C_" .. s]}
+  local looked = ctx.native_id:inverse(part:with_namespace(n).id.native_id):with_namespace(inputs)
+  contexts[#contexts + 1] = {s, looked}
+end
+Deal:with_namespace(n:only{"id", "created_at"}):from(parts)
+local branches = {}
+for _, c in ipairs(contexts) do
+  branches[#branches + 1] = {Deal.id.source:eq(c[1]), tq.tuple{item = c[2].item, status = c[2].status}}
+end
+local packet = n.Deal:case(branches)
+n.Cv = n.Deal:filter(Deal.id.source:is("a", "b", "c", "d"))
+local Cv = n.Cv:with_namespace(n)
+Cv.item = packet.item
+Deal.status = packet.status
+local input = n.Deal:with_namespace(links)
+local has_item = Cv.item:is_not()
+n.Buyout = n.Cv:filter(Cv.status:eq(1):and_(has_item))
+n.Resale = n.Cv:filter(Cv.status:eq(2):and_(has_item))
+local Buy = n.Buyout:with_namespace(n)
+local Sell = n.Resale:with_namespace(n)
+local c = tq.product{x = n.Resale, y = n.Resale}
+local x = c.x:with_namespace(n)
+local y = c.y:with_namespace(n)
+O.Rows = c:filter(x.item:eq(y.item):and_(x.created_at:lt(y.created_at)))
+local o = O.Rows:with_namespace(O)
+o.first = x.id.native_id
+o.second = y.id.native_id
+o.source = x.id.source
+return o

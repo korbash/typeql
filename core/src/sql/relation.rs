@@ -3,6 +3,8 @@ use super::{numbered_name, PhysicalType, Result};
 use crate::formula::{Operator, Window};
 #[path = "relation/scalar_nodes.rs"]
 mod scalar_nodes;
+#[path = "relation/bodies.rs"]
+mod bodies;
 #[path = "relation/facts.rs"]
 mod facts;
 #[path = "relation/names.rs"]
@@ -19,6 +21,7 @@ mod share;
 #[path = "relation/simplify.rs"]
 mod simplify;
 pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
+use names::{readable, remember_hint};
 #[cfg(test)]
 pub(super) use printer::indent;
 pub(in crate::sql) use share::{finish_select, temporal_lookup};
@@ -1574,8 +1577,10 @@ impl Query {
                     .collect::<HashSet<_>>();
                 for join in &select.joins {
                     if let JoinClause::Equal { keys, .. } = join {
+                        // A probe is a column of an input before the join,
+                        // or a literal compared in the join itself.
                         if keys.is_empty() || keys.iter().any(|key| {
-                            !key.probe.as_column().is_some_and(|column| {
+                            key.probe.constant().is_none() && !key.probe.as_column().is_some_and(|column| {
                                 scope.contains(column.relation.as_str())
                             })
                         }) {
@@ -2540,10 +2545,9 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
             return None;
         };
         let from = select.from.as_ref()?;
-        // A common row input keeps one read for its consumers.
-        if !select.joins.is_empty() || !select.clauses.is_empty() || select.distinct || select.inline
-            || select.shared_rows
-        {
+        // A copy of a CTE adds no sharing, even as the common row input of
+        // several consumers: the CTE it copies is already one read.
+        if !select.joins.is_empty() || !select.clauses.is_empty() || select.distinct || select.inline {
             return None;
         }
         let RelationRef::Cte(name) = &from.relation else {
@@ -2566,6 +2570,18 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
         }
         Some((from.relation.clone(), columns))
     }
+    // Literal rows are a source of their own: each reference to them is a
+    // read of that source, so a copy of them keeps its one-reader rule.
+    fn literal(query: &Query) -> bool {
+        match query.0.as_ref() {
+            Node::Select(select) => select.inline,
+            Node::Union { inputs, .. } => inputs.iter().all(literal),
+        }
+    }
+    let literal_rows = ctes.iter()
+        .filter(|(_, query)| literal(query))
+        .map(|(name, _)| RelationRef::Cte(name.clone()))
+        .collect::<HashSet<_>>();
     let mut sources = HashMap::<String, (RelationRef, HashMap<String, String>)>::new();
     let read_through = |query: &Query, sources: &HashMap<String, (RelationRef, HashMap<String, String>)>| {
         query.map_selects(&mut |mut select| {
@@ -2609,8 +2625,10 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
     for (name, query) in ctes {
         let query = read_through(&query, &sources);
         let renames = |columns: &HashMap<String, String>| columns.iter().any(|(output, input)| output != input);
-        if let Some(source) = copied(&query).filter(|(_, columns)| {
-            readers.get(&name) == Some(&1) && !(by_name.contains(&name) && renames(columns))
+        if let Some(source) = copied(&query).filter(|(source, columns)| {
+            let readers = readers.get(&name).copied().unwrap_or_default();
+            let once = !literal_rows.contains(source) || readers == 1;
+            readers > 0 && once && !(by_name.contains(&name) && renames(columns))
         }) {
             sources.insert(name.clone(), source);
         }
@@ -2639,12 +2657,15 @@ pub(super) fn print(ctes: &[(String, Query)], query: &Query) -> Result<String> {
 }
 
 pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &flat::Roles, layouts: &[Arc<flat::TypeLayout>]) -> Result<String> {
+    names::clear_hints();
     let (ctes, query) = flat::normalize(ctes, query, roles, layouts)?;
     let (ctes, query) = share_projection_columns(ctes, query);
     let (ctes, query) = merge_projections(ctes, query);
     let (ctes, query) = combine_grouping_sets(ctes, query);
     // After merged projections have brought literal columns to their readers.
     let (ctes, query) = facts::simplify_with_facts(ctes, query)?;
+    // Selects the facts made equal in rows read one computation of them.
+    let (ctes, query) = bodies::share_row_bodies(ctes, query);
     // A key or value the simplifier reduced to a column can leave a copy.
     let (ctes, query) = read_through_copies(ctes, query);
     let (ctes, query) = share::share_physical_expressions(ctes, query)?;

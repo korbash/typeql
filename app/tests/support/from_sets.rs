@@ -318,9 +318,22 @@ fn typed_union_parameters_compare_payloads_of_the_same_kind() {
             else {
                 return ControlFlow::Continue(());
             };
-            // A non-null typed leaf is its own witness of the kind.
+            // A non-null typed leaf is its own witness of the kind. The
+            // presence test is any earlier conjunct of the same conjunction.
+            fn conjuncts<'a>(expression: &'a Expr, out: &mut Vec<&'a Expr>) {
+                match expression {
+                    Expr::Nested(inner) => conjuncts(inner, out),
+                    Expr::BinaryOp { left, op: BinaryOperator::And, right } => {
+                        conjuncts(left, out);
+                        conjuncts(right, out);
+                    }
+                    other => out.push(other),
+                }
+            }
+            let mut earlier = Vec::new();
+            conjuncts(left, &mut earlier);
             if let Some((payload, bind)) = equality(right) {
-                if present(left).is_some_and(|present| column(payload) == Some(present))
+                if earlier.iter().any(|left| present(left).is_some_and(|present| column(payload) == Some(present)))
                     && matches!(bind, Expr::Value(value)
                         if matches!(&value.value, SqlValue::Placeholder(value) if value == parameter))
                 {

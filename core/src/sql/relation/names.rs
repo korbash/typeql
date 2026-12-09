@@ -177,9 +177,36 @@ fn bounded(name: &str) -> String {
     name[..end].to_owned()
 }
 
+thread_local! {
+    /// Display names of service columns, set where the column is created
+    /// (`flat` layout slots and staged join keys) for this print.
+    static HINTS: std::cell::RefCell<HashMap<String, String>> = Default::default();
+}
+
+/// Sets the display name of a service column where it is created.
+pub(in crate::sql) fn remember_hint(internal: &str, display: String) {
+    HINTS.with(|hints| {
+        hints.borrow_mut().entry(internal.to_owned()).or_insert(display);
+    });
+}
+
+/// Forgets the hints of the previous print.
+pub(in crate::sql) fn clear_hints() {
+    HINTS.with(|hints| hints.borrow_mut().clear());
+}
+
+/// The display meaning of a service column: its hint, otherwise its
+/// internal name without the service prefix and counter.
+pub(in crate::sql) fn readable(internal: &str) -> String {
+    if let Some(hint) = HINTS.with(|hints| hints.borrow().get(internal).cloned()) {
+        return hint;
+    }
+    plain_readable(internal)
+}
+
 /// The readable form of an internal name that nothing better names: a
 /// service name by its meaning, without the planner's prefix and counter.
-fn readable(internal: &str) -> String {
+fn plain_readable(internal: &str) -> String {
     let mut name = internal.trim_start_matches('_');
     name = name.strip_prefix("typeql_").unwrap_or(name);
     if let Some((stem, counter)) = name.rsplit_once('_') {

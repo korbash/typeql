@@ -235,6 +235,44 @@ fn cells(formula: &CellFormula) -> Vec<CellId> {
         .collect()
 }
 
+/// The product below the filters over `set` (`None`: `set` is not a
+/// filtered product).
+fn unfiltered_product(set: &CellId, fetch: &mut Fetch) -> Result<Option<CellId>> {
+    use crate::semantic_plan::values::Source;
+    let mut current = *set;
+    let mut seen = 0;
+    loop {
+        let below = match fetch.read(&current)?.1.value {
+            Value::Set { source: Some(Source::Filter { input, .. }), .. } => match *input {
+                Source::Input(below) => below,
+                _ => break,
+            },
+            _ => break,
+        };
+        current = below;
+        seen += 1;
+        if seen > crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
+            break;
+        }
+    }
+    // The planner names the roles of a pair on the product itself (the
+    // set whose source is the product, below views such as
+    // `PreparedFields`).
+    let mut probe = current;
+    let mut product = false;
+    for _ in 0..crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
+        match fetch.read(&probe)?.1.value {
+            Value::Set { source: Some(Source::Input(below)), .. } => probe = below,
+            Value::Set { source: Some(Source::Product { .. }), .. } => {
+                product = true;
+                break;
+            }
+            _ => break,
+        }
+    }
+    Ok((current != *set && product).then_some(probe))
+}
+
 /// The normalized term of a metric cell.
 pub(crate) fn term(cell: &CellId, fetch: &mut Fetch) -> Result<Term> {
     Ok(term_at(cell, fetch, 0)?.as_ref().clone())
@@ -362,6 +400,17 @@ fn term_node(
                 Value::Metric(_) => nested(&inputs[1], fetch)?.as_ref().clone(),
                 _ => Term::Leaf(*cell),
             }
+        }
+        // A filter keeps the facts of its input: a role of a fact of a
+        // filtered product is that role of the same pair of the product.
+        Operation::Member(member) if member.projection && inputs.len() == 1
+            && member.name.is_some() && unfiltered_product(&inputs[0], fetch)?.is_some() =>
+        {
+            let base = unfiltered_product(&inputs[0], fetch)?.expect("checked");
+            Term::Leaf(CellFormula {
+                operation: Operation::PreparedProjection(vec![member.name.clone().expect("checked")]),
+                inputs: vec![CellInput::Cell(base)],
+            }.id()?)
         }
         Operation::Member(member) if member.projection && !inputs.is_empty() => Term::Project {
             parent: nested(&inputs[0], fetch)?,

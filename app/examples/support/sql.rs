@@ -1439,6 +1439,64 @@ fn pair_equalities(select: &Select) -> usize {
 /// pairs relations with CROSS JOIN, or that reads such pairs (a CTE that kept
 /// them without grouping). A condition on one role's rows placed before the
 /// pairing is not counted; the same condition evaluated on pairs is.
+/// Joins that more than one select performs on the same rows: one relation
+/// joined to another by one condition, aliases replaced by the relations
+/// they name (a structural comparison). Each repetition beyond the first
+/// counts.
+fn repeated_joins(statements: &[Statement]) -> usize {
+    fn selects<'a>(set: &'a SetExpr, out: &mut Vec<&'a Select>) {
+        match set {
+            SetExpr::Select(select) => out.push(select),
+            SetExpr::SetOperation { left, right, .. } => {
+                selects(left, out);
+                selects(right, out);
+            }
+            SetExpr::Query(query) => selects(&query.body, out),
+            _ => {}
+        }
+    }
+    let mut all = Vec::new();
+    for statement in statements {
+        let Statement::Query(query) = statement else { continue };
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                selects(&cte.query.body, &mut all);
+            }
+        }
+        selects(&query.body, &mut all);
+    }
+    let mut seen = BTreeMap::<String, usize>::new();
+    for select in all {
+        let mut names = BTreeMap::new();
+        let name = |factor: &TableFactor, names: &mut BTreeMap<String, String>| match factor {
+            TableFactor::Table { name, alias, .. } => {
+                let relation = name.to_string();
+                let alias = alias.as_ref().map_or_else(|| relation.clone(), |alias| format!("\"{}\"", alias.name.value));
+                names.insert(alias, relation.clone());
+                Some(relation)
+            }
+            _ => None,
+        };
+        for table in &select.from {
+            let Some(from) = name(&table.relation, &mut names) else { continue };
+            for join in &table.joins {
+                let Some(target) = name(&join.relation, &mut names) else { continue };
+                let condition = match &join.join_operator {
+                    JoinOperator::Inner(JoinConstraint::On(on)) | JoinOperator::Join(JoinConstraint::On(on))
+                    | JoinOperator::LeftOuter(JoinConstraint::On(on)) | JoinOperator::Left(JoinConstraint::On(on)) => on.to_string(),
+                    _ => continue,
+                };
+                let mut condition = condition;
+                for (alias, relation) in &names {
+                    condition = condition.replace(&format!("{alias}."), &format!("{relation}."));
+                }
+                *seen.entry(format!("{from}|{target}|{condition}")).or_default() += 1;
+            }
+        }
+    }
+    seen.values().map(|count| count - 1).sum()
+}
+
 fn pair_conditions(statements: &[Statement]) -> usize {
     fn conjuncts(predicate: &Expr) -> usize {
         match predicate {
@@ -1513,8 +1571,10 @@ fn pair_conditions(statements: &[Statement]) -> usize {
 }
 
 fn column_equalities(predicate: &Expr) -> bool {
-    let column =
-        |operand: &Expr| matches!(operand, Expr::Identifier(_) | Expr::CompoundIdentifier(_));
+    // A literal compared with a column is no computed key either.
+    let column = |operand: &Expr| {
+        matches!(operand, Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Value(_))
+    };
     match predicate {
         Expr::Nested(inner) => column_equalities(inner),
         Expr::BinaryOp {
@@ -2687,6 +2747,8 @@ impl ProbeQuery {
             "row_deduplication": profile.occurrences("clause:distinct") + profile.unions,
             "pair_equalities": profile.pair_equalities,
             "pair_conditions": pair_conditions(&self.statements),
+            "union_alls": profile.union_alls,
+            "repeated_joins": repeated_joins(&self.statements),
             "ctes": profile.ctes,
         });
         let readability = readability(&self.statements);

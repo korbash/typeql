@@ -407,7 +407,26 @@ impl Slot {
             }
             Part::Discriminator | Part::LabelCode => column.push_str("_kind"),
         }
+        super::remember_hint(&column, self.display(name));
         column
+    }
+
+    /// The display name of this slot of the value `name`: its roles (or the
+    /// value's own name) and what the part says of them.
+    fn display(&self, name: &str) -> String {
+        let roles = self.path.iter().filter_map(|step| match step {
+            Step::Role(role) => Some(role.to_string()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let stem = match roles.as_slice() {
+            [] => super::readable(name),
+            roles => roles.join("_"),
+        };
+        match self.kind {
+            Part::Marker(_) => format!("{stem}_present"),
+            Part::Discriminator | Part::LabelCode => format!("{stem}_kind"),
+            Part::Leaf(_) => stem,
+        }
     }
 }
 
@@ -2665,7 +2684,9 @@ impl TypeLayout {
         let mut result = left.into_iter().zip(right).map(|((slot, left), (_, right))| {
             let equal_nulls = match equality {
                 Equality::Values => left.nullable() || right.nullable(),
-                Equality::Lookup { null_safe: true } => true,
+                // A component NULL on one side only: `=` and `IS NOT
+                // DISTINCT FROM` agree.
+                Equality::Lookup { null_safe: true } => left.nullable() && right.nullable(),
                 Equality::Lookup { null_safe: false } => slot.as_ref().is_some_and(|slot| {
                     !flat.is_some_and(|layout| layout.kind_witnesses_value(slot))
                         && left.nullable() && right.nullable()
@@ -2751,7 +2772,7 @@ impl LookupStages {
                         .entry(value)
                         .or_insert_with(|| loop {
                             available += 1;
-                            let name = numbered_name("key", available);
+                            let name = format!("__typeql_{}_{available}", super::readable(&key.column));
                             if !reserved.contains(name.as_str()) {
                                 break name;
                             }
@@ -2810,10 +2831,11 @@ impl LookupStages {
     }
 
     fn project_probes(&mut self, select: &mut Select, values: &mut [(String, Value)]) {
+        let staged = |probe: &Sql| probe.as_column().is_none();
         while let Some(position) = select.joins.iter_mut().position(|join| {
             join.equality_keys()
                 .iter()
-                .any(|key| key.probe.as_column().is_none())
+                .any(|key| staged(&key.probe))
         }) {
             let mut stage_alias = "p".to_owned();
             let mut following = select.joins.split_off(position);
@@ -2844,11 +2866,11 @@ impl LookupStages {
                     let mut available = true;
                     key.probe
                         .visit_columns(&mut |column| available &= scope.contains(&column.relation));
-                    if available && key.probe.as_column().is_none() {
+                    if available && staged(&key.probe) {
                         let next = operands.len() + 1;
                         let name = operands
                             .entry(key.probe.clone())
-                            .or_insert_with(|| numbered_name("k", next));
+                            .or_insert_with(|| format!("__typeql_{}_{next}", super::readable(&key.column)));
                         key.probe = Sql::column_like(&stage_alias, name, &key.probe);
                     }
                 }

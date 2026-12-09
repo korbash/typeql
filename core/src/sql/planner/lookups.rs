@@ -184,7 +184,7 @@ impl Planner<'_> {
         rows: RowsId,
     ) -> Result<Option<Value>> {
         let (current, wanted) = (self.rows(rows), self.rows(target));
-        if current.relation != wanted.relation
+        if !self.same_read(current, wanted)
             || wanted.alias().is_none()
             || wanted.lookup_filter
             || wanted.pending_population_guard
@@ -196,6 +196,7 @@ impl Planner<'_> {
             Some(&held) => held,
             None => {
                 let mut held = wanted.clone();
+                held.relation = current.relation.clone();
                 held.access = current.access.clone();
                 held.optional = current.optional;
                 // Translations of a read are shared by the rows of one origin
@@ -218,6 +219,24 @@ impl Planner<'_> {
         } else {
             fact
         }))
+    }
+
+    /// Whether every current row is a row of the target's relation: the
+    /// same relation, or the target reads a stored table whole (no residual
+    /// condition) and the current rows read that table or one of its scan
+    /// variants. The target's key is then the table's row key on the
+    /// current row.
+    fn same_read(&self, current: &super::scope::Rows, wanted: &super::scope::Rows) -> bool {
+        if current.relation == wanted.relation {
+            return true;
+        }
+        wanted.bindings.iter().any(|(_, binding)| match binding {
+            Binding::Read { binding } => {
+                self.reads.is_whole_read(binding, &wanted.relation)
+                    && self.reads.row_key(binding, &current.relation).is_some()
+            }
+            _ => false,
+        })
     }
 
     /// A recovered reference can retain its nominal type while its identity

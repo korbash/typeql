@@ -694,36 +694,7 @@ impl Planner<'_> {
     }
 
     pub(super) fn reference_key_metric(&self, dtype: &Type) -> Result<Option<(crate::storage::CellId, Type)>> {
-        if super::stored::nominal_domain(dtype)?.is_none() {
-            return Ok(None);
-        }
-        let mut dtype = dtype;
-        loop {
-            let key = crate::semantic_plan::values::Source::Nominal {
-                domain: dtype.clone(),
-            }
-            .population_key()?;
-            if let Some((_, recovery)) = self.store.selected_recovery(&key)? {
-                if !recovery.is_fact_value() {
-                    let selection = recovery.target_selection.cell(self.store)?;
-                    if let Some((_, identity)) =
-                        crate::storage::bindings::columns(self.store, &selection)?
-                            .into_iter()
-                            .find(|(name, _)| name == &recovery.identity)
-                    {
-                        if let StaticType::Metric(metric) =
-                            self.store.require_result(&identity)?.r#type
-                        {
-                            return Ok(Some((identity, metric.result)));
-                        }
-                    }
-                }
-            }
-            let Some(parent) = dtype.refinement_parent() else {
-                return Ok(None);
-            };
-            dtype = parent;
-        }
+        Ok(reference_key_metric(self.store, dtype)?)
     }
 
     /// The layout of the identity of facts of `base`.
@@ -1428,5 +1399,43 @@ mod row_failure_tests {
             );
         }
         assert!(!value.row_may_raise());
+    }
+}
+
+/// The selected identity metric of the facts of a reference type and its
+/// value type: the total injective metric that decodes the fact.
+pub(super) fn reference_key_metric(
+    store: &crate::storage::Store,
+    dtype: &Type,
+) -> std::result::Result<Option<(crate::storage::CellId, Type)>, crate::CoreError> {
+    if super::stored::nominal_domain(dtype)?.is_none() {
+        return Ok(None);
+    }
+    let mut dtype = dtype;
+    loop {
+        let key = crate::semantic_plan::values::Source::Nominal {
+            domain: dtype.clone(),
+        }
+        .population_key()?;
+        if let Some((_, recovery)) = store.selected_recovery(&key)? {
+            if !recovery.is_fact_value() {
+                let selection = recovery.target_selection.cell(store)?;
+                if let Some((_, identity)) =
+                    crate::storage::bindings::columns(store, &selection)?
+                        .into_iter()
+                        .find(|(name, _)| name == &recovery.identity)
+                {
+                    if let StaticType::Metric(metric) =
+                        store.require_result(&identity)?.r#type
+                    {
+                        return Ok(Some((identity, metric.result)));
+                    }
+                }
+            }
+        }
+        let Some(parent) = dtype.refinement_parent() else {
+            return Ok(None);
+        };
+        dtype = parent;
     }
 }

@@ -134,6 +134,32 @@ impl Planner<'_> {
         Ok(facts)
     }
 
+    /// What a stage read inside a filter predicate on `rows` knows: the
+    /// premises of the rows and of the filters over the predicate. The
+    /// predicate matters only on rows passing those filters; a read finding
+    /// no group elsewhere changes no result row (`Walk::under_filters`).
+    fn reader_facts(&mut self, rows: RowsId) -> Result<Arc<FilterAssumptions>> {
+        let facts = self.rows_facts(rows)?;
+        let Some(key) = self.rows(rows).whole.clone() else { return Ok(facts) };
+        let Some((_, outer)) = self.outer_conditions.iter().rev().find(|(population, _)| *population == key).cloned() else {
+            return Ok(facts);
+        };
+        if outer.is_empty() {
+            return Ok(facts);
+        }
+        let memo = (key, outer);
+        if let Some(known) = self.outer_facts.get(&memo) {
+            return Ok(known.clone());
+        }
+        let mut extended = (*facts).clone();
+        for condition in &memo.1 {
+            self.evaluator.add_predicate_premises(*condition, &mut extended, &mut self.fetch)?;
+        }
+        let extended = Arc::new(extended);
+        self.outer_facts.insert(memo, extended.clone());
+        Ok(extended)
+    }
+
     /// What a read of the restricted group stage `stage` by `key` on `rows`
     /// needs: the roles of the receiver's value, or of the image fact the
     /// rows hold (the transfer rule of `conditions`). Computed only for a
@@ -148,10 +174,10 @@ impl Planner<'_> {
         if !self.reader_conditions.contains_key(stage) {
             return Ok(None);
         }
-        let facts = self.rows_facts(rows)?;
+        let facts = self.reader_facts(rows)?;
         let roles = match receiver {
             Some((formula, value)) if matches!(value.value, Plan::Metric(_) | Plan::Literal { .. }) => {
-                super::conditions::value_roles(&mut self.evaluator, &mut self.fetch, &formula.id()?, &facts)?
+                super::conditions::value_roles(self.store, &mut self.evaluator, &mut self.fetch, &formula.id()?, &facts)?
             }
             _ => {
                 let image = self.rows(rows).bindings.iter()
@@ -161,11 +187,15 @@ impl Planner<'_> {
                     && self.rows(rows).value_binding().is_none();
                 match image.filter(|_| !own) {
                     Some(image) => super::conditions::image_roles(&mut self.evaluator, &mut self.fetch, &image, &facts)?,
+                    None if !own => match super::conditions::key_type(&mut self.fetch, key)? {
+                        Some(dtype) => super::conditions::current_roles(self.store, &dtype, &facts)?,
+                        None => return Ok(None),
+                    },
                     None => return Ok(None),
                 }
             }
         };
-        let components = super::conditions::components(&mut self.fetch, key)?;
+        let components = super::conditions::components(self.store, &mut self.fetch, key)?;
         Ok(super::conditions::conjunction(&mut self.fetch, &components, roles)?)
     }
 
@@ -452,11 +482,8 @@ impl Planner<'_> {
         image: bool,
         stage: &StageInput,
     ) -> Result<(Scope, Option<Value>, Option<Union>)> {
-        let restricted = self.reader_conditions.get(stage).map(|restricted| Source::Filter {
-            input: Box::new(input.clone()),
-            predicate: Expr::Input(restricted.predicate),
-            proof: None,
-        });
+        let restricted = self.reader_conditions.get(stage)
+            .map(|restricted| super::conditions::restricted_source(input, restricted.predicate));
         if restricted.is_some() {
             self.restricted_inputs += 1;
         }
@@ -655,7 +682,7 @@ impl Planner<'_> {
                 self.evaluator.add_predicate_premises(*condition, &mut facts, &mut self.fetch)?;
             }
             let roles = super::conditions::image_roles(&mut self.evaluator, &mut self.fetch, &image, &facts)?;
-            let components = super::conditions::components(&mut self.fetch, key)?;
+            let components = super::conditions::components(self.store, &mut self.fetch, key)?;
             let reader = super::conditions::conjunction(&mut self.fetch, &components, roles)?;
             self.check_input(&input_key, &reader)?;
         }
@@ -882,8 +909,8 @@ impl Planner<'_> {
             let ExpressionKind::Window { partition_by, .. } = &node.kind else {
                 return defect("window of another expression");
             };
-            let facts = self.rows_facts(rows)?;
-            let reader = super::conditions::partition_reader(&mut self.evaluator, &mut self.fetch, partition_by, &facts)?;
+            let facts = self.reader_facts(rows)?;
+            let reader = super::conditions::partition_reader(self.store, &mut self.evaluator, &mut self.fetch, partition_by, &facts)?;
             self.check_read(index, &reader)?;
         }
         // The window on the stage rows: each operand computed in every part.

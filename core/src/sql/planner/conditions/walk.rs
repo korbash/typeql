@@ -19,6 +19,13 @@ use crate::storage::{CellFormula, CellId, CellOverlay, GraphCell, ReadCells, Sto
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+/// The cells of the walk as one reader.
+macro_rules! fetch {
+    ($walk:expr) => {
+        &mut CellOverlay { store: $walk.store, local: &*$walk.cells }
+    };
+}
+
 /// More disjuncts than this leave the stage whole.
 const MOST_DISJUNCTS: usize = 16;
 
@@ -61,8 +68,6 @@ struct Stage {
     components: Vec<(String, CellId)>,
     /// The readers' restriction, absent before the first reader.
     restriction: Option<Restriction>,
-    /// Incremented by every walk of the input; names the input rows.
-    version: usize,
     /// Whether the input was walked with the current restriction.
     walked: bool,
     operands: Vec<(CellFormula, Expr)>,
@@ -85,7 +90,8 @@ enum Operand {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Rows {
     Population(String),
-    Stage(StageInput, usize),
+    /// The rows of a context under the filters of a chain.
+    Under(usize, usize),
 }
 
 /// The facts the rows of a reading position hold: the populations bound to
@@ -94,35 +100,36 @@ enum Rows {
 struct Context {
     keys: im::HashSet<String>,
     image: Option<(StageInput, String)>,
-    /// The population whose premises the rows hold, and premises added by a
-    /// stage restriction; the premises are computed when a reader asks.
+    /// The population whose premises the rows hold, and the chain of the
+    /// filters over them whose premises the rows' readers may assume; the
+    /// premises are computed when a reader asks.
     source: Option<Source>,
-    added: Option<Arc<FilterAssumptions>>,
+    chain: usize,
     facts: Option<Arc<FilterAssumptions>>,
 }
 
-/// What the readers of some rows know of the rows they need: the premises
-/// of a stage restriction and the filter predicates applied over the rows
-/// (an interned chain, gathered only when an image is reached).
+/// What the readers of some rows know of the rows they need: the filter
+/// predicates applied over the rows (an interned chain).
 #[derive(Clone, Default)]
 struct Above {
-    facts: Arc<FilterAssumptions>,
-    origin: Option<(StageInput, usize)>,
     chain: usize,
 }
 
 struct Walk<'a> {
     store: &'a Store,
-    fetch: CellOverlay<'a>,
+    /// Cells of the query, extended by the identity roles of reference keys.
+    cells: &'a mut BTreeMap<CellId, Arc<GraphCell>>,
     evaluator: &'a mut Evaluator,
     contexts: Vec<Context>,
     context_ids: HashMap<Rows, usize>,
     visited: HashSet<(CellId, Option<usize>)>,
-    populations: HashMap<(String, Option<(StageInput, usize)>, usize), usize>,
+    populations: HashMap<(String, usize), usize>,
     /// Interned chains of filter predicates: chain `n > 0` is
     /// `chains[n - 1]` = (parent chain, predicate); the chain 0 is empty.
     chains: Vec<(usize, CellId)>,
     chain_ids: HashMap<(usize, CellId), usize>,
+    /// The premises of each chain, computed once from its parent's.
+    chain_premises: HashMap<usize, Arc<FilterAssumptions>>,
     stages: HashMap<StageInput, Stage>,
     pending: Vec<StageInput>,
 }
@@ -139,7 +146,7 @@ pub(in crate::sql::planner) fn collect(
     let restrictions = {
         let mut walk = Walk {
             store,
-            fetch: CellOverlay { store, local: cells },
+            cells: &mut *cells,
             evaluator: &mut *evaluator,
             contexts: Vec::new(),
             context_ids: HashMap::new(),
@@ -147,6 +154,7 @@ pub(in crate::sql::planner) fn collect(
             populations: HashMap::new(),
             chains: Vec::new(),
             chain_ids: HashMap::new(),
+            chain_premises: HashMap::new(),
             stages: HashMap::new(),
             pending: Vec::new(),
         };
@@ -165,10 +173,6 @@ pub(in crate::sql::planner) fn collect(
 }
 
 impl Walk<'_> {
-    fn reader(&mut self) -> &mut dyn ReadCells {
-        &mut self.fetch
-    }
-
     /// The root rows with the displayed columns and the display formulas:
     /// the row formula on the root rows, those of types on facts found
     /// elsewhere.
@@ -178,7 +182,7 @@ impl Walk<'_> {
         columns: &[(String, Option<(CellFormula, Completed)>)],
         display: &DisplayFormulas,
     ) -> Result<()> {
-        let (formula, value) = self.fetch.read(root)?;
+        let (formula, value) = fetch!(self).read(root)?;
         let Some(source) = crate::semantic_plan::values::population_of(value.value) else {
             return Ok(());
         };
@@ -200,7 +204,7 @@ impl Walk<'_> {
     }
 
     fn key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
-        crate::semantic_plan::values::population_key(source, formula, self.reader())
+        crate::semantic_plan::values::population_key(source, formula, fetch!(self) as &mut dyn ReadCells)
     }
 
     fn context(&mut self, rows: Rows, context: Context) -> usize {
@@ -229,26 +233,40 @@ impl Walk<'_> {
             return Ok(known.clone());
         }
         let mut facts = match self.contexts[context].source.clone() {
-            Some(source) => self.evaluator.source_premises(&source, &mut self.fetch)?,
+            Some(source) => self.evaluator.source_premises(&source, fetch!(self))?,
             None => Arc::default(),
         };
-        if let Some(added) = self.contexts[context].added.clone() {
+        let chain = self.contexts[context].chain;
+        if chain != 0 {
             let mut extended = (*facts).clone();
-            extended.extend(&added)?;
+            extended.extend(&*self.chain_facts(chain)?)?;
             facts = Arc::new(extended);
         }
         self.contexts[context].facts = Some(facts.clone());
         Ok(facts)
     }
 
-    /// The premises of the filters over an image, gathered once reached.
-    fn above_facts(&mut self, above: &Above) -> Result<FilterAssumptions> {
-        let mut facts = (*above.facts).clone();
-        let mut chain = above.chain;
-        while chain != 0 {
-            let (parent, predicate) = self.chains[chain - 1];
-            self.evaluator.add_predicate_premises(predicate, &mut facts, &mut self.fetch)?;
-            chain = parent;
+    /// The premises of the filters of a chain, each computed once from its
+    /// parent's (a chain of `n` filters costs `n` premises, not `n²`).
+    fn chain_facts(&mut self, chain: usize) -> Result<Arc<FilterAssumptions>> {
+        let mut pending = Vec::new();
+        let mut current = chain;
+        let mut facts = loop {
+            if current == 0 {
+                break Arc::<FilterAssumptions>::default();
+            }
+            if let Some(known) = self.chain_premises.get(&current) {
+                break known.clone();
+            }
+            pending.push(current);
+            current = self.chains[current - 1].0;
+        };
+        while let Some(link) = pending.pop() {
+            let predicate = self.chains[link - 1].1;
+            let mut extended = (*facts).clone();
+            self.evaluator.add_predicate_premises(predicate, &mut extended, fetch!(self))?;
+            facts = Arc::new(extended);
+            self.chain_premises.insert(link, facts.clone());
         }
         Ok(facts)
     }
@@ -261,7 +279,7 @@ impl Walk<'_> {
     fn population(&mut self, formula: &CellFormula, source: &Source, above: &Above) -> Result<usize> {
         crate::interrupt::planning_charge(1)?;
         let key = self.key(source, formula)?;
-        let walked = (key.clone(), above.origin.clone(), above.chain);
+        let walked = (key.clone(), above.chain);
         if let Some(&known) = self.populations.get(&walked) {
             return Ok(known);
         }
@@ -271,7 +289,7 @@ impl Walk<'_> {
                 (im::HashSet::new(), None)
             }
             Source::Input(cell) => {
-                let (inner, value) = self.fetch.read(cell)?;
+                let (inner, value) = fetch!(self).read(cell)?;
                 let below = match value.value {
                     Plan::Set { source: Some(source), .. } => Some(source),
                     Plan::Metric(plan) => Some(plan.source),
@@ -291,14 +309,15 @@ impl Walk<'_> {
                     narrowed.chain = self.chain(above.chain, *cell);
                 }
                 let id = self.population(formula, input, &narrowed)?;
-                self.expression(formula, predicate, Some(id))?;
+                let reading = self.under_filters(id, above)?;
+                self.expression(formula, predicate, Some(reading))?;
                 (self.contexts[id].keys.clone(), self.contexts[id].image.clone())
             }
             Source::Image { input, key: group } | Source::Group { input, group_key: Some(group) } => {
-                let stage = StageInput::group(input, Some(group), formula, self.reader())?;
+                let stage = StageInput::group(input, Some(group), formula, fetch!(self) as &mut dyn ReadCells)?;
                 self.stage(&stage, formula, input, Some(group))?;
-                let facts = self.above_facts(above)?;
-                let roles = super::image_roles(self.evaluator, &mut self.fetch, &key, &facts)?;
+                let facts = self.chain_facts(above.chain)?;
+                let roles = super::image_roles(self.evaluator, fetch!(self), &key, &facts)?;
                 let reader = self.conjunction(&stage, roles)?;
                 self.read(&stage, reader);
                 self.operand(&stage, formula, group, Operand::Key)?;
@@ -321,9 +340,29 @@ impl Walk<'_> {
             }
         };
         keys.insert(key.clone());
-        let id = self.context(Rows::Population(key), Context { keys, image, source: Some(source.clone()), added: None, facts: None });
+        let id = self.context(Rows::Population(key), Context { keys, image, source: Some(source.clone()), chain: 0, facts: None });
         self.populations.insert(walked, id);
         Ok(id)
+    }
+
+    /// The rows of `id` on which a filter predicate is read: its value
+    /// matters only on the rows that pass the filters over it (`above`), so
+    /// a stage read in it needs only the groups those rows admit; on any
+    /// other row it may find none, and the row is dropped anyway. The
+    /// planner gives these readers the same premises
+    /// (`Planner::outer_premises`).
+    fn under_filters(&mut self, id: usize, above: &Above) -> Result<usize> {
+        if above.chain == 0 {
+            return Ok(id);
+        }
+        let context = Context {
+            keys: self.contexts[id].keys.clone(),
+            image: self.contexts[id].image.clone(),
+            source: self.contexts[id].source.clone(),
+            chain: above.chain,
+            facts: None,
+        };
+        Ok(self.context(Rows::Under(id, above.chain), context))
     }
 
     /// Registers a stage the planner will build over `input`.
@@ -332,7 +371,10 @@ impl Walk<'_> {
             return Ok(());
         }
         let components = match key {
-            Some(key) => super::components(&mut self.fetch, key)?,
+            Some(key) => {
+                super::prepare_identity_roles(self.store, self.cells, self.evaluator, key)?;
+                super::components(self.store, fetch!(self), key)?
+            }
             None => Vec::new(),
         };
         self.stages.insert(stage.clone(), Stage {
@@ -340,7 +382,6 @@ impl Walk<'_> {
             input: input.clone(),
             components,
             restriction: None,
-            version: 0,
             walked: false,
             operands: Vec::new(),
             operand_keys: HashSet::new(),
@@ -352,7 +393,7 @@ impl Walk<'_> {
     /// The reader's conjunction on the key components of `stage`.
     fn conjunction(&mut self, stage: &StageInput, roles: Vec<(String, super::Known)>) -> Result<Option<Conjunction>> {
         let components = self.stages.get(stage).map(|entry| entry.components.clone()).unwrap_or_default();
-        super::conjunction(&mut self.fetch, &components, roles)
+        super::conjunction(fetch!(self), &components, roles)
     }
 
     /// An expression the stage computes on its input rows.
@@ -388,8 +429,8 @@ impl Walk<'_> {
         }
     }
 
-    /// Walks the input of a stage with the premises its restriction gives
-    /// the input rows, and every operand on them.
+    /// Walks the restricted input of a stage (`super::restricted_source`,
+    /// the source the planner builds) and every operand on its rows.
     fn walk_stage(&mut self, stage: &StageInput) -> Result<()> {
         let Some(entry) = self.stages.get_mut(stage) else { return Ok(()) };
         let Some(restriction) = entry.restriction.clone() else { return Ok(()) };
@@ -397,27 +438,19 @@ impl Walk<'_> {
             return Ok(());
         }
         entry.walked = true;
-        entry.version += 1;
-        let version = entry.version;
         let (formula, input) = (entry.formula.clone(), entry.input.clone());
-        let premises = match &restriction {
-            Restriction::Some(conjunctions) => super::restriction_premises(&mut self.fetch, conjunctions)?,
-            Restriction::Whole => FilterAssumptions::default(),
+        let source = match &restriction {
+            Restriction::Some(conjunctions) => {
+                let predicate = super::Synthesis { store: self.store, cells: &mut *self.cells, evaluator: &mut *self.evaluator }
+                    .predicate(conjunctions)?;
+                match predicate {
+                    Some(predicate) => super::restricted_source(&input, predicate),
+                    None => input,
+                }
+            }
+            Restriction::Whole => input,
         };
-        let above = Above {
-            facts: Arc::new(premises.clone()),
-            origin: Some((stage.clone(), version)),
-            chain: 0,
-        };
-        let rows = self.population(&formula, &input, &above)?;
-        let context = Context {
-            keys: self.contexts[rows].keys.clone(),
-            image: self.contexts[rows].image.clone(),
-            source: self.contexts[rows].source.clone(),
-            added: Some(Arc::new(premises)),
-            facts: None,
-        };
-        let context = self.context(Rows::Stage(stage.clone(), version), context);
+        let context = self.population(&formula, &source, &Above::default())?;
         let entry = self.stages.get_mut(stage).expect("registered stage");
         entry.context = Some(context);
         let operands = entry.operands.clone();
@@ -434,17 +467,24 @@ impl Walk<'_> {
             return Ok(());
         }
         crate::interrupt::planning_charge(1)?;
-        let (formula, value) = self.fetch.read(cell)?;
+        let (formula, value) = fetch!(self).read(cell)?;
         match &value.value {
             Plan::Metric(plan) => match &plan.source {
                 Source::Group { input, group_key } => {
-                    let stage = StageInput::group(input, group_key.as_ref(), &formula, self.reader())?;
+                    let stage = StageInput::group(input, group_key.as_ref(), &formula, fetch!(self) as &mut dyn ReadCells)?;
                     self.stage(&stage, &formula, input, group_key.as_ref())?;
-                    // The group of the current fact, known on an image.
-                    let reader = match context.and_then(|id| self.contexts[id].image.clone()) {
-                        Some((_, image)) if group_key.is_some() => {
-                            let facts = self.facts(context.expect("image context"))?;
-                            let roles = super::image_roles(self.evaluator, &mut self.fetch, &image, &facts)?;
+                    // The group of the current fact: known on an image, or
+                    // by the identity of the current fact.
+                    let reader = match (context, group_key) {
+                        (Some(id), Some(key)) => {
+                            let facts = self.facts(id)?;
+                            let roles = match self.contexts[id].image.clone() {
+                                Some((_, image)) => super::image_roles(self.evaluator, fetch!(self), &image, &facts)?,
+                                None => match super::key_type(fetch!(self), key)? {
+                                    Some(dtype) => super::current_roles(self.store, &dtype, &facts)?,
+                                    None => Vec::new(),
+                                },
+                            };
                             self.conjunction(&stage, roles)?
                         }
                         _ => None,
@@ -492,7 +532,7 @@ impl Walk<'_> {
         }
         match source {
             Source::Input(cell) => {
-                let (inner, value) = self.fetch.read(cell)?;
+                let (inner, value) = fetch!(self).read(cell)?;
                 match value.value {
                     Plan::Set { source: Some(below), .. } => self.set(&inner, &below, context),
                     Plan::Metric(plan) => self.set(&inner, &plan.source, context),
@@ -530,7 +570,7 @@ impl Walk<'_> {
     }
 
     fn apply(&mut self, function: &CellId, receiver: &CellId, context: Option<usize>) -> Result<()> {
-        let (receiver_formula, receiver_value) = self.fetch.read(receiver)?;
+        let (receiver_formula, receiver_value) = fetch!(self).read(receiver)?;
         match &receiver_value.value {
             Plan::Set { .. } => {
                 let source = crate::semantic_plan::values::population_of(receiver_value.value.clone());
@@ -544,20 +584,27 @@ impl Walk<'_> {
                 if let (Some(source), false) = (&source, held) {
                     self.set(&receiver_formula, source, context)?;
                 }
-                self.visit(function, if held { context } else { None })
+                // `total:at(S)` reads the group of the current fact itself:
+                // what the rows know of it holds whether or not they are
+                // proven facts of `S` (outside `S` the read is NULL).
+                let group = matches!(
+                    fetch!(self).read(function)?.1.value,
+                    Plan::Metric(ref plan) if matches!(plan.source, Source::Group { group_key: Some(_), .. })
+                );
+                self.visit(function, if held || group { context } else { None })
             }
             Plan::Metric(_) | Plan::Literal { .. } => {
                 self.visit(receiver, context)?;
-                let (formula, value) = self.fetch.read(function)?;
+                let (formula, value) = fetch!(self).read(function)?;
                 match &value.value {
                     Plan::Metric(plan) => match &plan.source {
                         Source::Group { input, group_key: Some(key) } => {
-                            let stage = StageInput::group(input, Some(key), &formula, self.reader())?;
+                            let stage = StageInput::group(input, Some(key), &formula, fetch!(self) as &mut dyn ReadCells)?;
                             self.stage(&stage, &formula, input, Some(key))?;
                             let reader = match context {
                                 Some(id) => {
                                     let facts = self.facts(id)?;
-                                    let roles = super::value_roles(self.evaluator, &mut self.fetch, receiver, &facts)?;
+                                    let roles = super::value_roles(self.store, self.evaluator, fetch!(self), receiver, &facts)?;
                                     self.conjunction(&stage, roles)?
                                 }
                                 None => None,
@@ -578,12 +625,12 @@ impl Walk<'_> {
         match &node.kind {
             ExpressionKind::Window { partition_by, .. } => {
                 let Some(population) = &node.meta.source_type else { return Ok(()) };
-                let stage = StageInput::window(population, formula, self.reader())?;
+                let stage = StageInput::window(population, formula, fetch!(self) as &mut dyn ReadCells)?;
                 self.stage(&stage, formula, population, None)?;
                 let reader = match context {
                     Some(id) if !partition_by.is_empty() && self.holds(formula, population, id)? => {
                         let facts = self.facts(id)?;
-                        super::partition_reader(self.evaluator, &mut self.fetch, partition_by, &facts)?
+                        super::partition_reader(self.store, self.evaluator, fetch!(self), partition_by, &facts)?
                     }
                     _ => None,
                 };
@@ -647,7 +694,7 @@ impl Walk<'_> {
     fn holds(&mut self, formula: &CellFormula, population: &Source, context: usize) -> Result<bool> {
         let mut base = population.clone();
         loop {
-            match crate::semantic_plan::values::resolve_source(&base, formula, self.reader())? {
+            match crate::semantic_plan::values::resolve_source(&base, formula, fetch!(self) as &mut dyn ReadCells)? {
                 Source::Filter { input, .. } => base = *input,
                 other => {
                     base = other;
