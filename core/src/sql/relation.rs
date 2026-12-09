@@ -18,7 +18,7 @@ mod printer;
 mod share;
 #[path = "relation/simplify.rs"]
 mod simplify;
-pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind, PRESENT};
+pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
 #[cfg(test)]
 pub(super) use printer::indent;
 pub(in crate::sql) use share::{finish_select, temporal_lookup};

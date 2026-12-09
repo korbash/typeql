@@ -247,6 +247,7 @@ impl Planner<'_> {
                 relation,
                 kind: LookupKind::Single,
                 hint: "metric_",
+                present: None,
             }),
         };
         Ok(Value::plain(

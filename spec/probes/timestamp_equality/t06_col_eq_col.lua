@@ -1,0 +1,23 @@
+local s = tq.namespace("s")
+local dwh = tq.namespace("dwh")
+tq.use(s)
+tq.set_default_namespace(s)
+local O = tq.file_namespace("output")
+s.E = tq.dimension()
+local e = s.E:with_namespace(s)
+e:declare("id", tq.Integer, {inverse = true})
+e:declare("ts", tq.Time | nil)
+e:declare("ts2", tq.Time | nil)
+e:declare("zone", tq.String | nil)
+local m = s.E:materialized_as{database = "fixture", table = "Q3E", key = {"ID"}}
+m.ID = e.id
+m.TS = e.ts
+m.TS2 = e.ts2
+m.ZONE = e.zone
+dwh.Q3E = m
+e:from{dwh.Q3E}
+local function time(x) return tq.value(tq.Time, x) end
+s.F = s.E:filter(e.ts:eq(e.ts2))
+local out = s.F:with_namespace(O)
+out.id = e.id
+return out

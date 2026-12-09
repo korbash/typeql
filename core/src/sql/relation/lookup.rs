@@ -15,6 +15,9 @@ pub(in crate::sql) struct Lookup {
     pub(in crate::sql) kind: LookupKind,
     /// The prefix of the alias the join gets.
     pub(in crate::sql) hint: &'static str,
+    /// The output of the target that the planner projects as evidence that
+    /// a row matched (TRUE on every target row), when it made one.
+    pub(in crate::sql) present: Option<String>,
 }
 
 // Alias hints affect spelling only; lookup identity is its relation and
@@ -41,7 +44,7 @@ impl Ord for Lookup {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::sql) enum LookupKind {
     /// The row whose columns equal the keys: a left join, or an inner join
     /// where every fact has a row (a table that stores the whole set).
@@ -74,6 +77,7 @@ impl Lookup {
                 inner,
             },
             hint,
+            present: None,
         })
     }
 
@@ -86,6 +90,18 @@ impl Lookup {
             relation,
             kind: LookupKind::Keys { keys, inner: false },
             hint,
+            present: None,
+        })
+    }
+
+    /// The same lookup into a target whose output `present` the planner
+    /// projects as the marker of a matched row.
+    pub(in crate::sql) fn with_present(self: &Arc<Self>, present: String) -> Arc<Self> {
+        Arc::new(Self {
+            relation: self.relation.clone(),
+            kind: self.kind.clone(),
+            hint: self.hint,
+            present: Some(present),
         })
     }
 
@@ -129,6 +145,7 @@ impl Lookup {
             relation: self.relation.clone(),
             kind,
             hint: self.hint,
+            present: self.present.clone(),
         })
     }
 
@@ -314,12 +331,9 @@ impl Sql {
     }
 }
 
-/// The column a lookup target projects as evidence that a row matched.
-pub(in crate::sql) const PRESENT: &str = "__typeql_present";
-
 /// Rows that lookups may not find, as the planner knows them: a found row
-/// is missing exactly where its non-null-safe key column (or its projected
-/// presence marker) reads NULL; a value is NULL without it when it reads
+/// is missing exactly where its non-null-safe key column, or the presence
+/// marker the planner projected into its target, reads NULL; a value is NULL without it when it reads
 /// that row, a row found by a key that is NULL then, or chooses only such
 /// values.
 struct LookupRows;
@@ -337,7 +351,8 @@ impl super::presence::Rows for LookupRows {
         };
         let keyed = matches!(&lookup.kind, LookupKind::Keys { keys, .. }
             if keys.iter().any(|key| key.column == column.name && !key.null_safe));
-        (keyed || column.name == PRESENT).then(|| lookup.clone())
+        let marker = lookup.present.as_deref() == Some(column.name.as_str());
+        (keyed || marker).then(|| lookup.clone())
     }
 
     fn null_without(&self, value: &Sql, row: &Arc<Lookup>) -> bool {

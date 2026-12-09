@@ -236,6 +236,7 @@ fn plan(
         found_rows: HashMap::new(),
         same_rows: HashMap::new(),
         lookup_targets: HashMap::new(),
+        present_markers: HashMap::new(),
         row_inputs: HashMap::new(),
         role_inputs: HashSet::new(),
         metric_populations: HashMap::new(),
@@ -379,6 +380,8 @@ pub(super) struct Planner<'a> {
     /// (target, current rows).
     same_rows: HashMap<(RowsId, RowsId), RowsId>,
     lookup_targets: HashMap<LookupTarget, RowsId>,
+    /// The marker column of each target made by `present_rows`.
+    present_markers: HashMap<RowsId, String>,
     row_inputs: HashMap<RowInput, String>,
     /// Row inputs read as the rows of a product role.
     role_inputs: HashSet<String>,

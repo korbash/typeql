@@ -132,11 +132,18 @@ impl Planner<'_> {
             };
             // A non-null-safe equality cannot match a null key. For tuples
             // use a nonnullable component, or project an explicit row marker.
-            let (target, witness, carrier) = match witness {
-                Some((column, carrier)) => (target, column, carrier),
-                None => (self.present_rows(target)?, crate::sql::relation::PRESENT.into(), PhysicalType::Bool),
+            let (target, witness, carrier, present) = match witness {
+                Some((column, carrier)) => (target, column, carrier, None),
+                None => {
+                    let (target, marker) = self.present_rows(target)?;
+                    (target, marker.clone(), PhysicalType::Bool, Some(marker))
+                }
             };
             let lookup = Lookup::keys(self.rows(target).relation.clone(), keys, "q");
+            let lookup = match present {
+                Some(marker) => lookup.with_present(marker),
+                None => lookup,
+            };
             let rows_found = self.found(target, lookup.clone());
             let identity = self.fact_of(&key, rows_found)?;
             let witness = Sql::found(&lookup, &witness, carrier);
@@ -308,20 +315,30 @@ impl Planner<'_> {
         }
     }
 
-    fn present_rows(&mut self, rows: RowsId) -> Result<RowsId> {
+    /// The rows with a marker of a matched row: TRUE on every row, under a
+    /// fresh name no column of the rows has. The marker is known by the
+    /// lookup that reads it, never by its name.
+    fn present_rows(&mut self, rows: RowsId) -> Result<(RowsId, String)> {
         let key = LookupTarget::Present(rows);
         if let Some(&known) = self.lookup_targets.get(&key) {
-            return Ok(known);
+            return Ok((known, self.present_markers[&known].clone()));
         }
         let current = self.rows(rows).clone();
         let alias = current.alias().ok_or_else(|| {
             crate::CoreError::Internal("lookup target without an alias".into())
         })?;
+        let taken = self.reads.physical_names();
+        let mut marker = self.alias("__typeql_present_");
+        while taken.contains(&marker) {
+            marker.push('_');
+        }
         let query = self.select(
-            vec![Sql::all_columns(alias), Sql::bool(true).aliased(crate::sql::relation::PRESENT)],
+            vec![Sql::all_columns(alias), Sql::bool(true).aliased(&marker)],
             Scope::new(rows),
         )?;
-        Ok(self.record_target(key, query, current, "lookup_rows"))
+        let target = self.record_target(key, query, current, "lookup_rows");
+        self.present_markers.insert(target, marker.clone());
+        Ok((target, marker))
     }
 
     /// A filtered population is looked up in its filtered relation, while
@@ -462,6 +479,7 @@ impl Planner<'_> {
             relation: target,
             kind: LookupKind::Temporal { probe, next },
             hint: "asof_",
+            present: None,
         });
         Ok(Value::plain(
             Sql::found(&lookup, "__value", physical).typed_nullable(physical, true),

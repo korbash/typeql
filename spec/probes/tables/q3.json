@@ -1,0 +1,642 @@
+[
+ {
+  "database": "fixture",
+  "name": "Q3U",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "NAME",
+    "kind": "string"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "integer"
+   },
+   {
+    "name": "SCORE",
+    "kind": "integer"
+   },
+   {
+    "name": "TXT",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "NAME": "Ann",
+    "COUNTRY": 1,
+    "SCORE": 10,
+    "TXT": "1.5"
+   },
+   {
+    "ID": 2,
+    "NAME": "Bob",
+    "COUNTRY": 2,
+    "SCORE": 20,
+    "TXT": "2"
+   },
+   {
+    "ID": 3,
+    "NAME": "Cid",
+    "COUNTRY": null,
+    "SCORE": null,
+    "TXT": null
+   },
+   {
+    "ID": 4,
+    "NAME": null,
+    "COUNTRY": 1,
+    "SCORE": 40,
+    "TXT": "4"
+   },
+   {
+    "ID": 5,
+    "NAME": "Eve",
+    "COUNTRY": 3,
+    "SCORE": 50,
+    "TXT": "5"
+   },
+   {
+    "ID": 6,
+    "NAME": "Zed",
+    "COUNTRY": 1,
+    "SCORE": 0,
+    "TXT": "6"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "Q3C",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "NAME",
+    "kind": "string"
+   },
+   {
+    "name": "__typeql_present",
+    "kind": "boolean"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "NAME": "Ru",
+    "__typeql_present": null
+   },
+   {
+    "ID": 2,
+    "NAME": "Us",
+    "__typeql_present": true
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "Q3D",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER",
+    "kind": "integer"
+   },
+   {
+    "name": "SELLER",
+    "kind": "integer"
+   },
+   {
+    "name": "AMT",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "TXT",
+    "kind": "string"
+   },
+   {
+    "name": "EV",
+    "kind": "integer"
+   },
+   {
+    "name": "DZONE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 10,
+    "BUYER": 1,
+    "SELLER": 2,
+    "AMT": 100,
+    "KIND": "a",
+    "TXT": "1.5",
+    "EV": 1,
+    "DZONE": "Europe/Moscow"
+   },
+   {
+    "ID": 11,
+    "BUYER": 2,
+    "SELLER": 1,
+    "AMT": null,
+    "KIND": "b",
+    "TXT": "2",
+    "EV": 2,
+    "DZONE": "UTC"
+   },
+   {
+    "ID": 12,
+    "BUYER": 3,
+    "SELLER": 4,
+    "AMT": 5,
+    "KIND": "a",
+    "TXT": "3",
+    "EV": null,
+    "DZONE": "Bad/Zone"
+   },
+   {
+    "ID": 13,
+    "BUYER": null,
+    "SELLER": 9,
+    "AMT": 7,
+    "KIND": "b",
+    "TXT": "bad",
+    "EV": 99,
+    "DZONE": "Bad/Zone"
+   },
+   {
+    "ID": 14,
+    "BUYER": 5,
+    "SELLER": 5,
+    "AMT": 1,
+    "KIND": "a",
+    "TXT": "4",
+    "EV": null,
+    "DZONE": "UTC"
+   },
+   {
+    "ID": 15,
+    "BUYER": 1,
+    "SELLER": 9,
+    "AMT": 0,
+    "KIND": "b",
+    "TXT": "5",
+    "EV": null,
+    "DZONE": "UTC"
+   },
+   {
+    "ID": 16,
+    "BUYER": 9,
+    "SELLER": 6,
+    "AMT": 3,
+    "KIND": "a",
+    "TXT": "bad",
+    "EV": null,
+    "DZONE": "UTC"
+   },
+   {
+    "ID": 17,
+    "BUYER": 6,
+    "SELLER": 1,
+    "AMT": 8,
+    "KIND": "b",
+    "TXT": "7",
+    "EV": null,
+    "DZONE": "UTC"
+   },
+   {
+    "ID": 18,
+    "BUYER": 4,
+    "SELLER": 2,
+    "AMT": 6,
+    "KIND": "a",
+    "TXT": "8",
+    "EV": null,
+    "DZONE": "UTC"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "Q3E",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "TS",
+    "kind": "datetime"
+   },
+   {
+    "name": "TS2",
+    "kind": "datetime"
+   },
+   {
+    "name": "ZONE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "TS": "2024-02-29T00:00:00Z",
+    "TS2": "2024-02-29T00:00:00Z",
+    "ZONE": "UTC"
+   },
+   {
+    "ID": 2,
+    "TS": "2024-02-29T03:00:00+03:00",
+    "TS2": "2024-02-29T00:00:00Z",
+    "ZONE": "Europe/Moscow"
+   },
+   {
+    "ID": 3,
+    "TS": "2024-02-29T00:00:00+03:00",
+    "TS2": "2024-02-29T00:00:00Z",
+    "ZONE": "Europe/Moscow"
+   },
+   {
+    "ID": 4,
+    "TS": null,
+    "TS2": null,
+    "ZONE": "UTC"
+   },
+   {
+    "ID": 5,
+    "TS": "2024-02-29T00:00:00Z",
+    "TS2": "2024-02-29T03:00:00+03:00",
+    "ZONE": "Europe/Moscow"
+   },
+   {
+    "ID": 6,
+    "TS": "2024-03-01T00:00:00Z",
+    "TS2": "2024-03-01T00:00:00Z",
+    "ZONE": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RP_X",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "X2",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "X2": 11
+   },
+   {
+    "ID": 2,
+    "X2": 22
+   },
+   {
+    "ID": 3,
+    "X2": null
+   },
+   {
+    "ID": 4,
+    "X2": 44
+   },
+   {
+    "ID": 5,
+    "X2": 55
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RP_T",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "X",
+    "kind": "integer"
+   },
+   {
+    "name": "CODE",
+    "kind": "string"
+   },
+   {
+    "name": "G",
+    "kind": "integer"
+   },
+   {
+    "name": "NID",
+    "kind": "integer"
+   },
+   {
+    "name": "Z",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "KIND": "k",
+    "X": 10,
+    "CODE": "c1",
+    "G": 1,
+    "NID": 2,
+    "Z": 2
+   },
+   {
+    "ID": 2,
+    "KIND": "skip",
+    "X": 20,
+    "CODE": "c2",
+    "G": 1,
+    "NID": null,
+    "Z": 0
+   },
+   {
+    "ID": 3,
+    "KIND": "k",
+    "X": null,
+    "CODE": null,
+    "G": 2,
+    "NID": 1,
+    "Z": 1
+   },
+   {
+    "ID": 4,
+    "KIND": "k",
+    "X": 40,
+    "CODE": "c4",
+    "G": 2,
+    "NID": 9,
+    "Z": 4
+   },
+   {
+    "ID": 5,
+    "KIND": "m",
+    "X": 50,
+    "CODE": "c5",
+    "G": 3,
+    "NID": 3,
+    "Z": 0
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RP_U",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "W",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "W": 100
+   },
+   {
+    "ID": 3,
+    "W": 300
+   },
+   {
+    "ID": 5,
+    "W": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RP_C",
+  "fields": [
+   {
+    "name": "A",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   },
+   {
+    "name": "V",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "A": 1,
+    "B": 1,
+    "V": 5
+   },
+   {
+    "A": 1,
+    "B": 2,
+    "V": null
+   },
+   {
+    "A": 2,
+    "B": 1,
+    "V": 7
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RP_D",
+  "fields": [
+   {
+    "name": "DAY",
+    "kind": "integer"
+   },
+   {
+    "name": "V",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "DAY": 1,
+    "V": 10
+   },
+   {
+    "DAY": 3,
+    "V": null
+   },
+   {
+    "DAY": 4,
+    "V": 40
+   },
+   {
+    "DAY": 6,
+    "V": 60
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RP_P",
+  "fields": [
+   {
+    "name": "SEQ",
+    "kind": "integer"
+   },
+   {
+    "name": "P1",
+    "kind": "integer"
+   },
+   {
+    "name": "P2",
+    "kind": "integer"
+   },
+   {
+    "name": "K",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "SEQ": 1,
+    "P1": 1,
+    "P2": 3,
+    "K": "a"
+   },
+   {
+    "SEQ": 2,
+    "P1": 2,
+    "P2": 2,
+    "K": "a"
+   },
+   {
+    "SEQ": 3,
+    "P1": 3,
+    "P2": null,
+    "K": "b"
+   },
+   {
+    "SEQ": 4,
+    "P1": null,
+    "P2": 5,
+    "K": "b"
+   },
+   {
+    "SEQ": 5,
+    "P1": 7,
+    "P2": 0,
+    "K": "a"
+   },
+   {
+    "SEQ": 6,
+    "P1": 4,
+    "P2": 4,
+    "K": "c"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RP_V",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "W",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "W": 100
+   },
+   {
+    "ID": 2,
+    "W": null
+   },
+   {
+    "ID": 3,
+    "W": 300
+   },
+   {
+    "ID": 4,
+    "W": 400
+   },
+   {
+    "ID": 5,
+    "W": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "Q3L",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K1",
+    "kind": "integer"
+   },
+   {
+    "name": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K2",
+    "kind": "integer"
+   },
+   {
+    "name": "NAME",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K1": 1,
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K2": 2,
+    "NAME": "l1"
+   },
+   {
+    "ID": 2,
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K1": 5,
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K2": 9,
+    "NAME": "l2"
+   },
+   {
+    "ID": 3,
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K1": null,
+    "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_K2": 3,
+    "NAME": null
+   }
+  ]
+ }
+]
