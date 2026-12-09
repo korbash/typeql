@@ -1,0 +1,8 @@
+[
+ {"database":"fixture","name":"rows","fields":[{"name":"ID","kind":"integer"},{"name":"V","kind":"integer"}],
+  "rows":[{"ID":1,"V":10},{"ID":2,"V":20},{"ID":3,"V":null}]},
+ {"database":"fixture","name":"aggregate","fields":[{"name":"ID","kind":"integer"},{"name":"GRP","kind":"integer"}],
+  "rows":[{"ID":1,"GRP":7},{"ID":2,"GRP":7},{"ID":4,"GRP":8}]},
+ {"database":"other","name":"rows","fields":[{"name":"ID","kind":"integer"},{"name":"V","kind":"integer"}],
+  "rows":[{"ID":1,"V":100},{"ID":3,"V":300}]}
+]

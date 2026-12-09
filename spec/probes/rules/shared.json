@@ -3933,5 +3933,11 @@
   "early_filters/agg_over_image_range": ["support.lua"],
   "early_filters/plus_one_gte": ["support.lua"],
   "early_filters/negated_lt": ["support.lua"],
-  "early_filters/shared_window_two_partitions": ["support.lua"]
+  "early_filters/shared_window_two_partitions": ["support.lua"],
+  "cube_facts/g01_cube_kind_x_nonnull": ["cube.lua"],
+  "cube_facts/g02_cube_found_kind": ["cube.lua"],
+  "cube_facts/g03_cube_code_nullable": ["cube.lua"],
+  "cube_facts/g04_cube_constant_kind": ["cube.lua"],
+  "cube_facts/g05_cube_constant_two_keys": ["cube.lua"],
+  "cube_facts/g06_cube_constant_int": ["cube.lua"]
 }

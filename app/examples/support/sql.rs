@@ -335,6 +335,7 @@ fn lateral_chain(name: &str, query: &Query, outputs: &BTreeMap<String, Vec<Strin
             .iter()
             .filter_map(|item| match item {
                 SelectItem::ExprWithAlias { alias, .. } => Some(alias.value.clone()),
+                SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => parts.last().map(|last| last.value.clone()),
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
@@ -383,6 +384,15 @@ fn lateral_chain(name: &str, query: &Query, outputs: &BTreeMap<String, Vec<Strin
     }
     if filter.is_empty() && dependencies.values().all(BTreeSet::is_empty) {
         return None;
+    }
+    // Snowflake resolves a bare name to an input column first: a lateral
+    // reference must never share its name with an output of an input.
+    let inputs = select_inputs(select);
+    let referenced = filter.iter().chain(dependencies.values().flatten()).collect::<BTreeSet<_>>();
+    for relation in inputs.values() {
+        for column in outputs.get(relation).into_iter().flatten() {
+            assert!(!referenced.contains(column), "lateral alias {column} equals a column of input {relation}: {select}");
+        }
     }
     assert!(
         select.distinct.is_none()
@@ -844,9 +854,14 @@ fn parse_clock(text: &str) -> Result<chrono::NaiveTime, chrono::ParseError> {
     chrono::NaiveTime::parse_from_str(text, "%H:%M:%S%.f")
         .or_else(|_| chrono::NaiveTime::parse_from_str(text, "%H:%M"))
 }
+/// A TIMESTAMP_TZ value. SQLite compares it as text, Snowflake as the
+/// instant: the UTC instant in fixed width comes first among the sorted keys,
+/// so the order of two values is the order of their instants whatever their
+/// offsets (equal instants with different offsets still differ as text).
 fn stamp(d: DateTime<FixedOffset>) -> Json {
     json!({
         "__snowflake_scalar": "TIMESTAMP_TZ",
+        "instant": d.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.9fZ").to_string(),
         "text": d.to_rfc3339_opts(SecondsFormat::Nanos, true),
     })
 }
@@ -1311,6 +1326,7 @@ fn bag(rows: &[Json], dates: bool) -> BTreeMap<String, usize> {
 }
 #[derive(Default)]
 pub struct Profile {
+    relation_aliases: BTreeSet<String>,
     joins: usize,
     shapes: BTreeMap<String, usize>,
     ctes: usize,
@@ -1333,9 +1349,11 @@ pub struct Profile {
 /// reading one of them: a join key available where the pairs are formed.
 fn pair_equalities(select: &Select) -> usize {
     let alias = |factor: &TableFactor| match factor {
-        TableFactor::Table { name, alias, .. } => Some(
-            alias.as_ref().map_or_else(|| name.to_string(), |alias| alias.name.value.clone()),
-        ),
+        // A relation read without an alias is qualified by its bare name.
+        TableFactor::Table { name, alias, .. } => Some(alias.as_ref().map_or_else(
+            || name.0.last().map(|part| part.to_string().trim_matches('"').to_owned()).unwrap_or_default(),
+            |alias| alias.name.value.clone(),
+        )),
         _ => None,
     };
     let mut paired = BTreeSet::new();
@@ -1785,8 +1803,9 @@ impl Visitor for Profile {
                         ("LAG", [_, offset]) if function.over.is_some() => {
                             self.count("lag_offset", &offset.to_string())
                         }
+                        // A whole row of a relation packed into an array.
                         ("ARRAY_CONSTRUCT", [Expr::Identifier(column), ..])
-                            if column.value.starts_with("read_") =>
+                            if self.relation_aliases.contains(&column.value) =>
                         {
                             self.count("function", "PACK_READ")
                         }
@@ -1939,6 +1958,21 @@ fn count_expression_nodes(statements: &[Statement]) -> usize {
 pub fn profile(sql: &str) -> Profile {
     let mut profile = Profile::default();
     let statements = parse_sql(sql).expect("SQL profile parse");
+    // Relation aliases: a bare one used as a value reads a whole row.
+    #[derive(Default)]
+    struct Aliases(BTreeSet<String>);
+    impl Visitor for Aliases {
+        type Break = ();
+        fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+            if let TableFactor::Table { alias: Some(alias), .. } = factor {
+                self.0.insert(alias.name.value.clone());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut aliases = Aliases::default();
+    let _ = statements.visit(&mut aliases);
+    profile.relation_aliases = aliases.0;
     let _ = statements.visit(&mut profile);
     profile
 }
@@ -3157,7 +3191,7 @@ mod tests {
                 &[json!("month"), json!(1), json!("2026-01-31T23:30:00Z")]
             )
             .unwrap(),
-            json!({"__snowflake_scalar":"TIMESTAMP_TZ","text":"2026-02-28T23:30:00.000000000Z"})
+            json!({"__snowflake_scalar":"TIMESTAMP_TZ","instant":"2026-02-28T23:30:00.000000000Z","text":"2026-02-28T23:30:00.000000000Z"})
         );
         assert_eq!(
             scalar(
@@ -3165,7 +3199,7 @@ mod tests {
                 &[json!("Europe/Moscow"), json!("2026-01-31T23:30:00Z")]
             )
             .unwrap(),
-            json!({"__snowflake_scalar":"TIMESTAMP_TZ","text":"2026-02-01T02:30:00.000000000+03:00"})
+            json!({"__snowflake_scalar":"TIMESTAMP_TZ","instant":"2026-01-31T23:30:00.000000000Z","text":"2026-02-01T02:30:00.000000000+03:00"})
         );
         assert_eq!(
             scalar(

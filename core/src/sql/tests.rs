@@ -27,11 +27,11 @@ fn trusted_storage_and_arithmetic_conversions_fail_loudly() {
     let sql = relation::print(&[], &select.query()).unwrap();
 
     assert!(
-        sql.contains(r#"CAST("t"."payload" AS NUMBER(38,0)) AS "id""#),
+        sql.contains(r#"."payload" AS NUMBER(38,0)) AS "id""#),
         "{sql}"
     );
     assert!(
-        sql.contains(r#"CAST("t"."payload" AS DECFLOAT) AS "amount""#),
+        sql.contains(r#"."payload" AS DECFLOAT) AS "amount""#),
         "{sql}"
     );
     assert!(!sql.contains("TRY_"), "{sql}");

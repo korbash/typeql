@@ -329,12 +329,16 @@ fn absent_columns(
     rows: &mut usize,
 ) -> HashMap<(String, String), Absent> {
     let mut groups = HashMap::<(String, String), Absent>::new();
-    let mut inherited = HashMap::<usize, usize>::new();
+    // A row inherited from an input is that input's row: one CTE read
+    // twice brings two different rows under one number.
+    let mut inherited = HashMap::<(String, usize), usize>::new();
     let mut fresh = || {
         *rows += 1;
         *rows
     };
-    let mut renumber = |row: usize, fresh: &mut dyn FnMut() -> usize| *inherited.entry(row).or_insert_with(|| fresh());
+    let mut renumber = |alias: &str, row: usize, fresh: &mut dyn FnMut() -> usize| {
+        *inherited.entry((alias.to_owned(), row)).or_insert_with(|| fresh())
+    };
     let column_rows = |groups: &HashMap<(String, String), Absent>, value: &Sql| -> BTreeSet<usize> {
         match value.0.as_ref() {
             Expression::Column(column) => groups
@@ -347,8 +351,8 @@ fn absent_columns(
     if let Some((alias, facts)) = select.from.as_ref().and_then(|from| input_facts(from, known)) {
         for (name, facts) in facts {
             if let Some(absent) = &facts.absent {
-                let rows = absent.rows.iter().map(|row| renumber(*row, &mut fresh)).collect();
-                let witness = absent.witness.map(|row| renumber(row, &mut fresh));
+                let rows = absent.rows.iter().map(|row| renumber(&alias, *row, &mut fresh)).collect();
+                let witness = absent.witness.map(|row| renumber(&alias, row, &mut fresh));
                 groups.insert((alias.clone(), name.clone()), Absent { rows, witness });
             }
         }
@@ -359,8 +363,8 @@ fn absent_columns(
             JoinClause::Cross(_) | JoinClause::Role(_) | JoinClause::Equal { inner: true, .. } => {
                 for (name, facts) in facts {
                     if let Some(absent) = &facts.absent {
-                        let rows = absent.rows.iter().map(|row| renumber(*row, &mut fresh)).collect();
-                        let witness = absent.witness.map(|row| renumber(row, &mut fresh));
+                        let rows = absent.rows.iter().map(|row| renumber(&alias, *row, &mut fresh)).collect();
+                        let witness = absent.witness.map(|row| renumber(&alias, row, &mut fresh));
                         groups.insert((alias.clone(), name.clone()), Absent { rows, witness });
                     }
                 }

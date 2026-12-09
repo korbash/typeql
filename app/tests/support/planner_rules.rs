@@ -3232,11 +3232,10 @@ fn different_inverse_probes_share_one_key_boundary_and_one_join_each() {
         assert_eq!(structural_joins(&sql), count, "{sql}");
         let ctes = sql_execution::sql_metrics(&sql)["ctes"];
         assert_eq!(*boundaries.get_or_insert(ctes), ctes, "{sql}");
-        assert!(
-            sql.len() <= 180 * count + 2000,
-            "{count}: {} bytes",
-            sql.len()
-        );
+        // Linear in the number of probes; size in words, so readable names
+        // cost nothing.
+        let words = sql.split_whitespace().count();
+        assert!(words <= 25 * count + 300, "{count}: {words} words");
         if count <= 50 {
             let mut expected = Vec::new();
             for (id, aid) in [

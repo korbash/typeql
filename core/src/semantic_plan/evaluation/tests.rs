@@ -1239,7 +1239,9 @@ fn direct_input_saved_chain_compiles_like_the_flat_owned_plan_with_local_inputs(
                     {"name":"a","kind":"number","physical":"a"},{"name":"b","kind":"number","physical":"b"},{"name":"e","kind":"number","physical":"e"}
                 ]})).unwrap()).unwrap();
         assert_eq!(
-            graph.sql.matches("\"items\"").count(),
+            // The physical table is qualified by its database; relation
+            // aliases and CTEs may share its name.
+            graph.sql.matches(".\"items\"").count(),
             1,
             "one read of the table: {}",
             graph.sql

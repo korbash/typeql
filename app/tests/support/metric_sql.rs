@@ -178,7 +178,7 @@ return out
                 .unwrap()
         };
         let name = stage(dependency).split_once(" AS (").unwrap().0;
-        stage(dependent).contains(&format!("FROM {name} "))
+        stage(dependent).contains(&format!("FROM {name}"))
     };
     assert!(uses("AVG(", "SUM("), "{sql}");
     assert!(uses("MAX(", "AVG(") && uses("MIN(", "AVG("), "{sql}");

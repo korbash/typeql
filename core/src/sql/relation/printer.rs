@@ -100,8 +100,11 @@ impl fmt::Display for RelationRef {
 impl fmt::Display for From {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.relation.fmt(out)?;
-        if let Some(alias) = &self.alias {
-            write!(out, " AS {}", quote(alias))?;
+        // A CTE read under its own name needs no alias.
+        match (&self.relation, &self.alias) {
+            (RelationRef::Cte(name), Some(alias)) if name == alias => {}
+            (_, Some(alias)) => write!(out, " AS {}", quote(alias))?,
+            (_, None) => {}
         }
         Ok(())
     }
