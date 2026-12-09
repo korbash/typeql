@@ -416,8 +416,8 @@
     ],
     "metrics": {
       "reads": {
-        "inline:82875940c809": 1,
-        "inline:6d47a92f81ee": 2
+        "inline:6d47a92f81ee": 1,
+        "inline:82875940c809": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -476,8 +476,8 @@
     ],
     "metrics": {
       "reads": {
-        "inline:82875940c809": 1,
-        "inline:6d47a92f81ee": 2
+        "inline:6d47a92f81ee": 1,
+        "inline:82875940c809": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -536,8 +536,8 @@
     ],
     "metrics": {
       "reads": {
-        "inline:82875940c809": 1,
-        "inline:6d47a92f81ee": 2
+        "inline:6d47a92f81ee": 1,
+        "inline:82875940c809": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -596,8 +596,8 @@
     ],
     "metrics": {
       "reads": {
-        "inline:82875940c809": 1,
-        "inline:6d47a92f81ee": 2
+        "inline:6d47a92f81ee": 1,
+        "inline:82875940c809": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -656,8 +656,8 @@
     ],
     "metrics": {
       "reads": {
-        "inline:82875940c809": 1,
-        "inline:6d47a92f81ee": 2
+        "inline:6d47a92f81ee": 1,
+        "inline:82875940c809": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -716,8 +716,8 @@
     ],
     "metrics": {
       "reads": {
-        "inline:82875940c809": 1,
-        "inline:6d47a92f81ee": 2
+        "inline:6d47a92f81ee": 1,
+        "inline:82875940c809": 1
       },
       "joins": 2,
       "grouping_sets": 0,
@@ -3229,7 +3229,7 @@
       "reads": {
         "inline:b7ad48f8dda7": 1
       },
-      "joins": 1,
+      "joins": 0,
       "grouping_sets": 0,
       "aggregations": 0,
       "windows": 0

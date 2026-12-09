@@ -40,6 +40,6 @@
     "status":"ok","oracle":"manual",
     "columns":[{"name":"distributed","type":"Bool"},{"name":"fact","type":"String"},{"name":"forbidden","type":"Bool"},{"name":"third","type":"Integer"}],
     "rows":[[true,"[101,202,505]",false,505],[true,"[303,404,505]",false,505]],
-    "metrics":{"joins":4,"reads":{"inline:64b6aa73048e":6},"grouping_sets":0}
+    "metrics":{"joins":4,"reads":{"inline:64b6aa73048e":5},"grouping_sets":0}
   }
 }

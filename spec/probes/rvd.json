@@ -1458,10 +1458,10 @@
     "oracle": "manual",
     "metrics": {
       "reads": {
-        "inline:fd525dd6c94b": 1,
-        "inline:4b0bbe524dff": 2
+        "inline:4b0bbe524dff": 1,
+        "inline:fd525dd6c94b": 1
       },
-      "joins": 6,
+      "joins": 5,
       "grouping_sets": 0,
       "aggregations": 2,
       "windows": 1
@@ -1506,8 +1506,8 @@
     "oracle": "manual",
     "metrics": {
       "reads": {
-        "inline:bbed03daca4d": 1,
-        "inline:4d28d5e12940": 3
+        "inline:4d28d5e12940": 1,
+        "inline:bbed03daca4d": 1
       },
       "joins": 4,
       "grouping_sets": 0,
@@ -1579,8 +1579,8 @@
     "oracle": "manual",
     "metrics": {
       "reads": {
-        "inline:d1dc53988ad7": 1,
-        "inline:6d47a92f81ee": 2
+        "inline:6d47a92f81ee": 1,
+        "inline:d1dc53988ad7": 1
       },
       "joins": 3,
       "grouping_sets": 0,
@@ -1751,9 +1751,9 @@
     "oracle": "manual",
     "metrics": {
       "reads": {
+        "inline:7c0ddf654ac9": 1,
         "inline:7ed374072151": 1,
-        "inline:8fbfcc0183c8": 1,
-        "inline:7c0ddf654ac9": 2
+        "inline:8fbfcc0183c8": 1
       },
       "joins": 4,
       "grouping_sets": 0,
@@ -2649,7 +2649,7 @@
       "reads": {
         "inline:2864bb9e8a57": 1
       },
-      "joins": 3,
+      "joins": 2,
       "grouping_sets": 0,
       "aggregations": 1,
       "windows": 1

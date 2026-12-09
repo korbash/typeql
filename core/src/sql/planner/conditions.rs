@@ -449,7 +449,7 @@ fn implies(known: &Constraint, needed: &Constraint) -> bool {
 /// The input of a stage restricted by `predicate`: the ordinary filter of
 /// the input. Stage reads inside the input's own filters know it as a
 /// premise of the filters above them (`Walk::under_filters`,
-/// `Planner::outer_premises`).
+/// `Planner::reader_facts`).
 pub(super) fn restricted_source(input: &Source, predicate: CellId) -> Source {
     Source::Filter { input: Box::new(input.clone()), predicate: Expr::Input(predicate), proof: None }
 }

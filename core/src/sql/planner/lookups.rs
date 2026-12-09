@@ -571,12 +571,13 @@ impl Planner<'_> {
             }
         }
         let found = self.expr(formula, probe, rows)?;
-        // A fact found among the facts of the population is in it exactly
-        // when it is found.
+        // A fact of rows that enumerate the population (read there, found
+        // there, or a role of a product over it) is in it exactly when it is
+        // present.
         if self.fact_identity(formula, candidate)? {
             let key = self.population_key(candidate_source, formula)?;
             if let super::layout::Access::Fact { rows: Some(at), .. } = &found.shape {
-                if self.rows(*at).optional && self.rows(*at).binding(&key).is_some() {
+                if self.rows(*at).binding(&key).is_some() {
                     return Ok(found.sql.is_null(true));
                 }
             }
@@ -601,7 +602,79 @@ impl Planner<'_> {
                 }
             }
         }
+        if let Some(member) = self.member_by_filters(formula, &found, candidate, candidate_source)? {
+            return Ok(member);
+        }
         self.membership(formula, &found, candidate, candidate_source)
+    }
+
+    /// A fact of rows that enumerate a set which filters (through views)
+    /// narrow to `source` is in `source` exactly when it passes those
+    /// filters (`filters_on_rows`). A missing fact gives NULL.
+    fn member_by_filters(
+        &mut self,
+        formula: &CellFormula,
+        found: &Value,
+        candidate: &Expr,
+        source: &Source,
+    ) -> Result<Option<Sql>> {
+        let super::layout::Access::Fact { rows: Some(at), .. } = &found.shape else { return Ok(None) };
+        if !self.fact_identity(formula, candidate)? {
+            return Ok(None);
+        }
+        let Some((tests, _)) = self.filters_on_rows(formula, source, *at)? else { return Ok(None) };
+        Ok(Some(Sql::case([(super::layout::missing(found, false), Sql::null())], tests)))
+    }
+
+    /// When `rows` enumerate a set that filters (through views) narrow to
+    /// `source`: the filters' predicates read on the rows (NULL read as not
+    /// passing) and the key of the enumerated set. The current fact is in
+    /// `source` exactly when the predicates hold. A predicate that may fail
+    /// is not read here (it is evaluated only where the filters below it
+    /// pass).
+    pub(super) fn filters_on_rows(
+        &mut self,
+        formula: &CellFormula,
+        source: &Source,
+        rows: RowsId,
+    ) -> Result<Option<(Sql, String)>> {
+        let mut level = (formula.clone(), source.clone());
+        let mut predicates = Vec::new();
+        for _ in 0..crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
+            let (current, source) = level.clone();
+            level = match source {
+                Source::Filter { input, predicate, .. } => {
+                    predicates.push((current.clone(), predicate));
+                    (current, *input)
+                }
+                Source::Input(cell) => {
+                    let (inner, value) = self.fetch().read(&cell)?;
+                    match value.value {
+                        Plan::Set { source: Some(below), .. } => (inner, below),
+                        Plan::Metric(plan) => (inner, plan.source),
+                        _ => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            };
+            if predicates.is_empty() {
+                continue;
+            }
+            let key = self.population_key(&level.1, &level.0)?;
+            if self.rows(rows).binding(&key).is_none() {
+                continue;
+            }
+            let mut tests = Vec::new();
+            for (formula, predicate) in predicates.iter().rev() {
+                let test = self.expr(formula, predicate, rows)?.sql;
+                if test.row_may_raise() {
+                    return Ok(None);
+                }
+                tests.push(Sql::native(crate::sql::relation::NativeOp::Coalesce, [test, Sql::bool(false)]));
+            }
+            return Ok(Some((Sql::predicates(true, true, tests), key)));
+        }
+        Ok(None)
     }
 
     /// Whether `probe` is a value of `candidate` on some fact of `source`: a

@@ -22,6 +22,10 @@
    {
     "name": "FLAG",
     "kind": "integer"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
    }
   ],
   "rows": [
@@ -30,56 +34,64 @@
     "CREATED_AT": "2026-01-01T00:00:00Z",
     "ITEM": 10,
     "STATUS": 1,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "x"
    },
    {
     "ID": 2,
     "CREATED_AT": "2026-01-02T00:00:00Z",
     "ITEM": 10,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "200"
    },
    {
     "ID": 3,
     "CREATED_AT": "2026-01-03T00:00:00Z",
     "ITEM": 10,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "300"
    },
    {
     "ID": 4,
     "CREATED_AT": "2026-01-01T00:00:00Z",
     "ITEM": 11,
     "STATUS": 1,
-    "FLAG": 1
+    "FLAG": 1,
+    "NOTE": "x"
    },
    {
     "ID": 5,
     "CREATED_AT": "2026-01-05T00:00:00Z",
     "ITEM": 11,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "500"
    },
    {
     "ID": 6,
     "CREATED_AT": "2026-01-04T00:00:00Z",
     "ITEM": null,
     "STATUS": 1,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "x"
    },
    {
     "ID": 7,
     "CREATED_AT": "2026-01-06T00:00:00Z",
     "ITEM": 12,
     "STATUS": 1,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "x"
    },
    {
     "ID": 8,
     "CREATED_AT": "2026-01-07T00:00:00Z",
     "ITEM": 12,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "800"
    }
   ]
  },
@@ -106,6 +118,10 @@
    {
     "name": "FLAG",
     "kind": "integer"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
    }
   ],
   "rows": [
@@ -114,28 +130,32 @@
     "CREATED_AT": "2026-01-01T00:00:00Z",
     "ITEM": 10,
     "STATUS": 1,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "x"
    },
    {
     "ID": 2,
     "CREATED_AT": "2026-01-03T00:00:00Z",
     "ITEM": 10,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "200"
    },
    {
     "ID": 3,
     "CREATED_AT": "2026-01-02T00:00:00Z",
     "ITEM": 13,
     "STATUS": 1,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "x"
    },
    {
     "ID": 4,
     "CREATED_AT": "2026-01-04T00:00:00Z",
     "ITEM": 13,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "400"
    }
   ]
  },
@@ -162,6 +182,10 @@
    {
     "name": "FLAG",
     "kind": "integer"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
    }
   ],
   "rows": [
@@ -170,14 +194,16 @@
     "CREATED_AT": "2026-01-02T00:00:00Z",
     "ITEM": 20,
     "STATUS": 1,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "x"
    },
    {
     "ID": 2,
     "CREATED_AT": "2026-01-01T00:00:00Z",
     "ITEM": 20,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "200"
    }
   ]
  },
@@ -204,6 +230,10 @@
    {
     "name": "FLAG",
     "kind": "integer"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
    }
   ],
   "rows": [
@@ -212,21 +242,24 @@
     "CREATED_AT": "2026-01-01T00:00:00Z",
     "ITEM": 30,
     "STATUS": 1,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "x"
    },
    {
     "ID": 8,
     "CREATED_AT": "2026-01-06T00:00:00Z",
     "ITEM": 30,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "800"
    },
    {
     "ID": 9,
     "CREATED_AT": "2026-01-07T00:00:00Z",
     "ITEM": 30,
     "STATUS": 2,
-    "FLAG": 0
+    "FLAG": 0,
+    "NOTE": "900"
    }
   ]
  }

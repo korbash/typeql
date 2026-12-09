@@ -239,6 +239,13 @@ fn without_constant_keys(select: &mut Select, present: &HashMap<String, Facts>, 
         if keys.iter().any(|key| !constant(key)) {
             keys.retain(|key| !constant(key));
         }
+        // `IS NOT DISTINCT FROM` and `=` agree where one side is never NULL.
+        for key in keys.iter_mut() {
+            let target = facts.get(&key.column).is_some_and(|facts| facts.nonnull);
+            if key.null_safe && (target || !key.probe.nullable()) {
+                key.null_safe = false;
+            }
+        }
     }
 }
 
@@ -335,9 +342,7 @@ fn conjunct_facts(part: &Sql) -> Vec<(ColumnRef, Option<Arc<Literal>>)> {
             };
             let exact = |value: &Sql| -> Option<Arc<Literal>> {
                 let literal = value.constant()?;
-                (*operator == Operator::Equal
-                    && matches!(literal, Literal::Integer(_) | Literal::Boolean(_) | Literal::Text(_)))
-                .then(|| Arc::new(literal.clone()))
+                (*operator == Operator::Equal && literal.exact()).then(|| Arc::new(literal.clone()))
             };
             let mut found = Vec::new();
             if let Some(c) = column(left) {
@@ -364,9 +369,7 @@ fn ordered_facts(
     known: &HashMap<String, Facts>,
     rows: &mut usize,
 ) -> Vec<(Option<String>, ColumnFacts)> {
-    let exact = |literal: &Arc<Literal>| {
-        matches!(literal.as_ref(), Literal::Integer(_) | Literal::Boolean(_) | Literal::Text(_))
-    };
+    let exact = |literal: &Arc<Literal>| literal.exact();
     match query.0.as_ref() {
         Node::Select(select) => {
             let grouping_sets =

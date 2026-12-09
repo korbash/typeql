@@ -34,7 +34,7 @@
    ]
   ],
   "metrics": {
-   "joins": 11,
+   "joins": 8,
    "reads": {
     "\"fixture\".\"RS_a\"": 1
    },
@@ -85,7 +85,7 @@
    ]
   ],
   "metrics": {
-   "joins": 20,
+   "joins": 16,
    "reads": {
     "\"fixture\".\"RS_a\"": 1,
     "\"fixture\".\"RS_c\"": 1
@@ -142,7 +142,7 @@
    ]
   ],
   "metrics": {
-   "joins": 40,
+   "joins": 32,
    "reads": {
     "\"fixture\".\"RS_a\"": 1,
     "\"fixture\".\"RS_b\"": 1,
@@ -420,7 +420,7 @@
    ]
   ],
   "metrics": {
-   "joins": 24,
+   "joins": 16,
    "reads": {
     "\"fixture\".\"RS_a\"": 1,
     "\"fixture\".\"RS_b\"": 1,
@@ -713,6 +713,123 @@
    },
    "grouping_sets": 0,
    "read_count": 4,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s14_negative_zero": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "0.0 and -0.0 are equal in SQL: `x = 0.0 AND NOT x = -0.0` keeps no row (the excluded-literal rule only reads exactly compared literals).",
+  "columns": [
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "source",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1,
+    "\"fixture\".\"RS_b\"": 1,
+    "\"fixture\".\"RS_c\"": 1,
+    "\"fixture\".\"RS_d\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 4,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s15_fallible_under_author_guard": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A failing parse in the measure of a restricted stage input is read only on the rows the author's filter keeps.",
+  "columns": [
+   {
+    "name": "m",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    800,
+    1
+   ],
+   [
+    800,
+    7
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 1,
+   "windows": 0,
+   "restricted_stage_inputs": 1
+  }
+ },
+ "s16_metric_of_filtered_set": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs",
+  "reason": "A metric of a set that filters the rows' own set is read on those rows under the filter's predicate, without finding the fact again.",
+  "columns": [
+   {
+    "name": "late_at",
+    "nullable": true,
+    "type": "DateTime"
+   },
+   {
+    "name": "native",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "2026-01-07T00:00:00Z",
+    8
+   ],
+   [
+    null,
+    2
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    null,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
    "aggregations": 0,
    "windows": 0
   }

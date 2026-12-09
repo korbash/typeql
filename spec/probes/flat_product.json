@@ -1,6 +1,6 @@
 {
   "flat_value": {"status":"ok","oracle":"manual","columns":[{"name":"belongs","type":"Bool"},{"name":"identity","type":"String"},{"name":"measure","type":"Integer"},{"name":"nested_belongs","type":"Bool"},{"name":"pair","type":"String"}],"rows":[[true,"[7,\"x\",false]",8,false,"x"]],"metrics":{"joins":0,"reads":{},"grouping_sets":0}},
-  "self_product": {"status":"ok","oracle":"manual","columns":[{"name":"first","type":"Integer"},{"name":"second","type":"Integer"},{"name":"third","type":"Integer"}],"rows":[[1,1,1],[1,1,2],[1,2,1],[1,2,2],[2,1,1],[2,1,2],[2,2,1],[2,2,2]],"metrics":{"joins":2,"reads":{"inline:24b6ba9a8a98":3},"grouping_sets":0}},
+  "self_product": {"status":"ok","oracle":"manual","columns":[{"name":"first","type":"Integer"},{"name":"second","type":"Integer"},{"name":"third","type":"Integer"}],"rows":[[1,1,1],[1,1,2],[1,2,1],[1,2,2],[2,1,1],[2,1,2],[2,2,1],[2,2,2]],"metrics":{"joins":2,"reads":{"inline:24b6ba9a8a98":1},"grouping_sets":0}},
   "whole_operands": {"status":"ok","oracle":"manual","columns":[{"name":"belongs","type":"Bool"},{"name":"named","type":"String"},{"name":"user","type":"String"}],"rows":[[true,"named","user"]],"metrics":{"joins":1,"reads":{"inline:f75d2f00d37b":1},"grouping_sets":0}},
   "index_out_of_range": {"status":"diagnostic","gate":true,"diagnostics":[{"path":"project.lua","line":2}]},
   "index_zero": {"status":"diagnostic","gate":true,"diagnostics":[{"path":"project.lua","line":2}]},

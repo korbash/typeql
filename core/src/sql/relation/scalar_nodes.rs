@@ -12,6 +12,13 @@ pub(in crate::sql) enum Literal {
 }
 
 impl Literal {
+    /// Whether SQL compares this literal exactly: two such literals of one
+    /// kind are equal in SQL exactly when they are equal as nodes. A decimal
+    /// is not (`0.0 = -0.0`, and `1 = 1.0` across kinds).
+    pub(in crate::sql) fn exact(&self) -> bool {
+        matches!(self, Self::Integer(_) | Self::Boolean(_) | Self::Text(_))
+    }
+
     pub(in crate::sql) fn physical(&self) -> P {
         match self {
             Self::Boolean(_) => P::Bool,

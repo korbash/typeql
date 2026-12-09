@@ -350,7 +350,7 @@ impl Walk<'_> {
     /// a stage read in it needs only the groups those rows admit; on any
     /// other row it may find none, and the row is dropped anyway. The
     /// planner gives these readers the same premises
-    /// (`Planner::outer_premises`).
+    /// (`Planner::reader_facts`).
     fn under_filters(&mut self, id: usize, above: &Above) -> Result<usize> {
         if above.chain == 0 {
             return Ok(id);

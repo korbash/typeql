@@ -2570,18 +2570,6 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
         }
         Some((from.relation.clone(), columns))
     }
-    // Literal rows are a source of their own: each reference to them is a
-    // read of that source, so a copy of them keeps its one-reader rule.
-    fn literal(query: &Query) -> bool {
-        match query.0.as_ref() {
-            Node::Select(select) => select.inline,
-            Node::Union { inputs, .. } => inputs.iter().all(literal),
-        }
-    }
-    let literal_rows = ctes.iter()
-        .filter(|(_, query)| literal(query))
-        .map(|(name, _)| RelationRef::Cte(name.clone()))
-        .collect::<HashSet<_>>();
     let mut sources = HashMap::<String, (RelationRef, HashMap<String, String>)>::new();
     let read_through = |query: &Query, sources: &HashMap<String, (RelationRef, HashMap<String, String>)>| {
         query.map_selects(&mut |mut select| {
@@ -2625,10 +2613,8 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
     for (name, query) in ctes {
         let query = read_through(&query, &sources);
         let renames = |columns: &HashMap<String, String>| columns.iter().any(|(output, input)| output != input);
-        if let Some(source) = copied(&query).filter(|(source, columns)| {
-            let readers = readers.get(&name).copied().unwrap_or_default();
-            let once = !literal_rows.contains(source) || readers == 1;
-            readers > 0 && once && !(by_name.contains(&name) && renames(columns))
+        if let Some(source) = copied(&query).filter(|(_, columns)| {
+            readers.contains_key(&name) && !(by_name.contains(&name) && renames(columns))
         }) {
             sources.insert(name.clone(), source);
         }

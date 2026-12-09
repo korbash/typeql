@@ -2125,7 +2125,7 @@
         5
       ]
     ],
-    "metrics": {"joins":4,"grouping_sets":0,"reads":{"inline:2fceab7f930e":2,"inline:88e54be0d0a9":1,"inline:a45bbbdf77ad":1}}
+    "metrics": {"joins":4,"grouping_sets":0,"reads":{"inline:2fceab7f930e":1,"inline:88e54be0d0a9":1,"inline:a45bbbdf77ad":1}}
   },
   "k03d_show_fact_int_number": {
     "status": "ok",
@@ -5430,7 +5430,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 2
+        "inline:95df285cdafa": 1
       }
     }
   },
@@ -5492,7 +5492,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 2
+        "inline:95df285cdafa": 1
       }
     }
   },
@@ -5554,7 +5554,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 2
+        "inline:95df285cdafa": 1
       }
     }
   },
@@ -5615,7 +5615,7 @@
       "joins": 1,
       "grouping_sets": 0,
       "reads": {
-        "inline:95df285cdafa": 2
+        "inline:95df285cdafa": 1
       }
     }
   },

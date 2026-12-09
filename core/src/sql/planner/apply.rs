@@ -337,6 +337,18 @@ impl Planner<'_> {
             let source =
                 crate::semantic_plan::values::resolve_source(&plan.source, &formula, self.fetch())?;
             if matches!(source, Source::Union(_) | Source::Filter { .. }) {
+                // The rows of the fact enumerate a set that filters narrow to
+                // the function's population: it is read on those rows where
+                // the filters pass, without finding the fact again.
+                if let Access::Fact { rows: Some(found), .. } = &fact.shape {
+                    if let Some((tests, below)) = self.filters_on_rows(&formula, &plan.source, *found)? {
+                        let binding = self.rows(*found).binding(&below).cloned()
+                            .ok_or_else(|| crate::CoreError::Internal("rows without their population".into()))?;
+                        let held = self.bind(*found, &population, binding);
+                        let value = self.cell(function, held)?;
+                        return Ok(self.choice(vec![(tests, value)], Value::null()));
+                    }
+                }
                 return self.derived_metric(function, fact, &formula, &plan.source);
             }
             let held = self.bind_fact(rows, &key, fact.clone());

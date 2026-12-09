@@ -28,11 +28,13 @@ for _, s in ipairs(sources) do
   ctx:declare("item", tq.Integer | nil)
   ctx:declare("status", tq.Integer)
   ctx:declare("flag", tq.Integer)
+  ctx:declare("note", tq.String | nil)
   local det = inputs[s]:materialized_as{database = "fixture", table = "RS_" .. s, key = {"ID"}}
   det.ID = ctx.native_id
   det.ITEM = ctx.item
   det.STATUS = ctx.status
   det.FLAG = ctx.flag
+  det.NOTE = ctx.note
   if s == "a" then
     phys.FLAG = filter_input.flag
     phys:with_inverse(function(r) return r:filter(r.FLAG:eq(1):not_()) end)
@@ -50,12 +52,13 @@ end
 Deal:with_namespace(n:only{"id", "created_at"}):from(parts)
 local branches = {}
 for _, c in ipairs(contexts) do
-  branches[#branches + 1] = {Deal.id.source:eq(c[1]), tq.tuple{item = c[2].item, status = c[2].status}}
+  branches[#branches + 1] = {Deal.id.source:eq(c[1]), tq.tuple{item = c[2].item, status = c[2].status, note = c[2].note}}
 end
 local packet = n.Deal:case(branches)
 n.Cv = n.Deal:filter(Deal.id.source:is("a", "b", "c", "d"))
 local Cv = n.Cv:with_namespace(n)
 Cv.item = packet.item
+Cv.note = packet.note
 Deal.status = packet.status
 local input = n.Deal:with_namespace(links)
 local has_item = Cv.item:is_not()

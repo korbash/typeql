@@ -2801,21 +2801,18 @@ impl Visitor for InlineReads {
                     for byte in cte.query.body.to_string().bytes() {
                         hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
                     }
-                    self.sources.insert(cte.alias.name.to_string(), format!("inline:{:012x}", hash & 0xffff_ffff_ffff));
+                    // A CTE is computed once however many selects read
+                    // it, as a table read is: each definition is one read
+                    // of the literal source (two CTEs with one body are two).
+                    let source = format!("inline:{:012x}", hash & 0xffff_ffff_ffff);
+                    *self.reads.entry(source.clone()).or_default() += 1;
+                    self.sources.insert(cte.alias.name.to_string(), source);
                 }
             }
         }
         ControlFlow::Continue(())
     }
 
-    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
-        if relation.0.len() == 1 {
-            if let Some(source) = self.sources.get(&relation.to_string()) {
-                *self.reads.entry(source.clone()).or_default() += 1;
-            }
-        }
-        ControlFlow::Continue(())
-    }
 }
 
 /// Readability defects of generated SQL that a person would not write:

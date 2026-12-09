@@ -162,7 +162,7 @@
       "reads": {
         "inline:b7ad48f8dda7": 1
       },
-      "joins": 1,
+      "joins": 0,
       "grouping_sets": 0,
       "aggregations": 0,
       "windows": 0
@@ -209,7 +209,7 @@
       "reads": {
         "inline:ac63291e0820": 1
       },
-      "joins": 1,
+      "joins": 0,
       "grouping_sets": 0,
       "aggregations": 0,
       "windows": 0
