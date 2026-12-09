@@ -69,6 +69,15 @@ fn cte_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, String
         }
         hint.to_owned()
     }
+    fn input_cte(query: &Query) -> Option<String> {
+        let Node::Select(select) = query.0.as_ref() else {
+            return None;
+        };
+        match &select.from {
+            Some(From { relation: RelationRef::Cte(name), .. }) => Some(name.clone()),
+            _ => None,
+        }
+    }
     fn table(query: &Query) -> Option<String> {
         let Node::Select(select) = query.0.as_ref() else {
             return None;
@@ -101,10 +110,15 @@ fn cte_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, String
     for (name, query) in ctes {
         let mut wanted = hint(name);
         if wanted.starts_with("read_") {
-            if let Some(table) = table(query) {
-                wanted = table.to_lowercase();
-            }
+            // A read by its table; a filtered read by the read it filters;
+            // rows written in the model are an inline catalog.
+            wanted = match (table(query), input_cte(query)) {
+                (Some(table), _) => table.to_lowercase(),
+                (None, Some(input)) => names.get(&input).cloned().unwrap_or(input),
+                (None, None) => "inline".to_owned(),
+            };
         }
+        let wanted = bounded(&wanted);
         let mut display = wanted.clone();
         let mut next = 1;
         while !taken.insert(display.to_lowercase()) {
@@ -147,6 +161,20 @@ fn heads(query: &Query) -> Vec<Option<String>> {
         .first()
         .map(|head| head.projection.iter().map(|item| item.output_name().map(str::to_owned)).collect())
         .unwrap_or_default()
+}
+
+/// A name within Snowflake's 255 characters, with room for a numeric
+/// suffix: a longer one is cut at a character boundary.
+fn bounded(name: &str) -> String {
+    const LIMIT: usize = 240;
+    if name.len() <= LIMIT {
+        return name.to_owned();
+    }
+    let mut end = LIMIT;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_owned()
 }
 
 /// The readable form of an internal name that nothing better names: a
@@ -231,18 +259,26 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
             display.insert(name.clone(), heads.iter().flatten().map(|head| (head.clone(), head.clone())).collect());
             continue;
         }
-        let mut lateral = HashSet::new();
+        // Positions that some branch reads by a lateral reference: each
+        // branch names its items itself, the union names them by position.
+        let mut lateral_positions = HashSet::new();
         let mut input_names = HashSet::new();
         let mut opaque = false;
         for select in branches(query) {
             let mut select = select.clone();
+            let mut referenced = HashSet::new();
             select.expressions_mut(|value| {
                 value.visit_columns(&mut |column| {
                     if column.relation.is_empty() {
-                        lateral.insert(column.name.clone());
+                        referenced.insert(column.name.clone());
                     }
                 })
             });
+            for (position, item) in select.projection.iter().enumerate() {
+                if item.output_name().is_some_and(|name| referenced.contains(name)) {
+                    lateral_positions.insert(position);
+                }
+            }
             for (_, input) in inputs(&select) {
                 match input.and_then(|input| display.get(&input)) {
                     Some(names) => input_names.extend(names.values().map(|name| name.to_lowercase())),
@@ -255,8 +291,9 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
         let mut taken = HashSet::new();
         let mut names = HashMap::new();
         // Names kept as they are go first.
-        for internal in heads.iter().flatten() {
-            if KEPT.contains(&internal.as_str()) || (opaque && lateral.contains(internal)) {
+        for (position, internal) in heads.iter().enumerate() {
+            let Some(internal) = internal else { continue };
+            if KEPT.contains(&internal.as_str()) || (opaque && lateral_positions.contains(&position)) {
                 taken.insert(internal.to_lowercase());
                 names.insert(internal.clone(), internal.clone());
             }
@@ -278,7 +315,7 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
                 Some((target.alias.clone()?, probe_name.to_lowercase()))
             })
             .collect::<HashMap<_, _>>();
-        for item in &head.projection {
+        for (position, item) in head.projection.iter().enumerate() {
             let Some(internal) = item.output_name() else { continue };
             if names.contains_key(internal) {
                 continue;
@@ -300,7 +337,7 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
                     .cloned()
                     .unwrap_or_else(|| readable(internal)),
             };
-            let laterally = lateral.contains(internal);
+            let laterally = lateral_positions.contains(&position);
             let mut chosen = wanted.clone();
             // A column of a found row that meets an equal name is named by
             // that row's role first.
@@ -311,7 +348,8 @@ fn column_names(ctes: &[(String, Query)], output: &Query) -> HashMap<String, Has
                     }
                 }
             }
-            let wanted = chosen.clone();
+            let wanted = bounded(&chosen);
+            let mut chosen = wanted.clone();
             let mut next = 1;
             while taken.contains(&chosen.to_lowercase())
                 || (laterally && input_names.contains(&chosen.to_lowercase()))
@@ -374,6 +412,7 @@ fn relation_aliases(query: &Query, tables: &HashMap<String, String>) -> Query {
                 }
             };
             let old = from.alias.clone().unwrap_or(default);
+            let wanted = bounded(&wanted);
             let mut alias = wanted.clone();
             let mut next = 1;
             while alias.is_empty() || taken.contains(&alias.to_lowercase()) {

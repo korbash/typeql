@@ -1,0 +1,370 @@
+[
+ {
+  "database": "fixture",
+  "name": "USERS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "NAME",
+    "kind": "string"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "integer"
+   },
+   {
+    "name": "REFERRER",
+    "kind": "integer"
+   },
+   {
+    "name": "SCORE",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "NAME": "Ann",
+    "COUNTRY": 1,
+    "REFERRER": 2,
+    "SCORE": 10
+   },
+   {
+    "ID": 2,
+    "NAME": "Bob",
+    "COUNTRY": 2,
+    "REFERRER": null,
+    "SCORE": 20
+   },
+   {
+    "ID": 3,
+    "NAME": "Cid",
+    "COUNTRY": null,
+    "REFERRER": 1,
+    "SCORE": null
+   },
+   {
+    "ID": 4,
+    "NAME": null,
+    "COUNTRY": 1,
+    "REFERRER": 9,
+    "SCORE": 40
+   },
+   {
+    "ID": 5,
+    "NAME": "Eve",
+    "COUNTRY": 3,
+    "REFERRER": 5,
+    "SCORE": 50
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "COUNTRIES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "NAME",
+    "kind": "string"
+   },
+   {
+    "name": "ROWS",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "NAME": "Ru",
+    "ROWS": 7
+   },
+   {
+    "ID": 2,
+    "NAME": "Us",
+    "ROWS": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "DEALS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER",
+    "kind": "integer"
+   },
+   {
+    "name": "SELLER",
+    "kind": "integer"
+   },
+   {
+    "name": "BROKER",
+    "kind": "integer"
+   },
+   {
+    "name": "AMT",
+    "kind": "integer"
+   },
+   {
+    "name": "NAME",
+    "kind": "string"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 10,
+    "BUYER": 1,
+    "SELLER": 2,
+    "BROKER": 3,
+    "AMT": 100,
+    "NAME": "d10",
+    "KIND": "a"
+   },
+   {
+    "ID": 11,
+    "BUYER": 2,
+    "SELLER": 1,
+    "BROKER": null,
+    "AMT": null,
+    "NAME": "d11",
+    "KIND": "b"
+   },
+   {
+    "ID": 12,
+    "BUYER": 3,
+    "SELLER": 4,
+    "BROKER": 5,
+    "AMT": 5,
+    "NAME": null,
+    "KIND": "a"
+   },
+   {
+    "ID": 13,
+    "BUYER": null,
+    "SELLER": 9,
+    "BROKER": 1,
+    "AMT": 7,
+    "NAME": "d13",
+    "KIND": "b"
+   },
+   {
+    "ID": 14,
+    "BUYER": 5,
+    "SELLER": 5,
+    "BROKER": 2,
+    "AMT": 1,
+    "NAME": "d14",
+    "KIND": "a"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "WIDE",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "R1",
+    "kind": "integer"
+   },
+   {
+    "name": "R2",
+    "kind": "integer"
+   },
+   {
+    "name": "R3",
+    "kind": "integer"
+   },
+   {
+    "name": "R4",
+    "kind": "integer"
+   },
+   {
+    "name": "R5",
+    "kind": "integer"
+   },
+   {
+    "name": "R6",
+    "kind": "integer"
+   },
+   {
+    "name": "R7",
+    "kind": "integer"
+   },
+   {
+    "name": "R8",
+    "kind": "integer"
+   },
+   {
+    "name": "R9",
+    "kind": "integer"
+   },
+   {
+    "name": "R10",
+    "kind": "integer"
+   },
+   {
+    "name": "R11",
+    "kind": "integer"
+   },
+   {
+    "name": "R12",
+    "kind": "integer"
+   },
+   {
+    "name": "R13",
+    "kind": "integer"
+   },
+   {
+    "name": "R14",
+    "kind": "integer"
+   },
+   {
+    "name": "R15",
+    "kind": "integer"
+   },
+   {
+    "name": "R16",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 101,
+    "R1": 2,
+    "R2": 3,
+    "R3": 4,
+    "R4": 5,
+    "R5": null,
+    "R6": 1,
+    "R7": 2,
+    "R8": 3,
+    "R9": 4,
+    "R10": 5,
+    "R11": null,
+    "R12": 1,
+    "R13": 2,
+    "R14": 3,
+    "R15": 4,
+    "R16": 5
+   },
+   {
+    "ID": 102,
+    "R1": 3,
+    "R2": 4,
+    "R3": 5,
+    "R4": null,
+    "R5": 1,
+    "R6": 2,
+    "R7": 3,
+    "R8": 4,
+    "R9": 5,
+    "R10": null,
+    "R11": 1,
+    "R12": 2,
+    "R13": 3,
+    "R14": 4,
+    "R15": 5,
+    "R16": null
+   },
+   {
+    "ID": 103,
+    "R1": 4,
+    "R2": 5,
+    "R3": null,
+    "R4": 1,
+    "R5": 2,
+    "R6": 3,
+    "R7": 4,
+    "R8": 5,
+    "R9": null,
+    "R10": 1,
+    "R11": 2,
+    "R12": 3,
+    "R13": 4,
+    "R14": 5,
+    "R15": null,
+    "R16": 1
+   },
+   {
+    "ID": 104,
+    "R1": 5,
+    "R2": null,
+    "R3": 1,
+    "R4": 2,
+    "R5": 3,
+    "R6": 4,
+    "R7": 5,
+    "R8": null,
+    "R9": 1,
+    "R10": 2,
+    "R11": 3,
+    "R12": 4,
+    "R13": 5,
+    "R14": null,
+    "R15": 1,
+    "R16": 2
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "lookup_keys",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "value",
+    "kind": "integer"
+   },
+   {
+    "name": "found",
+    "kind": "integer"
+   },
+   {
+    "name": "key",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "value": 11,
+    "found": 0,
+    "key": 5
+   },
+   {
+    "ID": 2,
+    "value": null,
+    "found": 1,
+    "key": 6
+   },
+   {
+    "ID": 3,
+    "value": 33,
+    "found": null,
+    "key": null
+   }
+  ]
+ }
+]

@@ -314,6 +314,52 @@ impl Sql {
     }
 }
 
+/// The column a lookup target projects as evidence that a row matched.
+pub(in crate::sql) const PRESENT: &str = "__typeql_present";
+
+/// Rows that lookups may not find, as the planner knows them: a found row
+/// is missing exactly where its non-null-safe key column (or its projected
+/// presence marker) reads NULL; a value is NULL without it when it reads
+/// that row, a row found by a key that is NULL then, or chooses only such
+/// values.
+struct LookupRows;
+
+impl super::presence::Rows for LookupRows {
+    type Row = Arc<Lookup>;
+
+    fn witness(&self, tested: &Sql) -> Option<Arc<Lookup>> {
+        let mut tested = tested;
+        while let Expression::Value(ValueOp::Scalar { .. }, parts) = tested.0.as_ref() {
+            tested = &parts[0];
+        }
+        let Expression::Found(lookup, column) = tested.0.as_ref() else {
+            return None;
+        };
+        let keyed = matches!(&lookup.kind, LookupKind::Keys { keys, .. }
+            if keys.iter().any(|key| key.column == column.name && !key.null_safe));
+        (keyed || column.name == PRESENT).then(|| lookup.clone())
+    }
+
+    fn null_without(&self, value: &Sql, row: &Arc<Lookup>) -> bool {
+        match value.0.as_ref() {
+            Expression::Alias { value, .. } => self.null_without(value, row),
+            Expression::Value(ValueOp::Scalar { .. }, parts) => self.null_without(&parts[0], row),
+            Expression::Value(ValueOp::Case, arms) => arms
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .chain(arms.last())
+                .all(|result| result.is_literal_null() || self.null_without(result, row)),
+            Expression::Found(found, _) => {
+                found == row
+                    || matches!(&found.kind, LookupKind::Keys { keys, .. }
+                        if keys.iter().any(|key| !key.null_safe && self.null_without(&key.probe, row)))
+            }
+            _ => value.is_literal_null(),
+        }
+    }
+}
+
 enum DemandNode {
     Value(Vec<usize>),
     Population(Vec<usize>),
@@ -1417,6 +1463,7 @@ pub(in crate::sql) fn hoist_lookups(
     let mut expressions = Vec::new();
     select.expressions_mut(|value| {
         if value.reads_lookup() {
+            *value = super::presence::without_presence_guards(value, &LookupRows);
             expressions.push(value.clone());
         }
     });

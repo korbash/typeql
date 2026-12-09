@@ -134,7 +134,7 @@ impl Planner<'_> {
             // use a nonnullable component, or project an explicit row marker.
             let (target, witness, carrier) = match witness {
                 Some((column, carrier)) => (target, column, carrier),
-                None => (self.present_rows(target)?, "__typeql_present".into(), PhysicalType::Bool),
+                None => (self.present_rows(target)?, crate::sql::relation::PRESENT.into(), PhysicalType::Bool),
             };
             let lookup = Lookup::keys(self.rows(target).relation.clone(), keys, "q");
             let rows_found = self.found(target, lookup.clone());
@@ -318,7 +318,7 @@ impl Planner<'_> {
             crate::CoreError::Internal("lookup target without an alias".into())
         })?;
         let query = self.select(
-            vec![Sql::all_columns(alias), Sql::bool(true).aliased("__typeql_present")],
+            vec![Sql::all_columns(alias), Sql::bool(true).aliased(crate::sql::relation::PRESENT)],
             Scope::new(rows),
         )?;
         Ok(self.record_target(key, query, current, "lookup_rows"))

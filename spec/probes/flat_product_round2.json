@@ -4,21 +4,21 @@
     "oracle": "manual",
     "columns": [{"name": "first_flat","type":"Bool"},{"name":"first_nested","type":"Bool"},{"name":"first_pair","type":"Bool"},{"name":"second_flat","type":"Bool"},{"name":"second_nested","type":"Bool"},{"name":"second_pair","type":"Bool"}],
     "rows": [[true,false,true,true,false,true]],
-    "metrics": {"joins":3,"reads":{"inline:58a3a2d47e4c":1,"inline:6ba3eea849cb":1,"inline:cc28c41e93c6":1},"grouping_sets":0}
+    "metrics": {"joins":3,"reads":{"inline:412fd360ad45":1,"inline:e4a610d0e30a":1,"inline:eb5f49d3abb2":1},"grouping_sets":0}
   },
   "union_rows": {
     "status": "ok",
     "oracle": "manual",
     "columns": [{"name":"first","type":"Integer"},{"name":"from_b","type":"Bool"},{"name":"third","type":"Integer"}],
     "rows": [[1,true,100],[1,true,200],[1,false,100],[1,false,100],[1,false,200],[1,false,200],[2,true,100],[2,true,200],[2,false,100],[2,false,100],[2,false,200],[2,false,200]],
-    "metrics": {"joins":4,"reads":{"inline:7bb4ff805c2e":2,"inline:a39eeceff607":3,"inline:c3fba8144040":1},"grouping_sets":0}
+    "metrics": {"joins":4,"reads":{"inline:24b6ba9a8a98":2,"inline:ddad319bfce4":3,"inline:64b6aa73048e":1},"grouping_sets":0}
   },
   "distributed_rows": {
     "status": "ok",
     "oracle": "manual",
     "columns": [{"name":"first","type":"Integer"},{"name":"from_b","type":"Bool"},{"name":"third","type":"Integer"}],
     "rows": [[1,true,100],[1,true,200],[1,false,100],[1,false,100],[1,false,200],[1,false,200],[2,true,100],[2,true,200],[2,false,100],[2,false,100],[2,false,200],[2,false,200]],
-    "metrics": {"joins":4,"reads":{"inline:7bb4ff805c2e":1,"inline:a39eeceff607":3,"inline:c3fba8144040":1},"grouping_sets":0}
+    "metrics": {"joins":4,"reads":{"inline:24b6ba9a8a98":1,"inline:ddad319bfce4":3,"inline:64b6aa73048e":1},"grouping_sets":0}
   },
   "mixed_length": {
     "status": "ok",

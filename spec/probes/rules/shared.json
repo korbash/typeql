@@ -3939,5 +3939,7 @@
   "cube_facts/g03_cube_code_nullable": ["cube.lua"],
   "cube_facts/g04_cube_constant_kind": ["cube.lua"],
   "cube_facts/g05_cube_constant_two_keys": ["cube.lua"],
-  "cube_facts/g06_cube_constant_int": ["cube.lua"]
+  "cube_facts/g06_cube_constant_int": ["cube.lua"],
+  "readable_names/n18_cube_names": ["cube.lua"],
+  "column_facts/f08_cube_filter_const": ["cube.lua"]
 }

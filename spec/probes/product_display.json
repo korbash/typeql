@@ -25,7 +25,7 @@
     "status":"ok","oracle":"manual",
     "columns":[{"name":"explicit","type":"String"},{"name":"fact","type":"String"},{"name":"reference","type":"String"}],
     "rows":[["bee","[101,\"bee\",303]","bee"]],
-    "metrics":{"joins":2,"reads":{"inline:213197e9aa41":1,"inline:6cc69dafd501":1,"inline:ba24e8999dfe":1},"grouping_sets":0}
+    "metrics":{"joins":2,"reads":{"inline:64b6aa73048e":3},"grouping_sets":0}
   },
   "missing_id": {
     "status":"diagnostic","oracle":"manual","diagnostics":[{"path":"project.lua","line":8}]
@@ -34,12 +34,12 @@
     "status":"ok","oracle":"manual",
     "columns":[{"name":"member","type":"Bool"},{"name":"third","type":"Integer"}],
     "rows":[[true,303]],
-    "metrics":{"joins":2,"reads":{"inline:213197e9aa41":1,"inline:6cc69dafd501":1,"inline:ba24e8999dfe":1},"grouping_sets":0}
+    "metrics":{"joins":2,"reads":{"inline:64b6aa73048e":3},"grouping_sets":0}
   },
   "correlated": {
     "status":"ok","oracle":"manual",
     "columns":[{"name":"distributed","type":"Bool"},{"name":"fact","type":"String"},{"name":"forbidden","type":"Bool"},{"name":"third","type":"Integer"}],
     "rows":[[true,"[101,202,505]",false,505],[true,"[303,404,505]",false,505]],
-    "metrics":{"joins":4,"reads":{"inline:213197e9aa41":1,"inline:6cc69dafd501":1,"inline:7bc4d076a83c":2,"inline:a905af5804d4":1,"inline:ba24e8999dfe":1},"grouping_sets":0}
+    "metrics":{"joins":4,"reads":{"inline:64b6aa73048e":6},"grouping_sets":0}
   }
 }

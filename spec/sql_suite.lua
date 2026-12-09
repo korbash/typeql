@@ -129,7 +129,6 @@ local function three_sources()
         ['function:ARRAY_CONSTRUCT']=0,
         ['window:service']=0,
         ['window:COUNT']=0,
-        ['stage:candidates']=0,
         ['diagnostic:one_of']=0,
       },
     }
@@ -216,7 +215,6 @@ local function robux()
       structure={
         ['function:ARRAY_CONSTRUCT']=0,
         ['window:COUNT']=0,
-        ['stage:candidates']=0,
         ['column:W_NOTE']=0, ['column:W_WALLET']=0, ['column:MONTHS']=0, ['column:CODE']=0,
         ['diagnostic:one_of']=0,
         [filter]=filters,

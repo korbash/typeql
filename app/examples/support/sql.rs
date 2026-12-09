@@ -632,6 +632,36 @@ impl VisitorMut for Translate {
         ControlFlow::Continue(())
     }
     fn post_visit_expr(&mut self, e: &mut Expr) -> ControlFlow<()> {
+        // Equality of TIMESTAMP_TZ values is equality of instants, whatever
+        // their offsets: compare the instants where a side makes a timestamp.
+        fn timestamp(value: &Expr) -> bool {
+            match value {
+                Expr::Nested(inner) => timestamp(inner),
+                Expr::Function(call) => matches!(
+                    call.name.to_string().to_ascii_uppercase().as_str(),
+                    "TO_TIMESTAMP_TZ" | "TRY_TO_TIMESTAMP_TZ" | "CONVERT_TIMEZONE" | "DATEADD"
+                ),
+                _ => false,
+            }
+        }
+        let instant = |value: &Expr| expr(&format!("TYPEQL_INSTANT({value})"));
+        match e {
+            Expr::BinaryOp { left, op: BinaryOperator::Eq | BinaryOperator::NotEq, right }
+            | Expr::IsDistinctFrom(left, right)
+            | Expr::IsNotDistinctFrom(left, right)
+                if timestamp(left) || timestamp(right) =>
+            {
+                **left = instant(left);
+                **right = instant(right);
+            }
+            Expr::InList { expr: value, list, .. } if timestamp(value) || list.iter().any(timestamp) => {
+                **value = instant(value);
+                for item in list.iter_mut() {
+                    *item = instant(item);
+                }
+            }
+            _ => {}
+        }
         match e {
             Expr::Cast {
                 expr: inner,
@@ -995,6 +1025,13 @@ fn scalar(name: &str, a: &[Json]) -> Result<Json, String> {
         "FLOOR" => json!(a[0].as_f64().ok_or("FLOOR value")?.floor()),
         "TYPEQL_DIVISOR" if a[0].as_f64() == Some(0.0) => return Err("Division by zero".into()),
         "TYPEQL_DIVISOR" => a[0].clone(),
+        // Snowflake compares TIMESTAMP_TZ values as instants.
+        "TYPEQL_INSTANT" => match &a[0] {
+            Json::Object(value) if value.get("__snowflake_scalar") == Some(&json!("TIMESTAMP_TZ")) => {
+                value.get("instant").cloned().unwrap_or(Json::Null)
+            }
+            other => other.clone(),
+        },
         "TO_DOUBLE" if a[0].is_null() => Json::Null,
         "TO_DECFLOAT" | "TRY_TO_DECFLOAT" => {
             if a[0].is_number() {
@@ -1234,6 +1271,7 @@ fn register(db: &Connection) {
         ("GET", 2),
         ("FLOOR", 1),
         ("TYPEQL_DIVISOR", 1),
+        ("TYPEQL_INSTANT", 1),
         ("TYPEQL_STRICT_AND", -1),
         ("TYPEQL_STRICT_OR", -1),
         ("TO_VARIANT", 1),
@@ -1728,16 +1766,17 @@ impl Visitor for Profile {
         if let Some(with) = &query.with {
             self.ctes += with.cte_tables.len();
             for cte in &with.cte_tables {
-                // The kind of a stage is the meaning its CTE is named by,
-                // with or without a numeric suffix.
-                let name = cte.alias.name.value.as_str();
-                let stem = match name.rsplit_once('_') {
-                    Some((stem, counter)) if !counter.is_empty() && counter.bytes().all(|byte| byte.is_ascii_digit()) => stem,
-                    _ => name,
-                };
-                for kind in ["members", "candidates"] {
-                    if stem == kind || stem.ends_with(&format!("_{kind}")) {
-                        self.count("stage", kind);
+                // A stage of members: the distinct values of one column, a
+                // single item grouped by itself.
+                if let SetExpr::Select(select) = cte.query.body.as_ref() {
+                    let item = match select.projection.as_slice() {
+                        [SelectItem::ExprWithAlias { expr, .. } | SelectItem::UnnamedExpr(expr)] => Some(expr),
+                        _ => None,
+                    };
+                    if let (Some(item), GroupByExpr::Expressions(keys, _)) = (item, &select.group_by) {
+                        if keys.len() == 1 && keys[0] == *item {
+                            self.count("stage", "members");
+                        }
                     }
                 }
             }
@@ -1964,8 +2003,12 @@ pub fn profile(sql: &str) -> Profile {
     impl Visitor for Aliases {
         type Break = ();
         fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
-            if let TableFactor::Table { alias: Some(alias), .. } = factor {
-                self.0.insert(alias.name.value.clone());
+            if let TableFactor::Table { name, alias, .. } = factor {
+                // A relation read without an alias is named by its bare name.
+                match alias {
+                    Some(alias) => self.0.insert(alias.name.value.clone()),
+                    None => self.0.insert(name.0.last().map(|part| part.to_string().trim_matches('"').to_owned()).unwrap_or_default()),
+                };
             }
             ControlFlow::Continue(())
         }
@@ -2673,11 +2716,8 @@ impl Visitor for InlineReads {
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
         if let Some(with) = &query.with {
             for cte in &with.cte_tables {
-                let name = &cte.alias.name.value;
-                // An inline catalog read keeps its binding identity in its name.
-                let Some(identity) = name.strip_prefix("read_").or_else(|| name.split_once("_read_").map(|(_, identity)| identity)) else {
-                    continue;
-                };
+                // An inline catalog read is a CTE of literal rows; its
+                // identity is its content.
                 fn literal(body: &SetExpr) -> bool {
                     match body {
                         SetExpr::Select(select) => select.from.is_empty(),
@@ -2686,8 +2726,20 @@ impl Visitor for InlineReads {
                         _ => false,
                     }
                 }
-                if literal(&cte.query.body) {
-                    self.sources.insert(cte.alias.name.to_string(), format!("inline:{identity}"));
+                // The planner names a catalog of rows written in the model
+                // `inline` (with a numeric suffix when there are several).
+                let name = cte.alias.name.value.as_str();
+                let stem = match name.rsplit_once('_') {
+                    Some((stem, counter)) if counter.bytes().all(|byte| byte.is_ascii_digit()) => stem,
+                    _ => name,
+                };
+                if stem == "inline" && literal(&cte.query.body) {
+                    // FNV-1a: stable across runs and toolchains.
+                    let mut hash: u64 = 0xcbf29ce484222325;
+                    for byte in cte.query.body.to_string().bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                    self.sources.insert(cte.alias.name.to_string(), format!("inline:{:012x}", hash & 0xffff_ffff_ffff));
                 }
             }
         }

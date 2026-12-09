@@ -386,45 +386,47 @@ fn absent_columns(
     groups
 }
 
-/// `CASE WHEN w IS NOT NULL THEN e END` is `e` when `w` is a witness of a
-/// row a left join may not find and `e` is NULL wherever that row is
-/// missing: both are NULL there, and the test is TRUE everywhere else.
-fn without_presence_guards(mut select: Select, known: &HashMap<String, Facts>, rows: &mut usize) -> Select {
-    let groups = absent_columns(&select, known, rows);
-    if groups.is_empty() {
-        return select;
-    }
-    let row_of = |value: &Sql| -> Option<&Absent> {
+/// The rows of this select that left joins may miss, for the one presence
+/// guard rule (`presence.rs`).
+struct JoinRows {
+    groups: HashMap<(String, String), Absent>,
+}
+
+impl JoinRows {
+    fn row_of(&self, value: &Sql) -> Option<&Absent> {
         let mut value = value;
         loop {
             match value.0.as_ref() {
-                Expression::Column(column) => return groups.get(&(column.relation.clone(), column.name.clone())),
+                Expression::Column(column) => {
+                    return self.groups.get(&(column.relation.clone(), column.name.clone()))
+                }
                 Expression::Value(ValueOp::Scalar { .. } | ValueOp::Cast(_), parts)
                 | Expression::Native(NativeOp::Cast(_) | NativeOp::Parenthesized, parts) => value = &parts[0],
                 _ => return None,
             }
         }
-    };
-    let rewrite = |value: &mut Sql| {
-        *value = value.rewrite(&mut |node| {
-            let Expression::Native(NativeOp::Case { simple: false, fallback }, parts) = node.0.as_ref() else {
-                return None;
-            };
-            let (test, then) = match (parts.as_slice(), fallback) {
-                ([test, then], false) => (test, then),
-                ([test, then, otherwise], true) if otherwise.is_literal_null() => (test, then),
-                _ => return None,
-            };
-            let tested = match test.0.as_ref() {
-                Expression::Value(ValueOp::IsNull(true), parts)
-                | Expression::Native(NativeOp::IsNull { negated: true, .. }, parts) => &parts[0],
-                _ => return None,
-            };
-            let witness = row_of(tested)?.witness?;
-            let value = row_of(then)?;
-            (value.rows.contains(&witness) && then.physical() == node.physical()).then(|| then.clone())
-        });
-    };
-    select.expressions_mut(rewrite);
+    }
+}
+
+impl super::presence::Rows for JoinRows {
+    type Row = usize;
+
+    fn witness(&self, tested: &Sql) -> Option<usize> {
+        self.row_of(tested)?.witness
+    }
+
+    fn null_without(&self, value: &Sql, row: &usize) -> bool {
+        self.row_of(value).is_some_and(|absent| absent.rows.contains(row))
+    }
+}
+
+/// The select without presence guards of rows its left joins may miss.
+fn without_presence_guards(mut select: Select, known: &HashMap<String, Facts>, rows: &mut usize) -> Select {
+    let groups = absent_columns(&select, known, rows);
+    if groups.is_empty() {
+        return select;
+    }
+    let rows = JoinRows { groups };
+    select.expressions_mut(|value| *value = super::presence::without_presence_guards(value, &rows));
     select
 }

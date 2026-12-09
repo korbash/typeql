@@ -339,5 +339,10 @@
   "Literal CASE mixed_tests": {"metric":"sql_plan_steps","models":[[25,"literal_cases/mixed_tests_25"],[50,"literal_cases/mixed_tests_50"],[100,"literal_cases/mixed_tests_100"],[200,"literal_cases/mixed_tests_200"]],"limit":{"fixed":1000,"per_step":240}},
   "Literal CASE alternating": {"metric":"sql_plan_steps","models":[[25,"literal_cases/alternating_25"],[50,"literal_cases/alternating_50"],[100,"literal_cases/alternating_100"],[200,"literal_cases/alternating_200"]],"limit":{"fixed":1000,"per_step":240}},
   "CASE finite sets": {"metric":"sql_plan_steps","models":[[25,"layout_round2/pairs_25"],[50,"layout_round2/pairs_50"],[100,"layout_round2/pairs_100"]],"limit":{"fixed":2000,"per_step":350}},
-  "CASE interleaved finite sets": {"metric":"sql_plan_steps","models":[[25,"layout_round2/pairs_interleaved_25"],[50,"layout_round2/pairs_interleaved_50"],[100,"layout_round2/pairs_interleaved_100"],[200,"layout_round2/pairs_interleaved_200"]],"limit":{"fixed":2000,"per_step":450}}
+  "CASE interleaved finite sets": {"metric":"sql_plan_steps","models":[[25,"layout_round2/pairs_interleaved_25"],[50,"layout_round2/pairs_interleaved_50"],[100,"layout_round2/pairs_interleaved_100"],[200,"layout_round2/pairs_interleaved_200"]],"limit":{"fixed":2000,"per_step":450}},
+  "Lookup chain through found rows": {
+    "metric": "words",
+    "models": [[4, "lookup_chain_growth/chain_4"], [16, "lookup_chain_growth/chain_16"], [40, "lookup_chain_growth/chain_40"]],
+    "limit": {"fixed": 60, "per_step": 16}
+  }
 }

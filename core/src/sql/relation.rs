@@ -7,6 +7,8 @@ mod scalar_nodes;
 mod facts;
 #[path = "relation/names.rs"]
 mod names;
+#[path = "relation/presence.rs"]
+mod presence;
 pub(super) use scalar_nodes::{Binary, Call, FormatMask, Literal, NativeOp, Unary};
 #[path = "relation/lookup.rs"]
 mod lookup;
@@ -16,7 +18,7 @@ mod printer;
 mod share;
 #[path = "relation/simplify.rs"]
 mod simplify;
-pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind};
+pub(in crate::sql) use lookup::{hoist_lookups, Lookup, LookupKind, PRESENT};
 #[cfg(test)]
 pub(super) use printer::indent;
 pub(in crate::sql) use share::{finish_select, temporal_lookup};
