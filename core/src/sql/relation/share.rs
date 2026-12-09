@@ -3,8 +3,12 @@
 use super::super::numbered_name;
 use super::*;
 
-/// The joins one select carries before a chain of joins on columns of
-/// earlier joined relations starts a new stage.
+/// A heuristic bound on the width of one select, not a guarantee: a join
+/// on a plain column of an earlier joined relation needs no stage of its
+/// own, but a chain of such joins starts a new stage past this many joins in
+/// the select. It keeps long chains readable and within the 64 tables per
+/// select of the SQLite test adapter; independent joins are not limited
+/// (core has no dialect layer to own such a property).
 const JOINS_PER_SELECT: usize = 32;
 
 /// Project lookup operands before joining. If an operand reads a prior

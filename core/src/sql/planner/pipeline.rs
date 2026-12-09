@@ -125,22 +125,9 @@ impl Pipeline {
             // All shared lookups a subtree reads have already been placed.
             // Their column names remain valid in every later input of these
             // rows, so a prefix read by many stages is rewritten only once.
+            let (lookups, memo) = (&self.lookups, &mut self.rewritten);
             select.expressions_mut(|value| {
-                // A lookup is recognized by its original node: a chained
-                // lookup's key has already been rewritten below it.
-                *value = value.rewrite_original_in_scope(&mut self.rewritten, &mut |node, _| {
-                    let Expression::Found(lookup, column) = node.0.as_ref() else {
-                        return None;
-                    };
-                    let demand = self.lookups.get(lookup)?;
-                    if demand.level == 0 || demand.level > latest {
-                        return None;
-                    }
-                    demand
-                        .fields
-                        .get(&(column.name.clone(), column.physical))
-                        .map(|name| column.at(&alias, name))
-                });
+                *value = read_placed(lookups, value, &alias, latest, memo);
             });
         }
         Ok(())
@@ -151,17 +138,34 @@ impl Pipeline {
     /// `value` with each column of a placed lookup read as the input's
     /// column that carries it.
     fn placed_columns(&self, value: &Sql, alias: &str) -> Sql {
-        value.rewrite(&mut |node| {
-            let Expression::Found(lookup, column) = node.0.as_ref() else {
-                return None;
-            };
-            let demand = self.lookups.get(lookup).filter(|site| site.level > 0)?;
-            demand
-                .fields
-                .get(&(column.name.clone(), column.physical))
-                .map(|name| column.at(alias, name))
-        })
+        read_placed(&self.lookups, value, alias, usize::MAX, &mut HashMap::new())
     }
+}
+
+/// `value` with each column of a lookup placed at a level up to `latest`
+/// read as the column of the input rows that carries it: the one rule for
+/// readers and for the keys of later links. A lookup is recognized by its
+/// original node, since a chained lookup's key is rewritten below it.
+fn read_placed(
+    lookups: &HashMap<Arc<Lookup>, Use>,
+    value: &Sql,
+    alias: &str,
+    latest: usize,
+    memo: &mut HashMap<SqlId, Sql>,
+) -> Sql {
+    value.rewrite_original_in_scope(memo, &mut |node, _| {
+        let Expression::Found(lookup, column) = node.0.as_ref() else {
+            return None;
+        };
+        let demand = lookups.get(lookup)?;
+        if demand.level == 0 || demand.level > latest {
+            return None;
+        }
+        demand
+            .fields
+            .get(&(column.name.clone(), column.physical))
+            .map(|name| column.at(alias, name))
+    })
 }
 
 /// An input relation of a select: its rows, or the rows of a product role.

@@ -1,0 +1,274 @@
+[
+  {
+    "database": "fixture",
+    "name": "RP_T",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "KIND",
+        "kind": "string"
+      },
+      {
+        "name": "X",
+        "kind": "integer"
+      },
+      {
+        "name": "CODE",
+        "kind": "string"
+      },
+      {
+        "name": "G",
+        "kind": "integer"
+      },
+      {
+        "name": "NID",
+        "kind": "integer"
+      },
+      {
+        "name": "Z",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "KIND": "k",
+        "X": 10,
+        "CODE": "c1",
+        "G": 1,
+        "NID": 2,
+        "Z": 2
+      },
+      {
+        "ID": 2,
+        "KIND": "skip",
+        "X": 20,
+        "CODE": "c2",
+        "G": 1,
+        "NID": null,
+        "Z": 0
+      },
+      {
+        "ID": 3,
+        "KIND": "k",
+        "X": null,
+        "CODE": null,
+        "G": 2,
+        "NID": 1,
+        "Z": 1
+      },
+      {
+        "ID": 4,
+        "KIND": "k",
+        "X": 40,
+        "CODE": "c4",
+        "G": 2,
+        "NID": 9,
+        "Z": 4
+      },
+      {
+        "ID": 5,
+        "KIND": "m",
+        "X": 50,
+        "CODE": "c5",
+        "G": 3,
+        "NID": 3,
+        "Z": 0
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RP_U",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "W",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "W": 100
+      },
+      {
+        "ID": 3,
+        "W": 300
+      },
+      {
+        "ID": 5,
+        "W": null
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RP_C",
+    "fields": [
+      {
+        "name": "A",
+        "kind": "integer"
+      },
+      {
+        "name": "B",
+        "kind": "integer"
+      },
+      {
+        "name": "V",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "A": 1,
+        "B": 1,
+        "V": 5
+      },
+      {
+        "A": 1,
+        "B": 2,
+        "V": null
+      },
+      {
+        "A": 2,
+        "B": 1,
+        "V": 7
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RP_D",
+    "fields": [
+      {
+        "name": "DAY",
+        "kind": "integer"
+      },
+      {
+        "name": "V",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "DAY": 1,
+        "V": 10
+      },
+      {
+        "DAY": 3,
+        "V": null
+      },
+      {
+        "DAY": 4,
+        "V": 40
+      },
+      {
+        "DAY": 6,
+        "V": 60
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RP_P",
+    "fields": [
+      {
+        "name": "SEQ",
+        "kind": "integer"
+      },
+      {
+        "name": "P1",
+        "kind": "integer"
+      },
+      {
+        "name": "P2",
+        "kind": "integer"
+      },
+      {
+        "name": "K",
+        "kind": "string"
+      }
+    ],
+    "rows": [
+      {
+        "SEQ": 1,
+        "P1": 1,
+        "P2": 3,
+        "K": "a"
+      },
+      {
+        "SEQ": 2,
+        "P1": 2,
+        "P2": 2,
+        "K": "a"
+      },
+      {
+        "SEQ": 3,
+        "P1": 3,
+        "P2": null,
+        "K": "b"
+      },
+      {
+        "SEQ": 4,
+        "P1": null,
+        "P2": 5,
+        "K": "b"
+      },
+      {
+        "SEQ": 5,
+        "P1": 7,
+        "P2": 0,
+        "K": "a"
+      },
+      {
+        "SEQ": 6,
+        "P1": 4,
+        "P2": 4,
+        "K": "c"
+      }
+    ]
+  },
+  {
+    "database": "fixture",
+    "name": "RP_V",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "W",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "W": 100
+      },
+      {
+        "ID": 2,
+        "W": null
+      },
+      {
+        "ID": 3,
+        "W": 300
+      },
+      {
+        "ID": 4,
+        "W": 400
+      },
+      {
+        "ID": 5,
+        "W": null
+      }
+    ]
+  }
+]

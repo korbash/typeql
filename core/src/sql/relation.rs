@@ -1920,26 +1920,34 @@ fn projection_union(
             return None;
         }
     }
+    // The values `old` lacks become new columns, named by the rule of
+    // carried columns: `old`'s names are taken.
+    let mut added = Vec::<(&Sql, Sql)>::new();
+    for field in fields {
+        let value = value(field);
+        if !by_value.contains_key(&(value.physical(), value.clone()))
+            && !added.iter().any(|(_, known)| *known == value)
+        {
+            added.push((field, value));
+        }
+    }
+    let fresh = free_names(
+        added.iter().enumerate().map(|(index, (field, _))| (index, field.output_name().unwrap().to_owned())),
+        &names,
+    );
+    for (index, (field, value)) in added.into_iter().enumerate() {
+        let name = fresh[&index].clone();
+        merged.projection.push(match field.output_name() == Some(name.as_str()) {
+            true => field.clone(),
+            false => value.clone().aliased(&name),
+        });
+        by_value.insert((value.physical(), value), name);
+    }
     let mut renamed = HashMap::new();
     for field in fields {
         let name = field.output_name().unwrap().to_owned();
         let value = value(field);
-        let kept = match by_value.get(&(value.physical(), value.clone())) {
-            Some(kept) => kept.clone(),
-            None => {
-                let mut fresh = name.clone();
-                while names.contains(&fresh) {
-                    fresh.push('_');
-                }
-                merged.projection.push(match fresh == name {
-                    true => field.clone(),
-                    false => value.clone().aliased(&fresh),
-                });
-                names.insert(fresh.clone());
-                by_value.insert((value.physical(), value), fresh.clone());
-                fresh
-            }
-        };
+        let kept = by_value[&(value.physical(), value)].clone();
         if kept != name {
             renamed.insert(name, kept);
         }
@@ -2450,9 +2458,6 @@ fn combine_grouping_sets(
     (normalized, output)
 }
 
-/// A CTE that only copies columns of another CTE under their own names is
-/// read through by its single reader, under the same alias. A copy with
-/// several readers is their common input and keeps one read of its source.
 /// Names of the columns a new stage carries from its input rows: each keeps
 /// its own name where that name is free in the stage, in a fixed order (of
 /// two inputs' columns with one name, the first in that order keeps it); the
@@ -2461,13 +2466,27 @@ pub(in crate::sql) fn carried_names(
     columns: impl IntoIterator<Item = ColumnRef>,
     reserved: &HashSet<String>,
 ) -> BTreeMap<ColumnRef, String> {
-    let columns = columns.into_iter().collect::<BTreeSet<_>>();
+    free_names(columns.into_iter().map(|column| {
+        let name = column.name.clone();
+        (column, name)
+    }), reserved)
+}
+
+/// The one naming rule of columns a relation gains beside `reserved` names
+/// (a stage's carried columns, a merged select's added values): each keeps
+/// its wanted name where it is free, in the order of the keys; the rest take
+/// the first free `c{n}`.
+fn free_names<K: Ord + Clone>(
+    wanted: impl IntoIterator<Item = (K, String)>,
+    reserved: &HashSet<String>,
+) -> BTreeMap<K, String> {
+    let wanted = wanted.into_iter().collect::<BTreeMap<_, _>>();
     let mut taken = reserved.clone();
     let mut names = BTreeMap::new();
     let mut rest = Vec::new();
-    for column in columns {
-        if taken.insert(column.name.clone()) {
-            names.insert(column.clone(), column.name.clone());
+    for (column, name) in wanted {
+        if taken.insert(name.clone()) {
+            names.insert(column, name);
         } else {
             rest.push(column);
         }
@@ -2487,6 +2506,9 @@ pub(in crate::sql) fn carried_names(
     names
 }
 
+/// A CTE that only copies columns of another CTE under their own names is
+/// read through by its single reader, under the same alias. A copy with
+/// several readers is their common input and keeps one read of its source.
 fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
     let mut readers = HashMap::<String, usize>::new();
     // CTEs read by name rather than by column: all columns, or a temporal

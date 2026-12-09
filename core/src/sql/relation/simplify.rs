@@ -770,10 +770,19 @@ fn case(
         }
     }
     // A typed NULL fallback is only a type, and an arm of the same carrier
-    // already gives it: `CASE` without `ELSE` is NULL of that type.
+    // already gives it: `CASE` without `ELSE` is NULL of that type. Only for
+    // carriers whose every value prints with the one SQL type of the cast; a
+    // decimal literal arm, for one, is a fixed-point number, not DECFLOAT.
+    let one_sql_type = |physical| {
+        matches!(
+            physical,
+            PhysicalType::Bool | PhysicalType::Int | PhysicalType::Text | PhysicalType::Date
+        )
+    };
     let fallback = match fallback {
         Some(otherwise)
             if matches!(otherwise.0.as_ref(), Expression::Value(ValueOp::TypedNull(_), _))
+                && one_sql_type(otherwise.physical())
                 && arms.iter().any(|(_, then)| {
                     then.physical() == otherwise.physical() && !then.is_literal_null()
                 }) =>
@@ -964,6 +973,21 @@ mod tests {
         let result = simplified(value, false);
         assert!(
             matches!(result.0.as_ref(), Expression::Native(NativeOp::Case { fallback: false, .. }, _)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_typed_decimal_null_fallback_stays_beside_literal_arms() {
+        let flag = Sql::column("t", "flag", PhysicalType::Bool, true);
+        let value = Sql::native_case(
+            None,
+            [(flag, Sql::decimal(1.0))],
+            Some(crate::sql::scalar::typed_null(PhysicalType::Decimal)),
+        );
+        let result = simplified(value, false);
+        assert!(
+            matches!(result.0.as_ref(), Expression::Native(NativeOp::Case { fallback: true, .. }, _)),
             "{result:?}"
         );
     }

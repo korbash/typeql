@@ -1094,7 +1094,7 @@ impl Planner<'_> {
             // The inverse chooses this logical part of a shared carrier. Its
             // total membership test is a predicate of the part's table scan,
             // like a time range: one read variant, whichever select reads it.
-            let scanned = self.scanned(&mut scope)?;
+            self.scan(&mut scope)?;
             let identity = (scope.rows, key.to_owned(), index);
             if let Some(&known) = self.parts.get(&identity) {
                 scope.rows = known;
@@ -1109,9 +1109,6 @@ impl Planner<'_> {
                 joins: Arc::new(Vec::new()),
             };
             let mut rows = self.rows(scope.rows).clone();
-            if let Some(relation) = scanned {
-                rows.relation = relation;
-            }
             rows.bindings.push((union_key.clone(), recovered.clone()));
             rows.bindings.push((key.to_owned(), recovered));
             rows.identity = Some(recovery.identity.clone()).filter(|identity| !identity.is_empty());
@@ -1149,14 +1146,16 @@ impl Planner<'_> {
 
     /// Move the scan conditions of a population's scope (its storage
     /// inverse and time ranges over stored columns) into a read variant of
-    /// its table: the relation of rows whose every row is a fact. Conditions
-    /// the scan cannot evaluate remain conditions of the scope.
-    fn scanned(&mut self, scope: &mut Scope) -> Result<Option<RelationRef>> {
+    /// its table: the relation of rows whose every row is a fact. The scope
+    /// then reads those rows; conditions the scan cannot evaluate remain
+    /// conditions of the scope. The one owner of this step for every
+    /// population (a part or a whole recovered set).
+    fn scan(&mut self, scope: &mut Scope) -> Result<()> {
         let mut pushed = std::mem::take(&mut scope.read_conditions);
         pushed.append(&mut scope.local_read_conditions);
         scope.guarded_read_conditions = (0, 0);
         if pushed.is_empty() {
-            return Ok(None);
+            return Ok(());
         }
         let rows = self.rows(scope.rows).clone();
         let binding = rows.bindings.iter().find_map(|(_, binding)| match binding {
@@ -1170,7 +1169,12 @@ impl Planner<'_> {
             _ => None,
         };
         scope.conditions.append(&mut pushed);
-        Ok(relation)
+        if let Some(relation) = relation {
+            scope.rows = self.derive(scope.rows, format!("scan:{relation:?}"), |rows| {
+                rows.relation = relation
+            });
+        }
+        Ok(())
     }
 
     /// The rows of a recovered population: the read its recovery selects,
@@ -1207,11 +1211,8 @@ impl Planner<'_> {
         if !scope.joins.is_empty() || self.rows(scope.rows).part.is_some() {
             return defect("a recovered population whose rows are joined");
         }
-        let scanned = self.scanned(&mut scope)?;
+        self.scan(&mut scope)?;
         let mut rows = self.rows(scope.rows).clone();
-        if let Some(relation) = scanned {
-            rows.relation = relation;
-        }
         if !scope.conditions.is_empty() || scope.has_read_conditions() {
             let alias = rows
                 .alias()
