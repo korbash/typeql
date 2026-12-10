@@ -445,17 +445,17 @@ fn print_cast(
     parts: &[Sql],
     out: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
-    use super::super::scalar::{CastFlavor, CastMode};
+    use super::super::scalar::CastFlavor;
     let call = match cast.flavor() {
         CastFlavor::Standard => None,
-        CastFlavor::Decimal if cast.mode() == CastMode::Try => Some("TRY_TO_DECFLOAT"),
+        CastFlavor::Decimal if cast.total() => Some("TRY_TO_DECFLOAT"),
         CastFlavor::Decimal => Some("TO_DECFLOAT"),
         CastFlavor::Double => Some("TO_DOUBLE"),
-        CastFlavor::Date if cast.mode() == CastMode::Try => Some("TRY_TO_DATE"),
+        CastFlavor::Date if cast.total() => Some("TRY_TO_DATE"),
         CastFlavor::Date => Some("TO_DATE"),
-        CastFlavor::Time if cast.mode() == CastMode::Try => Some("TRY_TO_TIME"),
+        CastFlavor::Time if cast.total() => Some("TRY_TO_TIME"),
         CastFlavor::Time => Some("TO_TIME"),
-        CastFlavor::Timestamp if cast.mode() == CastMode::Try => Some("TRY_TO_TIMESTAMP_TZ"),
+        CastFlavor::Timestamp if cast.total() => Some("TRY_TO_TIMESTAMP_TZ"),
         CastFlavor::Timestamp => Some("TO_TIMESTAMP_TZ"),
         CastFlavor::Text => Some("TO_VARCHAR"),
         CastFlavor::Variant => Some("TO_VARIANT"),
@@ -482,14 +482,13 @@ fn print_cast(
             )
         }
         (P::Date, P::Text, _) => write!(out, "TO_CHAR({value}, 'YYYY-MM-DD')"),
-        (P::Text, P::Bool, CastMode::Proven) => write!(out, "TO_BOOLEAN({value})"),
-        (P::Text, P::Decimal, CastMode::Try) => write!(out, "TRY_TO_DECFLOAT({value})"),
-        (_, P::Decimal, CastMode::Try) => {
+        (P::Text, P::Decimal, _) if cast.total() => write!(out, "TRY_TO_DECFLOAT({value})"),
+        (_, P::Decimal, _) if cast.total() => {
             write!(out, "TRY_TO_DECFLOAT(TO_VARCHAR({value}))")
         }
         (_, P::Variant, _) => write!(out, "TO_VARIANT({value})"),
-        (P::Text, _, CastMode::Try) => write!(out, "TRY_CAST({value} AS {name})"),
-        (_, _, CastMode::Try) => write!(out, "TRY_CAST(TO_VARCHAR({value}) AS {name})"),
+        (P::Text, _, _) if cast.total() => write!(out, "TRY_CAST({value} AS {name})"),
+        (_, _, _) if cast.total() => write!(out, "TRY_CAST(TO_VARCHAR({value}) AS {name})"),
         _ => write!(out, "CAST({value} AS {name})"),
     }
 }

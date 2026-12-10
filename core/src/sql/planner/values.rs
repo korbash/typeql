@@ -454,21 +454,19 @@ impl Planner<'_> {
             } => {
                 // `x / 0 = null`; a raw division by zero fails the whole query.
                 let divisor = self.sql(formula, right, rows)?;
-                use super::parts::OperandProof;
-                let nonzero = if divisor.nonzero_literal() {
-                    OperandProof::Declared
-                } else {
-                    self.operand_proof(right, rows, crate::semantic_plan::nonzero)?
-                };
+                // A nonzero literal needs no test; a divisor its type proves
+                // nonzero keeps the failing form, guarded by placement.
+                let literal = divisor.nonzero_literal();
+                let proven = !literal && self.operand_proof(right, rows, crate::semantic_plan::nonzero)?;
                 let dividend = self.sql(formula, left, rows)?;
                 let dividend = match dividend.physical() {
                     PhysicalType::Decimal => scalar::decimal_dividend(&dividend),
                     source => crate::sql::decimal_operand(&dividend, Some(source))?,
                 };
-                Value::plain(match nonzero {
-                    OperandProof::Declared => Sql::compare(Binary::NonzeroDivision, dividend, divisor, true),
-                    OperandProof::OnRows => Sql::binary(Operator::Divide, dividend, divisor, true),
-                    OperandProof::Unknown => Sql::binary(
+                Value::plain(match (literal, proven) {
+                    (true, _) => Sql::compare(Binary::NonzeroDivision, dividend, divisor, true),
+                    (false, true) => Sql::binary(Operator::Divide, dividend, divisor, true),
+                    (false, false) => Sql::binary(
                         Operator::Divide, dividend, Sql::call(Call::NullIf, [divisor, Sql::int(0)]), true,
                     ),
                 })

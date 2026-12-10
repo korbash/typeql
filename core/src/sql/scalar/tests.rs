@@ -47,6 +47,7 @@ fn conversion_modes_match_the_result_contract() {
         assert!(parsed.nullable(), "{parser:?}");
         assert!(!parsed.may_raise(), "{parser:?}");
 
+        // A promised parse is total in SQL too, and without NULL.
         let promised = parse_text(&text, None, parser, CastMode::Proven).unwrap();
         assert_eq!(promised.physical(), target);
         assert!(!promised.nullable(), "{parser:?}");

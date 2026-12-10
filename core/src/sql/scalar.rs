@@ -141,6 +141,9 @@ pub(in crate::sql) enum CastMode {
     Checked,
     GuardedChecked,
     Try,
+    /// A parse the type promises: total in SQL (printed as `TRY`, so a row
+    /// that is not a fact cannot make the query fail), and without `NULL`
+    /// on facts, where the promise holds.
     Proven,
 }
 
@@ -198,6 +201,11 @@ impl Cast {
         self.refine_integer
     }
 
+    /// Whether SQL evaluates the conversion without failing on any input.
+    pub(in crate::sql) fn total(self) -> bool {
+        matches!(self.mode, CastMode::Try | CastMode::Proven)
+    }
+
     pub(in crate::sql) fn nullable(self, args: &[Sql]) -> bool {
         args.iter().any(Sql::nullable)
             || matches!(self.mode, CastMode::GuardedChecked | CastMode::Try)
@@ -205,13 +213,13 @@ impl Cast {
 
     pub(in crate::sql) fn formatted_may_raise(self, argument_count: usize) -> bool {
         self.may_raise()
-            || (argument_count > 1 && self.flavor == CastFlavor::Text && self.mode != CastMode::Try)
+            || (argument_count > 1 && self.flavor == CastFlavor::Text && !self.total())
     }
 
     pub(in crate::sql) fn may_raise(self) -> bool {
         // Extracting the civil date or clock time of a valid timestamp
         // loses information, but does not reject the input.
-        !matches!(self.mode, CastMode::Try | CastMode::Proven)
+        !self.total()
             && !matches!((self.source, self.target),
                 (PhysicalType::Timestamp, PhysicalType::Date | PhysicalType::Time))
             && (may_reject(self.source, self.target)

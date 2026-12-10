@@ -1497,6 +1497,17 @@ fn repeated_joins(statements: &[Statement]) -> usize {
     seen.values().map(|count| count - 1).sum()
 }
 
+/// Whether every equality conjunct compares columns (other conjuncts are
+/// not keys).
+fn equalities_of_columns(predicate: &Expr) -> bool {
+    match predicate {
+        Expr::Nested(inner) => equalities_of_columns(inner),
+        Expr::BinaryOp { left, op: BinaryOperator::And, right } => equalities_of_columns(left) && equalities_of_columns(right),
+        Expr::BinaryOp { op: BinaryOperator::Eq, .. } | Expr::IsNotDistinctFrom(..) => column_equalities(predicate),
+        _ => true,
+    }
+}
+
 /// Conjuncts of a join condition that are not equalities of two columns.
 fn pair_terms(predicate: &Expr) -> usize {
     match predicate {
@@ -1594,9 +1605,8 @@ fn pair_conditions(statements: &[Statement]) -> usize {
         .sum()
 }
 
-/// Whether the equalities of a join condition compare columns. A conjunct
-/// that is not an equality is a condition of a pair (`INNER JOIN … ON` of a
-/// product), not a key.
+/// Whether a join condition is equalities of columns: a lookup key that
+/// needs no computed column.
 fn column_equalities(predicate: &Expr) -> bool {
     // A literal compared with a column is no computed key either.
     let column = |operand: &Expr| {
@@ -1615,7 +1625,7 @@ fn column_equalities(predicate: &Expr) -> bool {
             right,
         }
         | Expr::IsNotDistinctFrom(left, right) => column(left) && column(right),
-        _ => true,
+        _ => false,
     }
 }
 
@@ -1788,7 +1798,15 @@ impl Profile {
                     let JoinConstraint::On(predicate) = constraint else {
                         continue;
                     };
-                    self.computed_join_keys += usize::from(!column_equalities(predicate));
+                    // A conjunct of an inner join that is not an equality of
+                    // columns is a condition of a pair (`INNER JOIN … ON` of a
+                    // product), not a key; every conjunct of a left join is a key.
+                    let inner = matches!(join.join_operator, JoinOperator::Inner(_) | JoinOperator::Join(_));
+                    let computed = match inner {
+                        true => !equalities_of_columns(predicate),
+                        false => !column_equalities(predicate),
+                    };
+                    self.computed_join_keys += usize::from(computed);
                     let width = equality_width(predicate);
                     if width > 0 {
                         *self.lookup_key_widths.entry(width).or_default() += 1;
@@ -3103,6 +3121,17 @@ mod tests {
             "sql":"WITH \"r\" AS (SELECT 1 AS \"one\"), \"i\" AS (SELECT DISTINCT CAST(value AS DOUBLE) AS \"__value\" FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:ids)))), \"e\" AS (SELECT DISTINCT VALUE AS \"__value\" FROM TABLE(FLATTEN(INPUT => PARSE_JSON(:none)))) SELECT :factor * 2, :enabled, :text, :at, (\"a\".\"__value\" IS NOT NULL), (\"b\".\"__value\" IS NOT NULL) FROM \"r\" LEFT JOIN \"i\" AS \"a\" ON 2 = \"a\".\"__value\" LEFT JOIN \"e\" AS \"b\" ON 2 = \"b\".\"__value\"",
             "expected":[[6,false,"O'Reilly","2026-03-04T12:00:00Z",true,false]]}]});
         assert_eq!(check(&group, false), 1);
+    }
+
+    #[test]
+    fn a_pair_condition_is_no_computed_key_of_an_inner_join_only() {
+        let keys = |sql: &str| sql_metrics(sql)["computed_join_keys"];
+        // A condition of a pair in ON of an inner join is not a key.
+        assert_eq!(keys(r#"SELECT "a"."x" FROM "t" AS "a" INNER JOIN "u" AS "b" ON ("a"."s" = "b"."s") AND ("a"."at" < "b"."at")"#), 0);
+        // In a left join every conjunct is a key; a non-equality is computed.
+        assert_eq!(keys(r#"SELECT "a"."x" FROM "t" AS "a" LEFT JOIN "u" AS "b" ON ("a"."s" = "b"."s") AND ("a"."at" < "b"."at")"#), 1);
+        // A computed equality in an inner join is still a computed key.
+        assert_eq!(keys(r#"SELECT "a"."x" FROM "t" AS "a" INNER JOIN "u" AS "b" ON ("a"."s" + 1 = "b"."s")"#), 1);
     }
 
     #[test]

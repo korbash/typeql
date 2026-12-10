@@ -1152,5 +1152,73 @@
    "aggregations": 0,
    "windows": 0
   }
+ },
+ "s22_stored_parse_off_fact_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs_stored",
+  "reason": "A parse promised by the declared stored type (String(Number)) runs on table rows the storage inverse excludes (a non-numeric note): the promise is of facts, so the parse never raises off them.",
+  "columns": [
+   {
+    "name": "k",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    5
+   ],
+   [
+    6
+   ],
+   [
+    7
+   ],
+   [
+    8
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s23_stored_parse_null_key_row": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs_stored",
+  "reason": "A parse promised by the declared stored type runs beside the key test of the table read: a row with a NULL key (not a fact) and a non-numeric note never makes the query raise.",
+  "columns": [
+   {
+    "name": "k",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    3
+   ],
+   [
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_b\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
  }
 }

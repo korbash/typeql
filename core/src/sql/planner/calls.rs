@@ -1,7 +1,7 @@
 //! Scalar calls of a formula: the operation table (`operations::SqlCall`)
 //! names the call and chooses its SQL syntax; the physical type of every
 //! operand comes from its translated node.
-use super::{parts::OperandProof, scope::RowsId};
+use super::scope::RowsId;
 use super::{defect, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
 use crate::operations::{SqlCall, SqlSyntax};
@@ -12,15 +12,6 @@ use crate::sql::{scalar, scalar::PhysicalType, Sql};
 use crate::storage::CellFormula;
 
 impl Planner<'_> {
-    fn text_promise(&mut self, operands: &[Expr], parser: TextParser, rows: RowsId) -> Result<OperandProof> {
-        use crate::semantic_plan::{Type, identity::BuiltinKind};
-        let [operand] = operands else {
-            return Ok(OperandProof::Unknown);
-        };
-        let null = Type::builtin(BuiltinKind::Null);
-        self.operand_proof(operand, rows, |dtype| parser.guaranteed_by(dtype, &null))
-    }
-
     pub(super) fn call(
         &mut self,
         formula: &CellFormula,
@@ -107,11 +98,17 @@ impl Planner<'_> {
                         return Ok(scalar::timestamp_literal(&utc));
                     }
                 }
-                let mode = if self.text_promise(operands, parser, rows)? == OperandProof::Declared {
-                    scalar::CastMode::Proven
-                } else {
-                    scalar::CastMode::Try
+                // A parse the type promises is total in SQL and without NULL
+                // (`CastMode::Proven`): the promise is of facts, not of every
+                // row it may be evaluated on (`operand_proof`).
+                let promised = match operands {
+                    [operand] => {
+                        let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+                        self.operand_proof(operand, rows, |dtype| parser.guaranteed_by(dtype, &null))?
+                    }
+                    _ => false,
                 };
+                let mode = if promised { scalar::CastMode::Proven } else { scalar::CastMode::Try };
                 scalar::parse_text(arg(0)?, args.get(1), parser, mode)?
             }
             SqlSyntax::ConvertTimezone => {

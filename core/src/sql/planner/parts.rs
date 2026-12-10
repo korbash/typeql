@@ -339,57 +339,29 @@ impl Planner<'_> {
         }
     }
 
-    /// Which form an operation on `operand` takes. A promise that holds on
-    /// every stored row (the declared type of the stored property; user
-    /// constraints are trusted facts) permits the total form without a test
-    /// (`Declared`). A proof from a filter, a branch or the domain of the
-    /// formula holds only on the rows it selects, and SQL fixes no order
-    /// between conditions (one `WHERE`, a pair select, `ON`, a CTE
-    /// boundary): the operation keeps a form that is either total or
-    /// classified as failing, so placement guards it (`OnRows`).
+    /// Whether the type of `operand` proves `proves` where it is read: its
+    /// declared type (of a stored property or of the formula's domain) or
+    /// its type narrowed on `rows`. A type promises something of facts, not
+    /// of the rows of a table or of a filter's input, and SQL fixes no order
+    /// between the condition that makes a row a fact and the operation (one
+    /// `WHERE`, a pair select, `ON`, a CTE boundary). So a proven operation
+    /// keeps a form that is total or classified as failing, which placement
+    /// guards; only a literal permits a form without a test.
     pub(super) fn operand_proof(
         &mut self,
         operand: &Expr,
         rows: super::scope::RowsId,
         proves: impl Fn(&Type) -> std::result::Result<bool, crate::CoreError>,
-    ) -> Result<OperandProof> {
+    ) -> Result<bool> {
         let Some(declared) = self.operand_type(operand, None)? else {
-            return Ok(OperandProof::Unknown);
+            return Ok(false);
         };
         if proves(&declared)? {
-            if let Some(property) = self.source_property_type(operand)? {
-                if proves(&property)? {
-                    return Ok(OperandProof::Declared);
-                }
-            }
-            return Ok(OperandProof::OnRows);
+            return Ok(true);
         }
-        if let Some(narrowed) = self.operand_type(operand, Some(rows))? {
-            if proves(&narrowed)? {
-                return Ok(OperandProof::OnRows);
-            }
-        }
-        Ok(OperandProof::Unknown)
-    }
-
-    fn source_property_type(&mut self, operand: &Expr) -> Result<Option<Type>> {
-        use crate::storage::cell_operation::Operation;
-        let mut cell = match operand {
-            Expr::Input(input) => *input,
-            Expr::Apply { function, .. } => *function,
-            _ => return Ok(None),
-        };
-        loop {
-            let (formula, completed) = self.fetch().read(&cell)?;
-            if matches!(formula.operation, Operation::SourceField { .. }) {
-                return self.declared_value_type(&cell);
-            }
-            let Plan::Metric(metric) = &completed.value else { return Ok(None); };
-            cell = match &metric.expression {
-                Expr::Input(input) => *input,
-                Expr::Apply { function, .. } => *function,
-                _ => return Ok(None),
-            };
+        match self.operand_type(operand, Some(rows))? {
+            Some(narrowed) => Ok(proves(&narrowed)?),
+            None => Ok(false),
         }
     }
 
@@ -640,11 +612,4 @@ impl Planner<'_> {
     }
 }
 
-/// A proof used to choose the SQL operation and its placement properties.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OperandProof {
-    Declared,
-    OnRows,
-    Unknown,
-}
 
