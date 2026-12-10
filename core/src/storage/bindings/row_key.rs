@@ -562,7 +562,8 @@ impl Store {
             &columns(self, &source.selection.cell(self)?)?,
             &super::row_columns(self, &source)?,
             &super::row_slots(self, &source)?,
-        );
+            &mut |cell| self.formula(cell)?.ok_or_else(|| "a slot expression has no formula".into()),
+        )?;
         let domain_cell = source.domain.cell(self)?;
         let domain = self.require_result(&domain_cell)?;
         let (table, explicit) = match &source.storage {

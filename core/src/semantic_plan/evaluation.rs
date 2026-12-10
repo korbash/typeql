@@ -177,6 +177,7 @@ impl Evaluator {
             ImplementationRead(_)
             | ImplementationRepresentation { .. }
             | ImplementationColumn(_)
+            | ImplementationSlot(_)
             | ImplementationRecovery { .. } => self.implementation(formula, &mut fetch),
             Error(cause) => Completed::new(Value::Error(cause.clone().into()), StaticType::Error),
             OneOf => self.union(formula, &mut fetch),

@@ -73,6 +73,27 @@ impl Graph {
         })
     }
 
+    /// `row.COL` of a table storing `domain`, of the declared type `dtype`;
+    /// in an optional table every column may be NULL (an absent row), so
+    /// its type is the declared one or Null (semantics §5.3).
+    pub(super) fn row_column(&self, domain: CellId, dtype: CellId, name: &str, optional: bool) -> Result<CellId> {
+        let dtype = match optional {
+            false => dtype,
+            true => {
+                let declared = crate::context::with(|c| c.store.require_result(&dtype))?;
+                let crate::semantic_plan::values::StaticType::Set(declared) = declared.r#type else {
+                    return Err("t:row: тип колонки должен быть типом TypeQL".into());
+                };
+                let nullable = declared.union(&crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?;
+                super::cell_build::type_cell_for(&nullable, &mut complete)?
+            }
+        };
+        complete(CellFormula {
+            operation: Operation::RowColumn(name.into()),
+            inputs: vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
+        })
+    }
+
     /// `ns.NAME = t` (reverse-sources.md «Таблица»): the table object with
     /// all of its columns. Any failed column rejects the whole declaration.
     /// Returns the table cell, the object of `(namespace, name)`, or the
@@ -92,9 +113,11 @@ impl Graph {
             .into());
         }
         let catalog = table.catalog.is_some();
+        let mut optional = false;
         let (storage, explicit) = match (&table.storage, &table.catalog) {
             (Some(storage), None) => {
                 let binding = declaration_syntax::table_binding(storage)?;
+                optional = binding.optional;
                 (
                     Storage::Table {
                         database: binding.database,
@@ -140,28 +163,22 @@ impl Graph {
             self.require_binding_dimension(&domain, message)?;
         }
         // Every binding is an equation `expression over the row = formula`
-        // (semantics §5.3): a column binding `t.NAME = f` names its column, a
-        // full binding `t[expression] = f` is a slot labelled by its
-        // expression cell. The physical types of `t:row` are the `row.COL`
-        // cells of this table.
-        if catalog && table.row.is_some() {
-            return Err("t:row недопустим на каталоге: у tq.catalog нет физических строк".into());
-        }
+        // (semantics §5.3), one slot of the table: the short form `t.NAME = f`
+        // is the slot labelled NAME whose expression is `row.NAME` (typed by
+        // `t:row`, or by the formula when undeclared); the full form
+        // `t[expression] = f` is labelled by its equation. The physical types
+        // of `t:row` are the `row.COL` cells of this table.
         let mut row_names = Vec::new();
         let mut row_cells = Vec::new();
         for column in table.row.iter().flatten() {
             let dtype = self.syntax_cell(
                 column.dimension.dimension().cloned().ok_or("t:row: тип колонки должен быть типом TypeQL")?,
             )?;
-            row_cells.push(complete(CellFormula {
-                operation: Operation::RowColumn(column.name.clone()),
-                inputs: vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
-            })?);
+            row_cells.push(self.row_column(domain, dtype, &column.name, optional)?);
             row_names.push(column.name.clone());
         }
         let mut names = Vec::new();
         let mut cells = Vec::new();
-        let mut labels = Vec::new();
         let mut expressions = Vec::new();
         let mut unused = Vec::new();
         let mut columns_at = Vec::new();
@@ -172,25 +189,36 @@ impl Graph {
             }
             let cell =
                 self.scalar_argument(column.value.as_ref().ok_or("table column has no formula")?)?;
-            let name = match (&column.name, &column.expression) {
-                (Some(name), _) => name.clone(),
+            let (label, expression) = match (&column.name, &column.expression) {
+                (Some(name), _) => {
+                    let expression = match row_names.iter().position(|declared| declared == name) {
+                        Some(index) => row_cells[index],
+                        None => complete(CellFormula {
+                            operation: Operation::RowColumn(name.clone()),
+                            inputs: vec![CellInput::Cell(domain)],
+                        })?,
+                    };
+                    (name.clone(), expression)
+                }
                 (None, Some(expression)) => {
                     let expression = self.scalar_argument(expression)?;
                     // A failed expression reports its own cause.
                     if self.error_message(&expression)?.is_some() {
                         return Ok(Err(expression));
                     }
-                    let label = crate::storage::bindings::row_slot_label(&expression, &cell);
-                    labels.push(label.clone());
-                    expressions.push(expression);
-                    label
+                    (crate::storage::bindings::row_slot_label(&expression, &cell), expression)
                 }
                 (None, None) => return Err(CoreError::Internal("table binding has no column".into())),
             };
-            names.push(name.clone());
+            // The same equation twice is one statement.
+            if column.name.is_none() && names.contains(&label) {
+                continue;
+            }
+            names.push(label.clone());
             cells.push(cell);
+            expressions.push(expression);
             if column.name.is_some() {
-                columns_at.push((name, cell, column.location.clone()));
+                columns_at.push((label, cell, column.location.clone()));
             }
         }
         if let Some(column) = explicit
@@ -204,7 +232,7 @@ impl Graph {
             .into());
         }
         let selection = complete(CellFormula {
-            operation: Operation::Composition(names),
+            operation: Operation::Composition(names.clone()),
             inputs: cells.iter().copied().map(CellInput::Cell).collect(),
         })?;
         let row = complete(CellFormula {
@@ -212,7 +240,7 @@ impl Graph {
             inputs: row_cells.into_iter().map(CellInput::Cell).collect(),
         })?;
         let slots = complete(CellFormula {
-            operation: Operation::Composition(labels),
+            operation: Operation::Composition(names.clone()),
             inputs: expressions.into_iter().map(CellInput::Cell).collect(),
         })?;
         let origin = crate::context::with(|c| c.store.name_owner(Some(location)))?;
@@ -226,6 +254,8 @@ impl Graph {
                     Storage::Finite { rows } => Some(rows.clone()),
                     Storage::Table { .. } => None,
                 },
+                unused: unused.clone(),
+                optional,
             },
             inputs: vec![
                 CellInput::Cell(selection),
@@ -256,6 +286,7 @@ impl Graph {
                     .physical_input(&key, "selection", selection, origin.clone())?,
                 row: Some(c.store.physical_input(&key, "row", row, origin.clone())?),
                 slots: Some(c.store.physical_input(&key, "slots", slots, origin.clone())?),
+                optional,
                 scope,
                 storage,
                 name: format!("{namespace}.{name}"),

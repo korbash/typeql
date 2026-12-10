@@ -40,7 +40,11 @@ impl Graph {
                 domain,
                 column,
                 dimension,
+                optional,
             } => {
+                let Some(dimension) = dimension else {
+                    return Err(format!("row.{column}: колонка не объявлена в t:row").into());
+                };
                 let domain = self.syntax_cell(domain)?;
                 let dtype = self.syntax_cell(
                     dimension
@@ -48,10 +52,10 @@ impl Graph {
                         .cloned()
                         .ok_or("t:row: тип колонки должен быть типом TypeQL")?,
                 )?;
-                self.complete_expression(site, name, CellFormula {
-                    operation: Operation::RowColumn(column),
-                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
-                })
+                let cell = self.row_column(domain, dtype, &column, optional)?;
+                let formula = crate::context::with(|c| c.store.formula(&cell))?
+                    .ok_or_else(|| CoreError::Internal("row column without a formula".into()))?;
+                self.complete_expression(site, name, formula)
             }
             Literal { value } => self.sdk_literal(
                 site,

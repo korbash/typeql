@@ -429,8 +429,9 @@ function M.value(dtype,value)
   return expression
 end
 -- row.COL of a table storing `domain`: the value of physical column COL.
-function M.row_column(domain,name,dtype)
-  return node('sdk',{name='row_column',domain=M.reference(domain),column=name,dimension=argument(dtype)})
+function M.row_column(domain,name,dtype,optional)
+  return node('sdk',{name='row_column',domain=M.reference(domain),column=name,
+    dimension=dtype~=nil and argument(dtype) or nil,optional=optional or nil})
 end
 function M.duration(unit,value)
   return node('sdk',{name='duration',unit=unit,value=argument(value)})

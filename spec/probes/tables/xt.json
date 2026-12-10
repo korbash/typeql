@@ -1,0 +1,335 @@
+[
+ {
+  "database": "fixture",
+  "name": "XT_DEALS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "integer"
+   },
+   {
+    "name": "A",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   },
+   {
+    "name": "S",
+    "kind": "string"
+   },
+   {
+    "name": "E",
+    "kind": "integer"
+   },
+   {
+    "name": "G",
+    "kind": "integer"
+   },
+   {
+    "name": "D",
+    "kind": "integer"
+   },
+   {
+    "name": "N",
+    "kind": "string"
+   },
+   {
+    "name": "F",
+    "kind": "integer"
+   },
+   {
+    "name": "CODE",
+    "kind": "string"
+   },
+   {
+    "name": "IS_WAP",
+    "kind": "boolean"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BUYER": 1,
+    "AMOUNT": null,
+    "A": 1,
+    "B": null,
+    "S": "WAP",
+    "E": 2,
+    "G": 20,
+    "D": 2,
+    "N": "5",
+    "F": 0,
+    "CODE": "A1",
+    "IS_WAP": false
+   },
+   {
+    "ID": 2,
+    "BUYER": 1,
+    "AMOUNT": 10,
+    "A": 2,
+    "B": 3,
+    "S": "wap",
+    "E": 3,
+    "G": 30,
+    "D": 5,
+    "N": "10",
+    "F": 0,
+    "CODE": "B2",
+    "IS_WAP": false
+   },
+   {
+    "ID": 3,
+    "BUYER": 2,
+    "AMOUNT": 0,
+    "A": null,
+    "B": 4,
+    "S": "",
+    "E": 4,
+    "G": 40,
+    "D": 4,
+    "N": "2",
+    "F": 0,
+    "CODE": "C3",
+    "IS_WAP": false
+   },
+   {
+    "ID": 4,
+    "BUYER": 2,
+    "AMOUNT": 7,
+    "A": 5,
+    "B": 6,
+    "S": null,
+    "E": 5,
+    "G": 50,
+    "D": 0,
+    "N": "x",
+    "F": 1,
+    "CODE": "D4",
+    "IS_WAP": true
+   },
+   {
+    "ID": 5,
+    "BUYER": 3,
+    "AMOUNT": 5,
+    "A": null,
+    "B": null,
+    "S": "Web",
+    "E": 6,
+    "G": 60,
+    "D": 1,
+    "N": "7",
+    "F": 0,
+    "CODE": "E5",
+    "IS_WAP": false
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_USERS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1
+   },
+   {
+    "ID": 2
+   },
+   {
+    "ID": 3
+   },
+   {
+    "ID": 4
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_FEES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "AMOUNT": 2
+   },
+   {
+    "ID": 2,
+    "AMOUNT": 3
+   },
+   {
+    "ID": 3,
+    "AMOUNT": 4
+   },
+   {
+    "ID": 4,
+    "AMOUNT": 5
+   },
+   {
+    "ID": 5,
+    "AMOUNT": 6
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_FEES2",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "AMOUNT": 4
+   },
+   {
+    "ID": 2,
+    "AMOUNT": null
+   },
+   {
+    "ID": 3,
+    "AMOUNT": 6
+   },
+   {
+    "ID": 4,
+    "AMOUNT": null
+   },
+   {
+    "ID": 5,
+    "AMOUNT": 8
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_BONUS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 2,
+    "B": null
+   },
+   {
+    "ID": 4,
+    "B": 40
+   },
+   {
+    "ID": 5,
+    "B": 50
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_NOTES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "DEALCODE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "DEALCODE": "a1"
+   },
+   {
+    "ID": 2,
+    "DEALCODE": "c3"
+   },
+   {
+    "ID": 3,
+    "DEALCODE": "zz"
+   },
+   {
+    "ID": 4,
+    "DEALCODE": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_BONUS2",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "K1",
+    "kind": "integer"
+   },
+   {
+    "name": "K2",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 2,
+    "K1": null,
+    "K2": 1,
+    "B": null
+   },
+   {
+    "ID": 4,
+    "K1": 1,
+    "K2": null,
+    "B": 40
+   },
+   {
+    "ID": 5,
+    "K1": 2,
+    "K2": 2,
+    "B": 50
+   }
+  ]
+ }
+]

@@ -360,6 +360,7 @@ fn bind(
             selection: named(store, &read_key, "selection", represented_selection)?,
             row: None,
             slots: None,
+            optional: false,
             scope: scope.clone(),
             storage,
             name: "fixture.rows".into(),

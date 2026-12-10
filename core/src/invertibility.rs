@@ -556,11 +556,11 @@ pub(crate) fn forward_input(
         ));
     }
     if !value_operation(&formula) {
-        // The formula is the metric itself: its inverse is the identity.
+        // The formula is the metric itself: the inverse reads it from the
+        // value of the left side of a binding (semantics §5.3, the manual
+        // mode of the solver).
         if matches!(metric_leaves(forward, fetch)?, MetricLeaves::One(input) if input == *forward) {
-            return Ok(Err(
-                "with_inverse: формула — сама метрика, без преобразования; её обратная тождественна, with_inverse не нужен (колонка читается прямо)".into(),
-            ));
+            return Ok(Ok(*forward));
         }
         return Ok(Err(
             "with_inverse: формула должна быть выражением от одной метрики и литералов".into(),

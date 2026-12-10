@@ -472,10 +472,15 @@ impl Evaluator {
             RowColumn(column) => {
                 let (domain_id, domain) = input(0)?;
                 let domain = set_type(domain)?;
-                let returns = set_type(&input(1)?.1)?;
+                // A column the short form names without `t:row`: its type is
+                // the formula's (the slot types it); it is never typed alone.
+                let returns = match formula.inputs.len() {
+                    1 => Type::any(),
+                    _ => set_type(&input(1)?.1)?,
+                };
                 let null = self.builtins.require("Null")?;
                 let rest = returns.without_null(null)?;
-                let scalar = !rest.is_empty()?
+                let scalar = formula.inputs.len() == 1 || !rest.is_empty()?
                     && !rest.has_product_type()
                     && !rest.is_unit_carrier()
                     && rest.nominal_roots().is_none()

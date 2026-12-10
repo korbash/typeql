@@ -326,12 +326,12 @@
   "diagnostics": [
    {
     "line": 24,
-    "message": "колонка AMOUNT объявлена в t:row как Null | Number, а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+    "message": "колонка AMOUNT имеет тип Null | Number, а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
     "path": "project.lua"
    },
    {
     "line": 26,
-    "message": "колонка AMOUNT объявлена в t:row как Null | Number, а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:26)",
+    "message": "колонка AMOUNT имеет тип Null | Number, а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:26)",
     "path": "project.lua"
    }
   ]
@@ -785,6 +785,423 @@
    },
    "grouping_sets": 0,
    "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "o01_optional_coalesce": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "An optional table is left-joined by identity without a presence guard: a missing row reads as NULL, and the equation coalesce(B, 0) gives 0 to deals 3, 4, 5; row 1 has B NULL and also gives 0, row 2 gives 20.",
+  "columns": [
+   {
+    "name": "bonus",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    4
+   ],
+   [
+    0,
+    5
+   ],
+   [
+    20,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "o02_optional_nullable": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A nullable property bound to an optional column directly: deals without a row and the row with B NULL are null, deal 2 is 20.",
+  "columns": [
+   {
+    "name": "extra",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    20,
+    2
+   ],
+   [
+    null,
+    1
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    null,
+    4
+   ],
+   [
+    null,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "o03_optional_row_presence": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "The author tells row presence apart by a case on a column of the optional table: true for deals 1 and 2 (rows exist), false for 3, 4, 5.",
+  "columns": [
+   {
+    "name": "has_row",
+    "nullable": false,
+    "type": "Bool"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    false,
+    3
+   ],
+   [
+    false,
+    4
+   ],
+   [
+    false,
+    5
+   ],
+   [
+    true,
+    1
+   ],
+   [
+    true,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "o04_optional_aggregate_filter": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "Aggregates and filters see the property of missing rows: total bonus per buyer 1: 0+20, 2: 0+0, 3: 0, user 4 has no deals (null); deals with bonus 0 per buyer 1: 1, 2: 2, 3: 1.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "zero",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    20,
+    1
+   ],
+   [
+    2,
+    0,
+    2
+   ],
+   [
+    3,
+    0,
+    1
+   ],
+   [
+    4,
+    null,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_OPT\"": 1,
+    "\"fixture\".\"RB_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 2,
+   "windows": 0
+  }
+ },
+ "o05_optional_short_form_mandatory": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "In an optional table every column has type declared|nil, so the short form b.B = Deal.bonus (Number) is a check error that suggests the full form.",
+  "diagnostics": [
+   {
+    "line": 31,
+    "message": "колонка B имеет тип Null | Number (в таблице optional строки может не быть: колонка бывает NULL), а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+    "path": "project.lua"
+   },
+   {
+    "line": 33,
+    "message": "колонка B имеет тип Null | Number (в таблице optional строки может не быть: колонка бывает NULL), а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:33)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "o06_optional_without_whole_table": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "An optional table does not list facts: from with only an optional table is a check error.",
+  "diagnostics": [
+   {
+    "line": 32,
+    "message": "Deal: таблица optional (w.OPT) не перечисляет факты Deal; from нужна таблица, хранящая всё Deal",
+    "path": "project.lua"
+   },
+   {
+    "line": 33,
+    "message": "no storage is selected for set Deal (project.lua:8)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "o07_optional_over_filter": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "optional = true on a table over a filtered subset contradicts the subset table (no property outside it): check error, the domain is a named filter.",
+  "diagnostics": [
+   {
+    "line": 32,
+    "message": "w.OPT: optional = true — таблица всего Deal, в которой у факта может не быть строки; у таблицы над подмножеством вне него свойства нет, это противоречит optional",
+    "path": "project.lua"
+   },
+   {
+    "line": 33,
+    "message": "no storage is selected for set Deal (project.lua:8)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "o08_two_optional_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "Two optional tables are left-joined independently by identity: bonus 20 for deal 2 only, c 40 for deal 4 only, the rest 0.",
+  "columns": [
+   {
+    "name": "bonus",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "c",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    0,
+    1
+   ],
+   [
+    0,
+    0,
+    3
+   ],
+   [
+    0,
+    0,
+    5
+   ],
+   [
+    0,
+    40,
+    4
+   ],
+   [
+    20,
+    0,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_OPT\"": 1,
+    "\"fixture\".\"RB_OPT2\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "o09_optional_reference": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A lookup through the inverse of the identity goes through the enumerating table and reads the optional property: tag 1 -> deal 1 (B NULL -> 0), tag 2 -> deal 2 (20).",
+  "columns": [
+   {
+    "name": "bonus",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    1
+   ],
+   [
+    20,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_OPT\"": 1,
+    "\"fixture\".\"RB_TAGS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "o10_optional_parse_on_missing_row": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "The parse of a tq.String(tq.Number) column runs on missing rows as NULL: 5 and 7 for deals 1 and 2, coalesce gives 0 to the others.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "tn",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    5
+   ],
+   [
+    2,
+    7
+   ],
+   [
+    3,
+    0
+   ],
+   [
+    4,
+    0
+   ],
+   [
+    5,
+    0
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
    "aggregations": 0,
    "windows": 0
   }

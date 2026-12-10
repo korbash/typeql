@@ -153,6 +153,8 @@ impl Graph {
             .ok_or("from target must be a dimension")?;
         let mut whole = Vec::new();
         let mut parts = Vec::new();
+        // Tables of the whole set whose row a fact may lack (semantics §5.3).
+        let mut optional = Vec::new();
         let mut domains = Vec::new();
         for (name, binding) in sources {
             let Some(physical) = store.checked_physical_binding(binding)? else {
@@ -171,7 +173,18 @@ impl Graph {
                 domain,
                 source,
             };
-            if target_domain.equivalent(&candidate)? {
+            if part.source.optional && !target_domain.equivalent(&candidate)? {
+                // A table of the whole set whose row a fact may lack
+                // contradicts a table of a subset: outside it there is no
+                // property (semantics §5.3).
+                return Err(format!(
+                    "{name}: optional = true — таблица всего {target_name}, в которой у факта может не быть строки; у таблицы над подмножеством вне него свойства нет, это противоречит optional"
+                )
+                .into());
+            }
+            if target_domain.equivalent(&candidate)? && part.source.optional {
+                optional.push(part);
+            } else if target_domain.equivalent(&candidate)? {
                 whole.push(part);
             } else if target_domain.covers(&candidate)? {
                 parts.push(part);
@@ -194,6 +207,14 @@ impl Graph {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // An optional table does not list the facts: some table must.
+        if whole.is_empty() && !optional.is_empty() {
+            return Err(format!(
+                "{target_name}: таблица optional ({}) не перечисляет факты {target_name}; from нужна таблица, хранящая всё {target_name}",
+                names(&optional)
+            )
+            .into());
+        }
         if whole.is_empty() && parts.is_empty() {
             return Err(format!(
                 "{target_name}: ни одна выбранная таблица не хранит {target_name}"
@@ -243,6 +264,7 @@ impl Graph {
                 identity,
                 whole,
                 parts,
+                optional,
             );
         }
         // Rule 7 only proves a partition from filters of the target itself.
@@ -397,7 +419,7 @@ impl Graph {
         let mut errors = Vec::new();
         for part in &parts {
             match self
-                .derive_part(&target_name, &promised, part, false)
+                .derive_part(&target_name, &promised, part, None)
                 .and_then(PartDerived::complete)
             {
                 Ok(part) => derived.push(part),
@@ -517,13 +539,18 @@ impl Graph {
         identity: &[String],
         whole: Vec<Part>,
         parts: Vec<Part>,
+        optional: Vec<Part>,
     ) -> Result<Derived> {
-        let tables = whole.iter().chain(&parts).collect::<Vec<_>>();
+        let tables = whole.iter().chain(&parts).chain(&optional).collect::<Vec<_>>();
+        // A part table (D:filter) has no row outside its subset: its slots are
+        // read where its row is present. An optional table has a row of NULL
+        // columns where it is absent: its equations hold on it, no guard.
+        let part_range = whole.len()..whole.len() + parts.len();
         let single = tables.len() == 1;
         let mut derived = Vec::new();
         for (index, table) in tables.iter().enumerate() {
             // A table of a part is joined on the left: its row may be absent.
-            derived.push(self.derive_part(target_name, promised, table, index >= whole.len())?);
+            derived.push(self.derive_part(target_name, promised, table, part_range.contains(&index).then_some(identity))?);
         }
         if single {
             let (population, fields) = derived.pop().expect("one table").complete()?;
@@ -576,7 +603,7 @@ impl Graph {
                 [table] => {
                     let table = *table;
                     holder[index] = table;
-                    if table >= whole.len() {
+                    if part_range.contains(&table) {
                         let part = tables[table];
                         if !self.null_outside(target_domain, part, cell)? {
                             let condition = self.part_condition(part)?;
@@ -617,6 +644,11 @@ impl Graph {
                     field.premises.push(if table < whole.len() {
                         format!(
                             "{}: соединение с {primary} по идентичности {target_name}",
+                            tables[table].name
+                        )
+                    } else if !part_range.contains(&table) {
+                        format!(
+                            "{}: левое соединение; строки может не быть (optional), её колонки — NULL",
                             tables[table].name
                         )
                     } else {
@@ -713,7 +745,7 @@ impl Graph {
         target_name: &str,
         promised: &[PromisedProperty],
         part: &Part,
-        optional: bool,
+        joined_left: Option<&[String]>,
     ) -> Result<PartDerived> {
         let store = &crate::context::current().store;
         let subject = |field: &str| format!("{target_name}.{field}");
@@ -736,7 +768,13 @@ impl Graph {
         // Of several slots storing one formula the first is read: a column
         // before an expression, then by name or label (semantics §5.4.1,
         // rule 1), never by declaration order.
-        stored.sort_by(|a, b| (slots.contains_key(&a.name), &a.name).cmp(&(slots.contains_key(&b.name), &b.name)));
+        let mut expression = BTreeSet::new();
+        for (label, cell) in &slots {
+            if !matches!(store.formula(cell)?.map(|formula| formula.operation), Some(Operation::RowColumn(_))) {
+                expression.insert(label.clone());
+            }
+        }
+        stored.sort_by(|a, b| (expression.contains(&a.name), &a.name).cmp(&(expression.contains(&b.name), &b.name)));
         let read = complete(CellFormula {
             operation: Operation::ImplementationRead(part.binding.clone()),
             inputs: vec![CellInput::Cell(part.domain)],
@@ -747,26 +785,6 @@ impl Graph {
             fetch: &mut read_fetch,
             names: &mut names,
         }.unfold()?;
-        // The expression of a full binding is no column: where the row of a
-        // table joined on the left is absent, it would still compute a
-        // value (`coalesce`). It is read only where a key column of the row
-        // is present.
-        let present = if optional && !slots.is_empty() {
-            let key = store.row_key(&part.binding)?.ok_or("a table of a part has no row key")?;
-            let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-            let mut column = None;
-            for key_part in &key.parts {
-                if column.is_none() || key_part.dtype.disjoint(&null)? {
-                    column = Some(key_part.column.clone());
-                }
-                if key_part.dtype.disjoint(&null)? {
-                    break;
-                }
-            }
-            column
-        } else {
-            None
-        };
         let mut build = RecipeBuild {
             graph: self,
             read,
@@ -774,7 +792,7 @@ impl Graph {
             row,
             slots,
             substituted: BTreeMap::new(),
-            present,
+            present: None,
         };
         // Rule 7: the condition on rows, explicit or derived from the filters
         // of the stored set over its stored columns; a chain of filters is
@@ -820,6 +838,33 @@ impl Graph {
                     .into())
                 }
                 None => {}
+            }
+        }
+        // A part joined on the left may have no row for a fact: there a
+        // slot whose expression computes a value without its columns
+        // (`coalesce`) would still give one. Every other field of the part is
+        // read where the recovered identity of the part is present, the
+        // value the join itself matches; the identity's own slots are not.
+        if let Some(identity) = joined_left {
+            let mut witnesses = Vec::new();
+            let mut exempt = BTreeSet::new();
+            for property in promised.iter().filter(|property| identity.contains(&property.name)) {
+                let mut deriver = Deriver { columns: &stored, fetch: &mut read_fetch, names: &mut names };
+                if let Ok((recipe, _)) = deriver.derive(&subject(&property.name), &property.term, &property.result, &determined)? {
+                    let implementation = crate::recoverability::implementation(&recipe, &mut build, &mut read_fetch)?;
+                    let mut used = Vec::new();
+                    recipe.columns(&mut used);
+                    exempt.extend(used);
+                    witnesses.push(implementation);
+                }
+            }
+            if let Some(witness) = witnesses.first() {
+                use crate::storage::cell_operation::{Argument, Method};
+                let present = complete(CellFormula {
+                    operation: Operation::Call { method: Method::IsNot, arguments: vec![Argument::Scalar(Datum::Null)] },
+                    inputs: vec![CellInput::Cell(*witness)],
+                })?;
+                build.present = Some((present, exempt));
             }
         }
         let mut fields = Vec::new();
@@ -930,9 +975,9 @@ struct RecipeBuild<'g> {
     slots: BTreeMap<String, CellId>,
     /// Cells of those expressions over the read, by expression cell.
     substituted: BTreeMap<CellId, CellId>,
-    /// A key column of a table whose row may be absent (a part joined on
-    /// the left): an expression is read where it is present.
-    present: Option<String>,
+    /// For a part joined on the left: the condition that its row is present
+    /// and the slots it does not guard (those of the identity).
+    present: Option<(CellId, BTreeSet<String>)>,
 }
 
 impl RecipeBuild<'_> {
@@ -955,7 +1000,13 @@ impl RecipeBuild<'_> {
             Operation::RowColumn(name) => self.graph.read_column(self.read, self.selection, self.row, name)?,
             _ => {
                 let mut inputs = Vec::with_capacity(formula.inputs.len());
-                for input in &formula.inputs {
+                for (index, input) in formula.inputs.iter().enumerate() {
+                    // The receiver of a `case` over the facts of the table is
+                    // the read population.
+                    if index == 0 && matches!(formula.operation, Operation::Case) {
+                        inputs.push(CellInput::Cell(self.read));
+                        continue;
+                    }
                     inputs.push(match input {
                         CellInput::Cell(input) => CellInput::Cell(self.over_read(*input)?),
                         name => name.clone(),
@@ -988,24 +1039,34 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
     }
 
     fn column(&mut self, column: &str) -> Result<CellId> {
+        // One path for every slot (semantics §5.3): its expression over the
+        // read, guarded where the row may be absent, typed by its formula.
         let Some(expression) = self.slots.get(column).copied() else {
             return self.graph.read_column(self.read, self.selection, self.row, column);
         };
-        let value = self.over_read(expression)?;
-        let Some(key) = self.present.clone() else {
-            return Ok(value);
-        };
-        use crate::storage::cell_operation::{Argument, Method};
-        let key = self.graph.read_column(self.read, self.selection, self.row, &key)?;
-        let present = complete(CellFormula {
-            operation: Operation::Call { method: Method::IsNot, arguments: vec![Argument::Scalar(Datum::Null)] },
-            inputs: vec![CellInput::Cell(key)],
-        })?;
-        let null = self.null()?;
-        complete(CellFormula {
-            operation: Operation::Case,
-            inputs: [self.read, present, value, null].into_iter().map(CellInput::Cell).collect(),
-        })
+        let store = &crate::context::current().store;
+        let untyped_column = store
+            .formula(&expression)?
+            .is_some_and(|formula| matches!(formula.operation, Operation::RowColumn(_)) && formula.inputs.len() == 1);
+        let mut value = self.over_read(expression)?;
+        // A column the short form names without `t:row` has the formula's
+        // type already; otherwise the slot types the value by its formula.
+        if !untyped_column {
+            value = complete(CellFormula {
+                operation: Operation::ImplementationSlot(column.into()),
+                inputs: [self.read, self.selection, value].into_iter().map(CellInput::Cell).collect(),
+            })?;
+        }
+        // The formula's promise is of facts of the part: outside its present
+        // row the guard gives NULL whatever the promise says.
+        if let Some((present, _)) = self.present.clone().filter(|(_, exempt)| !exempt.contains(column)) {
+            let null = self.null()?;
+            value = complete(CellFormula {
+                operation: Operation::Case,
+                inputs: [self.read, present, value, null].into_iter().map(CellInput::Cell).collect(),
+            })?;
+        }
+        Ok(value)
     }
 
     fn literal(&mut self, value: &Datum) -> Result<CellId> {

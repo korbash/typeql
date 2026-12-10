@@ -104,8 +104,18 @@ pub(crate) enum Operation {
         key: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_rows: Option<Vec<BTreeMap<String, Datum>>>,
+        /// Columns marked `tq.unused`: no expression reads them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unused: Vec<String>,
+        /// A fact may have no row (`optional = true`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        optional: bool,
     },
     ImplementationColumn(String),
+    /// The value of a slot (semantics §5.3) on the read: the expression of
+    /// its equation over the read columns (input 2), typed by its formula
+    /// (the logical type never depends on the physical one).
+    ImplementationSlot(String),
     /// Rule 4 proved the key's scalar type from a stored branch discriminator.
     DiscriminatedInverse,
     ImplementationRecovery {

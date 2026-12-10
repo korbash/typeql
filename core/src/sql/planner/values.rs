@@ -192,6 +192,34 @@ impl Planner<'_> {
         value: &Completed,
         rows: RowsId,
     ) -> Result<Value> {
+        // The value of a slot is its expression over the read, carried in the
+        // physical type of its formula: the logical type never depends on
+        // the physical one (semantics §5.3).
+        if matches!(formula.operation, crate::storage::cell_operation::Operation::ImplementationSlot(_)) {
+            let Some(crate::storage::CellInput::Cell(expression)) = formula.inputs.get(2) else {
+                return defect("a slot without its expression");
+            };
+            let inner = self.cell(expression, rows)?;
+            let target = match &value.r#type {
+                crate::semantic_plan::values::StaticType::Metric(metric) => PhysicalType::logical(&metric.result).ok(),
+                _ => None,
+            };
+            let source = inner.sql.physical();
+            let nullable = match &value.value {
+                Plan::Metric(plan) => plan.properties.nullable,
+                _ => true,
+            };
+            return Ok(match target {
+                Some(target) if target != PhysicalType::Variant && source != PhysicalType::Variant => {
+                    let sql = if target == source { Ok(inner.sql.clone()) } else { scalar::widen(&inner.sql, source, target) };
+                    match sql {
+                        Ok(sql) => Value::plain(sql.typed_nullable(target, nullable && inner.sql.nullable())),
+                        Err(_) => inner,
+                    }
+                }
+                _ => inner,
+            });
+        }
         // A metric of groups read outside the stage of its groups is read
         // from that stage, on the current fact.
         if let Plan::Metric(plan) = &value.value {

@@ -107,6 +107,7 @@ mod tests {
                             selection,
                             row: None,
                             slots: None,
+                            optional: false,
                             scope: Default::default(),
                             storage: Storage::Table {
                                 database: "db".into(),
@@ -191,6 +192,7 @@ mod tests {
                 selection: selection.clone(),
                 row: None,
                 slots: None,
+                optional: false,
                 scope: Default::default(),
                 storage: Storage::Table {
                     database: "db".into(),
@@ -340,6 +342,10 @@ pub(crate) struct Representation {
     /// label of their slot in `selection`.
     #[serde(default)]
     pub slots: Option<BindingCell>,
+    /// A table of the whole set whose row a fact may lack (semantics §5.3):
+    /// joined on the left, a missing row reads as NULL columns.
+    #[serde(default)]
+    pub optional: bool,
     pub scope: crate::scope::FileScope,
     pub storage: Storage,
     /// `(namespace, name)` of the table object, `namespace.name`.
@@ -717,25 +723,57 @@ pub(crate) fn row_columns(store: &Store, representation: &Representation) -> Res
     }
 }
 
-/// The columns a row key is inferred from or named by: the columns bound
-/// directly and those of `t:row` (an explicit key may name them); never the
-/// slot of an expression binding (semantics §5.4).
+/// The columns a row key is inferred from or named by (semantics §5.4):
+/// each slot whose expression is one column (`row.COL`), with its formula,
+/// and every other column of `t:row` (an explicit key may name it).
 pub(crate) fn key_columns(
     members: &[(String, CellId)],
     row: &[(String, CellId)],
     slots: &[(String, CellId)],
-) -> Vec<(String, CellId)> {
-    let mut columns = members
-        .iter()
-        .filter(|(name, _)| !slots.iter().any(|(label, _)| label == name))
-        .cloned()
-        .collect::<Vec<_>>();
+    formula_of: &mut dyn FnMut(&CellId) -> Result<crate::storage::CellFormula>,
+) -> Result<Vec<(String, CellId)>> {
+    let mut columns = Vec::<(String, CellId)>::new();
+    for (label, expression) in slots {
+        let Operation::RowColumn(column) = formula_of(expression)?.operation else { continue };
+        let Some((_, formula)) = members.iter().find(|(name, _)| name == label) else { continue };
+        if !columns.iter().any(|(name, _)| *name == column) {
+            columns.push((column, *formula));
+        }
+    }
+    // A table without slots (a catalog) keys by its columns.
+    if slots.is_empty() {
+        columns.extend(members.iter().cloned());
+    }
     for (name, cell) in row {
         if !columns.iter().any(|(column, _)| column == name) {
             columns.push((name.clone(), *cell));
         }
     }
-    columns
+    Ok(columns)
+}
+
+/// The physical columns of a table with the cells that type them: those of
+/// `t:row` (declared types) and those the short form names without it (the
+/// formula of the slot). A table without slots (a catalog of an older
+/// recipe) has its columns.
+pub(crate) fn physical_columns(store: &Store, representation: &Representation) -> Result<Vec<(String, CellId)>> {
+    let members = columns(store, &representation.selection.cell(store)?)?;
+    let slots = row_slots(store, representation)?;
+    if slots.is_empty() {
+        return Ok(members);
+    }
+    let mut physical = row_columns(store, representation)?;
+    for (label, expression) in &slots {
+        let formula = store.formula(expression)?.ok_or("a slot expression has no formula")?;
+        let (Operation::RowColumn(column), 1) = (&formula.operation, formula.inputs.len()) else { continue };
+        if physical.iter().any(|(name, _)| name == column) {
+            continue;
+        }
+        if let Some((_, cell)) = members.iter().find(|(name, _)| name == label) {
+            physical.push((column.clone(), *cell));
+        }
+    }
+    Ok(physical)
 }
 
 /// The expressions of the full bindings, by slot label.
@@ -1183,6 +1221,12 @@ impl Store {
         match entry.formula.operation {
             Operation::ImplementationColumn(_) | Operation::ImplementationRead(_)
             | Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
+            // A slot reads its value over the read; its formula is no input.
+            Operation::ImplementationSlot(_) => {
+                if let Some(CellInput::Cell(value)) = entry.formula.inputs.get(2) {
+                    functions.extend(self.inverse_functions(value)?.iter().copied());
+                }
+            }
             Operation::Call { method: Method::Inverse, .. } | Operation::DiscriminatedInverse => {
                 if let Value::Metric(plan) = &entry.result.value {
                     if let Expr::Lookup {
@@ -1231,6 +1275,14 @@ impl Store {
                 Operation::ImplementationColumn(_) => {
                     if let Some(CellInput::Cell(read)) = formula.inputs.first() {
                         pending.push(*read);
+                    }
+                }
+                // A slot reads its value over the read; its formula is no input.
+                Operation::ImplementationSlot(_) => {
+                    for index in [0, 2] {
+                        if let Some(CellInput::Cell(input)) = formula.inputs.get(index) {
+                            pending.push(*input);
+                        }
                     }
                 }
                 Operation::SourceField { .. } => {

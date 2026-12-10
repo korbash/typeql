@@ -32,7 +32,7 @@ impl Evaluator {
             Ok((cell.clone(), value))
         };
         if let Operation::ImplementationRepresentation {
-            table, key, catalog_rows, ..
+            table, key, catalog_rows, unused, optional, ..
         } = &formula.operation
         {
             let (_, selection) = input(0, fetch)?;
@@ -60,25 +60,29 @@ impl Evaluator {
                     _ => Err(crate::CoreError::Internal("table row parameter is not a composition".into())),
                 }
             };
-            let mut declared = BTreeMap::new();
             let row_cells = composition(2, fetch)?;
-            for (name, cell) in row_cells.clone() {
-                let (_, value) = fetch.read(&cell)?;
+            for (name, cell) in &row_cells {
+                let (_, value) = fetch.read(cell)?;
                 match (value.value, value.r#type) {
-                    (_, StaticType::Metric(dtype)) => {
-                        declared.insert(name, dtype.result);
-                    }
+                    (_, StaticType::Metric(_)) => {}
                     (Value::Error(cause), _) => return Err(cause.into()),
                     _ => return Err(format!("t:row: колонка {name} не объявлена").into()),
                 }
             }
             let slots = composition(3, fetch)?;
             let mut types = BTreeMap::new();
+            let mut visited = std::collections::HashMap::new();
+            let mut identities = std::collections::BTreeSet::new();
             for (name, cell) in members {
                 if types.contains_key(name) {
                     return Err(format!("ambiguous metric {name} in physical contract").into());
                 }
                 let (_, value) = fetch.read(cell)?;
+                if let Value::Metric(plan) = &value.value {
+                    if plan.unique {
+                        identities.insert(name.clone());
+                    }
+                }
                 let StaticType::Metric(dtype) = value.r#type else {
                     // A failed column definition reports its own cause.
                     if let Value::Error(cause) = value.value {
@@ -95,44 +99,65 @@ impl Evaluator {
                     )
                     .into());
                 }
-                crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
-                // A column of `t:row` bound directly: its physical type lies
-                // in the type of the formula, NULL included.
-                if let Some(physical) = declared.get(name) {
-                    if !physical.subtype(&dtype.result)? {
-                        return Err(format!(
-                            "колонка {name} объявлена в t:row как {}, а формула имеет тип {}: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
-                            physical.presentation()?, dtype.result.presentation()?
-                        )
-                        .into());
-                    }
+                // The right side is a formula over the fact: `row.COL` is
+                // read only on the left.
+                if reads_row(cell, &mut visited, fetch)? {
+                    return Err("справа в привязке — формула над фактом; row.COL читается только слева, в t[выражение]".into());
                 }
+                crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
                 types.insert(name.clone(), dtype.result);
             }
+            // One rule for every slot (semantics §5.3): its expression reads
+            // only this table's row, and its type lies in the formula's type,
+            // NULL included. A column the short form names without `t:row`
+            // has the formula's type.
+            let row = row_cells.iter().cloned().collect::<BTreeMap<_, _>>();
+            let mut checked = std::collections::HashSet::new();
             for (label, expression) in &slots {
                 let result = &types[label];
-                row_expression(expression, &domain_cell, &declared, fetch)?;
-                let (_, value) = fetch.read(expression)?;
-                let computed = match (value.value, value.r#type) {
-                    (_, StaticType::Metric(dtype)) => dtype.result,
-                    (_, StaticType::Literal(dtype)) => dtype,
-                    (Value::Error(cause), _) => return Err(cause.into()),
+                row_expression(expression, &domain_cell, stored, &row, unused, &mut checked, fetch)?;
+                let (expression_formula, value) = fetch.read(expression)?;
+                let untyped = matches!(expression_formula.operation, Operation::RowColumn(_)) && expression_formula.inputs.len() == 1;
+                // A column the short form names without `t:row` holds the
+                // formula's value; in an optional table it may be NULL too.
+                // In an optional table the identity of the set is read only
+                // where the row exists (the join matches it): its slot keeps
+                // the declared type.
+                if *optional && identities.contains(label) {
+                    continue;
+                }
+                let computed = match (untyped, value.value, value.r#type) {
+                    (true, _, _) if !*optional => continue,
+                    (true, _, _) => result.union(self.builtins.require("Null")?)?,
+                    (_, _, StaticType::Metric(dtype)) => dtype.result,
+                    (_, _, StaticType::Literal(dtype)) => dtype,
+                    (_, Value::Error(cause), _) => return Err(cause.into()),
                     _ => return Err("t[выражение]: выражение должно быть скалярным значением над row".into()),
                 };
                 if !computed.subtype(result)? {
-                    return Err(format!(
-                        "t[выражение] = формула: выражение имеет тип {}, а формула — {}; значение выражения в тип формулы не укладывается",
-                        computed.presentation()?, result.presentation()?
-                    )
+                    return Err(match &expression_formula.operation {
+                        Operation::RowColumn(name) => format!(
+                            "колонка {name} имеет тип {}{}, а формула имеет тип {}: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+                            computed.presentation()?,
+                            if *optional { " (в таблице optional строки может не быть: колонка бывает NULL)" } else { "" },
+                            result.presentation()?
+                        ),
+                        _ => format!(
+                            "t[выражение] = формула: выражение имеет тип {}, а формула — {}; значение выражения в тип формулы не укладывается",
+                            computed.presentation()?, result.presentation()?
+                        ),
+                    }
                     .into());
                 }
             }
-            // An expression binding gives no row key (semantics §5.4); a
-            // column of `t:row` may be named by the explicit key.
-            let members = &crate::storage::bindings::key_columns(members, &row_cells, &slots);
             if let Some(rows) = catalog_rows {
                 self.validate_catalog_rows(rows, members, &types, fetch)?;
             }
+            // The row key is inferred from the slots that are one column; an
+            // explicit key may name any column of `t:row` (semantics §5.4).
+            let members = &crate::storage::bindings::key_columns(members, &row_cells, &slots, &mut |cell| {
+                Ok(fetch.read(cell)?.0)
+            })?;
             // Every table representation has a row key (semantics §5.4).
             crate::storage::bindings::infer_row_key(
                 table.as_deref(),
@@ -168,6 +193,31 @@ impl Evaluator {
         let Value::Composition { members, .. } = selection.value else {
             return Err("stored column needs its representation view".into());
         };
+        // The value of a slot: its expression over the read (input 2), typed
+        // by its formula; the equation is trusted (semantics §5.3, §5.5).
+        if let Operation::ImplementationSlot(label) = &formula.operation {
+            let represented = members
+                .iter()
+                .find(|(column, _)| column == label)
+                .ok_or("slot is absent from the current representation view")?;
+            let (_, represented) = fetch.read(&represented.1)?;
+            let (plan, dtype) = match (represented.value, represented.r#type) {
+                (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
+                (Value::Error(cause), _) => return Err(cause.into()),
+                _ => return Err("a slot must represent a metric".into()),
+            };
+            let (value, _) = input(2, fetch)?;
+            return Completed::new(
+                Value::Metric(MetricPlan {
+                    shape: plan.shape,
+                    source: Source::Input(domain_id),
+                    expression: Expr::Input(value),
+                    properties: plan.properties,
+                    unique: plan.unique,
+                }),
+                StaticType::Metric(MetricType { domain, result: dtype.result }),
+            );
+        }
         let Operation::ImplementationColumn(name) = &formula.operation else {
             unreachable!()
         };
@@ -186,28 +236,23 @@ impl Evaluator {
                 }
             }
         }
-        let represented = members.iter().find(|(column, _)| column == name);
-        let (plan, dtype) = match (represented, physical) {
-            (Some(represented), physical) => {
+        // A physical column has its physical type: declared by `t:row`, or,
+        // for a column the short form names without it, its formula's type.
+        let (plan, dtype) = match physical {
+            Some(physical) => physical,
+            None => {
+                let represented = members
+                    .iter()
+                    .find(|(column, _)| column == name)
+                    .ok_or("stored column is absent from the current representation view")?;
                 let (_, represented) = fetch.read(&represented.1)?;
-                let (plan, dtype) = match (represented.value, represented.r#type) {
+                match (represented.value, represented.r#type) {
                     (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
                     // A failed column definition reports its own cause.
                     (Value::Error(cause), _) => return Err(cause.into()),
                     _ => return Err("stored column must represent a metric".into()),
-                };
-                match physical {
-                    // The declared type lies in the formula's type (checked
-                    // by the representation): it is the more precise one.
-                    Some((declared, physical)) => (
-                        MetricPlan { properties: declared.properties, ..plan },
-                        MetricType { result: physical.result, ..dtype },
-                    ),
-                    None => (plan, dtype),
                 }
             }
-            (None, Some(physical)) => physical,
-            (None, None) => return Err("stored column is absent from the current representation view".into()),
         };
         crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
         let source = Source::Input(domain_id);
@@ -290,53 +335,104 @@ impl Evaluator {
     }
 }
 
-/// An expression over the row of a full binding reads only `row.COL` of this
-/// table, literals and scalar operations (semantics §5.3): no metric of a
-/// fact, relation, aggregate, image or window.
+/// An expression over the row of a slot reads only `row.COL` of this table
+/// (the cell `t:row` declares, or the column the short form names), never a
+/// `tq.unused` column, literals and scalar operations (semantics §5.3): no
+/// metric of a fact, relation, aggregate, filter, image or window. Each cell
+/// is checked once.
+#[allow(clippy::too_many_arguments)]
 fn row_expression(
     cell: &CellId,
     domain: &CellId,
-    declared: &BTreeMap<String, crate::semantic_plan::Type>,
+    stored: &crate::semantic_plan::Type,
+    row: &BTreeMap<String, CellId>,
+    unused: &[String],
+    checked: &mut std::collections::HashSet<CellId>,
     fetch: &mut dyn crate::storage::ReadCells,
 ) -> Result<()> {
     use crate::operations::Evaluation;
-    // The receiver of a `case` over the stored set.
-    if cell == domain {
+    use crate::storage::cell_operation::Method;
+    if !checked.insert(*cell) {
         return Ok(());
     }
     let (formula, _) = fetch.read(cell)?;
+    let mut inputs = formula.inputs.iter().collect::<Vec<_>>();
     match &formula.operation {
         Operation::RowColumn(name) => {
-            if formula.inputs.first() != Some(&CellInput::Cell(*domain)) || !declared.contains_key(name) {
+            if unused.contains(name) {
+                return Err(format!("row.{name}: колонка помечена tq.unused и не читается").into());
+            }
+            let this_table = match formula.inputs.as_slice() {
+                [CellInput::Cell(set)] => set == domain,
+                _ => row.get(name) == Some(cell),
+            };
+            if !this_table {
                 return Err(format!("row.{name}: колонка не объявлена в t:row этой таблицы").into());
             }
             return Ok(());
         }
         Operation::Literal(_) | Operation::TypedLiteral { .. } | Operation::LiftLiteral => return Ok(()),
-        Operation::Binary { .. }
-        | Operation::Unary(_)
-        | Operation::Case
-        | Operation::Refine(_)
-        | Operation::Product { .. } => {}
+        // The receiver of a `case` holds every fact of the table: the stored
+        // set or a declared set containing it, never a filter (that would
+        // read the row as a condition on other facts).
+        Operation::Case => {
+            if let Some(CellInput::Cell(receiver)) = formula.inputs.first() {
+                let (receiver_formula, receiver_value) = fetch.read(receiver)?;
+                let filter = matches!(receiver_formula.operation, Operation::Call { method: Method::Filter, .. });
+                let receiver_covers = match receiver_value.r#type {
+                    StaticType::Set(set) => stored.subtype(&set)?,
+                    _ => false,
+                };
+                if (filter && receiver != domain) || !receiver_covers {
+                    return Err("t[выражение]: получатель case — хранимое множество таблицы или объемлющее его объявленное множество, не фильтр".into());
+                }
+                inputs.remove(0);
+            }
+        }
+        Operation::Binary { .. } | Operation::Unary(_) | Operation::Refine(_) | Operation::Product { .. } => {}
         Operation::Call { method, .. }
-            if matches!(method.evaluator(), Evaluation::Basic(_) | Evaluation::Membership) => {}
+            if *method != Method::Filter
+                && matches!(method.evaluator(), Evaluation::Basic(_) | Evaluation::Membership) => {}
         operation => {
             return Err(format!(
-                "t[выражение]: в построчном выражении допустимы только колонки row, литералы и скалярные операции; {} недопустимо (соединения, переходы по связям, агрегаты, образы и окна читают другие строки)",
+                "t[выражение]: в построчном выражении допустимы только колонки row, литералы и скалярные операции; {} недопустимо (соединения, переходы по связям, агрегаты, фильтры, образы и окна читают другие строки)",
                 operation_name(operation)
             )
             .into())
         }
     }
-    for input in &formula.inputs {
+    for input in inputs {
         match input {
-            CellInput::Cell(input) => row_expression(input, domain, declared, fetch)?,
+            CellInput::Cell(input) => row_expression(input, domain, stored, row, unused, checked, fetch)?,
             CellInput::Name(_) => {
                 return Err("t[выражение]: построчное выражение не читает опубликованные имена; только колонки row и литералы".into())
             }
         }
     }
     Ok(())
+}
+
+/// Whether a formula reads `row.COL` (each cell decided once).
+fn reads_row(
+    cell: &CellId,
+    known: &mut std::collections::HashMap<CellId, bool>,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<bool> {
+    if let Some(known) = known.get(cell) {
+        return Ok(*known);
+    }
+    let (formula, _) = fetch.read(cell)?;
+    let mut reads = matches!(formula.operation, Operation::RowColumn(_));
+    for input in &formula.inputs {
+        if reads {
+            break;
+        }
+        if let CellInput::Cell(input) = input {
+            reads = reads_row(input, known, fetch)?;
+        }
+    }
+    known.insert(*cell, reads);
+    Ok(reads)
 }
 
 fn operation_name(operation: &Operation) -> String {

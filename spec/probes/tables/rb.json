@@ -271,5 +271,55 @@
     "AMOUNT": 8
    }
   ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_OPT",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   },
+   {
+    "name": "T",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "B": null,
+    "T": "5"
+   },
+   {
+    "ID": 2,
+    "B": 20,
+    "T": "7"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_OPT2",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "C",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 4,
+    "C": 40
+   }
+  ]
  }
 ]

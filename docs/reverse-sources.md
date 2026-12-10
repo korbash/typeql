@@ -61,9 +61,9 @@ dwh.DEALS = t                         -- публикация таблицы и 
 
   ```lua
   local row = t:row { AMOUNT = tq.Number | nil, CHANNEL = tq.String | nil, IS_WAP = tq.Bool }
-  t[row.AMOUNT:coalesce(0)] = t.amount     -- NULL и 0 источника — сумма 0
+  t[row.AMOUNT:coalesce(0)] = deals.Deal.amount   -- NULL и 0 источника — сумма 0
   t[deals.Deal:case { {row.IS_WAP, "wap"}, {row.CHANNEL:is(""), nil},
-                      default = row.CHANNEL:lower() }] = t.channel
+                      default = row.CHANNEL:lower() }] = deals.Deal.channel
   ```
 
   `t:row` объявляет физические типы колонок (один раз; на каталоге — ошибка), колонка

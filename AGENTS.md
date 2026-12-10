@@ -92,7 +92,12 @@ Key rules:
   one `from`. A reference to another set is recovered through that set's own `from`
   (its tables are not repeated; no cycle through keys). Several tables of one set
   join by identity: inner when each stores all of `D`, left for a table declared
-  over `D:filter(...)`. Literal arithmetic on Integer and Number is treated as exactly
+  over `D:filter(...)`. `D:materialized_as{database, table[, key], optional = true}`
+  stores properties of all of `D` where a fact may lack a row: it is left-joined by
+  identity without a presence guard, a missing row reads as all NULL (every `row.COL`
+  is `declared | nil`, the short form included), it lists no facts and gives no set
+  key, so `from` also needs an enumerating table; `optional` over `D:filter(...)` is
+  a check error. Literal arithmetic on Integer and Number is treated as exactly
   invertible. Rust infers the row
   key of each table (stored total injective metrics, by-key projections, cube levels,
   or an explicit trusted `key`) and recovers the promised properties by the finite

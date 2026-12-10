@@ -37,7 +37,7 @@ pub(super) fn dense_list<'a>(entries: &'a Entries, message: &str) -> Result<Vec<
 pub(super) fn table_binding(storage: &LuaArgument) -> Result<TableBinding> {
     let message = "materialized_as expects database and table";
     let storage = options(storage, message)?;
-    option_names(storage, &["database", "table", "key"], "materialized_as")?;
+    option_names(storage, &["database", "table", "key", "optional"], "materialized_as")?;
     let string = |name| {
         option(storage, name)
             .and_then(LuaArgument::string)
@@ -70,10 +70,17 @@ pub(super) fn table_binding(storage: &LuaArgument) -> Result<TableBinding> {
             Ok(names)
         })
         .transpose()?;
+    // A table of the whole set whose row a fact may lack (semantics §5.3).
+    let optional = match option(storage, "optional").map(|value| value.scalar().map(|value| &value.value)) {
+        None => false,
+        Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
+        Some(_) => return Err("materialized_as optional expects a boolean".into()),
+    };
     Ok(TableBinding {
         database: string("database")?,
         table: string("table")?,
         key,
+        optional,
     })
 }
 

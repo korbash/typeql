@@ -32,6 +32,8 @@ end
 function M.methods.row(table_value,columns,...)
   local state=tables[table_value]
   if state.failed then return state.failed end
+  -- Declaration-shape rules of t:row live here (Rust never sees an
+  -- unpublished table): a catalog has no physical rows.
   if state.catalog~=nil then
     return declarations().invalid('t:row недопустим на каталоге: у tq.catalog нет физических строк')
   end
@@ -54,11 +56,15 @@ function M.methods.row(table_value,columns,...)
   state.row=row
   local reads={}
   return setmetatable({},{
+    -- Rust decides whether the column is declared (an undeclared one has
+    -- no type).
     __index=function(_,name)
-      if type(name)~='string' or row[name]==nil then
-        return declarations().invalid('row.'..tostring(name)..': колонка не объявлена в t:row')
+      if type(name)~='string' then
+        return declarations().invalid('row.'..tostring(name)..': имя колонки должно быть строкой')
       end
-      reads[name]=reads[name] or declarations().row_column(state.domain,name,row[name])
+      -- An optional table: Rust widens the column types by nil.
+      local optional=require('typeql.util').is_plain(state.storage) and state.storage.optional==true
+      reads[name]=reads[name] or declarations().row_column(state.domain,name,row[name],optional)
       return reads[name]
     end,
     __newindex=function() error('row is read-only',2) end,

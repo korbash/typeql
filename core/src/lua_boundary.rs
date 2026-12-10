@@ -392,7 +392,12 @@ pub(crate) enum SdkOperator {
     RowColumn {
         domain: DimensionInput,
         column: String,
-        dimension: LuaArgument,
+        /// Absent for a column `t:row` does not declare.
+        #[serde(default)]
+        dimension: Option<LuaArgument>,
+        /// The table is optional: an absent row reads as NULL columns.
+        #[serde(default)]
+        optional: bool,
     },
     /// `D:from { tables }`: the published tables, `None` for an entry that
     /// is not a symbolic reference.
@@ -461,6 +466,9 @@ pub(crate) struct TableBinding {
     /// The trusted row key by physical column names (`key = {...}`).
     #[serde(default)]
     pub(crate) key: Option<Vec<String>>,
+    /// `optional = true`: a fact of the set may have no row.
+    #[serde(default)]
+    pub(crate) optional: bool,
 }
 
 /// A local table published by `ns.NAME = t` (reverse-sources.md «Таблица»):
