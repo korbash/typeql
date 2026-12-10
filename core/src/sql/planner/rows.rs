@@ -462,22 +462,20 @@ impl Planner<'_> {
             (Some(left), Some(right)) => (left, right),
             (left, right) => return Ok(left.or(right)),
         };
-        let theirs = self.rows(other.rows);
-        let alias = theirs
+        let alias = self.rows(other.rows)
             .alias()
             .ok_or_else(|| crate::CoreError::Internal("product operand without rows".into()))?
             .to_owned();
         // Each role is read from its own row input, which shared lookups
-        // found from its rows extend, as they extend the first role.
-        let relation = self.row_input(other.rows, theirs.relation.clone(), &alias);
+        // found from its rows extend, as they extend the first role. Its
+        // read conditions stay with its table read, as for the first role.
+        let relation = self.read_relation(&mut other, &alias)?;
         if let crate::sql::relation::RelationRef::Cte(name) = &relation {
             self.role_inputs.insert(name.clone());
         }
         combined.joins.push(crate::sql::relation::JoinClause::Role(From::aliased(relation, &alias)));
         combined.joins.append(&mut other.joins);
         combined.conditions.append(&mut other.conditions);
-        combined.conditions.append(&mut other.read_conditions);
-        combined.conditions.append(&mut other.local_read_conditions);
         combined.guarded_read_conditions = (0, 0);
         combined.first_fallible_filter = None;
         Ok(Some(combined))

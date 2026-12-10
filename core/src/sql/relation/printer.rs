@@ -144,6 +144,10 @@ impl fmt::Display for JoinClause {
                 }
                 Ok(())
             }
+            Self::On { target, condition } => {
+                write!(out, "INNER JOIN {target} ON ")?;
+                print_list(out, condition, " AND ")
+            }
             Self::Temporal { .. } => Err(fmt::Error),
         }
     }

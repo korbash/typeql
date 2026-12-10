@@ -66,9 +66,9 @@ n.Buyout = n.Cv:filter(Cv.status:eq(1):and_(has_item))
 n.Resale = n.Cv:filter(Cv.status:eq(2):and_(has_item))
 local Buy = n.Buyout:with_namespace(n)
 local Sell = n.Resale:with_namespace(n)
-local sold = n.Cv:filter(Deal.status:eq(2))
-local s = sold:with_namespace(n)
-local m = s.note:to_number():max{by = s.id.source}
+n.Nz = n.Cv:filter(Cv.note:is(tq.String(tq.Number)))
+local nz = n.Nz:with_namespace(n)
+local m = nz.note:to_number():max{by = nz.id.source}
 O.Rows = n.Buyout:filter(Buy.id.source:eq("a"))
 local o = O.Rows:with_namespace(O)
 o.native = Buy.id.native_id

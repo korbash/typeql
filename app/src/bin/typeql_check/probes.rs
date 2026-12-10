@@ -1051,6 +1051,11 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
     if actual["unread_cte_columns"].as_u64().is_some_and(|count| count != 0) {
         differences.push(format!("{} unread CTE columns", actual["unread_cte_columns"]));
     }
+    // A condition of both sides of a pair is its `ON`, never `WHERE` of a
+    // `CROSS JOIN` (docs/sql-generation.md §7.2).
+    if actual["pair_equalities"].as_u64().is_some_and(|count| count != 0) {
+        differences.push(format!("{} equalities of CROSS JOIN pairs in WHERE", actual["pair_equalities"]));
+    }
     if case["reference_sql"] == true {
         for (key, defect) in READABILITY_METRICS {
             if actual[key].as_u64().is_some_and(|count| count != 0) {
@@ -1133,6 +1138,12 @@ mod tests {
         // The same condition on the role's rows before the pairing.
         let placed = r#"WITH "r" AS (SELECT "u"."id" AS "id", "u"."s" AS "s" FROM "u" LEFT JOIN "v" AS "c" ON "u"."item" = "c"."key" WHERE ("c"."x" = 10)), "g" AS (SELECT "b"."id" AS "id", COUNT(1) AS "n" FROM "t" AS "a" CROSS JOIN "r" AS "b" WHERE ("a"."s" = "b"."s") GROUP BY "b"."id") SELECT "g"."id" FROM "g" WHERE "g"."n" > 1"#;
         assert_eq!(conditions(placed), json!(1));
+        // A pairing condition printed in `ON` is evaluated on the pairs too;
+        // an equality of columns there is a join key.
+        let on = r#"SELECT "a"."id" FROM "t" AS "a" INNER JOIN "u" AS "b" ON ("a"."s" = "b"."s") AND ("a"."at" < "b"."at") WHERE ("a"."k" = 1)"#;
+        assert_eq!(conditions(on), json!(2));
+        let pairs = |sql: &str| sql::ProbeQuery::parse(sql).metrics(false)["pair_equalities"].clone();
+        assert_eq!(pairs(on), json!(0));
     }
 
     fn fixture() -> Scratch {

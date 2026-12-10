@@ -7,6 +7,7 @@ mod scalar_nodes;
 mod bodies;
 #[path = "relation/facts.rs"]
 mod facts;
+mod pairs;
 #[path = "relation/names.rs"]
 mod names;
 #[path = "relation/presence.rs"]
@@ -1153,6 +1154,12 @@ pub(super) enum JoinClause {
         probe: Sql,
         fallback: crate::formula::AsofFallback,
     },
+    /// A pair whose conditions read both sides: the conjuncts of `WHERE`
+    /// that read the target and an earlier relation (`pairs.rs`).
+    On {
+        target: From,
+        condition: Vec<Sql>,
+    },
 }
 
 impl JoinClause {
@@ -1161,7 +1168,8 @@ impl JoinClause {
             Self::Cross(target)
             | Self::Role(target)
             | Self::Equal { target, .. }
-            | Self::Temporal { target, .. } => {
+            | Self::Temporal { target, .. }
+            | Self::On { target, .. } => {
                 target.alias.as_deref()
             }
         }
@@ -1172,7 +1180,8 @@ impl JoinClause {
             Self::Cross(target)
             | Self::Role(target)
             | Self::Equal { target, .. }
-            | Self::Temporal { target, .. } => {
+            | Self::Temporal { target, .. }
+            | Self::On { target, .. } => {
                 target
             }
         }
@@ -1196,6 +1205,7 @@ impl JoinClause {
                 }
             }
             Self::Temporal { probe, .. } => probe.visit_columns(visit),
+            Self::On { condition, .. } => condition.iter().for_each(|part| part.visit_columns(visit)),
         }
     }
 
@@ -1208,6 +1218,7 @@ impl JoinClause {
                 }
             }
             Self::Temporal { probe, .. } => visit(probe),
+            Self::On { condition, .. } => condition.iter_mut().for_each(visit),
         }
     }
 
@@ -1434,6 +1445,7 @@ impl Select {
             match join {
                 JoinClause::Equal { keys, .. } => keys.iter().map(|key| &key.probe).for_each(&mut visit),
                 JoinClause::Temporal { probe, .. } => visit(probe),
+                JoinClause::On { condition, .. } => condition.iter().for_each(&mut visit),
                 JoinClause::Cross(_) | JoinClause::Role(_) => {}
             }
         }
@@ -1555,7 +1567,8 @@ impl Query {
                         JoinClause::Cross(from)
                         | JoinClause::Role(from)
                         | JoinClause::Equal { target: from, .. }
-                        | JoinClause::Temporal { target: from, .. } => rewrite(from),
+                        | JoinClause::Temporal { target: from, .. }
+                        | JoinClause::On { target: from, .. } => rewrite(from),
                     }
                 }
                 select.query()
@@ -2013,7 +2026,8 @@ fn renamed_aliases(select: &Select, name: impl Fn(usize) -> Option<String>) -> S
             let (JoinClause::Cross(target)
             | JoinClause::Role(target)
             | JoinClause::Equal { target, .. }
-            | JoinClause::Temporal { target, .. }) = join;
+            | JoinClause::Temporal { target, .. }
+            | JoinClause::On { target, .. }) = join;
             (index + 1, target)
         }),
     );
@@ -2511,13 +2525,30 @@ fn free_names<K: Ord + Clone>(
 /// A CTE that only copies columns of another CTE under their own names is
 /// read through by its single reader, under the same alias. A copy with
 /// several readers is their common input and keeps one read of its source.
+/// What an output column of a copy holds.
+#[derive(Clone)]
+enum Copied {
+    Column(String),
+    Literal(Sql),
+}
+
 fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(String, Query)>, Query) {
     let mut readers = HashMap::<String, usize>::new();
     // CTEs read by name rather than by column: all columns, or a temporal
     // lookup's fixed columns. Their copies are read through only unrenamed.
     let mut by_name = HashSet::<String>::new();
+    // CTEs some reader joins by key or may miss (a left or as-of join): a
+    // constant column of a copy is that literal only on rows that are there
+    // and is no join key, so such a copy keeps its literal columns.
+    let mut joined = HashSet::<String>::new();
     for query in ctes.iter().map(|(_, query)| query).chain([&output]) {
         query.rewrite_selects(&mut |select| {
+            for join in &select.joins {
+                if let JoinClause::Equal { target: From { relation: RelationRef::Cte(name), .. }, .. }
+                | JoinClause::Temporal { target: From { relation: RelationRef::Cte(name), .. }, .. } = join {
+                    joined.insert(name.clone());
+                }
+            }
             let inputs = select
                 .from
                 .iter()
@@ -2539,8 +2570,9 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
         });
     }
     /// A select that only reads columns of one CTE, possibly renamed or
-    /// repeated: its input and the input column of each output.
-    fn copied(query: &Query) -> Option<(RelationRef, HashMap<String, String>)> {
+    /// repeated, or adds literal columns: its input and, for each output,
+    /// the input column it copies or its literal.
+    fn copied(query: &Query) -> Option<(RelationRef, HashMap<String, Copied>)> {
         let Node::Select(select) = query.0.as_ref() else {
             return None;
         };
@@ -2560,29 +2592,28 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
                 Expression::Alias { value, .. } => value,
                 _ => item,
             };
-            let Expression::Column(column) = value.0.as_ref() else {
-                return None;
+            let copied = match value.0.as_ref() {
+                Expression::Column(column) if column.relation == alias => Copied::Column(column.name.clone()),
+                _ if value.constant().is_some() => Copied::Literal(value.clone()),
+                _ => return None,
             };
-            if column.relation != alias {
-                return None;
-            }
-            columns.insert(item.output_name()?.to_owned(), column.name.clone());
+            columns.insert(item.output_name()?.to_owned(), copied);
         }
         Some((from.relation.clone(), columns))
     }
-    let mut sources = HashMap::<String, (RelationRef, HashMap<String, String>)>::new();
-    let read_through = |query: &Query, sources: &HashMap<String, (RelationRef, HashMap<String, String>)>| {
+    let mut sources = HashMap::<String, (RelationRef, HashMap<String, Copied>)>::new();
+    let read_through = |query: &Query, sources: &HashMap<String, (RelationRef, HashMap<String, Copied>)>| {
         query.map_selects(&mut |mut select| {
             // The readers of a copy read its input under the copy's alias,
             // with each column renamed back to the input column it copies.
-            let mut renamed = HashMap::<String, HashMap<String, String>>::new();
+            let mut renamed = HashMap::<String, HashMap<String, Copied>>::new();
             let mut rewrite = |from: &mut From, keys: Option<&mut [JoinKey]>| {
                 let RelationRef::Cte(name) = &from.relation else { return };
                 let Some((source, columns)) = sources.get(name) else { return };
                 let alias = from.alias.get_or_insert_with(|| name.clone()).clone();
                 from.relation = source.clone();
                 for key in keys.into_iter().flatten() {
-                    if let Some(original) = columns.get(&key.column) {
+                    if let Some(Copied::Column(original)) = columns.get(&key.column) {
                         key.column = original.clone();
                     }
                 }
@@ -2593,16 +2624,16 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
             }
             for join in &mut select.joins {
                 match join {
-                    JoinClause::Cross(from) | JoinClause::Role(from) => rewrite(from, None),
+                    JoinClause::Cross(from) | JoinClause::Role(from) | JoinClause::On { target: from, .. } => rewrite(from, None),
                     JoinClause::Equal { target, keys, .. } => rewrite(target, Some(keys)),
                     JoinClause::Temporal { target, .. } => rewrite(target, None),
                 }
             }
             if !renamed.is_empty() {
                 select.expressions_mut(|value| {
-                    value.map_columns(&|column| {
-                        let original = renamed.get(&column.relation)?.get(&column.name)?;
-                        (original != &column.name).then(|| column.at(&column.relation, original))
+                    value.map_columns(&|column| match renamed.get(&column.relation)?.get(&column.name)? {
+                        Copied::Column(original) => (original != &column.name).then(|| column.at(&column.relation, original)),
+                        Copied::Literal(literal) => Some(literal.clone()),
                     });
                 });
             }
@@ -2612,9 +2643,12 @@ fn read_through_copies(ctes: Vec<(String, Query)>, output: Query) -> (Vec<(Strin
     let mut result = Vec::with_capacity(ctes.len());
     for (name, query) in ctes {
         let query = read_through(&query, &sources);
-        let renames = |columns: &HashMap<String, String>| columns.iter().any(|(output, input)| output != input);
+        let renames = |columns: &HashMap<String, Copied>| columns.iter()
+            .any(|(output, input)| !matches!(input, Copied::Column(input) if input == output));
+        let joined_literal = |columns: &HashMap<String, Copied>| joined.contains(&name)
+            && columns.values().any(|input| matches!(input, Copied::Literal(_)));
         if let Some(source) = copied(&query).filter(|(_, columns)| {
-            readers.contains_key(&name) && !(by_name.contains(&name) && renames(columns))
+            readers.contains_key(&name) && !(by_name.contains(&name) && renames(columns)) && !joined_literal(columns)
         }) {
             sources.insert(name.clone(), source);
         }
@@ -2655,6 +2689,8 @@ pub(super) fn print_with_roles(ctes: &[(String, Query)], query: &Query, roles: &
     // A key or value the simplifier reduced to a column can leave a copy.
     let (ctes, query) = read_through_copies(ctes, query);
     let (ctes, query) = share::share_physical_expressions(ctes, query)?;
+    // After simplification: a condition of both sides of a pair is its `ON`.
+    let (ctes, query) = pairs::pair_conditions(ctes, query);
     let mut requirements = HashMap::new();
     let mut stages = DistinctInputs::default();
     let query = query.retain_outputs(&Columns::All, &mut requirements, &mut stages);

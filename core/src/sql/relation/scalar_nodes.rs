@@ -19,6 +19,24 @@ impl Literal {
         matches!(self, Self::Integer(_) | Self::Boolean(_) | Self::Text(_))
     }
 
+    /// `self = other` in SQL when the literals alone decide it: both
+    /// exactly compared and of one kind. The one owner of deciding an
+    /// equality of literals.
+    pub(in crate::sql) fn sql_equal(&self, other: &Self) -> Option<bool> {
+        (self.exact() && std::mem::discriminant(self) == std::mem::discriminant(other))
+            .then(|| self == other)
+    }
+
+    /// The SQL order of two literals when the literals alone decide it:
+    /// integers and booleans. Text order depends on the collation.
+    pub(in crate::sql) fn sql_order(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        match (self, other) {
+            (Self::Integer(a), Self::Integer(b)) => Some(a.cmp(b)),
+            (Self::Boolean(a), Self::Boolean(b)) => Some(a.cmp(b)),
+            _ => None,
+        }
+    }
+
     pub(in crate::sql) fn physical(&self) -> P {
         match self {
             Self::Boolean(_) => P::Bool,

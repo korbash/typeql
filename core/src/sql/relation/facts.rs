@@ -158,7 +158,7 @@ fn select_with_facts(
         .map(|from| (from, true))
         .chain(select.joins.iter().map(|join| {
             let inner = match join {
-                JoinClause::Cross(_) | JoinClause::Role(_) => true,
+                JoinClause::Cross(_) | JoinClause::Role(_) | JoinClause::On { .. } => true,
                 JoinClause::Equal { inner, .. } => *inner,
                 JoinClause::Temporal { .. } => false,
             };
@@ -471,7 +471,7 @@ fn absent_columns(
     for join in &select.joins {
         let Some((alias, facts)) = input_facts(join.target(), known) else { continue };
         match join {
-            JoinClause::Cross(_) | JoinClause::Role(_) | JoinClause::Equal { inner: true, .. } => {
+            JoinClause::Cross(_) | JoinClause::Role(_) | JoinClause::On { .. } | JoinClause::Equal { inner: true, .. } => {
                 for (name, facts) in facts {
                     if let Some(absent) = &facts.absent {
                         let rows = absent.rows.iter().map(|row| renumber(&alias, *row, &mut fresh)).collect();

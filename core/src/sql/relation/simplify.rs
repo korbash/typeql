@@ -181,27 +181,22 @@ impl Simplifier {
                 Ok(junction(and, wrapped, terms))
             }
             NativeOp::Coalesce => {
-                // In a test, a trailing FALSE only turns NULL into FALSE.
-                let (parts, reader) = match parts.split_last() {
-                    Some((last, rest))
-                        if reader == Reader::Truth
-                            && last.constant_bool() == Some(false)
-                            && rest
-                                .iter()
-                                .all(|part| part.physical() == PhysicalType::Bool) =>
-                    {
-                        (rest, Reader::Truth)
-                    }
-                    _ => (parts, Reader::Value),
+                // A trailing FALSE turns NULL into FALSE: of the argument
+                // before it only the truth is read, as the value too
+                // (`COALESCE(p, FALSE)` is TRUE exactly where `p` is). In a
+                // test the trailing FALSE itself is not needed.
+                let truth = matches!(parts.split_last(), Some((last, rest))
+                    if !rest.is_empty()
+                        && last.constant_bool() == Some(false)
+                        && rest.iter().all(|part| part.physical() == PhysicalType::Bool));
+                let parts = match truth && reader == Reader::Truth {
+                    true => &parts[..parts.len() - 1],
+                    false => parts,
                 };
+                let tested = if truth { parts.len() - usize::from(reader == Reader::Value) } else { parts.len() };
                 let mut values = Vec::new();
                 for (index, part) in parts.iter().enumerate() {
-                    // Only the first argument is read on every row.
-                    let reader = if index + 1 == parts.len() {
-                        reader
-                    } else {
-                        Reader::Value
-                    };
+                    let reader = if truth && index + 1 == tested { Reader::Truth } else { Reader::Value };
                     values.push(self.simplify(part, reader)?);
                 }
                 Ok(coalesce(values, self.trust))
@@ -247,9 +242,13 @@ impl Simplifier {
                         _ => (&left, &left),
                     };
                     if value != literal {
-                        let original = compare(operator, left.clone(), right.clone(), wrapped);
                         if let Some(preimage) = membership(value, std::slice::from_ref(literal)) {
-                            return Ok(smaller(preimage, original));
+                            // The comparison distributed into the arms is the
+                            // other reduction of the same comparison: the
+                            // smaller of the two is kept.
+                            let other = distribute(operator, &left, &right, reader, self.trust)
+                                .unwrap_or_else(|| compare(operator, left.clone(), right.clone(), wrapped));
+                            return Ok(smaller(preimage, other));
                         }
                     }
                 }
@@ -649,25 +648,17 @@ fn compares(test: &Sql, value: &Sql) -> bool {
 fn compare(operator: Operator, left: Sql, right: Sql, wrapped: bool) -> Sql {
     if let (Some(a), Some(b)) = (left.constant(), right.constant()) {
         use std::cmp::Ordering;
-        let order = match (a, b) {
-            (Literal::Integer(a), Literal::Integer(b)) => Some(a.cmp(b)),
-            (Literal::Boolean(a), Literal::Boolean(b)) => Some(a.cmp(b)),
-            // Text order depends on the collation; equality does not.
-            (Literal::Text(a), Literal::Text(b)) => (a == b)
-                .then_some(Ordering::Equal)
-                .or(Some(Ordering::Less))
-                .filter(|_| matches!(operator, Operator::Equal | Operator::NotEqual)),
-            _ => None,
+        let decided = match operator {
+            Operator::Equal => a.sql_equal(b),
+            Operator::NotEqual => a.sql_equal(b).map(|equal| !equal),
+            _ => a.sql_order(b).and_then(|order| match operator {
+                Operator::Less => Some(order == Ordering::Less),
+                Operator::LessEqual => Some(order != Ordering::Greater),
+                Operator::Greater => Some(order == Ordering::Greater),
+                Operator::GreaterEqual => Some(order != Ordering::Less),
+                _ => None,
+            }),
         };
-        let decided = order.and_then(|order| match operator {
-            Operator::Equal => Some(order == Ordering::Equal),
-            Operator::NotEqual => Some(order != Ordering::Equal),
-            Operator::Less => Some(order == Ordering::Less),
-            Operator::LessEqual => Some(order != Ordering::Greater),
-            Operator::Greater => Some(order == Ordering::Greater),
-            Operator::GreaterEqual => Some(order != Ordering::Less),
-            _ => None,
-        });
         if let Some(decided) = decided {
             return Sql::bool(decided);
         }

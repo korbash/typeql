@@ -468,12 +468,8 @@ impl Coverage {
             .into_iter()
             .find_map(|(value, other)| {
                 let literal = other.constant()?;
-                (value.physical() == literal.physical()
-                    && matches!(
-                        literal,
-                        Literal::Boolean(_) | Literal::Integer(_) | Literal::Text(_)
-                    ))
-                .then_some((value, literal))
+                (value.physical() == literal.physical() && literal.exact())
+                    .then_some((value, literal))
             })
     }
 

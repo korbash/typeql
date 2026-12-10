@@ -339,6 +339,14 @@ impl Planner<'_> {
         }
     }
 
+    /// Which form an operation on `operand` takes. A promise that holds on
+    /// every stored row (the declared type of the stored property; user
+    /// constraints are trusted facts) permits the total form without a test
+    /// (`Declared`). A proof from a filter, a branch or the domain of the
+    /// formula holds only on the rows it selects, and SQL fixes no order
+    /// between conditions (one `WHERE`, a pair select, `ON`, a CTE
+    /// boundary): the operation keeps a form that is either total or
+    /// classified as failing, so placement guards it (`OnRows`).
     pub(super) fn operand_proof(
         &mut self,
         operand: &Expr,
@@ -349,9 +357,6 @@ impl Planner<'_> {
             return Ok(OperandProof::Unknown);
         };
         if proves(&declared)? {
-            if !self.rows(rows).pending_population_guard {
-                return Ok(OperandProof::Declared);
-            }
             if let Some(property) = self.source_property_type(operand)? {
                 if proves(&property)? {
                     return Ok(OperandProof::Declared);

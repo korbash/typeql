@@ -436,18 +436,16 @@ return v
         row
     };
     let (t, f) = (true, false);
-    // The discriminator preserves Boolean membership even though SQLite
-    // stores Boolean payloads as integers.
+    // Membership is decided from the plan, never by inspecting the runtime
+    // type (SQLite stores Boolean payloads as integers); the rows below are
+    // the check of its value.
     let mixed = rows(
         "local v = Row:with_namespace(out)\nv.id = Row.id\nv.b = Row:case{{Row.flag, Row.flag}, default=Row.amount}:is(tq.Bool)\nreturn v",
     );
     assert_errors(&mixed.rebuild(), &[]);
     let sql = String::from_utf8(mixed.command(&["sql", "demo/model.lua"]).stdout).unwrap();
     let shape = sql_execution::profile(&sql);
-    assert!(
-        shape.occurrences("function:TYPEOF") == 0 && shape.occurrences("string:BOOLEAN") > 0,
-        "{sql}"
-    );
+    assert!(shape.occurrences("function:TYPEOF") == 0, "{sql}");
     execute_rows(
         &mixed,
         semantic_rows(),

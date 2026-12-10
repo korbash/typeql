@@ -1497,6 +1497,17 @@ fn repeated_joins(statements: &[Statement]) -> usize {
     seen.values().map(|count| count - 1).sum()
 }
 
+/// Conjuncts of a join condition that are not equalities of two columns.
+fn pair_terms(predicate: &Expr) -> usize {
+    match predicate {
+        Expr::Nested(inner) => pair_terms(inner),
+        Expr::BinaryOp { left, op: BinaryOperator::And, right } => pair_terms(left) + pair_terms(right),
+        Expr::BinaryOp { left, op: BinaryOperator::Eq, right } | Expr::IsNotDistinctFrom(left, right)
+            if column_equalities(&Expr::BinaryOp { left: left.clone(), op: BinaryOperator::Eq, right: right.clone() }) => 0,
+        _ => 1,
+    }
+}
+
 fn pair_conditions(statements: &[Statement]) -> usize {
     fn conjuncts(predicate: &Expr) -> usize {
         match predicate {
@@ -1515,12 +1526,24 @@ fn pair_conditions(statements: &[Statement]) -> usize {
                     TableFactor::Table { name, .. } => Some(name.to_string()),
                     _ => None,
                 };
+                // A pairing condition of a product is printed in `ON` of an
+                // inner join: it is evaluated on the pairs too.
                 let mut pairs = false;
+                let mut on = 0;
                 for table in &select.from {
                     pairs |= name(&table.relation).is_some_and(|name| paired.contains(&name));
                     for join in &table.joins {
-                        if matches!(join.join_operator, JoinOperator::CrossJoin(_)) {
-                            pairs = true;
+                        match &join.join_operator {
+                            JoinOperator::CrossJoin(_) => pairs = true,
+                            // Equalities of columns are join keys; any other
+                            // conjunct of an inner join is evaluated on pairs.
+                            JoinOperator::Inner(JoinConstraint::On(predicate))
+                            | JoinOperator::Join(JoinConstraint::On(predicate)) => {
+                                let conditions = pair_terms(predicate);
+                                pairs |= conditions > 0;
+                                on += conditions;
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -1533,7 +1556,8 @@ fn pair_conditions(statements: &[Statement]) -> usize {
                         .is_break()
                     });
                 let count = match (pairs, &select.selection) {
-                    (true, Some(predicate)) => conjuncts(predicate),
+                    (true, Some(predicate)) => on + conjuncts(predicate),
+                    (true, None) => on,
                     _ => 0,
                 };
                 (count, pairs && !grouped)
@@ -1570,6 +1594,9 @@ fn pair_conditions(statements: &[Statement]) -> usize {
         .sum()
 }
 
+/// Whether the equalities of a join condition compare columns. A conjunct
+/// that is not an equality is a condition of a pair (`INNER JOIN … ON` of a
+/// product), not a key.
 fn column_equalities(predicate: &Expr) -> bool {
     // A literal compared with a column is no computed key either.
     let column = |operand: &Expr| {
@@ -1588,7 +1615,7 @@ fn column_equalities(predicate: &Expr) -> bool {
             right,
         }
         | Expr::IsNotDistinctFrom(left, right) => column(left) && column(right),
-        _ => false,
+        _ => true,
     }
 }
 

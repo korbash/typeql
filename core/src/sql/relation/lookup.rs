@@ -211,13 +211,8 @@ impl Sql {
     /// has): a key projected from a tuple whose tag is a literal of the
     /// current part is the key column itself. Every rewrite keeps the value.
     pub(in crate::sql) fn decided(&self) -> Sql {
-        // Decimal literals are compared by value in SQL (-0.0 = 0.0), not by
-        // their bits: they are left to SQL.
-        let same_kind = |a: &Sql, b: &Sql| match (a.constant(), b.constant()) {
-            (Some(Literal::Decimal(_)), _) | (_, Some(Literal::Decimal(_))) => None,
-            (Some(a), Some(b)) => (std::mem::discriminant(a) == std::mem::discriminant(b)).then(|| a == b),
-            _ => None,
-        };
+        // Only exactly compared literals decide an equality (`Literal::exact`).
+        let same_kind = |a: &Sql, b: &Sql| a.constant()?.sql_equal(b.constant()?);
         self.rewrite(&mut |node| match node.0.as_ref() {
             Expression::Value(ValueOp::Scalar { carrier, .. }, operands)
                 if operands[0].physical() == *carrier =>

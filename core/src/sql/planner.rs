@@ -988,30 +988,10 @@ impl Planner<'_> {
         mut scope: Scope,
         clauses: Vec<super::relation::Clause>,
     ) -> Result<Query> {
-        scope
-            .read_conditions
-            .append(&mut scope.local_read_conditions);
-        let rows = self.rows(scope.rows).clone();
-        let Some(alias) = rows.alias().map(str::to_owned) else {
+        let Some(alias) = self.rows(scope.rows).alias().map(str::to_owned) else {
             return defect("a select over found rows");
         };
-        let filtered = match rows.bindings.iter().find_map(|(_, binding)| match binding {
-            scope::Binding::Read { binding } if !scope.read_conditions.is_empty() => {
-                Some(binding.clone())
-            }
-            _ => None,
-        }) {
-            Some(binding) => self.filtered_read(
-                &binding,
-                &rows.relation,
-                &alias,
-                &mut scope.read_conditions,
-            )?,
-            None => None,
-        };
-        scope.conditions.append(&mut scope.read_conditions);
-        let relation = filtered.unwrap_or_else(|| rows.relation.clone());
-        let relation = self.row_input(scope.rows, relation, &alias);
+        let relation = self.read_relation(&mut scope, &alias)?;
         select.from = Some(From::aliased(relation, &alias));
         select.joins = std::mem::take(&mut scope.joins);
         if !scope.conditions.is_empty() {
@@ -1023,6 +1003,29 @@ impl Planner<'_> {
         }
         select.clauses.extend(clauses);
         Ok(select.query())
+    }
+
+    /// The relation a select reads the rows of `scope` from: the read
+    /// conditions of a table read become a read variant of the table (the
+    /// rows whose every row is a fact), the rest stay conditions of the
+    /// scope. The rows themselves are unchanged, so values found on them are
+    /// still theirs. The one owner of this step for the input of a select
+    /// and for each role of a product.
+    fn read_relation(&mut self, scope: &mut Scope, alias: &str) -> Result<super::relation::RelationRef> {
+        scope.read_conditions.append(&mut scope.local_read_conditions);
+        let rows = self.rows(scope.rows).clone();
+        let filtered = match rows.bindings.iter().find_map(|(_, binding)| match binding {
+            scope::Binding::Read { binding } if !scope.read_conditions.is_empty() => {
+                Some(binding.clone())
+            }
+            _ => None,
+        }) {
+            Some(binding) => self.filtered_read(&binding, &rows.relation, alias, &mut scope.read_conditions)?,
+            None => None,
+        };
+        scope.conditions.append(&mut scope.read_conditions);
+        let relation = filtered.unwrap_or_else(|| rows.relation.clone());
+        Ok(self.row_input(scope.rows, relation, alias))
     }
 
     fn lower_select(&mut self, select: Select) -> Result<Query> {
