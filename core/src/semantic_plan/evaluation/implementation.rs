@@ -112,6 +112,31 @@ impl Evaluator {
             // NULL included. A column the short form names without `t:row`
             // has the formula's type.
             let row = row_cells.iter().cloned().collect::<BTreeMap<_, _>>();
+            // In an optional table the facts are joined by their identity: of
+            // the slots storing one unique formula the join reads the first, a
+            // column before an expression, then by label (the order of
+            // derivation, semantics §5.4.1 rule 1). That column is matched
+            // only where the row exists; it keeps its declared type.
+            let mut join = BTreeMap::<CellId, (bool, String)>::new();
+            if *optional {
+                let formulas = members.iter().cloned().collect::<BTreeMap<_, _>>();
+                for (label, expression) in &slots {
+                    if !identities.contains(label) {
+                        continue;
+                    }
+                    let column = matches!(fetch.read(expression)?.0.operation, Operation::RowColumn(_));
+                    let candidate = (!column, label.clone());
+                    let entry = join.entry(formulas[label].clone()).or_insert_with(|| candidate.clone());
+                    if candidate < *entry {
+                        *entry = candidate;
+                    }
+                }
+            }
+            let join = join
+                .into_values()
+                .filter(|(expression, _)| !expression)
+                .map(|(_, label)| label)
+                .collect::<std::collections::BTreeSet<_>>();
             let mut checked = std::collections::HashSet::new();
             for (label, expression) in &slots {
                 let result = &types[label];
@@ -120,14 +145,16 @@ impl Evaluator {
                 let untyped = matches!(expression_formula.operation, Operation::RowColumn(_)) && expression_formula.inputs.len() == 1;
                 // A column the short form names without `t:row` holds the
                 // formula's value; in an optional table it may be NULL too.
-                // In an optional table the identity of the set is read only
-                // where the row exists (the join matches it): its slot keeps
-                // the declared type.
-                if *optional && identities.contains(label) {
-                    continue;
-                }
+                let declared = match expression_formula.inputs.get(2) {
+                    Some(crate::storage::CellInput::Cell(declared)) if join.contains(label) => Some(declared.clone()),
+                    _ => None,
+                };
                 let computed = match (untyped, value.value, value.r#type) {
-                    (true, _, _) if !*optional => continue,
+                    (true, _, _) if !*optional || join.contains(label) => continue,
+                    _ if declared.is_some() => match fetch.read(&declared.expect("declared"))?.1.r#type {
+                        StaticType::Set(declared) => declared,
+                        _ => return Err(crate::CoreError::Internal("t:row type is not a type".into())),
+                    },
                     (true, _, _) => result.union(self.builtins.require("Null")?)?,
                     (_, _, StaticType::Metric(dtype)) => dtype.result,
                     (_, _, StaticType::Literal(dtype)) => dtype,
@@ -139,7 +166,7 @@ impl Evaluator {
                         Operation::RowColumn(name) => format!(
                             "колонка {name} имеет тип {}{}, а формула имеет тип {}: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
                             computed.presentation()?,
-                            if *optional { " (в таблице optional строки может не быть: колонка бывает NULL)" } else { "" },
+                            if *optional && !join.contains(label) { " (в таблице optional строки может не быть: колонка бывает NULL)" } else { "" },
                             result.presentation()?
                         ),
                         _ => format!(

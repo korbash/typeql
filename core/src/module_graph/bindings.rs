@@ -76,7 +76,8 @@ impl Graph {
     /// `row.COL` of a table storing `domain`, of the declared type `dtype`;
     /// in an optional table every column may be NULL (an absent row), so
     /// its type is the declared one or Null (semantics §5.3).
-    pub(super) fn row_column(&self, domain: CellId, dtype: CellId, name: &str, optional: bool) -> Result<CellId> {
+    pub(super) fn row_column(&self, domain: CellId, declared_type: CellId, name: &str, optional: bool) -> Result<CellId> {
+        let dtype = declared_type;
         let dtype = match optional {
             false => dtype,
             true => {
@@ -90,7 +91,12 @@ impl Graph {
         };
         complete(CellFormula {
             operation: Operation::RowColumn(name.into()),
-            inputs: vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
+            // In an optional table the declared type stays as the third input:
+            // the join column of the identity is checked against it.
+            inputs: match optional {
+                false => vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
+                true => vec![CellInput::Cell(domain), CellInput::Cell(dtype), CellInput::Cell(declared_type)],
+            },
         })
     }
 

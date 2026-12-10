@@ -95,7 +95,8 @@ Key rules:
   over `D:filter(...)`. `D:materialized_as{database, table[, key], optional = true}`
   stores properties of all of `D` where a fact may lack a row: it is left-joined by
   identity without a presence guard, a missing row reads as all NULL (every `row.COL`
-  is `declared | nil`, the short form included), it lists no facts and gives no set
+  is `declared | nil`, the short form included; only the join column of the identity
+  is checked against its declared type), it lists no facts and gives no set
   key, so `from` also needs an enumerating table; `optional` over `D:filter(...)` is
   a check error. Literal arithmetic on Integer and Number is treated as exactly
   invertible. Rust infers the row

@@ -331,5 +331,228 @@
     "B": 50
    }
   ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_OPT",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   },
+   {
+    "name": "NZ",
+    "kind": "integer"
+   },
+   {
+    "name": "S",
+    "kind": "string"
+   },
+   {
+    "name": "EM",
+    "kind": "string"
+   },
+   {
+    "name": "IDS",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 2,
+    "B": null,
+    "NZ": 2,
+    "S": "2",
+    "EM": "e2",
+    "IDS": "2"
+   },
+   {
+    "ID": 4,
+    "B": 40,
+    "NZ": 4,
+    "S": "10",
+    "EM": "e4",
+    "IDS": "4"
+   },
+   {
+    "ID": 5,
+    "B": 50,
+    "NZ": 5,
+    "S": "7",
+    "EM": "e5",
+    "IDS": "5"
+   },
+   {
+    "ID": 9,
+    "B": 90,
+    "NZ": 0,
+    "S": "zz",
+    "EM": "e9",
+    "IDS": "9"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_OPT2",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "C",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "C": 100
+   },
+   {
+    "ID": 3,
+    "C": 30
+   },
+   {
+    "ID": 4,
+    "C": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_OPTDUP",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 2,
+    "B": 1
+   },
+   {
+    "ID": 2,
+    "B": 2
+   },
+   {
+    "ID": 5,
+    "B": 5
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_OPTK",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "K",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 2,
+    "K": null,
+    "B": null
+   },
+   {
+    "ID": 4,
+    "K": 7,
+    "B": 40
+   },
+   {
+    "ID": 5,
+    "K": 8,
+    "B": 50
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_ITEMS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "DEAL",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "DEAL": 4
+   },
+   {
+    "ID": 2,
+    "DEAL": 9
+   },
+   {
+    "ID": 3,
+    "DEAL": 1
+   },
+   {
+    "ID": 4,
+    "DEAL": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "XT_WCODE",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "EM",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "EM": "e1"
+   },
+   {
+    "ID": 2,
+    "EM": "e2"
+   },
+   {
+    "ID": 3,
+    "EM": "e3"
+   },
+   {
+    "ID": 4,
+    "EM": "e4"
+   },
+   {
+    "ID": 5,
+    "EM": "e5"
+   }
+  ]
  }
 ]

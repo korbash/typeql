@@ -1266,5 +1266,127 @@
    "aggregations": 0,
    "windows": 0
   }
+ },
+ "t2_g01_key_full_single_column_nokey": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "xt",
+  "reason": "t[row.ID] = Deal.id is the same slot as t.ID = Deal.id: the single-column slot gives the row key without key; fee per deal from XT_DEALS (E = 2..6 for ids 1..5).",
+  "columns": [
+   {
+    "name": "fee",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    1
+   ],
+   [
+    3,
+    2
+   ],
+   [
+    4,
+    3
+   ],
+   [
+    5,
+    4
+   ],
+   [
+    6,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"XT_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "t2_p19_id_mismatch_type": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "xt",
+  "reason": "Optional table: the join column of the identity is checked against its declared type String, which does not lie in Integer: check error, as on a whole table (p19b).",
+  "diagnostics": [
+   {
+    "line": 25,
+    "message": "колонка IDS имеет тип String, а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+    "path": "project.lua"
+   },
+   {
+    "line": 30,
+    "message": "колонка IDS имеет тип String, а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:30)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "t2_p19b_id_mismatch_type_whole": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "xt",
+  "reason": "Whole table: a String column bound to the Integer identity is a check error.",
+  "diagnostics": [
+   {
+    "line": 21,
+    "message": "колонка IDS имеет тип String, а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+    "path": "project.lua"
+   },
+   {
+    "line": 25,
+    "message": "колонка IDS имеет тип String, а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:25)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "t2_p20_id_nullable_rowtype": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "xt",
+  "reason": "Optional table: the join column keeps its declared type Number | nil, which does not lie in Integer: check error.",
+  "diagnostics": [
+   {
+    "line": 25,
+    "message": "колонка ID имеет тип Null | Number, а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+    "path": "project.lua"
+   },
+   {
+    "line": 30,
+    "message": "колонка ID имеет тип Null | Number, а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:30)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "t2_p21y_unique_formula_slot_mismatch": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "xt",
+  "reason": "Optional table: only the first slot of the identity (column ID) is the join column; the second slot S of the same formula follows the ordinary rule with String | nil: check error.",
+  "diagnostics": [
+   {
+    "line": 26,
+    "message": "колонка S имеет тип Null | String (в таблице optional строки может не быть: колонка бывает NULL), а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+    "path": "project.lua"
+   },
+   {
+    "line": 31,
+    "message": "колонка S имеет тип Null | String (в таблице optional строки может не быть: колонка бывает NULL), а формула имеет тип Integer: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:31)",
+    "path": "project.lua"
+   }
+  ]
  }
 }
