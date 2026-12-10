@@ -223,6 +223,7 @@ impl Evaluator {
             | SetExpression { .. }
             | Dimension { .. }
             | SourceField { .. }
+            | RowColumn(_)
             | Unit
             | Literal(_)
             | TypedLiteral { .. }

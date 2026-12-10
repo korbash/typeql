@@ -358,6 +358,8 @@ fn bind(
         Contract::Representation(Representation {
             domain: named(store, &read_key, "domain", target)?,
             selection: named(store, &read_key, "selection", represented_selection)?,
+            row: None,
+            slots: None,
             scope: scope.clone(),
             storage,
             name: "fixture.rows".into(),

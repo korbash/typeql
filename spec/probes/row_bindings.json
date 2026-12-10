@@ -1,0 +1,792 @@
+{
+ "r01_coalesce_filter": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A full binding reads NULL and 0 of the column as the amount 0: the filter on 0 keeps both rows.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ],
+   [
+    3
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r02_average_by_buyer": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "The average of the amounts NULL (read as 0) and 10 is 5; a buyer without deals reads null.",
+  "columns": [
+   {
+    "name": "average",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    3.5,
+    2
+   ],
+   [
+    5.0,
+    1
+   ],
+   [
+    5.0,
+    3
+   ],
+   [
+    null,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "r03_channel_image": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "WAP, wap and the flag give one channel value for three facts; an empty text is null.",
+  "columns": [
+   {
+    "name": "channel",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "wap"
+   ],
+   [
+    "web"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "r04_channel_facts": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "Deals with the channels WAP and wap stay two facts, each with the channel wap.",
+  "columns": [
+   {
+    "name": "channel",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "wap",
+    1
+   ],
+   [
+    "wap",
+    2
+   ],
+   [
+    "wap",
+    4
+   ],
+   [
+    "web",
+    5
+   ],
+   [
+    null,
+    3
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r05_constant_property": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A property with one value for the whole table is a full binding with a literal on the left.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "origin",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "dwh"
+   ],
+   [
+    2,
+    "dwh"
+   ],
+   [
+    3,
+    "dwh"
+   ],
+   [
+    4,
+    "dwh"
+   ],
+   [
+    5,
+    "dwh"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r06_money_from_two_columns": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A value of two columns, absent as a whole when either column is NULL, is a case over the row.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "currency",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    100,
+    "USD",
+    1
+   ],
+   [
+    20,
+    "EUR",
+    4
+   ],
+   [
+    null,
+    null,
+    2
+   ],
+   [
+    null,
+    null,
+    3
+   ],
+   [
+    null,
+    null,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r07_expression_with_inverse": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "An expression on the left and a formula with an explicit inverse on the right: the property is the inverse of the value of the expression.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "price",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    12
+   ],
+   [
+    2,
+    0
+   ],
+   [
+    3,
+    20
+   ],
+   [
+    4,
+    4
+   ],
+   [
+    5,
+    8
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r08_short_form_null_column": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A column declared with NULL bound directly to a property without NULL is a check error that suggests the full form.",
+  "diagnostics": [
+   {
+    "line": 24,
+    "message": "колонка AMOUNT объявлена в t:row как Null | Number, а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+    "path": "project.lua"
+   },
+   {
+    "line": 26,
+    "message": "колонка AMOUNT объявлена в t:row как Null | Number, а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:26)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "r09_forbidden_operation": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "An aggregate in an expression over the row is a check error: it reads other rows.",
+  "diagnostics": [
+   {
+    "line": 24,
+    "message": "t[выражение]: в построчном выражении допустимы только колонки row, литералы и скалярные операции; At недопустимо (соединения, переходы по связям, агрегаты, образы и окна читают другие строки)",
+    "path": "project.lua"
+   },
+   {
+    "line": 26,
+    "message": "t[выражение]: в построчном выражении допустимы только колонки row, литералы и скалярные операции; At недопустимо (соединения, переходы по связям, агрегаты, образы и окна читают другие строки) for displayed set Deal (project.lua:26)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "r10_undeclared_column": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A column read in an expression over the row must be declared in t:row.",
+  "diagnostics": [
+   {
+    "line": 23,
+    "message": "row.Q: колонка не объявлена в t:row",
+    "path": "project.lua"
+   },
+   {
+    "line": 26,
+    "message": "row.Q: колонка не объявлена в t:row for displayed set Deal (project.lua:26)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "r11_row_on_catalog": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "t:row on a catalog is an error: a catalog has no physical rows.",
+  "diagnostics": [
+   {
+    "line": 20,
+    "message": "t:row недопустим на каталоге: у tq.catalog нет физических строк",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "r12_row_twice": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "t:row is declared once per table.",
+  "diagnostics": [
+   {
+    "line": 20,
+    "message": "t:row задаётся для таблицы один раз",
+    "path": "project.lua"
+   },
+   {
+    "line": 21,
+    "message": "no storage is selected for set Deal (project.lua:8)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "r13_key_by_expression": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A full binding to the key gives no row key; the explicit key names a column of t:row, and the identity is read through the expression.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    3
+   ],
+   [
+    10,
+    2
+   ],
+   [
+    5,
+    5
+   ],
+   [
+    7,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r14_key_by_expression_without_key": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "Without an explicit key a full binding to the key leaves the row key undetermined; the diagnostic suggests key.",
+  "diagnostics": [
+   {
+    "line": 24,
+    "message": "ключ строки RB_DEALS не выведен: не сохранена ни одна тотальная инъективная метрика Deal; сохраните её или укажите key",
+    "path": "project.lua"
+   },
+   {
+    "line": 26,
+    "message": "ключ строки RB_DEALS не выведен: не сохранена ни одна тотальная инъективная метрика Deal; сохраните её или укажите key for displayed set Deal (project.lua:26)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "r15_two_columns_one_bound": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "An expression reads two columns, one of which is also bound directly.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "q",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    3,
+    3
+   ],
+   [
+    2,
+    null,
+    10
+   ],
+   [
+    3,
+    5,
+    5
+   ],
+   [
+    4,
+    1,
+    8
+   ],
+   [
+    5,
+    2,
+    7
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r16_one_set_same_column_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "Two tables of one set with a column of one name, different meaning and type: each slot reads the column of its own table.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "fee",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    20,
+    1
+   ],
+   [
+    0,
+    40,
+    3
+   ],
+   [
+    10,
+    30,
+    2
+   ],
+   [
+    5,
+    60,
+    5
+   ],
+   [
+    7,
+    50,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_FEES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r17_two_sets_same_column": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "Two sets whose tables have a column of one name and type: the same expression reads the column of each table.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "deals",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    10,
+    1
+   ],
+   [
+    9,
+    7,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_TAGS\"": 1,
+    "\"fixture\".\"RB_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "r18_subset_table_expression": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A table over D:filter(bonus is not null) with an expression binding: outside the subset the bonus is null (the row is absent), inside NULL of the column reads 0.",
+  "columns": [
+   {
+    "name": "bonus",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    2
+   ],
+   [
+    40,
+    4
+   ],
+   [
+    50,
+    5
+   ],
+   [
+    null,
+    1
+   ],
+   [
+    null,
+    3
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_BONUS\"": 1,
+    "\"fixture\".\"RB_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r19_one_set_same_expression_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "The same expression cell in two tables of one set binds two properties: each reads the column of its own table.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "fee",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    0,
+    4,
+    1
+   ],
+   [
+    0,
+    6,
+    3
+   ],
+   [
+    10,
+    0,
+    2
+   ],
+   [
+    5,
+    8,
+    5
+   ],
+   [
+    7,
+    0,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RB_DEALS\"": 1,
+    "\"fixture\".\"RB_FEES2\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r20_parse_on_rows_that_are_not_facts": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rb",
+  "reason": "A parse promised by the column type is evaluated on rows the storage inverse excludes too: the query does not fail.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "value",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    5
+   ],
+   [
+    3,
+    7
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RB_NOTES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ }
+}

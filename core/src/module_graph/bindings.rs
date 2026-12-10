@@ -139,20 +139,59 @@ impl Graph {
         if domain_ready {
             self.require_binding_dimension(&domain, message)?;
         }
+        // Every binding is an equation `expression over the row = formula`
+        // (semantics §5.3): a column binding `t.NAME = f` names its column, a
+        // full binding `t[expression] = f` is a slot labelled by its
+        // expression cell. The physical types of `t:row` are the `row.COL`
+        // cells of this table.
+        if catalog && table.row.is_some() {
+            return Err("t:row недопустим на каталоге: у tq.catalog нет физических строк".into());
+        }
+        let mut row_names = Vec::new();
+        let mut row_cells = Vec::new();
+        for column in table.row.iter().flatten() {
+            let dtype = self.syntax_cell(
+                column.dimension.dimension().cloned().ok_or("t:row: тип колонки должен быть типом TypeQL")?,
+            )?;
+            row_cells.push(complete(CellFormula {
+                operation: Operation::RowColumn(column.name.clone()),
+                inputs: vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
+            })?);
+            row_names.push(column.name.clone());
+        }
         let mut names = Vec::new();
         let mut cells = Vec::new();
+        let mut labels = Vec::new();
+        let mut expressions = Vec::new();
         let mut unused = Vec::new();
         let mut columns_at = Vec::new();
         for column in &table.columns {
             if column.unused {
-                unused.push(column.name.clone());
+                unused.extend(column.name.clone());
                 continue;
             }
             let cell =
                 self.scalar_argument(column.value.as_ref().ok_or("table column has no formula")?)?;
-            names.push(column.name.clone());
+            let name = match (&column.name, &column.expression) {
+                (Some(name), _) => name.clone(),
+                (None, Some(expression)) => {
+                    let expression = self.scalar_argument(expression)?;
+                    // A failed expression reports its own cause.
+                    if self.error_message(&expression)?.is_some() {
+                        return Ok(Err(expression));
+                    }
+                    let label = crate::storage::bindings::row_slot_label(&expression, &cell);
+                    labels.push(label.clone());
+                    expressions.push(expression);
+                    label
+                }
+                (None, None) => return Err(CoreError::Internal("table binding has no column".into())),
+            };
+            names.push(name.clone());
             cells.push(cell);
-            columns_at.push((column.name.clone(), cell, column.location.clone()));
+            if column.name.is_some() {
+                columns_at.push((name, cell, column.location.clone()));
+            }
         }
         if let Some(column) = explicit
             .iter()
@@ -168,6 +207,14 @@ impl Graph {
             operation: Operation::Composition(names),
             inputs: cells.iter().copied().map(CellInput::Cell).collect(),
         })?;
+        let row = complete(CellFormula {
+            operation: Operation::Composition(row_names),
+            inputs: row_cells.into_iter().map(CellInput::Cell).collect(),
+        })?;
+        let slots = complete(CellFormula {
+            operation: Operation::Composition(labels),
+            inputs: expressions.into_iter().map(CellInput::Cell).collect(),
+        })?;
         let origin = crate::context::with(|c| c.store.name_owner(Some(location)))?;
         let key = table_key(namespace, name)?;
         let root = complete(CellFormula {
@@ -180,7 +227,12 @@ impl Graph {
                     Storage::Table { .. } => None,
                 },
             },
-            inputs: vec![CellInput::Cell(selection), CellInput::Cell(domain)],
+            inputs: vec![
+                CellInput::Cell(selection),
+                CellInput::Cell(domain),
+                CellInput::Cell(row),
+                CellInput::Cell(slots),
+            ],
         })?;
         // A failed table is still published, so warm and cold builds agree and
         // a repair upstream reaches it. Its own error is reported at the
@@ -202,6 +254,8 @@ impl Graph {
                 selection: c
                     .store
                     .physical_input(&key, "selection", selection, origin.clone())?,
+                row: Some(c.store.physical_input(&key, "row", row, origin.clone())?),
+                slots: Some(c.store.physical_input(&key, "slots", slots, origin.clone())?),
                 scope,
                 storage,
                 name: format!("{namespace}.{name}"),

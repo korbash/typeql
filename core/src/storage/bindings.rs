@@ -105,6 +105,8 @@ mod tests {
                         Contract::Representation(Representation {
                             domain,
                             selection,
+                            row: None,
+                            slots: None,
                             scope: Default::default(),
                             storage: Storage::Table {
                                 database: "db".into(),
@@ -187,6 +189,8 @@ mod tests {
             contract: Contract::Representation(Representation {
                 domain: domain.clone(),
                 selection: selection.clone(),
+                row: None,
+                slots: None,
                 scope: Default::default(),
                 storage: Storage::Table {
                     database: "db".into(),
@@ -329,6 +333,13 @@ impl Storage {
 pub(crate) struct Representation {
     pub domain: BindingCell,
     pub selection: BindingCell,
+    /// `t:row`: the `row.COL` cells of the declared physical columns, by name.
+    #[serde(default)]
+    pub row: Option<BindingCell>,
+    /// The expressions of the full bindings `t[expression] = formula`, by the
+    /// label of their slot in `selection`.
+    #[serde(default)]
+    pub slots: Option<BindingCell>,
     pub scope: crate::scope::FileScope,
     pub storage: Storage,
     /// `(namespace, name)` of the table object, `namespace.name`.
@@ -687,6 +698,54 @@ pub(crate) struct PhysicalBinding {
     pub factory: bool,
     pub contract: Contract,
 }
+/// The technical label of the slot of a full binding `t[expression] =
+/// formula`: it names the slot in the representation, never a physical
+/// column, and decides no semantics (the name pass gives readable names).
+pub(crate) fn row_slot_label(expression: &CellId, formula: &CellId) -> String {
+    let digest = CellId::digest(format!("{expression}{formula}").as_bytes()).to_string();
+    format!("{ROW_SLOT}{}", &digest[..16])
+}
+
+/// The prefix of a slot label (`row_slot_label`).
+pub(crate) const ROW_SLOT: &str = "__typeql_row_slot_";
+
+/// The physical columns of `t:row` with their `row.COL` cells, by name.
+pub(crate) fn row_columns(store: &Store, representation: &Representation) -> Result<Vec<(String, CellId)>> {
+    match &representation.row {
+        Some(row) => columns(store, &row.cell(store)?),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The columns a row key is inferred from or named by: the columns bound
+/// directly and those of `t:row` (an explicit key may name them); never the
+/// slot of an expression binding (semantics §5.4).
+pub(crate) fn key_columns(
+    members: &[(String, CellId)],
+    row: &[(String, CellId)],
+    slots: &[(String, CellId)],
+) -> Vec<(String, CellId)> {
+    let mut columns = members
+        .iter()
+        .filter(|(name, _)| !slots.iter().any(|(label, _)| label == name))
+        .cloned()
+        .collect::<Vec<_>>();
+    for (name, cell) in row {
+        if !columns.iter().any(|(column, _)| column == name) {
+            columns.push((name.clone(), *cell));
+        }
+    }
+    columns
+}
+
+/// The expressions of the full bindings, by slot label.
+pub(crate) fn row_slots(store: &Store, representation: &Representation) -> Result<Vec<(String, CellId)>> {
+    match &representation.slots {
+        Some(slots) => columns(store, &slots.cell(store)?),
+        None => Ok(Vec::new()),
+    }
+}
+
 pub(crate) fn columns(store: &Store, selection: &CellId) -> Result<Vec<(String, CellId)>> {
     match store.require_result(selection)?.value {
         Value::Composition { members, .. } => {

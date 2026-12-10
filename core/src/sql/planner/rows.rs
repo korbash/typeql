@@ -1305,8 +1305,17 @@ impl Planner<'_> {
         let Contract::Representation(source) = checked.contract else {
             return defect("implementation read is not a representation");
         };
+        // The physical columns: those bound directly and those of `t:row`
+        // (with their declared types); a full binding is no column, its
+        // expression is read over them (derivation).
+        let slots = crate::storage::bindings::row_slots(store, &source)?;
+        let mut physical_columns = columns(store, &source.selection.cell(store)?)?
+            .into_iter()
+            .filter(|(name, _)| !slots.iter().any(|(label, _)| label == name))
+            .collect::<BTreeMap<_, _>>();
+        physical_columns.extend(crate::storage::bindings::row_columns(store, &source)?);
         let mut members = BTreeMap::new();
-        for (name, cell) in columns(store, &source.selection.cell(store)?)? {
+        for (name, cell) in physical_columns {
             let (_, value) = self.fetch().read(&cell)?;
             let (Plan::Metric(plan), StaticType::Metric(dtype)) = (value.value, value.r#type)
             else {

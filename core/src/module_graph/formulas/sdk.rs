@@ -36,6 +36,23 @@ impl Graph {
                 target_scope,
                 tables,
             } => self.binding_from(site, target, &target_scope, tables),
+            RowColumn {
+                domain,
+                column,
+                dimension,
+            } => {
+                let domain = self.syntax_cell(domain)?;
+                let dtype = self.syntax_cell(
+                    dimension
+                        .dimension()
+                        .cloned()
+                        .ok_or("t:row: тип колонки должен быть типом TypeQL")?,
+                )?;
+                self.complete_expression(site, name, CellFormula {
+                    operation: Operation::RowColumn(column),
+                    inputs: vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
+                })
+            }
             Literal { value } => self.sdk_literal(
                 site,
                 name,

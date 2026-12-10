@@ -558,7 +558,11 @@ impl Store {
         let Contract::Representation(source) = binding.contract else {
             return Ok(None);
         };
-        let members = columns(self, &source.selection.cell(self)?)?;
+        let members = super::key_columns(
+            &columns(self, &source.selection.cell(self)?)?,
+            &super::row_columns(self, &source)?,
+            &super::row_slots(self, &source)?,
+        );
         let domain_cell = source.domain.cell(self)?;
         let domain = self.require_result(&domain_cell)?;
         let (table, explicit) = match &source.storage {

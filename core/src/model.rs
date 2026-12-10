@@ -4,6 +4,9 @@ pub use crate::storage_kind::StorageKind;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const FACT_IDENTITY: &str = "__typeql_fact_identity";
+/// The field of `row.COL` (`t:row`): the prefix keeps it apart from every
+/// logical property name.
+pub(crate) const ROW_COLUMN: &str = "row:";
 pub(crate) const FACT_KEY: &str = "__typeql_fact_key";
 pub(crate) const READ_IDENTITY: &str = "__typeql_read_identity";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]

@@ -76,10 +76,17 @@ Key rules:
 - `D._value = expr` accepts any well-typed TypeQL formula on D that SQL can return as one scalar per fact with a statically known column type. The cell may be NULL. Apply display only in the output projection. Reading `_value` inside a formula is invalid. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
 - Physical tables describe storage in the forward direction; logical cells and types
   never depend on them. SQL = plan + bindings. `D:materialized_as{database, table[, key]}`
-  returns a local table whose rows are facts of `D`; `t.NAME = formula` prepares a
-  column, `t.NAME = tq.unused` marks a column nobody reads, and `ns.NAME = t` publishes
+  returns a local table whose rows are facts of `D`. A binding is an equation
+  `expression over the row = formula over the fact`: `t.NAME = formula` is the short
+  form (one column), `t[expression] = formula` the full form over `row.COL` of
+  `local row = t:row{COL = type}` (physical types, once per table, not on a catalog)
+  and literals; joins, relations, aggregates, images and windows are not row
+  expressions. A `t:row` column with NULL bound short to a property without NULL is
+  a check error. A full binding gives no row key; a table with one is only a source.
+  `:with_inverse(f)` is the manual mode of the solver for both forms.
+  `t.NAME = tq.unused` marks a column nobody reads, and `ns.NAME = t` publishes
   the table with all columns atomically. Columns are not metrics and live in no
-  namespace; every readable column has a formula; `declare` on a table is an error.
+  namespace; there are no raw columns without an equation; `declare` on a table is an error.
   Absent: namespace-driven columns, `source.columns`, returning tables from a model file, and builders or options in `from`.
   `D:from{tables}` lists the published tables that store `D` or its parts; a set has
   one `from`. A reference to another set is recovered through that set's own `from`

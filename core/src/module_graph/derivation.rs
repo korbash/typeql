@@ -397,7 +397,7 @@ impl Graph {
         let mut errors = Vec::new();
         for part in &parts {
             match self
-                .derive_part(&target_name, &promised, part)
+                .derive_part(&target_name, &promised, part, false)
                 .and_then(PartDerived::complete)
             {
                 Ok(part) => derived.push(part),
@@ -466,6 +466,10 @@ impl Graph {
                 graph: self,
                 read: population,
                 selection: population,
+                row: None,
+                slots: BTreeMap::new(),
+                substituted: BTreeMap::new(),
+                present: None,
             }
             .null()?;
             inputs.push(CellInput::Cell(null));
@@ -517,8 +521,9 @@ impl Graph {
         let tables = whole.iter().chain(&parts).collect::<Vec<_>>();
         let single = tables.len() == 1;
         let mut derived = Vec::new();
-        for table in &tables {
-            derived.push(self.derive_part(target_name, promised, table)?);
+        for (index, table) in tables.iter().enumerate() {
+            // A table of a part is joined on the left: its row may be absent.
+            derived.push(self.derive_part(target_name, promised, table, index >= whole.len())?);
         }
         if single {
             let (population, fields) = derived.pop().expect("one table").complete()?;
@@ -708,12 +713,17 @@ impl Graph {
         target_name: &str,
         promised: &[PromisedProperty],
         part: &Part,
+        optional: bool,
     ) -> Result<PartDerived> {
         let store = &crate::context::current().store;
         let subject = |field: &str| format!("{target_name}.{field}");
         let source_name = &part.name;
         let selection = part.source.selection.cell(store)?;
         let members = columns(store, &selection)?;
+        let row = part.source.row.as_ref().map(|row| row.cell(store)).transpose()?;
+        let slots = crate::storage::bindings::row_slots(store, &part.source)?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
         let mut read_fetch = store.fetch();
         let mut stored = Vec::new();
         for (name, cell) in &members {
@@ -723,6 +733,10 @@ impl Graph {
                 term: term(cell, &mut read_fetch)?,
             });
         }
+        // Of several slots storing one formula the first is read: a column
+        // before an expression, then by name or label (semantics §5.4.1,
+        // rule 1), never by declaration order.
+        stored.sort_by(|a, b| (slots.contains_key(&a.name), &a.name).cmp(&(slots.contains_key(&b.name), &b.name)));
         let read = complete(CellFormula {
             operation: Operation::ImplementationRead(part.binding.clone()),
             inputs: vec![CellInput::Cell(part.domain)],
@@ -733,10 +747,34 @@ impl Graph {
             fetch: &mut read_fetch,
             names: &mut names,
         }.unfold()?;
+        // The expression of a full binding is no column: where the row of a
+        // table joined on the left is absent, it would still compute a
+        // value (`coalesce`). It is read only where a key column of the row
+        // is present.
+        let present = if optional && !slots.is_empty() {
+            let key = store.row_key(&part.binding)?.ok_or("a table of a part has no row key")?;
+            let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+            let mut column = None;
+            for key_part in &key.parts {
+                if column.is_none() || key_part.dtype.disjoint(&null)? {
+                    column = Some(key_part.column.clone());
+                }
+                if key_part.dtype.disjoint(&null)? {
+                    break;
+                }
+            }
+            column
+        } else {
+            None
+        };
         let mut build = RecipeBuild {
             graph: self,
             read,
             selection,
+            row,
+            slots,
+            substituted: BTreeMap::new(),
+            present,
         };
         // Rule 7: the condition on rows, explicit or derived from the filters
         // of the stored set over its stored columns; a chain of filters is
@@ -861,10 +899,13 @@ impl Graph {
         Ok(PartDerived { population, fields })
     }
 
-    fn read_column(&self, read: CellId, selection: CellId, column: &str) -> Result<CellId> {
+    fn read_column(&self, read: CellId, selection: CellId, row: Option<CellId>, column: &str) -> Result<CellId> {
+        // The physical type of a column of `t:row` is its declared type.
+        let mut inputs = vec![CellInput::Cell(read), CellInput::Cell(selection)];
+        inputs.extend(row.map(CellInput::Cell));
         let stored = complete(CellFormula {
             operation: Operation::ImplementationColumn(column.into()),
-            inputs: vec![CellInput::Cell(read), CellInput::Cell(selection)],
+            inputs,
         })?;
         // The stored column read as a member of the read population.
         complete(CellFormula {
@@ -883,11 +924,48 @@ struct RecipeBuild<'g> {
     graph: &'g Graph,
     read: CellId,
     selection: CellId,
+    /// The `row.COL` cells of `t:row`.
+    row: Option<CellId>,
+    /// The expressions of the full bindings by slot label.
+    slots: BTreeMap<String, CellId>,
+    /// Cells of those expressions over the read, by expression cell.
+    substituted: BTreeMap<CellId, CellId>,
+    /// A key column of a table whose row may be absent (a part joined on
+    /// the left): an expression is read where it is present.
+    present: Option<String>,
 }
 
 impl RecipeBuild<'_> {
     fn null(&mut self) -> Result<CellId> {
         crate::recoverability::Build::literal(self, &Datum::Null)
+    }
+
+    /// The expression of a full binding over the read: each `row.COL` is the
+    /// read column `COL`; the rest of the expression is kept (a slot is read
+    /// as the value of its expression on the row).
+    fn over_read(&mut self, cell: CellId) -> Result<CellId> {
+        if let Some(known) = self.substituted.get(&cell) {
+            return Ok(*known);
+        }
+        let store = &crate::context::current().store;
+        let formula = store
+            .formula(&cell)?
+            .ok_or_else(|| CoreError::Internal("expression cell without a formula".into()))?;
+        let result = match &formula.operation {
+            Operation::RowColumn(name) => self.graph.read_column(self.read, self.selection, self.row, name)?,
+            _ => {
+                let mut inputs = Vec::with_capacity(formula.inputs.len());
+                for input in &formula.inputs {
+                    inputs.push(match input {
+                        CellInput::Cell(input) => CellInput::Cell(self.over_read(*input)?),
+                        name => name.clone(),
+                    });
+                }
+                complete(CellFormula { operation: formula.operation.clone(), inputs })?
+            }
+        };
+        self.substituted.insert(cell, result);
+        Ok(result)
     }
 }
 
@@ -910,7 +988,24 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
     }
 
     fn column(&mut self, column: &str) -> Result<CellId> {
-        self.graph.read_column(self.read, self.selection, column)
+        let Some(expression) = self.slots.get(column).copied() else {
+            return self.graph.read_column(self.read, self.selection, self.row, column);
+        };
+        let value = self.over_read(expression)?;
+        let Some(key) = self.present.clone() else {
+            return Ok(value);
+        };
+        use crate::storage::cell_operation::{Argument, Method};
+        let key = self.graph.read_column(self.read, self.selection, self.row, &key)?;
+        let present = complete(CellFormula {
+            operation: Operation::Call { method: Method::IsNot, arguments: vec![Argument::Scalar(Datum::Null)] },
+            inputs: vec![CellInput::Cell(key)],
+        })?;
+        let null = self.null()?;
+        complete(CellFormula {
+            operation: Operation::Case,
+            inputs: [self.read, present, value, null].into_iter().map(CellInput::Cell).collect(),
+        })
     }
 
     fn literal(&mut self, value: &Datum) -> Result<CellId> {

@@ -49,6 +49,30 @@ impl Evaluator {
                     _ => Err("materialized_as expects a dimension".into()),
                 };
             };
+            // `t:row` and the full bindings (semantics §5.3).
+            let composition = |index: usize, fetch: &mut dyn crate::storage::ReadCells| -> Result<Vec<(String, CellId)>> {
+                if formula.inputs.get(index).is_none() {
+                    return Ok(Vec::new());
+                }
+                match input(index, fetch)?.1.value {
+                    Value::Composition { members, .. } => Ok(members),
+                    Value::Error(cause) => Err(cause.into()),
+                    _ => Err(crate::CoreError::Internal("table row parameter is not a composition".into())),
+                }
+            };
+            let mut declared = BTreeMap::new();
+            let row_cells = composition(2, fetch)?;
+            for (name, cell) in row_cells.clone() {
+                let (_, value) = fetch.read(&cell)?;
+                match (value.value, value.r#type) {
+                    (_, StaticType::Metric(dtype)) => {
+                        declared.insert(name, dtype.result);
+                    }
+                    (Value::Error(cause), _) => return Err(cause.into()),
+                    _ => return Err(format!("t:row: колонка {name} не объявлена").into()),
+                }
+            }
+            let slots = composition(3, fetch)?;
             let mut types = BTreeMap::new();
             for (name, cell) in members {
                 if types.contains_key(name) {
@@ -72,8 +96,40 @@ impl Evaluator {
                     .into());
                 }
                 crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
+                // A column of `t:row` bound directly: its physical type lies
+                // in the type of the formula, NULL included.
+                if let Some(physical) = declared.get(name) {
+                    if !physical.subtype(&dtype.result)? {
+                        return Err(format!(
+                            "колонка {name} объявлена в t:row как {}, а формула имеет тип {}: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
+                            physical.presentation()?, dtype.result.presentation()?
+                        )
+                        .into());
+                    }
+                }
                 types.insert(name.clone(), dtype.result);
             }
+            for (label, expression) in &slots {
+                let result = &types[label];
+                row_expression(expression, &domain_cell, &declared, fetch)?;
+                let (_, value) = fetch.read(expression)?;
+                let computed = match (value.value, value.r#type) {
+                    (_, StaticType::Metric(dtype)) => dtype.result,
+                    (_, StaticType::Literal(dtype)) => dtype,
+                    (Value::Error(cause), _) => return Err(cause.into()),
+                    _ => return Err("t[выражение]: выражение должно быть скалярным значением над row".into()),
+                };
+                if !computed.subtype(result)? {
+                    return Err(format!(
+                        "t[выражение] = формула: выражение имеет тип {}, а формула — {}; значение выражения в тип формулы не укладывается",
+                        computed.presentation()?, result.presentation()?
+                    )
+                    .into());
+                }
+            }
+            // An expression binding gives no row key (semantics §5.4); a
+            // column of `t:row` may be named by the explicit key.
+            let members = &crate::storage::bindings::key_columns(members, &row_cells, &slots);
             if let Some(rows) = catalog_rows {
                 self.validate_catalog_rows(rows, members, &types, fetch)?;
             }
@@ -115,16 +171,43 @@ impl Evaluator {
         let Operation::ImplementationColumn(name) = &formula.operation else {
             unreachable!()
         };
-        let represented = members
-            .iter()
-            .find(|(column, _)| column == name)
-            .ok_or("stored column is absent from the current representation view")?;
-        let (_, represented) = fetch.read(&represented.1)?;
-        let (plan, dtype) = match (represented.value, represented.r#type) {
-            (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
-            // A failed column definition reports its own cause.
-            (Value::Error(cause), _) => return Err(cause.into()),
-            _ => return Err("stored column must represent a metric".into()),
+        // A column of `t:row` has its declared physical type (input 2).
+        let mut physical = None;
+        if let Some(CellInput::Cell(row)) = formula.inputs.get(2) {
+            let (_, row) = fetch.read(row)?;
+            if let Value::Composition { members: declared, .. } = row.value {
+                if let Some((_, column)) = declared.iter().find(|(column, _)| column == name) {
+                    let (_, column) = fetch.read(column)?;
+                    match (column.value, column.r#type) {
+                        (Value::Metric(plan), StaticType::Metric(dtype)) => physical = Some((plan, dtype)),
+                        (Value::Error(cause), _) => return Err(cause.into()),
+                        _ => return Err("t:row column must be a typed column".into()),
+                    }
+                }
+            }
+        }
+        let represented = members.iter().find(|(column, _)| column == name);
+        let (plan, dtype) = match (represented, physical) {
+            (Some(represented), physical) => {
+                let (_, represented) = fetch.read(&represented.1)?;
+                let (plan, dtype) = match (represented.value, represented.r#type) {
+                    (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
+                    // A failed column definition reports its own cause.
+                    (Value::Error(cause), _) => return Err(cause.into()),
+                    _ => return Err("stored column must represent a metric".into()),
+                };
+                match physical {
+                    // The declared type lies in the formula's type (checked
+                    // by the representation): it is the more precise one.
+                    Some((declared, physical)) => (
+                        MetricPlan { properties: declared.properties, ..plan },
+                        MetricType { result: physical.result, ..dtype },
+                    ),
+                    None => (plan, dtype),
+                }
+            }
+            (None, Some(physical)) => physical,
+            (None, None) => return Err("stored column is absent from the current representation view".into()),
         };
         crate::storage::bindings::validate_direct_column_type(name, &dtype.result)?;
         let source = Source::Input(domain_id);
@@ -204,5 +287,62 @@ impl Evaluator {
             }
         }
         Ok(())
+    }
+}
+
+/// An expression over the row of a full binding reads only `row.COL` of this
+/// table, literals and scalar operations (semantics §5.3): no metric of a
+/// fact, relation, aggregate, image or window.
+fn row_expression(
+    cell: &CellId,
+    domain: &CellId,
+    declared: &BTreeMap<String, crate::semantic_plan::Type>,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<()> {
+    use crate::operations::Evaluation;
+    // The receiver of a `case` over the stored set.
+    if cell == domain {
+        return Ok(());
+    }
+    let (formula, _) = fetch.read(cell)?;
+    match &formula.operation {
+        Operation::RowColumn(name) => {
+            if formula.inputs.first() != Some(&CellInput::Cell(*domain)) || !declared.contains_key(name) {
+                return Err(format!("row.{name}: колонка не объявлена в t:row этой таблицы").into());
+            }
+            return Ok(());
+        }
+        Operation::Literal(_) | Operation::TypedLiteral { .. } | Operation::LiftLiteral => return Ok(()),
+        Operation::Binary { .. }
+        | Operation::Unary(_)
+        | Operation::Case
+        | Operation::Refine(_)
+        | Operation::Product { .. } => {}
+        Operation::Call { method, .. }
+            if matches!(method.evaluator(), Evaluation::Basic(_) | Evaluation::Membership) => {}
+        operation => {
+            return Err(format!(
+                "t[выражение]: в построчном выражении допустимы только колонки row, литералы и скалярные операции; {} недопустимо (соединения, переходы по связям, агрегаты, образы и окна читают другие строки)",
+                operation_name(operation)
+            )
+            .into())
+        }
+    }
+    for input in &formula.inputs {
+        match input {
+            CellInput::Cell(input) => row_expression(input, domain, declared, fetch)?,
+            CellInput::Name(_) => {
+                return Err("t[выражение]: построчное выражение не читает опубликованные имена; только колонки row и литералы".into())
+            }
+        }
+    }
+    Ok(())
+}
+
+fn operation_name(operation: &Operation) -> String {
+    match operation {
+        Operation::Call { method, .. } => format!("{method:?}"),
+        Operation::Member(_) => "чтение метрики".into(),
+        other => format!("{other:?}").split(['{', '(', ' ']).next().unwrap_or_default().to_owned(),
     }
 }

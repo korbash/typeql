@@ -22,11 +22,51 @@ function M.column(table_value,name)
   end
   return column.value
 end
-function M.methods.declare()
-  return declarations().invalid('declare на таблице недопустим: базовые свойства объявляются в схеме, колонка задаётся формулой t.NAME = ...')
-end
 local function identifier(name)
   return type(name)=='string' and name:match('^[%a_][%w_]*$')~=nil
+end
+-- t:row{ COL = type, ... } (semantics §5.3): the physical types of columns of
+-- this table and the object of its current physical row; row.COL is the value
+-- of column COL of that row. Names and types belong to the table; Rust checks
+-- the types. Lua only records the declaration.
+function M.methods.row(table_value,columns,...)
+  local state=tables[table_value]
+  if state.failed then return state.failed end
+  if state.catalog~=nil then
+    return declarations().invalid('t:row недопустим на каталоге: у tq.catalog нет физических строк')
+  end
+  if state.published then
+    return declarations().invalid('таблица '..M.published_name(state)..' уже опубликована; t:row задаётся до публикации')
+  end
+  if state.row then
+    return declarations().invalid('t:row задаётся для таблицы один раз')
+  end
+  if select('#',...)>0 or not require('typeql.util').is_plain(columns) then
+    return declarations().invalid('t:row ожидает таблицу { COL = тип, ... }')
+  end
+  local row={}
+  for name,dtype in pairs(columns) do
+    if not identifier(name) then
+      return declarations().invalid('t:row: имя колонки должно быть идентификатором Lua')
+    end
+    row[name]=dtype
+  end
+  state.row=row
+  local reads={}
+  return setmetatable({},{
+    __index=function(_,name)
+      if type(name)~='string' or row[name]==nil then
+        return declarations().invalid('row.'..tostring(name)..': колонка не объявлена в t:row')
+      end
+      reads[name]=reads[name] or declarations().row_column(state.domain,name,row[name])
+      return reads[name]
+    end,
+    __newindex=function() error('row is read-only',2) end,
+    __metatable=false,
+  })
+end
+function M.methods.declare()
+  return declarations().invalid('declare на таблице недопустим: базовые свойства объявляются в схеме, колонка задаётся формулой t.NAME = ...')
 end
 local mt
 local function new(state)
@@ -52,15 +92,27 @@ mt=require('typeql.dimensions.set').install_operators({
       declarations().invalid('таблица '..M.published_name(state)..' уже опубликована; колонку '..tostring(name)..' добавить нельзя')
       return
     end
+    local where=require('typeql.dimensions.scope').location()
+    -- t[expression over row] = formula: the full form of a binding; a typed
+    -- literal (tq.value) binds a constant property.
+    if D().is_expr(name) or D().is_value(name) then
+      name=D().expression(name)
+      if rawequal(value,M.unused) then
+        declarations().invalid('tq.unused помечает колонку по имени; t[выражение] требует формулу')
+        return
+      end
+      state.columns[#state.columns+1]={expression=name,value=D().expression(value),
+        location={path=where.path,line=where.line}}
+      return
+    end
     if not identifier(name) then
-      declarations().invalid('имя колонки должно быть идентификатором Lua')
+      declarations().invalid('имя колонки должно быть идентификатором Lua, а t[...] — выражением над row')
       return
     end
     if state.by_name[name] then
       declarations().invalid('колонка '..name..' уже задана на этой таблице')
       return
     end
-    local where=require('typeql.dimensions.scope').location()
     local column={name=name,location={path=where.path,line=where.line}}
     if rawequal(value,M.unused) then column.unused=true
     else column.value=D().expression(value) end

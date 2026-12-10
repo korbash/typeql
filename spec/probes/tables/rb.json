@@ -1,0 +1,275 @@
+[
+ {
+  "database": "fixture",
+  "name": "RB_DEALS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "integer"
+   },
+   {
+    "name": "CHANNEL",
+    "kind": "string"
+   },
+   {
+    "name": "IS_WAP",
+    "kind": "boolean"
+   },
+   {
+    "name": "Q",
+    "kind": "integer"
+   },
+   {
+    "name": "PAMOUNT",
+    "kind": "integer"
+   },
+   {
+    "name": "PCUR",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BUYER": 1,
+    "AMOUNT": null,
+    "CHANNEL": "WAP",
+    "IS_WAP": false,
+    "Q": 3,
+    "PAMOUNT": 100,
+    "PCUR": "USD"
+   },
+   {
+    "ID": 2,
+    "BUYER": 1,
+    "AMOUNT": 10,
+    "CHANNEL": "wap",
+    "IS_WAP": false,
+    "Q": null,
+    "PAMOUNT": null,
+    "PCUR": "USD"
+   },
+   {
+    "ID": 3,
+    "BUYER": 2,
+    "AMOUNT": 0,
+    "CHANNEL": "",
+    "IS_WAP": false,
+    "Q": 5,
+    "PAMOUNT": 7,
+    "PCUR": null
+   },
+   {
+    "ID": 4,
+    "BUYER": 2,
+    "AMOUNT": 7,
+    "CHANNEL": null,
+    "IS_WAP": true,
+    "Q": 1,
+    "PAMOUNT": 20,
+    "PCUR": "EUR"
+   },
+   {
+    "ID": 5,
+    "BUYER": 3,
+    "AMOUNT": 5,
+    "CHANNEL": "Web",
+    "IS_WAP": false,
+    "Q": 2,
+    "PAMOUNT": null,
+    "PCUR": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_USERS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1
+   },
+   {
+    "ID": 2
+   },
+   {
+    "ID": 3
+   },
+   {
+    "ID": 4
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_FEES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "AMOUNT": 2
+   },
+   {
+    "ID": 2,
+    "AMOUNT": 3
+   },
+   {
+    "ID": 3,
+    "AMOUNT": 4
+   },
+   {
+    "ID": 4,
+    "AMOUNT": 5
+   },
+   {
+    "ID": 5,
+    "AMOUNT": 6
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_TAGS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "AMOUNT": null
+   },
+   {
+    "ID": 2,
+    "AMOUNT": 9
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_BONUS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 2,
+    "B": null
+   },
+   {
+    "ID": 4,
+    "B": 40
+   },
+   {
+    "ID": 5,
+    "B": 50
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_NOTES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "FLAG",
+    "kind": "integer"
+   },
+   {
+    "name": "N",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "FLAG": 0,
+    "N": "5"
+   },
+   {
+    "ID": 2,
+    "FLAG": 1,
+    "N": "x"
+   },
+   {
+    "ID": 3,
+    "FLAG": 0,
+    "N": "7"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "RB_FEES2",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "AMOUNT": 4
+   },
+   {
+    "ID": 2,
+    "AMOUNT": null
+   },
+   {
+    "ID": 3,
+    "AMOUNT": 6
+   },
+   {
+    "ID": 4,
+    "AMOUNT": null
+   },
+   {
+    "ID": 5,
+    "AMOUNT": 8
+   }
+  ]
+ }
+]

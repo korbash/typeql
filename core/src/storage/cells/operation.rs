@@ -35,6 +35,10 @@ pub(crate) enum Operation {
     Formula {
         unique: bool,
     },
+    /// `row.COL` (`t:row`): the value of physical column `COL` of the row of a
+    /// table storing the input set, of the declared type (input 1). Only an
+    /// implementation input: derivation replaces it by the read column.
+    RowColumn(String),
     DisplayFormula,
     LiftLiteral,
     Unit,

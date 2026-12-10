@@ -469,6 +469,46 @@ impl Evaluator {
                     }),
                 )
             }
+            RowColumn(column) => {
+                let (domain_id, domain) = input(0)?;
+                let domain = set_type(domain)?;
+                let returns = set_type(&input(1)?.1)?;
+                let null = self.builtins.require("Null")?;
+                let rest = returns.without_null(null)?;
+                let scalar = !rest.is_empty()?
+                    && !rest.has_product_type()
+                    && !rest.is_unit_carrier()
+                    && rest.nominal_roots().is_none()
+                    && rest.display_scalar_kind(None)?.is_some();
+                if !scalar {
+                    return Err(format!(
+                        "t:row: тип колонки {column} — скалярный тип TypeQL, возможно с | nil; кортежи, факты и множества недопустимы"
+                    )
+                    .into());
+                }
+                let nullable = !returns.disjoint(null)?;
+                let source = Source::Input(domain_id.clone());
+                let expression = Expr::Node(Box::new(Expression {
+                    meta: Metadata::default(),
+                    kind: ExpressionKind::Field {
+                        plan: source.clone(),
+                        name: format!("{}{column}", crate::model::ROW_COLUMN),
+                    },
+                }));
+                Completed::new(
+                    Value::Metric(MetricPlan {
+                        shape: crate::model::MetricShape::Scalar,
+                        source,
+                        expression,
+                        properties: Properties { nullable },
+                        unique: false,
+                    }),
+                    StaticType::Metric(MetricType {
+                        domain,
+                        result: returns,
+                    }),
+                )
+            }
             Formula { .. } | DisplayFormula | LiftLiteral => {
                 let unique = matches!(formula.operation, Formula { unique: true });
                 let (domain_id, domain_input) = input(0)?;

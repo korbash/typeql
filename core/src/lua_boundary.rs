@@ -387,6 +387,13 @@ pub(crate) enum SdkOperator {
     Witness {
         value: LuaArgument,
     },
+    /// `row.COL` of a table (`t:row`): the value of physical column `column`
+    /// of the current row of a table storing `domain`, of the declared type.
+    RowColumn {
+        domain: DimensionInput,
+        column: String,
+        dimension: LuaArgument,
+    },
     /// `D:from { tables }`: the published tables, `None` for an entry that
     /// is not a symbolic reference.
     BindingFrom {
@@ -418,6 +425,7 @@ impl SdkOperator {
             Self::UnknownApi { .. } => "TypeQL API",
             Self::Invalid { .. } => "declaration",
             Self::Witness { .. } => "witness",
+            Self::RowColumn { .. } => "row",
             Self::BindingFrom { .. } => "binding_from",
         }
     }
@@ -466,6 +474,9 @@ pub(crate) struct TableDeclaration {
     /// `tq.catalog { schema, rows }`.
     pub(crate) catalog: Option<LuaArgument>,
     pub(crate) columns: Vec<TableColumn>,
+    /// `t:row { COL = type }`: the physical types, ordered by name.
+    #[serde(default)]
+    pub(crate) row: Option<Vec<RowType>>,
     /// The conditions on rows given by `t:with_inverse(...)`: the chain
     /// `rows:filter(a):filter(b)`, innermost first.
     #[serde(default)]
@@ -479,11 +490,25 @@ pub(crate) struct TableDeclaration {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableColumn {
-    pub(crate) name: String,
+    /// The physical name of a column binding `t.NAME = formula`; absent for
+    /// the full form `t[expression] = formula`.
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    /// The expression over the row of the full form.
+    #[serde(default)]
+    pub(crate) expression: Option<LuaArgument>,
     #[serde(default)]
     pub(crate) unused: bool,
     pub(crate) value: Option<LuaArgument>,
     pub(crate) location: Option<DeclarationLocation>,
+}
+
+/// A physical column declared by `t:row`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RowType {
+    pub(crate) name: String,
+    pub(crate) dimension: LuaArgument,
 }
 
 #[derive(Debug, Deserialize)]

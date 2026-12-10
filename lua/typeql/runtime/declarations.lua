@@ -166,7 +166,18 @@ end
 local function table_column(column)
   local value=column.value
   return {name=column.name,unused=column.unused or nil,
+    expression=column.expression and argument(column.expression) or nil,
     value=not column.unused and argument(value) or nil,location=column.location}
+end
+-- The physical types of t:row, ordered by column name.
+local function row_types(row)
+  if row==nil then return nil end
+  local names={}
+  for name in pairs(row) do names[#names+1]=name end
+  table.sort(names)
+  local out=J.array()
+  for i,name in ipairs(names) do out[i]={name=name,dimension=argument(row[name])} end
+  return out
 end
 -- The conditions of t:with_inverse, innermost first, or its diagnostic.
 local function row_inverse(conditions)
@@ -201,7 +212,7 @@ local function export_table(namespace,ns,name,value,where,destination)
     table={domain=require('typeql.dimensions.core').is(state.domain) and M.reference(state.domain) or nil,
       storage=state.storage~=nil and argument(state.storage) or nil,
       catalog=state.catalog~=nil and argument(state.catalog) or nil,
-      columns=columns,row_inverse=row_inverse(state.row_inverse),
+      columns=columns,row=row_types(state.row),row_inverse=row_inverse(state.row_inverse),
       published=previous or nil,scope=file_scope_context()}}
   return valid_name and not previous
 end
@@ -416,6 +427,10 @@ function M.value(dtype,value)
     return D.typed_fact(dtype,value,expression)
   end
   return expression
+end
+-- row.COL of a table storing `domain`: the value of physical column COL.
+function M.row_column(domain,name,dtype)
+  return node('sdk',{name='row_column',domain=M.reference(domain),column=name,dimension=argument(dtype)})
 end
 function M.duration(unit,value)
   return node('sdk',{name='duration',unit=unit,value=argument(value)})
