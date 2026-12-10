@@ -1056,6 +1056,11 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
     if actual["pair_equalities"].as_u64().is_some_and(|count| count != 0) {
         differences.push(format!("{} equalities of CROSS JOIN pairs in WHERE", actual["pair_equalities"]));
     }
+    // A divisor other than a literal is tested in SQL (`NULLIF`), whatever
+    // its type promises (docs/sql-generation.md §7).
+    if actual["unchecked_divisions"].as_u64().is_some_and(|count| count != 0) {
+        differences.push(format!("{} divisions by an untested divisor", actual["unchecked_divisions"]));
+    }
     if case["reference_sql"] == true {
         for (key, defect) in READABILITY_METRICS {
             if actual[key].as_u64().is_some_and(|count| count != 0) {
@@ -1144,6 +1149,15 @@ mod tests {
         assert_eq!(conditions(on), json!(2));
         let pairs = |sql: &str| sql::ProbeQuery::parse(sql).metrics(false)["pair_equalities"].clone();
         assert_eq!(pairs(on), json!(0));
+    }
+
+    #[test]
+    fn unchecked_divisions_count_divisors_without_a_test() {
+        let divisions = |sql: &str| sql::ProbeQuery::parse(sql).metrics(false)["unchecked_divisions"].clone();
+        assert_eq!(divisions(r#"SELECT "a"."x" / NULLIF("a"."y", 0), "a"."x" / 2, "a"."x" / 1.5 FROM "t" AS "a""#), json!(0));
+        assert_eq!(divisions(r#"SELECT "a"."x" / "a"."y" FROM "t" AS "a""#), json!(1));
+        // A divisor read by the name of its tested definition is tested.
+        assert_eq!(divisions(r#"WITH "v" AS (SELECT "a"."x", NULLIF("a"."y", 0) AS "d" FROM "t" AS "a") SELECT "v"."x" / "v"."d" FROM "v""#), json!(0));
     }
 
     fn fixture() -> Scratch {

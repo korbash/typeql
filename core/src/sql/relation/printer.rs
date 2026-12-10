@@ -321,10 +321,13 @@ impl NativeOp {
                 };
                 write!(out, "{token} {}", first())
             }),
+            Self::Binary { op: Binary::PromisedDivision, wrapped } => wrap(out, wrapped, |out| {
+                write!(out, "{} / NULLIF({}, 0)", first(), args[1])
+            }),
             Self::Binary { op, wrapped, .. } => wrap(out, wrapped, |out| {
                 let token = match op {
                     Binary::Operator(op) => op.as_str(),
-                    Binary::NonzeroDivision => "/",
+                    Binary::NonzeroDivision | Binary::PromisedDivision => "/",
                     Binary::NullSafe => "IS NOT DISTINCT FROM",
                 };
                 write!(out, "{} {token} {}", first(), args[1])

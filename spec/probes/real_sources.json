@@ -1220,5 +1220,73 @@
    "aggregations": 0,
    "windows": 0
   }
+ },
+ "s24_promised_divisor_null_key_row": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs_divisor",
+  "reason": "A division by a divisor the declared stored type promises nonzero (NonZeroNumber) runs beside the key test of the table read: a row with a NULL key (not a fact) and a zero divisor never makes the query raise.",
+  "columns": [
+   {
+    "name": "k",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ],
+   [
+    3
+   ],
+   [
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_b\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s25_promised_divisor_off_fact_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "rs_divisor",
+  "reason": "A division by a divisor the declared stored type promises nonzero runs on table rows the storage inverse excludes (a zero divisor): the promise is of facts, so the division never raises off them.",
+  "columns": [
+   {
+    "name": "k",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ],
+   [
+    7
+   ],
+   [
+    8
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RS_a\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
  }
 }

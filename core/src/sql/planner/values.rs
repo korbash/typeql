@@ -454,8 +454,9 @@ impl Planner<'_> {
             } => {
                 // `x / 0 = null`; a raw division by zero fails the whole query.
                 let divisor = self.sql(formula, right, rows)?;
-                // A nonzero literal needs no test; a divisor its type proves
-                // nonzero keeps the failing form, guarded by placement.
+                // A nonzero literal needs no test. A divisor its type promises
+                // nonzero takes the total form, typed without NULL: the promise
+                // is of facts, and SQL may divide on rows that are not facts.
                 let literal = divisor.nonzero_literal();
                 let proven = !literal && self.operand_proof(right, rows, crate::semantic_plan::nonzero)?;
                 let dividend = self.sql(formula, left, rows)?;
@@ -465,7 +466,7 @@ impl Planner<'_> {
                 };
                 Value::plain(match (literal, proven) {
                     (true, _) => Sql::compare(Binary::NonzeroDivision, dividend, divisor, true),
-                    (false, true) => Sql::binary(Operator::Divide, dividend, divisor, true),
+                    (false, true) => Sql::compare(Binary::PromisedDivision, dividend, divisor, true),
                     (false, false) => Sql::binary(
                         Operator::Divide, dividend, Sql::call(Call::NullIf, [divisor, Sql::int(0)]), true,
                     ),

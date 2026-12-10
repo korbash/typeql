@@ -189,7 +189,13 @@ pub(in crate::sql) enum Unary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::sql) enum Binary {
     Operator(Operator),
+    /// Division by a nonzero literal: nothing to test.
     NonzeroDivision,
+    /// Division by a divisor its type promises nonzero: total in SQL
+    /// (`a / NULLIF(b, 0)`, so a row that is not a fact cannot make the
+    /// query fail), and without `NULL` where the promise holds, as
+    /// `CastMode::Proven` for a parse.
+    PromisedDivision,
     NullSafe,
 }
 
@@ -323,7 +329,7 @@ impl NativeOp {
             | Self::Parenthesized
             | Self::Window { .. }
             | Self::Order { .. } => args[0].physical(),
-            Self::Binary { op: Binary::NonzeroDivision, .. } => P::Decimal,
+            Self::Binary { op: Binary::NonzeroDivision | Binary::PromisedDivision, .. } => P::Decimal,
             Self::Binary {
                 op: Binary::Operator(op),
                 ..

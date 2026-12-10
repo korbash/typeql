@@ -1519,6 +1519,73 @@ fn pair_terms(predicate: &Expr) -> usize {
     }
 }
 
+/// Divisions whose divisor is neither a number literal nor `NULLIF(…, 0)`:
+/// a zero there fails the query. A promise of a nonzero divisor is of facts,
+/// and SQL may divide on rows that are not facts (docs/sql-generation.md).
+fn unchecked_divisions(statements: &[Statement]) -> usize {
+    fn tested(value: &Expr) -> bool {
+        match value {
+            Expr::Nested(inner) | Expr::UnaryOp { expr: inner, .. } => tested(inner),
+            Expr::Value(_) => true,
+            Expr::Function(function) => function.name.to_string().eq_ignore_ascii_case("NULLIF"),
+            _ => false,
+        }
+    }
+    // A shared value or a column read through a CTE carries its definition
+    // under its name: a divisor reading a tested definition is tested.
+    let mut names = BTreeSet::new();
+    for statement in statements {
+        let mut collect = |select: &Select| {
+            for item in &select.projection {
+                if let SelectItem::ExprWithAlias { expr, alias } = item {
+                    if tested(expr) {
+                        names.insert(alias.value.clone());
+                    }
+                }
+            }
+        };
+        if let Statement::Query(query) = statement {
+            fn selects<'a>(set: &'a SetExpr, out: &mut Vec<&'a Select>) {
+                match set {
+                    SetExpr::Select(select) => out.push(select),
+                    SetExpr::SetOperation { left, right, .. } => {
+                        selects(left, out);
+                        selects(right, out);
+                    }
+                    SetExpr::Query(query) => selects(&query.body, out),
+                    _ => {}
+                }
+            }
+            let mut all = Vec::new();
+            if let Some(with) = &query.with {
+                for cte in &with.cte_tables {
+                    selects(&cte.query.body, &mut all);
+                }
+            }
+            selects(&query.body, &mut all);
+            all.into_iter().for_each(&mut collect);
+        }
+    }
+    let checked = |divisor: &Expr| {
+        tested(divisor) || match divisor {
+            Expr::Identifier(name) => names.contains(&name.value),
+            Expr::CompoundIdentifier(parts) => parts.last().is_some_and(|name| names.contains(&name.value)),
+            Expr::Nested(inner) => matches!(inner.as_ref(), Expr::Identifier(name) if names.contains(&name.value)),
+            _ => false,
+        }
+    };
+    let mut count = 0;
+    for statement in statements {
+        let _ = visit_expressions(statement, |value| {
+            if let Expr::BinaryOp { op: BinaryOperator::Divide | BinaryOperator::Modulo, right, .. } = value {
+                count += usize::from(!checked(right));
+            }
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    count
+}
+
 fn pair_conditions(statements: &[Statement]) -> usize {
     fn conjuncts(predicate: &Expr) -> usize {
         match predicate {
@@ -2792,6 +2859,7 @@ impl ProbeQuery {
             "row_deduplication": profile.occurrences("clause:distinct") + profile.unions,
             "pair_equalities": profile.pair_equalities,
             "pair_conditions": pair_conditions(&self.statements),
+            "unchecked_divisions": unchecked_divisions(&self.statements),
             "union_alls": profile.union_alls,
             "repeated_joins": repeated_joins(&self.statements),
             "ctes": profile.ctes,
