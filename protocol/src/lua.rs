@@ -56,6 +56,9 @@ impl Drop for ParseWorkScope {
     }
 }
 
+#[path = "lua_memo.rs"]
+pub mod memo;
+use memo::Memo;
 #[path = "lua_recovery.rs"]
 mod recovery;
 pub use recovery::{syntax_errors, SyntaxError, SyntaxPosition, SyntaxRange};
@@ -86,7 +89,13 @@ impl Tokens {
         Self::parse_mode(source, true)
     }
     fn parse_mode(source: &str, tolerant: bool) -> Option<Self> {
+        static STRICT: Memo<Option<Tokens>> = Memo::new();
+        static TOLERANT: Memo<Option<Tokens>> = Memo::new();
         ParseWork::record();
+        if tolerant { &TOLERANT } else { &STRICT }
+            .get(source, || Self::analyze(source, tolerant))
+    }
+    fn analyze(source: &str, tolerant: bool) -> Option<Self> {
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_lua::LANGUAGE.into())
@@ -475,7 +484,11 @@ pub struct Statement {
 /// A saved file's top-level return, excluding returns inside functions and
 /// text in strings/comments. This is diagnostic position data only.
 pub fn returned_view_line(source: &str) -> Option<usize> {
+    static MEMO: Memo<Option<usize>> = Memo::new();
     ParseWork::record();
+    MEMO.get(source, || view_line(source))
+}
+fn view_line(source: &str) -> Option<usize> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_lua::LANGUAGE.into())
@@ -503,6 +516,10 @@ fn returned_view_positions_ignore_nested_returns_and_saved_trivia() {
 /// Candidate declaration boundaries. The runtime associates the statement
 /// which actually produced a model with its stable model ID in redb.
 pub fn statements(source: &str) -> Option<Vec<Statement>> {
+    static MEMO: Memo<Option<Vec<Statement>>> = Memo::new();
+    MEMO.get(source, || parse_statements(source))
+}
+fn parse_statements(source: &str) -> Option<Vec<Statement>> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_lua::LANGUAGE.into())

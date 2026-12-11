@@ -57,6 +57,10 @@ fn errors(source: &str, node: Node<'_>, result: &mut Vec<SyntaxError>) {
 }
 
 pub fn syntax_errors(source: &str) -> Vec<SyntaxError> {
+    static MEMO: super::Memo<Vec<SyntaxError>> = super::Memo::new();
+    MEMO.get(source, || locate(source))
+}
+fn locate(source: &str) -> Vec<SyntaxError> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_lua::LANGUAGE.into())

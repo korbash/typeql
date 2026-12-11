@@ -688,6 +688,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let filter = filter.unwrap_or_default();
+    let memory_limit = memory_limit(std::env::var("TYPEQL_PROBE_MEMORY_LIMIT_MB").ok().as_deref())?;
+    // Every probe re-reads the same SDK and shared sources; analyze each text once.
+    typeql_protocol::lua::memo::enable();
     let corpus = sdk.join("spec/probes");
     let growth = read(&corpus.join("rules/growth.json"))?;
     let mut family_cases = BTreeSet::new();
@@ -745,13 +748,28 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_or(1, |cpus| cpus.get().saturating_mul(4))
         .min(cases.len())
         .min(16);
+    let in_flight = (0..workers).map(|_| Mutex::new(None)).collect::<Vec<_>>();
+    let finished = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for _ in 0..workers {
+        if let Some(limit) = memory_limit {
+            let (in_flight, finished, scratch) = (&in_flight, &finished, &scratch);
+            scope.spawn(move || watch_memory(limit, in_flight, finished, workers, scratch));
+        }
+        for slot in &in_flight {
+            let finished = &finished;
+            let next = &next;
+            let cases = &cases;
+            let results = &results;
+            let (corpus, sdk, scratch, shared) = (&corpus, &sdk, &scratch, &shared);
+            let (node_cases, work_cases) = (&node_cases, &work_cases);
             std::thread::Builder::new()
                 .stack_size(32 << 20)
-                .spawn_scoped(scope, || loop {
+                .spawn_scoped(scope, move || {
+                    let _finished = Finished(finished);
+                    loop {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(case) = cases.get(index) else { break };
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((case.id(), Instant::now()));
                     let mut timing = Timing::default();
                     let actual = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                         || {
@@ -781,7 +799,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     if observe_only || std::env::var_os("TYPEQL_PROBE_PRINT").is_some() {
                         println!("{}", json!({"case":case.id(),"actual":actual}));
                     }
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     results.lock().unwrap().push((index, actual, timing));
+                    }
                 })
                 .expect("start probe worker");
         }
@@ -850,6 +870,98 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Err("regression probe corpus failed".into())
     }
+}
+
+/// Memory (resident and swapped) allowed to the whole run. A probe whose model grows without
+/// bound would otherwise drive the machine into swap long before the results are
+/// printed; the run aborts instead and names the probes in flight. About twice
+/// the largest suite peak (pb/, 4.4 GB with 16 workers).
+const DEFAULT_MEMORY_LIMIT_MB: u64 = 9216;
+
+/// `TYPEQL_PROBE_MEMORY_LIMIT_MB`: megabytes, `0` disables the limit.
+fn memory_limit(value: Option<&str>) -> Result<Option<u64>, String> {
+    let megabytes = match value.map(str::trim) {
+        None | Some("") => DEFAULT_MEMORY_LIMIT_MB,
+        Some(text) => text.parse::<u64>().map_err(|_| {
+            format!("TYPEQL_PROBE_MEMORY_LIMIT_MB: expected megabytes, got {text:?}")
+        })?,
+    };
+    Ok((megabytes > 0).then(|| megabytes << 20))
+}
+
+type InFlight = Mutex<Option<(String, Instant)>>;
+
+/// Counts workers that stopped, including by a panic.
+struct Finished<'a>(&'a AtomicUsize);
+
+impl Drop for Finished<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The runaway is almost always the probe that has run longest.
+fn longest_first(
+    now: Instant,
+    probes: impl IntoIterator<Item = (String, Instant)>,
+) -> Vec<(String, Duration)> {
+    let mut probes = probes
+        .into_iter()
+        .map(|(id, start)| (id, now.saturating_duration_since(start)))
+        .collect::<Vec<_>>();
+    probes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    probes
+}
+
+fn watch_memory(
+    limit: u64,
+    in_flight: &[InFlight],
+    finished: &AtomicUsize,
+    workers: usize,
+    scratch: &Path,
+) {
+    while finished.load(Ordering::Acquire) < workers {
+        if let Some(resident) = resident_bytes().filter(|resident| *resident > limit) {
+            let probes = longest_first(
+                Instant::now(),
+                in_flight
+                    .iter()
+                    .filter_map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+            );
+            eprintln!(
+                "probe run aborted: memory in use {} MB (resident and swapped) exceeds the limit of {} MB \
+                 (TYPEQL_PROBE_MEMORY_LIMIT_MB, 0 disables it); probes in flight, longest first:",
+                resident >> 20,
+                limit >> 20
+            );
+            for (id, elapsed) in probes {
+                eprintln!("  {id}: {:.1}s", elapsed.as_secs_f64());
+            }
+            let _ = fs::remove_dir_all(scratch);
+            // Lua children are spawned with PR_SET_PDEATHSIG and die with this process.
+            std::process::exit(3);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resident_bytes() -> Option<u64> {
+    // Swapped pages count too: under memory pressure a runaway keeps growing
+    // in swap while its resident part stops at what the machine has left.
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let kilobytes = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+    };
+    Some((kilobytes("VmRSS:")? + kilobytes("VmSwap:").unwrap_or(0)) << 10)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resident_bytes() -> Option<u64> {
+    None
 }
 
 fn compare_debt(intended: &Value, debt: &Value, actual: &Value) -> Result<(), String> {
@@ -1122,6 +1234,30 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_limit_defaults_parses_megabytes_and_zero_disables_it() {
+        let default = Some(DEFAULT_MEMORY_LIMIT_MB << 20);
+        assert_eq!(memory_limit(None), Ok(default));
+        assert_eq!(memory_limit(Some(" ")), Ok(default));
+        assert_eq!(memory_limit(Some("100")), Ok(Some(100 << 20)));
+        assert_eq!(memory_limit(Some("0")), Ok(None));
+        assert!(memory_limit(Some("4G")).is_err());
+        assert!(memory_limit(Some("-1")).is_err());
+    }
+
+    #[test]
+    fn probes_in_flight_are_reported_longest_first() {
+        let now = Instant::now();
+        let started = |seconds| now - Duration::from_secs(seconds);
+        let report = longest_first(
+            now,
+            [("a/short".into(), started(1)), ("b/runaway".into(), started(90)), ("c/mid".into(), started(5))],
+        );
+        let ids = report.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids, ["b/runaway", "c/mid", "a/short"]);
+        assert!(report[0].1 >= Duration::from_secs(90));
+    }
 
     #[test]
     fn pair_equalities_count_role_keys_where_pairs_are_formed() {

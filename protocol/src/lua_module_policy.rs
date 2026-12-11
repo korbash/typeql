@@ -172,6 +172,12 @@ pub fn module_policy(source: &str) -> ModulePolicy {
     policy(source, false)
 }
 fn policy(source: &str, constructors: bool) -> ModulePolicy {
+    static CONSTRUCTORS: super::Memo<ModulePolicy> = super::Memo::new();
+    static MODULES: super::Memo<ModulePolicy> = super::Memo::new();
+    if constructors { &CONSTRUCTORS } else { &MODULES }
+        .get(source, || analyze(source, constructors))
+}
+fn analyze(source: &str, constructors: bool) -> ModulePolicy {
     let mut policy = ModulePolicy::default();
     let mut parser = Parser::new();
     if parser
