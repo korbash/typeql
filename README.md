@@ -159,7 +159,7 @@ retain incremental compilation; third-party dependencies omit debug information.
 For local variable/type inspection, explicitly
 build with `--profile full-debug`. Dependencies use opt-level 2 in development
 builds; typeql-core uses opt-level 1 while retaining its debug information. Build caches persist across commands. Run `make cache` explicitly to
-apply the manual 5 GiB debug/full-debug budget across app, core and protocol;
+apply the manual 10 GiB debug/full-debug budget across app, core and protocol;
 it keeps release artifacts and installed binaries and defers while Cargo holds
 its profile locks. No command automatically prunes this build cache.
 
