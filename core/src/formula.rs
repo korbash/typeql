@@ -172,6 +172,11 @@ pub(crate) enum ValueShape {
     Domain(crate::model::FactDomain),
 }
 
+impl ValueShape {
+    /// Call spelling stored in expressions that test a value against this shape.
+    pub(crate) const MATCHES: &'static str = "matches_value_shape";
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(bound(deserialize = "E: Deserialize<'de>, P: Deserialize<'de>, S: Deserialize<'de>"))]
 pub struct Metadata<E, P, S> {

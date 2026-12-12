@@ -16,7 +16,7 @@
 mod walk;
 
 use super::scope::StageInput;
-use crate::recoverability::Term;
+use crate::semantic_plan::subject::Term;
 use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions, Interval};
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
@@ -57,7 +57,7 @@ pub(super) struct Known {
 /// constant component (a rolled cube role) is absent: a condition on it
 /// never reaches the input. A key naming facts of a population with a
 /// selected identity has the roles of that identity (`identity_parts`).
-pub(super) fn components(store: &Store, fetch: &mut CellOverlay<'_>, key: &Expr) -> Result<Vec<(String, CellId)>> {
+pub(super) fn components(attempt: &super::Attempt<'_>, fetch: &mut CellOverlay<'_>, key: &Expr) -> Result<Vec<(String, CellId)>> {
     let Expr::Input(cell) = key else { return Ok(Vec::new()) };
     let (formula, _) = fetch.read(cell)?;
     let mut components = Vec::new();
@@ -71,7 +71,7 @@ pub(super) fn components(store: &Store, fetch: &mut CellOverlay<'_>, key: &Expr)
                 }
             }
         }
-        _ => match identity_parts(store, fetch, cell)? {
+        _ => match identity_parts(attempt, fetch, cell)? {
             Some(parts) => components = parts,
             None => components.push((String::new(), *cell)),
         },
@@ -93,9 +93,9 @@ struct Identity {
     roles: Vec<String>,
 }
 
-fn identity_of(store: &Store, dtype: &Type) -> Result<Option<Identity>> {
+fn identity_of(attempt: &super::Attempt<'_>, dtype: &Type) -> Result<Option<Identity>> {
     let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-    let Some((metric, value)) = super::layout::reference_key_metric(store, &dtype.without_null(&null)?)? else {
+    let Some((metric, value)) = super::layout::reference_key_metric(attempt, &dtype.without_null(&null)?)? else {
         return Ok(None);
     };
     let value = value.without_null(&null)?;
@@ -104,7 +104,7 @@ fn identity_of(store: &Store, dtype: &Type) -> Result<Option<Identity>> {
     if roles.iter().any(String::is_empty) {
         return Ok(None);
     }
-    let term = crate::recoverability::term(&metric, &mut store.fetch())?;
+    let term = crate::semantic_plan::subject::term(&metric, &mut attempt.store().fetch())?;
     Ok(Some(Identity { metric, term, roles }))
 }
 
@@ -137,9 +137,9 @@ fn inverse_lookup(fetch: &mut dyn ReadCells, mut cell: CellId) -> Result<Option<
 /// (`id(id⁻¹(t)) = t` wherever the fact is found; elsewhere the value is
 /// NULL and has no group). Otherwise a role is the identity of the value
 /// projected, whose cells `prepare_identity_roles` adds.
-fn identity_parts(store: &Store, fetch: &mut CellOverlay<'_>, cell: &CellId) -> Result<Option<Vec<(String, CellId)>>> {
+fn identity_parts(attempt: &super::Attempt<'_>, fetch: &mut CellOverlay<'_>, cell: &CellId) -> Result<Option<Vec<(String, CellId)>>> {
     let Some(dtype) = declared(fetch, cell)? else { return Ok(None) };
-    let Some(identity) = identity_of(store, &dtype)? else { return Ok(None) };
+    let Some(identity) = identity_of(attempt, &dtype)? else { return Ok(None) };
     if let Some(parts) = identity_tuple(fetch, &identity, *cell)? {
         return Ok(Some(parts));
     }
@@ -161,7 +161,7 @@ fn identity_parts(store: &Store, fetch: &mut CellOverlay<'_>, cell: &CellId) -> 
 /// reads, by role.
 fn identity_tuple(fetch: &mut dyn ReadCells, identity: &Identity, cell: CellId) -> Result<Option<Vec<(String, CellId)>>> {
     let Some((function, argument)) = inverse_lookup(fetch, cell)? else { return Ok(None) };
-    if crate::recoverability::term(&function, fetch)? != identity.term {
+    if crate::semantic_plan::subject::term(&function, fetch)? != identity.term {
         return Ok(None);
     }
     let (formula, _) = fetch.read(&argument)?;
@@ -196,16 +196,17 @@ fn identity_role_formulas(identity: &Identity, value: CellId) -> Result<Vec<(Str
 /// inverse lookup by a tuple, so that conditions on its roles are ordinary
 /// predicates on the input facts.
 pub(super) fn prepare_identity_roles(
-    store: &Store,
+    attempt: &super::Attempt<'_>,
     cells: &mut BTreeMap<CellId, Arc<GraphCell>>,
     evaluator: &mut Evaluator,
     key: &Expr,
 ) -> Result<()> {
     let Expr::Input(cell) = key else { return Ok(()) };
+    let store = attempt.store();
     let mut fetch = CellOverlay { store, local: &*cells };
     if !matches!(fetch.read(cell)?.0.operation, Operation::Product { .. } | Operation::Literal(_)) {
         let Some(dtype) = declared(&mut fetch, cell)? else { return Ok(()) };
-        let Some(identity) = identity_of(store, &dtype)? else { return Ok(()) };
+        let Some(identity) = identity_of(attempt, &dtype)? else { return Ok(()) };
         if identity_tuple(&mut fetch, &identity, *cell)?.is_some() {
             return Ok(());
         }
@@ -221,8 +222,8 @@ pub(super) fn prepare_identity_roles(
 
 /// The roles of the identity of the current fact, a fact of the reference
 /// type `dtype`, on rows with `facts`.
-pub(super) fn current_roles(store: &Store, dtype: &Type, facts: &FilterAssumptions) -> Result<Vec<(String, Known)>> {
-    let found = identity_of(store, dtype)?;
+pub(super) fn current_roles(attempt: &super::Attempt<'_>, dtype: &Type, facts: &FilterAssumptions) -> Result<Vec<(String, Known)>> {
+    let found = identity_of(attempt, dtype)?;
     let Some(identity) = found else { return Ok(Vec::new()) };
     let parent = Arc::new(identity.term.clone());
     identity.roles.iter().map(|role| {
@@ -264,7 +265,7 @@ pub(super) fn known(
     }
     let range = match facts.is_empty() {
         true => None,
-        false => facts.range(&crate::recoverability::term(cell, fetch)?),
+        false => facts.range(&crate::semantic_plan::subject::term(cell, fetch)?),
     };
     Ok(Known { dtype, range })
 }
@@ -311,7 +312,7 @@ pub(super) fn image_roles(
 /// The roles of the key value `value` on rows with `facts`: the roles of a
 /// tuple, or of the identity of the fact a reference names.
 pub(super) fn value_roles(
-    store: &Store,
+    attempt: &super::Attempt<'_>,
     evaluator: &mut Evaluator,
     fetch: &mut dyn ReadCells,
     value: &CellId,
@@ -326,7 +327,7 @@ pub(super) fn value_roles(
     let Some(names) = names else {
         let reference = declared(fetch, value)?;
         let identity = match &reference {
-            Some(reference) => identity_of(store, reference)?,
+            Some(reference) => identity_of(attempt, reference)?,
             None => None,
         };
         let Some(identity) = identity else { return Ok(vec![(String::new(), whole)]) };
@@ -340,15 +341,15 @@ pub(super) fn value_roles(
         let parent = Arc::new(Term::Apply {
             function: Arc::new(identity.term.clone()),
             selected: identity.metric,
-            domain: crate::recoverability::application_domain(&identity.metric, fetch)?,
-            receiver: Arc::new(crate::recoverability::term(value, fetch)?),
+            domain: crate::semantic_plan::subject::application_domain(&identity.metric, fetch)?,
+            receiver: Arc::new(crate::semantic_plan::subject::term(value, fetch)?),
         });
         return identity.roles.iter().map(|role| {
             let term = Term::Project { parent: parent.clone(), role: role.clone() };
             Ok((role.clone(), Known { dtype: facts.bound_of(&term)?, range: facts.range(&term) }))
         }).collect();
     };
-    let term = crate::recoverability::term(value, fetch)?;
+    let term = crate::semantic_plan::subject::term(value, fetch)?;
     let mut roles = Vec::new();
     for name in names {
         let role_type = dtype.role_projection(&name, &null)?.map(|projection| projection.dtype);
@@ -386,7 +387,7 @@ pub(super) fn conjunction(
 /// A window read on rows with `facts`: what they say of each component of
 /// its partition keys.
 pub(super) fn partition_reader(
-    store: &Store,
+    attempt: &super::Attempt<'_>,
     evaluator: &mut Evaluator,
     fetch: &mut CellOverlay<'_>,
     partition_by: &[Expr],
@@ -397,7 +398,7 @@ pub(super) fn partition_reader(
     }
     let mut conjunction = Vec::new();
     for key in partition_by {
-        for (role, component) in components(store, fetch, key)? {
+        for (role, component) in components(attempt, fetch, key)? {
             let known = known(evaluator, fetch, &component, facts)?;
             let Some(declared) = declared(fetch, &component)? else { continue };
             if let Some(constraint) = constraint_of(&declared, known, &role) {

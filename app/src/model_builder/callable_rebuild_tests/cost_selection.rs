@@ -6,13 +6,16 @@ use rusqlite::Connection;
 use typeql_core::datum::Datum;
 use typeql_core::read_model::{CompiledProjection, ExplorerOutput};
 use typeql_core::statistics::{
-    search::SearchStatus, AcceptanceContext, AccessScope, CheckKind, CompletedRun, CounterSource,
-    JobResult, ObservationKey, Outcome, PlanningOptions, StatisticsManifest, StatisticsSnapshot,
+    search::SearchStatus, AcceptanceContext, AccessScope, Check, CheckKind, CompletedRun,
+    CounterSource, JobResult, ObservationKey, Outcome, PlanningOptions, StatisticsManifest,
+    StatisticsSnapshot, Subset,
 };
 use typeql_core::{interrupt, CoreError, PublishedModel};
 
 #[path = "cost_profile.rs"]
 mod cost_profile;
+mod type_inference;
+mod without_users;
 
 const MODEL: &str = include_str!("../../../tests/fixtures/data_cost/model.lua");
 const PAID: &str = include_str!("../../../tests/fixtures/data_cost/paid.lua");
@@ -49,6 +52,10 @@ impl Model {
         builder.wait(|| false).unwrap();
         assert_eq!(builder.diagnostics().unwrap(), json!([]));
         let saved = builder.host.published().unwrap();
+        Self::from_saved(root, saved)
+    }
+
+    fn from_saved(root: PathBuf, saved: PublishedModel) -> Self {
         let scope = AccessScope {
             connection: "fixture".into(),
             role: "reader".into(),
@@ -128,59 +135,61 @@ impl Model {
         })
     }
 
-    fn snapshot_for(&self, paid: Option<u64>, sizes: impl Fn(&str) -> u64) -> StatisticsSnapshot {
+    // In the shop fixture HAS_RECEIPT is the single checked Boolean
+    // equation on DEALS. Its observation names both the filter and, via
+    // the subset proof, the population shared by all Deal providers.
+    fn receipt(&self) -> Option<(&Subset, &Check)> {
         let m = &self.manifest;
-        let mut paid_key = None;
-        let mut equation = None;
-        for column in m.jobs.iter().flat_map(|job| &job.columns) {
-            if let CounterSource::Observation {
-                key, prerequisites, ..
-            } = &column.source
-            {
-                if !matches!(key, ObservationKey::Logical { .. }) {
+        let mut receipt = None;
+        for job in m.jobs.iter().filter(|j| j.inputs.contains_key("dwh.DEALS")) {
+            for column in &job.columns {
+                let CounterSource::Observation {
+                    key, prerequisites, ..
+                } = &column.source
+                else {
                     continue;
-                }
-                if let Some(check) = m
+                };
+                let Some(edge) = m.subsets.iter().find(|edge| &edge.child == key) else {
+                    continue;
+                };
+                let equation = m
                     .checks
                     .iter()
                     .find(|c| c.kind == CheckKind::Equation && prerequisites.contains(&c.id))
-                {
-                    paid_key = Some(key);
-                    equation = Some(&check.id);
-                }
+                    .expect("receipt count requires its equation");
+                assert!(receipt.is_none(), "ambiguous receipt count");
+                receipt = Some((edge, equation));
             }
         }
-        let report = self.synthetic_run(|job, column| {
-            match &column.source {
-                CounterSource::Violations { checks } => {
-                    u64::from(paid.is_none() && equation.is_some_and(|id| checks.contains(id)))
-                }
-                CounterSource::Observation {
-                    key: ObservationKey::Physical { table, .. },
-                    ..
-                } => sizes(table),
-                CounterSource::Observation { key, .. } if Some(key) == paid_key => {
-                    paid.unwrap_or(20_000)
-                }
-                // A plain enumerator may additionally certify its full population.
-                CounterSource::Observation { .. } => {
-                    let table = job
-                        .columns
-                        .iter()
-                        .find_map(|col| match &col.source {
-                            CounterSource::Observation {
-                                key: ObservationKey::Physical { table, .. },
-                                ..
-                            } => Some(table),
-                            _ => None,
-                        })
-                        .expect("full population measured with its enumerator");
-                    if table.starts_with("EVENTS_WIDE") {
-                        sizes("DEALS")
-                    } else {
-                        sizes(table)
+        receipt
+    }
+
+    fn snapshot_for(&self, paid: Option<u64>, sizes: impl Fn(&str) -> u64) -> StatisticsSnapshot {
+        let receipt = self.receipt();
+        let report = self.synthetic_run(|job, column| match &column.source {
+            CounterSource::Violations { checks } => u64::from(
+                paid.is_none() && receipt.is_some_and(|(_, check)| checks.contains(&check.id)),
+            ),
+            CounterSource::Observation {
+                key: ObservationKey::Physical { table, .. },
+                ..
+            } => sizes(table),
+            CounterSource::Observation { key, .. } => {
+                if let Some((edge, _)) = receipt {
+                    if key == &edge.child {
+                        return paid.unwrap_or(20_000);
+                    }
+                    // EVENTS_WIDE counts Deal after its row inverse. Its
+                    // physical count is in a separate, unfiltered job.
+                    if key == &edge.parent {
+                        return sizes("DEALS");
                     }
                 }
+                // The remaining fixture tables enumerate their domains directly.
+                assert_eq!(job.inputs.len(), 1, "unexpected population job: {job:?}");
+                let address = job.inputs.keys().next().unwrap();
+                let (_, table) = address.split_once('.').expect("fixture table address");
+                sizes(table)
             }
         });
         if self.root.join("paid.lua").exists() {
@@ -191,10 +200,12 @@ impl Model {
                 };
                 assert_eq!(report.snapshot.get(&key), Some(sizes(table)), "{report:?}");
             }
+            let (edge, _) = receipt.expect("receipt predicate");
+            assert_eq!(report.snapshot.get(&edge.child), paid, "{report:?}");
             assert_eq!(
-                report.snapshot.get(paid_key.expect("receipt predicate")),
-                paid,
-                "{report:?}"
+                report.snapshot.get(&edge.parent),
+                Some(sizes("DEALS")),
+                "conflicting Deal counts: {report:?}"
             );
         }
         report.snapshot

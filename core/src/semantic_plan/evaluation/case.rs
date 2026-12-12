@@ -1,11 +1,12 @@
 //! Ordered choice on the receiver's fact. Branch proofs refine immutable cell
 //! inputs for analysis without changing their identities or published results.
 use super::*;
+use crate::semantic_plan::domains::Decision;
 #[cfg(test)]
 use super::premises::SubjectBounds;
 use std::sync::{Arc, OnceLock};
 use crate::formula::{Branch, ExpressionKind, Metadata};
-use crate::recoverability::{term, Term, TermBucket};
+use crate::semantic_plan::subject::{term, Term};
 
 pub(super) type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 const CONDITION: &str =
@@ -47,50 +48,6 @@ pub(super) fn coalesce_type<'a>(
         }
     }
     either(&result, null)
-}
-
-pub(crate) fn projection_relative_to(subject: &Term, parent: &Term, path: &mut Vec<String>) -> bool {
-    if subject == parent {
-        return true;
-    }
-    // A metric applied to a value is its formula on that value: a function
-    // that projects another's result, applied to the same receiver, projects
-    // that application (`x.source` with `source = id.src` is `x.id.src`).
-    if let (
-        Term::Apply { function, receiver, domain, selected },
-        Term::Apply { function: applied, receiver: argument, domain: other, selected: key },
-    ) = (subject, parent)
-    {
-        // Formula normalization removes the declaration wrapper. Equal bodies
-        // on different populations can disagree on whether a value is Null.
-        let same_domain = selected == key || (domain.is_some() && domain == other);
-        if same_domain && receiver == argument && projection_relative_to(function, applied, path) {
-            return true;
-        }
-    }
-    if let Term::Project {
-        parent: inner,
-        role,
-    } = subject
-    {
-        if projection_relative_to(inner, parent, path) {
-            path.push(role.clone());
-            return true;
-        }
-    }
-    false
-}
-
-/// A projection and every possible ancestor share an index bucket.
-/// Full matching still checks receivers and declaration domains.
-pub(super) fn projection_bucket(mut term: &Term) -> TermBucket {
-    loop {
-        term = match term {
-            Term::Project { parent, .. } => parent,
-            Term::Apply { function, .. } => function,
-            _ => return term.bucket(),
-        };
-    }
 }
 
 /// A predicate's exact true range on one of its inputs.
@@ -215,12 +172,46 @@ pub(super) struct PredicateBound {
     pub(super) excluded: Vec<Type>,
 }
 
+/// FALSE is the second arm of choose. A CASE continuation also admits NULL.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Outcome {
+    True,
+    False,
+    NotTrue,
+}
+
+impl Outcome {
+    pub(super) fn branch(selected: bool) -> Self {
+        if selected { Self::True } else { Self::NotTrue }
+    }
+}
+
+/// One interpretation of a test for both local retyping (by cell) and
+/// premises at a reading position (by logical subject).
+pub(super) enum Implication<'a> {
+    Range(CellId, &'a Term, &'a Interval),
+    Restrict {
+        subject: CellId,
+        entire: &'a Type,
+        parents: &'a [(CellId, Type, Vec<String>)],
+        bound: &'a PredicateBound,
+        nonnull: bool,
+    },
+}
+
 impl PredicateEvidence {
-    /// A rejected nullable test need not be false. Its opposite
-    /// interval is available only on an explicit FALSE or a total test.
-    pub(super) fn interval(&self, accepted: bool, false_only: bool) -> Option<(CellId, &Term, &Interval)> {
-        let (id, subject, ranges) = self.range.as_ref()?;
-        (accepted || self.total || false_only).then(|| (*id, subject, &ranges[usize::from(accepted)]))
+    pub(super) fn implication(&self, outcome: Outcome) -> Result<Option<Implication<'_>>> {
+        let accepted = outcome == Outcome::True;
+        if let Some((id, subject, ranges)) = &self.range {
+            crate::interrupt::check()?;
+            return Ok((self.total || outcome != Outcome::NotTrue)
+                .then(|| Implication::Range(*id, subject, &ranges[usize::from(accepted)])));
+        }
+        let Some(bound) = self.decision(accepted)? else { return Ok(None) };
+        let (subject, entire, parents) = self.subject().expect("decision subject");
+        let nonnull = outcome == Outcome::False && !self.total
+            && self.membership.as_ref().is_some_and(|test| test.comparison);
+        Ok(Some(Implication::Restrict { subject, entire, parents, bound, nonnull }))
     }
 
     pub(super) fn subject(&self) -> Option<(CellId, &Type, &[(CellId, Type, Vec<String>)])> {
@@ -472,18 +463,21 @@ impl BranchBounds {
         ))
     }
 
-    fn assume(&mut self, proof: &PredicateEvidence, matched: bool, false_only: bool) -> Result<()> {
+    fn assume(&mut self, proof: &PredicateEvidence, outcome: Outcome) -> Result<()> {
         if !self.reachable {
             return Ok(());
         }
-        if let Some((id, _, range)) = proof.interval(matched, false_only) {
-            let current = self.ranges.entry(id).or_default();
-            *current = current.intersect(range);
-            self.reachable &= !current.is_empty();
-            return Ok(());
-        }
-        let Some(bound) = proof.decision(matched)? else { return Ok(()) };
-        let (subject, entire, parents) = proof.subject().expect("decision subject");
+        let (subject, entire, parents, bound, nonnull) = match proof.implication(outcome)? {
+            None => return Ok(()),
+            Some(Implication::Range(id, _, range)) => {
+                let current = self.ranges.entry(id).or_default();
+                *current = current.intersect(range);
+                self.reachable &= !current.is_empty();
+                return Ok(());
+            }
+            Some(Implication::Restrict { subject, entire, parents, bound, nonnull }) =>
+                (subject, entire, parents, bound, nonnull),
+        };
         let mut include = |cell, dtype: &Type, restriction: &Type| -> Result<()> {
             let current = self.types.get(&cell).unwrap_or(dtype);
             let refined = current.restrict(restriction)?;
@@ -497,17 +491,15 @@ impl BranchBounds {
         for ((cell, dtype, _), (_, parent)) in parents.iter().zip(&bound.ancestors) {
             include(*cell, dtype, parent)?;
         }
-        let Some(test) = &proof.membership else { return Ok(()) };
-        // choose consumes FALSE explicitly. Unlike CASE continuation it
-        // does not include NULL operands of a comparison.
-        if false_only && test.comparison && !proof.total {
+        if nonnull {
             let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
             include(subject, entire, &null.negate())?;
             for (cell, dtype, path) in parents {
                 include(*cell, dtype, &dtype.restrict_projection(path, &null.negate(), &null)?)?;
             }
         }
-        let member = matched != test.negated;
+        let Some(test) = &proof.membership else { return Ok(()) };
+        let member = (outcome == Outcome::True) != test.negated;
         // A failed static test also rules out the population alternatives
         // that lie inside its target, so `x:is(Adults)` then `x:is(Bot)`
         // exhausts `one_of{Adults, Bot}` (§3.2).
@@ -1165,10 +1157,9 @@ impl Evaluator {
                 };
                 let truth = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool)
                     .literal(&true.into())?;
-                match dtype {
-                    Some(dtype) if dtype.disjoint(&truth)? => Ok(Some(false)),
-                    Some(dtype) if dtype.subtype(&truth)? => Ok(inside),
-                    _ => Ok(None),
+                match Decision::selected(dtype.as_ref(), &truth)? {
+                    Decision::Proved => Ok(inside),
+                    decision => Ok(decision.known()),
                 }
             }
             _ => Ok(None),
@@ -1200,23 +1191,18 @@ impl Evaluator {
         let boolean = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool);
         let truth = boolean.literal(&true.into())?;
         let literal = |member: bool| boolean.literal(&(member != filter.negated).into());
-        let mut holds = filter.whole;
+        let mut holds = if filter.whole { Decision::Proved } else { Decision::Unknown };
         for predicate in &filter.predicates {
             let narrowed = match decided(self.branch_cell(predicate, bounds, key, fetch))? {
                 Some(_) => self.narrowed_type(key, predicate)?,
                 None => None,
             };
-            match narrowed {
-                Some(dtype) if dtype.disjoint(&truth)? => return literal(false).map(Some),
-                Some(dtype) if dtype.subtype(&truth)? => {}
-                _ => holds = false,
+            holds = holds.and(Decision::selected(narrowed.as_ref(), &truth)?);
+            if holds == Decision::Disproved {
+                break;
             }
         }
-        if holds {
-            literal(true).map(Some)
-        } else {
-            Ok(None)
-        }
+        holds.known().map(literal).transpose()
     }
 
     /// Re-evaluate types that depend on the tested fact, preserving every
@@ -1696,7 +1682,7 @@ impl Evaluator {
             .chain(assumptions.filter(|(_, matched)| !**matched));
         for (condition, matched) in ordered {
             self.for_each_test(condition.cell, *matched, fetch, |proof| {
-                bounds.assume(proof, *matched, false)
+                bounds.assume(proof, Outcome::branch(*matched))
             })?;
         }
         if let Some(dtype) = bounds.types.get(&value.cell) {
@@ -2192,7 +2178,7 @@ impl Evaluator {
             }
             let mut bounds = base.clone();
             self.for_each_test(condition.cell, truth, fetch, |proof| {
-                bounds.assume(proof, truth, !truth)
+                bounds.assume(proof, if truth { Outcome::True } else { Outcome::False })
             })?;
             if !bounds.reachable {
                 continue;
@@ -2343,7 +2329,8 @@ impl Evaluator {
             // A condition false under this part's assumptions needs no
             // complement for selecting the remaining branches. Keeping the
             // wider type here may retain nullability in later branches.
-            if key.disjoint(&truth)? {
+            let selection = Decision::selected(Some(&key), &truth)?;
+            if selection == Decision::Disproved {
                 if ambient.is_none() {
                     self.case_value(
                         receiver,
@@ -2357,7 +2344,7 @@ impl Evaluator {
                 continue;
             }
             let mut branch = remaining.clone();
-            let always = key.subtype(&truth)?;
+            let always = selection == Decision::Proved;
             remaining.reachable &= !always;
             let compound = matches!(
                 condition.formula.operation,
@@ -2370,9 +2357,9 @@ impl Evaluator {
             // rejection gives no information about its inputs.
             let applicable = covered || key.disjoint(&null)?;
             self.for_each_test(condition.cell, true, fetch, |test| {
-                branch.assume(test, true, false)?;
+                branch.assume(test, Outcome::True)?;
                 if !compound && applicable {
-                    remaining.assume(test, false, false)?;
+                    remaining.assume(test, Outcome::NotTrue)?;
                 }
                 Ok(())
             })?;
@@ -2538,6 +2525,26 @@ mod tests {
             assumption.facts.reverse();
         }
         Ok(())
+    }
+
+    #[test]
+    fn premises_follow_the_current_fact_only() {
+        let function = CellId::digest(b"function");
+        let receiver = CellId::digest(b"receiver");
+        let call = |method| CellFormula {
+            operation: Operation::Call { method, arguments: Vec::new() },
+            inputs: vec![CellInput::Cell(function), CellInput::Cell(receiver)],
+        };
+        for method in [Method::Image, Method::Sum, Method::Lag, Method::RowNumber] {
+            let formula = call(method);
+            assert!(!current_fact_input(&formula, &function));
+            assert!(!current_fact_input(&formula, &receiver));
+        }
+        for method in [Method::At, Method::Inverse] {
+            let formula = call(method);
+            assert!(!current_fact_input(&formula, &function));
+            assert!(current_fact_input(&formula, &receiver));
+        }
     }
 
     #[test]

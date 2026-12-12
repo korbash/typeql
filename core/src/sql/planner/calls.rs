@@ -1,10 +1,10 @@
 //! Scalar calls of a formula: the operation table (`operations::SqlCall`)
-//! names the call and chooses its SQL syntax; the physical type of every
+//! identifies the call. Its SQL syntax is chosen here. The physical type of every
 //! operand comes from its translated node.
 use super::scope::RowsId;
 use super::{defect, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
-use crate::operations::{SqlCall, SqlSyntax};
+use crate::operations::{SqlCall, ScalarOp};
 use crate::semantic_plan::Expr;
 use crate::sets::TextParser;
 use crate::sql::relation::{Call, ValueOp};
@@ -54,8 +54,8 @@ impl Planner<'_> {
             }
             None => return defect(format!("call {name} outside the operation table")),
         };
-        Ok(match call.syntax() {
-            SqlSyntax::Cast(target) => {
+        Ok(match call.operation() {
+            ScalarOp::Cast(target) => {
                 if target == PhysicalType::Date {
                     if let Some(value) = literal(0) {
                         if let Some(date) = scalar::date_literal(arg(0)?, &value) {
@@ -70,25 +70,25 @@ impl Planner<'_> {
                     scalar::model_cast(arg(0)?, source, target, None)?
                 }
             }
-            SqlSyntax::Conversion => {
+            ScalarOp::Conversion => {
                 scalar::named_physical_conversion(name, &args).ok_or_else(|| {
                     crate::CoreError::Internal("conversion outside the conversion table".into())
                 })?
             }
-            SqlSyntax::NumberText => {
+            ScalarOp::NumberText => {
                 crate::sql::scalar_display_text(arg(0)?, &[crate::model::StorageKind::Number], false)?
             }
             // The text of a value read from a mixed (VARIANT) carrier.
-            SqlSyntax::Text => match arg(0)?.physical() {
+            ScalarOp::Text => match arg(0)?.physical() {
                 PhysicalType::Text => arg(0)?.clone(),
                 _ => scalar::widen(arg(0)?, PhysicalType::Variant, PhysicalType::Text)?,
             },
-            SqlSyntax::IsUnit => Sql::value(ValueOp::IsUnit, [arg(0)?.clone()]),
-            SqlSyntax::Variant => Sql::value(ValueOp::Variant, [arg(0)?.clone()]),
-            SqlSyntax::TypeName => arg(0)?.clone().type_name(),
-            SqlSyntax::IsProduct => Sql::value(ValueOp::IsProduct, [arg(0)?.clone()]),
-            SqlSyntax::TryText(parser) => scalar::try_text(arg(0)?, parser)?,
-            SqlSyntax::Parse(parser) => {
+            ScalarOp::IsUnit => Sql::value(ValueOp::IsUnit, [arg(0)?.clone()]),
+            ScalarOp::Variant => Sql::value(ValueOp::Variant, [arg(0)?.clone()]),
+            ScalarOp::TypeName => arg(0)?.clone().type_name(),
+            ScalarOp::IsProduct => Sql::value(ValueOp::IsProduct, [arg(0)?.clone()]),
+            ScalarOp::TryText(parser) => scalar::try_text(arg(0)?, parser)?,
+            ScalarOp::Parse(parser) => {
                 if parser == TextParser::Time && operands.len() == 1 {
                     if let Some(utc) = literal(0)
                         .as_ref()
@@ -111,19 +111,19 @@ impl Planner<'_> {
                 let mode = if promised { scalar::CastMode::Proven } else { scalar::CastMode::Try };
                 scalar::parse_text(arg(0)?, args.get(1), parser, mode)?
             }
-            SqlSyntax::ConvertTimezone => {
+            ScalarOp::ConvertTimezone => {
                 Sql::call(Call::ConvertTimezone, [arg(1)?.clone(), arg(0)?.clone()])
             }
-            SqlSyntax::UtcDate => scalar::utc_date(arg(0)?),
-            SqlSyntax::UtcWeek => scalar::utc_week(arg(0)?)?,
-            SqlSyntax::AddSeconds => {
+            ScalarOp::UtcDate => scalar::utc_date(arg(0)?),
+            ScalarOp::UtcWeek => scalar::utc_week(arg(0)?)?,
+            ScalarOp::AddSeconds => {
                 scalar::add_seconds(arg(0)?, arg(1)?, arg(0)?.physical() == PhysicalType::Date)?
             }
-            SqlSyntax::AddMonths => Sql::call(
+            ScalarOp::AddMonths => Sql::call(
                 Call::DateAdd,
                 [Sql::text("month"), arg(1)?.clone(), scalar::in_utc(arg(0)?)],
             ),
-            SqlSyntax::ElapsedSeconds => Sql::binary(
+            ScalarOp::ElapsedSeconds => Sql::binary(
                 Operator::Divide,
                 Sql::call(
                     Call::DateDiff,
@@ -132,10 +132,10 @@ impl Planner<'_> {
                 Sql::decimal(1000000000.0),
                 true,
             ),
-            SqlSyntax::Tuple | SqlSyntax::FactKey => {
+            ScalarOp::Tuple | ScalarOp::FactKey => {
                 return defect(format!("call {name} as a scalar"))
             }
-            SqlSyntax::Function => match Call::from_semantic(name) {
+            ScalarOp::Function => match Call::from_semantic(name) {
                 Some(call) => Sql::call(call, args.clone()),
                 None => return defect(format!("call {name} without SQL syntax")),
             },

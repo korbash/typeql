@@ -11,6 +11,8 @@ use crate::storage::ReadCells;
 use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
 mod lag;
+pub(crate) mod constraints;
+pub(crate) mod equations;
 pub(crate) mod row_key;
 pub(crate) use row_key::infer_row_key;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
@@ -381,6 +383,11 @@ pub(crate) enum RecoveryRole {
 }
 
 impl RecoveryRole {
+    /// Only a named requirement must prove the exact bundle it lists.
+    pub(crate) fn explicit(self) -> bool {
+        matches!(self, Self::Required { explicit: true, .. })
+    }
+
     pub(crate) fn max_lag(self) -> Option<u64> {
         match self {
             Self::Automatic => None,
@@ -448,6 +455,22 @@ pub(crate) enum ReadKind {
     /// The union of the parts of a proven partition (rule 7); it
     /// enumerates the facts.
     Partition,
+}
+
+impl Representation {
+    /// Classify one table relative to the exact target population. A
+    /// partition is proved separately over a complete collection of parts.
+    pub(crate) fn read_kind(&self, target: &Domain, source: &Domain) -> Result<Option<ReadKind>> {
+        if !target.covers(source)? {
+            return Ok(None);
+        }
+        Ok(match (self.optional, source.covers(target)?) {
+            (false, true) => Some(ReadKind::Whole),
+            (false, false) => Some(ReadKind::Part),
+            (true, true) => Some(ReadKind::Optional),
+            (true, false) => None,
+        })
+    }
 }
 
 impl ReadKind {
@@ -557,9 +580,56 @@ pub(crate) struct FactProjection {
     pub path: Vec<String>,
 }
 
+mod options;
+pub(crate) use options::{RecoveryGoal, RecoveryOption};
+
+impl RecoveryRead {
+    fn field(&self, name: &str) -> Option<&FieldDerivation> {
+        self.fields.iter().find(|field| field.field == name)
+    }
+}
+
 impl Recovery {
+    /// Group equivalent paths *after* filtering a query-local copy. A
+    /// representative comes from an eligible recipe. The saved formulas,
+    /// read positions and individual implementations remain unchanged.
+    pub(crate) fn coalesce_stored_applications(&mut self, store: &Store) -> Result<()> {
+        if self.reads.len() < 2 || self.stored.first().map(|s| s.formula) == self.stored.last().map(|s| s.formula) {
+            return Ok(());
+        }
+        let mut applications = crate::semantic_plan::values::StoredApplications::default();
+        let mut fetch = store.fetch();
+        let mut changed = false;
+        for stored in &mut self.stored {
+            if stored.read.is_some() && stored.cell.is_some() {
+                let key = applications.register(stored.formula, &mut fetch)?;
+                changed |= stored.formula != key;
+                stored.formula = key;
+            }
+        }
+        if changed {
+            self.stored.sort_by(|a, b| {
+                (a.formula, &a.table, &a.slot).cmp(&(b.formula, &b.table, &b.slot))
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn is_automatic(&self) -> bool {
         self.role == RecoveryRole::Automatic
+    }
+
+    /// Rule 4 allows a reference through a covering population. A
+    /// requirement on that population is never itself a provider.
+    pub(crate) fn reference_target(&self, store: &Store, domain: &Domain) -> Result<Option<(CellId, Domain)>> {
+        if !self.is_automatic() {
+            return Ok(None);
+        }
+        let target = self.target.cell(store)?;
+        let Some(candidate) = store.cell_dimension_domain(&target)? else {
+            return Ok(None);
+        };
+        Ok(candidate.covers(domain)?.then_some((target, candidate)))
     }
 
     pub(crate) fn is_fact_value(&self) -> bool {
@@ -582,10 +652,7 @@ impl Recovery {
         field: &'a str,
     ) -> impl Iterator<Item = (usize, &'a FieldDerivation)> + 'a {
         self.reads.iter().enumerate().filter_map(move |(index, read)| {
-            read.fields
-                .iter()
-                .find(|derivation| derivation.field == field)
-                .map(|derivation| (index, derivation))
+            read.field(field).map(|derivation| (index, derivation))
         })
     }
 
@@ -656,6 +723,38 @@ impl Recovery {
 #[derive(Default)]
 pub(crate) struct RecoveryCheck {
     pub(crate) dependencies: BTreeSet<String>,
+}
+
+/// The inverse key, if any, and the value inputs of a physical recipe.
+/// A slot reads its row expression, never the logical side of the equation.
+/// An inverse reads its receiver and needs the function as a separate goal.
+/// Checking table membership additionally follows column and slot origins.
+fn recipe_inputs(entry: &GraphCell) -> (Option<CellId>, impl DoubleEndedIterator<Item = CellId> + '_) {
+    let inputs = entry.formula.inputs.as_slice();
+    let mut key = None;
+    let mut receiver = None;
+    let values = match entry.formula.operation {
+        Operation::ImplementationColumn(_) | Operation::ImplementationRead(_)
+        | Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => &[][..],
+        Operation::ImplementationSlot(_) => inputs.get(2..3).unwrap_or_default(),
+        Operation::Call { method: Method::Inverse, .. } | Operation::DiscriminatedInverse => {
+            if let Value::Metric(plan) = &entry.result.value {
+                if let Expr::Lookup {
+                    function, receiver: argument,
+                    lookup: Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
+                } = &plan.expression {
+                    key = Some(*function);
+                    receiver = Some(*argument);
+                }
+            }
+            &[][..]
+        }
+        _ => inputs,
+    };
+    (key, receiver.into_iter().chain(values.iter().filter_map(|input| match input {
+        CellInput::Cell(cell) => Some(*cell),
+        CellInput::Name(_) => None,
+    })))
 }
 
 /// A lookup needed by a derived field, decoded through the target's key.
@@ -1197,10 +1296,10 @@ impl Store {
     /// A declaration can list competing tables. Check the tables of the
     /// derived reads, or the entire list for an explicit requirement.
     fn require_sources(&self, recovery: &Recovery, max_lag: Option<u64>) -> Result<()> {
-        if recovery.enumerators().next().is_none() {
+        if recovery.options(RecoveryGoal::Facts).next().is_none() {
             return Err("recovery needs a complete enumeration of the set".into());
         }
-        let explicit = matches!(recovery.role, RecoveryRole::Required { explicit: true, .. });
+        let explicit = recovery.role.explicit();
         let mut used = recovery.reads.iter()
             .filter(|read| read.kind != ReadKind::Partition)
             .map(|read| read.binding.as_str())
@@ -1245,7 +1344,7 @@ impl Store {
         let metric = Self::declared_key(function, true, |id| fetch.read(id))?;
         for lookup in &scope.lookups {
             let recovery = &lookup.recovery;
-            if lookup.key != metric || !recovery.is_automatic() {
+            if lookup.key != metric {
                 continue;
             }
             let Some(name @ CellNameKey::Project(ProjectName::Recovery { binding, .. })) =
@@ -1264,10 +1363,7 @@ impl Store {
             ) {
                 continue;
             }
-            let Some(candidate) = self.cell_dimension_domain(&recovery.target.cell(self)?)? else {
-                continue;
-            };
-            if !domain.equivalent(&candidate)? && !candidate.covers(&domain)? {
+            if recovery.reference_target(self, &domain)?.is_none() {
                 continue;
             }
             self.require_sources(recovery, max_lag)?;
@@ -1275,12 +1371,11 @@ impl Store {
             let (field, _) = target.iter().find(|(_, cell)| *cell == metric)
                 .ok_or("recovery lost its inverse key field")?;
             let mut cells = Vec::new();
-            for read in &recovery.reads {
-                let decoded = self.recovery_fields(read)?;
-                let Some(key) = decoded.get(field) else { continue };
-                let identity = decoded.get(&recovery.identity)
+            for RecoveryOption { read, cell, .. } in recovery.options(RecoveryGoal::Field(field)) {
+                let identity = read.field(&recovery.identity)
+                    .and_then(|field| field.cell.as_ref())
                     .ok_or("recovery lost its identity field")?;
-                cells.extend([read.population.cell(self)?, *key, *identity]);
+                cells.extend([read.population.cell(self)?, cell.cell(self)?, identity.cell(self)?]);
             }
             if !cells.is_empty() {
                 return Ok(InverseBinding { binding, recovery, cells });
@@ -1297,37 +1392,16 @@ impl Store {
             return Ok(functions.clone());
         }
         crate::interrupt::check()?;
+        let (key, inputs) = recipe_inputs(&entry);
         let mut functions = Vec::new();
-        match entry.formula.operation {
-            Operation::ImplementationColumn(_) | Operation::ImplementationRead(_)
-            | Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
-            // A slot reads its value over the read; its formula is no input.
-            Operation::ImplementationSlot(_) => {
-                if let Some(CellInput::Cell(value)) = entry.formula.inputs.get(2) {
-                    functions.extend(self.inverse_functions(value)?.iter().copied());
-                }
-            }
-            Operation::Call { method: Method::Inverse, .. } | Operation::DiscriminatedInverse => {
-                if let Value::Metric(plan) = &entry.result.value {
-                    if let Expr::Lookup {
-                        function, receiver,
-                        lookup: Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
-                    } = &plan.expression {
-                        functions.push(*function);
-                        functions.extend(self.inverse_functions(receiver)?.iter().copied()
-                            .filter(|known| known != function));
-                    }
-                }
-            }
-            _ => {
-                let mut seen = BTreeSet::new();
-                for input in entry.formula.inputs.iter().rev() {
-                    if let CellInput::Cell(input) = input {
-                        functions.extend(self.inverse_functions(input)?.iter().copied()
-                            .filter(|function| seen.insert(*function)));
-                    }
-                }
-            }
+        let mut seen = BTreeSet::new();
+        if let Some(key) = key {
+            functions.push(key);
+            seen.insert(key);
+        }
+        for input in inputs.rev() {
+            functions.extend(self.inverse_functions(&input)?.iter().copied()
+                .filter(|function| seen.insert(*function)));
         }
         let functions: std::sync::Arc<[CellId]> = functions.into();
         let _ = entry.inverse_functions.set(functions.clone());
@@ -1345,54 +1419,28 @@ impl Store {
             if !seen.insert(cell) {
                 continue;
             }
-            let formula = self.formula(&cell)?.ok_or("missing recovery formula")?;
-            match formula.operation {
+            let entry = self.require_cell(&cell)?;
+            match &entry.formula.operation {
                 Operation::ImplementationRead(key) => {
-                    if !scope.sources.values().any(|source| source == &key) {
+                    if !scope.sources.values().any(|source| source == key) {
                         return Err("recovery reads a table outside its implementation".into());
                     }
                 }
-                Operation::ImplementationColumn(_) => {
-                    if let Some(CellInput::Cell(read)) = formula.inputs.first() {
+                Operation::ImplementationColumn(_) | Operation::ImplementationSlot(_) => {
+                    if let Some(CellInput::Cell(read)) = entry.formula.inputs.first() {
                         pending.push(*read);
-                    }
-                }
-                // A slot reads its value over the read; its formula is no input.
-                Operation::ImplementationSlot(_) => {
-                    for index in [0, 2] {
-                        if let Some(CellInput::Cell(input)) = formula.inputs.get(index) {
-                            pending.push(*input);
-                        }
                     }
                 }
                 Operation::SourceField { .. } => {
                     return Err("a table inverse reads only its rows: logical properties of other sets are not physical inputs".into());
                 }
-                Operation::Call {
-                    method: Method::Inverse,
-                    ..
-                }
-                | Operation::DiscriminatedInverse => {
-                    let Value::Metric(plan) = self.require_result(&cell)?.value else {
-                        continue;
-                    };
-                    let Expr::Lookup {
-                        function,
-                        receiver,
-                        lookup: Lookup::Inverse | Lookup::DiscriminatedInverse { .. },
-                    } = plan.expression
-                    else {
-                        continue;
-                    };
-                    lookups.push(KeyRead(function));
-                    pending.push(receiver);
-                }
-                Operation::Dimension { .. } | Operation::Set(_) | Operation::Scope(_) => {}
-                _ => pending.extend(formula.inputs.into_iter().filter_map(|input| match input {
-                    CellInput::Cell(cell) => Some(cell),
-                    CellInput::Name(_) => None,
-                })),
+                _ => {}
             }
+            let (key, inputs) = recipe_inputs(&entry);
+            if let Some(function) = key {
+                lookups.push(KeyRead(function));
+            }
+            pending.extend(inputs);
         }
         Ok(lookups)
     }

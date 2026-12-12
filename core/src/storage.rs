@@ -189,7 +189,6 @@ pub(crate) struct Store {
     revision_index: RefCell<RevisionIndex>,
     name_revisions: RefCell<NameRevisions>,
     plan_reads: RefCell<Option<cells::manifest::Reads>>,
-    pub(crate) query_recoveries: RefCell<Option<crate::sql::planner::QueryRecoveries>>,
     name_draft: RefCell<Option<cells::NameDraft>>,
     // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
@@ -397,7 +396,6 @@ impl Store {
             revision_index: Default::default(),
             name_revisions: Default::default(),
             plan_reads: Default::default(),
-            query_recoveries: Default::default(),
             name_draft: Default::default(),
             cell_garbage: Default::default(),
             saved_name_owner: Default::default(),

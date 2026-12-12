@@ -11,19 +11,35 @@ pub(super) fn restrict(eligible: &mut Vec<(String, Recovery)>, inputs: &BTreeSet
         // No stored expression shortcuts, including stage servers. Fields of
         // a whole nominal read still supply the declared base properties.
         record.stored.clear();
-        record.sources.retain(|_, binding| inputs.contains(binding));
+        // A saved inverse proof may itself carry an excluded recovery.
+        // Resolve its target under the same restriction when decoding a key.
+        record.lookups.clear();
         record
             .reads
             .retain(|read| read.kind == ReadKind::Whole && inputs.contains(&read.binding));
         record.parts.clear();
         record.discriminator = None;
-        !record.reads.is_empty()
+        let kept = record
+            .reads
+            .iter()
+            .map(|read| &read.binding)
+            .collect::<BTreeSet<_>>();
+        record.sources.retain(|_, binding| kept.contains(&*binding));
+        record.enumerators().next().is_some()
     });
 }
 
 type Input = (Vec<(String, Query)>, Query, Vec<ResultColumn>);
 
 impl QueryRecoveries {
+    /// Also applies to implementation reads reached directly, without
+    /// selecting another group (for example during inverse decoding).
+    pub(in crate::sql) fn permits_reference(&self, binding: &str) -> bool {
+        self.reference_inputs
+            .as_ref()
+            .is_none_or(|inputs| inputs.contains(binding))
+    }
+
     pub(in crate::sql) fn reference(
         store: &Store,
         temporary: &LocalCells,
@@ -31,28 +47,14 @@ impl QueryRecoveries {
         columns: &[(String, Option<CellId>)],
         inputs: Arc<BTreeSet<String>>,
     ) -> Core<Input> {
-        struct Reset<'a>(&'a Store, Option<QueryRecoveries>);
-        impl Drop for Reset<'_> {
-            fn drop(&mut self) {
-                self.0.query_recoveries.replace(self.1.take());
-            }
-        }
-        let query = Self {
-            reference_inputs: Some(inputs),
-            ..Self::default()
-        };
-        let _reset = Reset(store, store.query_recoveries.replace(Some(query)));
+        let mut context = Attempt::direct(store);
+        context.recoveries.get_mut().reference_inputs = Some(inputs);
         loop {
-            let result = attempt(store, temporary, root, columns);
+            let result = attempt(&context, temporary, root, columns);
             if matches!(
                 result,
                 Err(Failure::NoStorage { .. } | Failure::Unsupported(..))
-            ) && store
-                .query_recoveries
-                .borrow_mut()
-                .as_mut()
-                .unwrap()
-                .retry(false)
+            ) && context.recoveries.get_mut().retry(false)
             {
                 crate::interrupt::planning_charge(1)?;
                 continue;
@@ -63,7 +65,7 @@ impl QueryRecoveries {
 }
 
 fn attempt(
-    store: &Store,
+    context: &Attempt<'_>,
     temporary: &LocalCells,
     root: &CellId,
     columns: &[(String, Option<CellId>)],
@@ -74,7 +76,7 @@ fn attempt(
     let formulas = crate::dimension_display::DisplayFormulas::default();
     let conditions = Default::default();
     let decisions = Default::default();
-    let mut plan = planner::planner(store, temporary, &formulas, &conditions, &decisions, None)?;
+    let mut plan = planner::planner(context, temporary, &formulas, &conditions, &decisions, None)?;
     let (mut output, result_columns) = plan.display(root, columns, &[], None, None)?;
     let ctes = plan.finish(&mut output)?;
     if !plan.parameters.is_empty() {
@@ -130,6 +132,13 @@ fn reference_requires_an_independent_enumerator_and_never_uses_saved_measures() 
             fields: vec![],
         });
     }
+    let inverse = crate::storage::bindings::KeyLookup {
+        key: CellId::fixture("buyer_id"),
+        table: "tested".into(),
+        recovery: record.clone(),
+        declaration: None,
+    };
+    record.lookups.push(inverse);
     let mut eligible = vec![("events".to_owned(), record)];
     restrict(
         &mut eligible,
@@ -139,6 +148,20 @@ fn reference_requires_an_independent_enumerator_and_never_uses_saved_measures() 
     assert_eq!(selected.reads.len(), 1);
     assert_eq!(selected.reads[0].binding, "base");
     assert!(selected.stored.is_empty());
+    assert!(selected.lookups.is_empty());
+    assert_eq!(selected.sources.len(), 1);
     restrict(&mut eligible, &BTreeSet::new());
     assert!(eligible.is_empty());
+}
+
+#[test]
+fn late_key_reads_cannot_escape_the_reference_or_reuse_another_attempt() {
+    let reference = QueryRecoveries {
+        reference_inputs: Some(Arc::new(BTreeSet::from(["base".into()]))),
+        ..Default::default()
+    };
+    assert!(reference.permits_reference("base"));
+    assert!(!reference.permits_reference("derived"));
+    assert!(!reference.permits_reference("copy"));
+    assert!(QueryRecoveries::default().permits_reference("derived"));
 }

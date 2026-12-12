@@ -1422,21 +1422,40 @@ impl Query {
         }
     }
 
-    /// Relations read by either a row operator or an unplaced lookup.
-    pub(super) fn visit_inputs(&self, visit: &mut impl FnMut(&str)) {
+    /// Every source named by a row operator or an expression, including
+    /// probes of unplaced lookups and lateral flatten operands.
+    fn visit_sources(&self, visit: &mut impl FnMut(&RelationRef)) {
+        fn source(input: &RelationRef, visit: &mut impl FnMut(&RelationRef)) {
+            match input {
+                RelationRef::Flatten(expression) => {
+                    expression.visit_lookups(&mut |lookup| source(&lookup.relation, visit));
+                }
+                _ => visit(input),
+            }
+        }
         self.visit_selects(&mut |select| {
             for from in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
-                if let RelationRef::Cte(name) = &from.relation {
-                    visit(name);
-                }
+                source(&from.relation, visit);
             }
-            select.expressions().for_each(|value| {
-                value.visit_lookups(&mut |lookup| {
-                    if let RelationRef::Cte(name) = &lookup.relation {
-                        visit(name);
-                    }
-                })
-            });
+            for value in select.expressions() {
+                value.visit_lookups(&mut |lookup| source(&lookup.relation, visit));
+            }
+        });
+    }
+
+    pub(super) fn visit_inputs(&self, visit: &mut impl FnMut(&str)) {
+        self.visit_sources(&mut |relation| {
+            if let RelationRef::Cte(name) = relation {
+                visit(name);
+            }
+        });
+    }
+
+    pub(super) fn visit_tables(&self, visit: &mut impl FnMut(&str)) {
+        self.visit_sources(&mut |relation| {
+            if let RelationRef::Table(name) = relation {
+                visit(name);
+            }
         });
     }
 

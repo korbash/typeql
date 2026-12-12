@@ -8,6 +8,7 @@
 use crate::formula::Operator;
 use crate::semantic_plan::{
     domains::Domain,
+    subject::{cells, member_inputs},
     identity::BuiltinKind,
     values::{Completed, StaticType, Value},
     Expr, Type,
@@ -55,35 +56,6 @@ impl Invertibility {
     fn new(rule: InvertibilityRule, premises: im::Vector<CellId>) -> Self {
         Self { rule, premises }
     }
-}
-
-fn cells(formula: &CellFormula) -> Vec<CellId> {
-    formula
-        .inputs
-        .iter()
-        .filter_map(|input| match input {
-            CellInput::Cell(cell) => Some(*cell),
-            CellInput::Name(_) => None,
-        })
-        .collect()
-}
-
-/// `(receiver, selected metric)` of a member: its cell inputs without the
-/// lookup scope, as the evaluator reads them.
-pub(crate) fn member_inputs(
-    formula: &CellFormula,
-    fetch: &mut Fetch,
-) -> Result<Option<(CellId, CellId)>> {
-    let mut inputs = Vec::new();
-    for cell in cells(formula) {
-        if !matches!(fetch.read(&cell)?.0.operation, Operation::Scope(_)) {
-            inputs.push(cell);
-        }
-    }
-    Ok(match inputs.as_slice() {
-        [receiver, selected] => Some((*receiver, *selected)),
-        _ => None,
-    })
 }
 
 /// The fact dimension and role path followed by a structural projection.

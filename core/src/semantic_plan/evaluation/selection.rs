@@ -2,7 +2,7 @@
 //! Old CellResults never consult the current names table during source walks.
 use super::*;
 use crate::{
-    dimensions::{Declaration, RankMode, RankRequest, Ranking},
+    dimensions::{Declaration, RankMode, Ranking},
     semantic_plan::{domains::Domain, identity::NominalDeclKey},
     storage::CellNameKey,
 };
@@ -78,7 +78,7 @@ impl Selection {
         Self {
             formula,
             names: vec![],
-            response: Ranking::Lookup(vec![]),
+            response: Ranking::Lookup(Default::default()),
             candidates: vec![],
         }
     }
@@ -657,9 +657,6 @@ impl Evaluator {
                     },
                     _ => continue,
                 };
-                // A failed inferred declaration has a domain but no result
-                // type. Preserve the original Error without inventing a result type.
-                let result = dtype.result;
                 let id = cells.len() + 1;
                 let semantic_id =
                     if matches!(candidate_formula.operation, Operation::Formula { .. }) {
@@ -669,7 +666,6 @@ impl Evaluator {
                     };
                 declarations.push(Declaration {
                     id,
-                    result,
                     name: name_visible.clone(),
                     namespace: key.member().expect("metric member").0.clone(),
                     canonical: semantic_id == cell,
@@ -698,7 +694,6 @@ impl Evaluator {
                     let id = cells.len() + 1;
                     declarations.push(Declaration {
                         id,
-                        result: dtype.result,
                         name: name.into(),
                         namespace: crate::storage::NameNamespace::from(String::new()),
                         canonical: true,
@@ -714,12 +709,8 @@ impl Evaluator {
             }
         }
         let response = crate::dimensions::resolve_exact(
-            RankRequest {
-                mode,
-                receiver_type: dtype,
-                null: &null,
-                name: wanted,
-            },
+            mode,
+            wanted,
             &declarations,
             &exact_receiver,
             &exact_domains,
@@ -728,15 +719,13 @@ impl Evaluator {
         match &response {
             Ranking::Entries(entries) => {
                 for (name, entry) in entries {
-                    if mode == RankMode::Interface {
-                        for candidate in &entry.best {
-                            selections.push((name.as_str(), candidate));
-                        }
+                    for candidate in &entry.best {
+                        selections.push((name.as_str(), candidate));
                     }
                 }
             }
-            Ranking::Lookup(candidates) => {
-                for candidate in candidates {
+            Ranking::Lookup(entry) => {
+                for candidate in &entry.best {
                     selections.push((wanted.unwrap_or(""), candidate));
                 }
             }

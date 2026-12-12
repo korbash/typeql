@@ -4150,6 +4150,9 @@
     "AcceptanceReport": {
       "type": "object",
       "properties": {
+        "run_id": {
+          "type": "string"
+        },
         "rejection": {
           "anyOf": [
             {
@@ -4203,6 +4206,7 @@
         }
       },
       "required": [
+        "run_id",
         "rejection",
         "jobs",
         "checks",

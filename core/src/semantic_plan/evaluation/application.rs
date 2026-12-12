@@ -6,6 +6,16 @@ use crate::{
     semantic_plan::{application as kernel, domains::Domain, membership::Population, Lookup},
 };
 use cell_operation::{Argument as Syntax, Datum};
+/// A decision about fixed inputs. Branch assumptions never enter a saved
+/// cell or the name selector.
+struct Applied<'a> {
+    plan: &'a MetricPlan,
+    domain: Type,
+    metric_domain: Type,
+    dynamic: bool,
+    analysis: kernel::Analysis,
+}
+
 impl Evaluator {
     pub(super) fn lookup_call(
         &mut self,
@@ -226,6 +236,103 @@ impl Evaluator {
         constraints: Option<&super::case::FilterConstraints>,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Completed> {
+        let Applied {
+            plan,
+            domain,
+            metric_domain,
+            dynamic,
+            analysis,
+        } = self.analyze_application(
+            receiver_id,
+            receiver,
+            selected_id,
+            selected,
+            narrowed,
+            covered,
+            constraints,
+            fetch,
+        )?;
+        let source = Source::Input(*selected_id);
+        let population = Population {
+            target: metric_domain.clone(),
+            kind: metric_domain.storage_kind()?,
+            candidate: Expr::Node(Box::new(Expression {
+                meta: Metadata::default(),
+                kind: ExpressionKind::Field {
+                    plan: source.clone(),
+                    name: crate::model::FACT_IDENTITY.into(),
+                },
+            })),
+            source,
+            dynamic,
+            parameter: false,
+            whole: false,
+        };
+        let expression = kernel::expression(*selected_id, *receiver_id, population, &analysis)?;
+        let mut properties = plan.properties.clone();
+        properties.nullable = analysis.nullable();
+        let unique = plan.unique
+            && !properties.nullable
+            && match &receiver.value {
+                Value::Set { .. } => true,
+                Value::Metric(receiver) => receiver.unique,
+                _ => false,
+            };
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: plan.shape,
+                source: if matches!(receiver.r#type, StaticType::Literal(_)) {
+                    Source::Unit
+                } else {
+                    Source::Input(receiver_id.clone())
+                },
+
+                expression,
+                properties,
+                unique,
+            }),
+            StaticType::Metric(MetricType {
+                domain,
+                result: analysis.returns,
+            }),
+        )
+    }
+
+    /// Analyze the exact selected member for an editor request without
+    /// building a graph of temporary applications for all completions.
+    pub(crate) fn member_analysis(
+        &mut self,
+        receiver_id: &CellId,
+        receiver: &Completed,
+        selected_id: &CellId,
+        selected: &Completed,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<kernel::Analysis> {
+        Ok(self
+            .analyze_application(
+                receiver_id,
+                receiver,
+                selected_id,
+                selected,
+                None,
+                false,
+                None,
+                fetch,
+            )?
+            .analysis)
+    }
+
+    fn analyze_application<'a>(
+        &mut self,
+        receiver_id: &CellId,
+        receiver: &Completed,
+        selected_id: &CellId,
+        selected: &'a Completed,
+        narrowed: Option<&Type>,
+        covered: bool,
+        constraints: Option<&super::case::FilterConstraints>,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Result<Applied<'a>> {
         let (plan, dtype) = match (&selected.value, &selected.r#type) {
             (Value::Metric(plan), StaticType::Metric(dtype)) => (plan, dtype),
             (Value::Error(cause), _) => return Err(cause.clone().into()),
@@ -245,7 +352,8 @@ impl Evaluator {
         let receiver_type = narrowed.cloned().unwrap_or(receiver_type);
         let metric_domain = dtype.domain.clone();
         let mut result = dtype.result.clone();
-        let source = Source::Input(selected_id.clone());
+        use kernel::Presence;
+        let mut presence = Presence::Total;
         use super::super::source::{self, Kind};
         let resolved = source::for_cell(selected_id, fetch)?;
         // Defined(f) proves an observation for f. A known populated group
@@ -258,19 +366,15 @@ impl Evaluator {
                     defined = metric == *selected_id;
                     if !defined {
                         let (_, observed) = fetch.read(&metric)?;
-                        defined = kernel::direct_set_metric(&observed.value, fetch)? == Some(*selected_id);
+                        defined = kernel::direct_set_metric(&observed.value, fetch)?
+                            == Some(*selected_id);
                     }
                 }
             }
-            if !defined
-                && plan.properties.nullable
-                && matches!(
-                    resolved.kind(),
-                    Kind::Group {
-                        key: Some(_),
-                        ..
-                    }
-                )
+            if defined {
+                presence = Presence::Defined;
+            } else if plan.properties.nullable
+                && matches!(resolved.kind(), Kind::Group { key: Some(_), .. })
             {
                 if let (Some(_), Expr::Node(node)) = (source, &plan.expression) {
                     if let Expression {
@@ -291,18 +395,23 @@ impl Evaluator {
                         };
                         if observed {
                             let population = source::for_cell(receiver_id, fetch)?;
-                            defined = resolved.covers(&population)?;
+                            if resolved.covers(&population)? {
+                                presence = Presence::ObservedGroup;
+                            }
                         }
                     }
                 }
             }
-            if defined {
+            if matches!(presence, Presence::Defined | Presence::ObservedGroup) {
                 result = result.without_null(self.builtins.require("Null")?)?;
             }
             if matches!(source, Some(Source::Input(_) | Source::Filter { .. })) {
+                if plan.properties.nullable && presence == Presence::Total {
+                    presence = Presence::Refined;
+                }
                 result = match constraints {
                     Some(constraints) => self.apply_filter_constraints(
-                        &crate::recoverability::term(selected_id, fetch)?,
+                        &crate::semantic_plan::subject::term(selected_id, fetch)?,
                         result,
                         constraints,
                     )?,
@@ -330,59 +439,21 @@ impl Evaluator {
                 dynamic = !domain.covers(&receiver)?;
             }
         }
-        let population = Population {
-            target: metric_domain.clone(),
-            kind: metric_domain.storage_kind()?,
-            candidate: Expr::Node(Box::new(Expression {
-                meta: Metadata::default(),
-                kind: ExpressionKind::Field {
-                    plan: source.clone(),
-                    name: crate::model::FACT_IDENTITY.into(),
-                },
-            })),
-            source,
+        let analysis = kernel::analyze(
+            &receiver_type,
+            &metric_domain,
+            &result,
             dynamic,
-            parameter: false,
-            whole: false,
-        };
-        let output = kernel::apply(
-            kernel::Input {
-                function: selected_id.clone(),
-                receiver: receiver_id.clone(),
-                receiver_type,
-                domain: metric_domain,
-                result,
-                population,
-            },
+            presence,
             &self.builtins,
         )?;
-        let mut properties = plan.properties.clone();
-        properties.nullable = output.analysis.nullable;
-        let unique = plan.unique
-            && !properties.nullable
-            && match &receiver.value {
-                Value::Set { .. } => true,
-                Value::Metric(receiver) => receiver.unique,
-                _ => false,
-            };
-        Completed::new(
-            Value::Metric(MetricPlan {
-                shape: plan.shape,
-                source: if matches!(receiver.r#type, StaticType::Literal(_)) {
-                    Source::Unit
-                } else {
-                    Source::Input(receiver_id.clone())
-                },
-
-                expression: output.expression,
-                properties,
-                unique,
-            }),
-            StaticType::Metric(MetricType {
-                domain,
-                result: output.analysis.returns,
-            }),
-        )
+        Ok(Applied {
+            plan,
+            domain,
+            metric_domain,
+            dynamic,
+            analysis,
+        })
     }
 }
 

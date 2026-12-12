@@ -491,15 +491,7 @@ fn observe(
             let message = match error {
                 // SQL text and offsets are already covered by the structural snapshot.
                 rusqlite::Error::SqlInputError { msg, .. } => msg,
-                rusqlite::Error::SqliteFailure(code, _)
-                    if code.code == rusqlite::ErrorCode::OperationInterrupted =>
-                {
-                    format!(
-                        "SQLite exceeded the {}-instruction probe budget",
-                        sql::PROBE_VM_STEPS
-                    )
-                }
-                _ => error.to_string(),
+                error => sqlite_error(error),
             };
             json!({"status":"execution_error", "error":message})
         }
@@ -509,6 +501,17 @@ fn observe(
         .unwrap()
         .extend(outcome.as_object().unwrap().clone());
     Ok(finish(observed))
+}
+
+fn sqlite_error(error: rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqliteFailure(code, _)
+            if code.code == rusqlite::ErrorCode::OperationInterrupted =>
+        {
+            format!("SQLite probe timed out after {} seconds", sql::PROBE_SQL_TIMEOUT.as_secs())
+        }
+        _ => error.to_string(),
+    }
 }
 
 /// Apply the same SQL subset check and row comparison as ordinary probes.
@@ -581,7 +584,7 @@ fn check_data_tests(
         let query = std::panic::catch_unwind(|| sql::ProbeQuery::parse(sql))
             .map_err(|_| format!("{id}: the query is outside the verified SQL subset"))?;
         let (_, mut rows) = sql::probe_rows(query, sql, &json!([]), &tables, &json!({}), false)
-            .map_err(|error| format!("{id}: {error}"))?;
+            .map_err(|error| format!("{id}: {}", sqlite_error(error)))?;
         let kinds = columns.as_array().ok_or("missing result columns")?;
         for row in &mut rows {
             for (index, column) in kinds.iter().enumerate() {

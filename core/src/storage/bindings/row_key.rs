@@ -365,7 +365,7 @@ fn tuple_key(
     part: &dyn Fn(usize, Vec<String>, Option<String>, &mut Fetch) -> Result<RowKeyPart>,
     fetch: &mut Fetch,
 ) -> Result<Option<RowKey>> {
-    use crate::recoverability::{term, Term};
+    use crate::semantic_plan::subject::{term, Term};
     let mut groups: BTreeMap<CellId, BTreeMap<String, usize>> = BTreeMap::new();
     for (index, (_, metric)) in members.iter().enumerate() {
         if let Term::Project { parent, role } = term(metric, fetch)? {
@@ -380,7 +380,7 @@ fn tuple_key(
     }
     let fixed = match crate::semantic_plan::evaluation::Evaluator::filter_test(*domain, fetch)? {
         Some((_, test)) if matches!(test.bound.logical_node(), Some(Node::Literal { .. })) => {
-            match crate::recoverability::term(&test.subject, fetch)? {
+            match crate::semantic_plan::subject::term(&test.subject, fetch)? {
                 Term::Project { parent, role } => match *parent {
                     Term::Leaf(parent) => Some((parent, role)),
                     _ => None,
@@ -437,7 +437,8 @@ fn branch_key(
     part: &dyn Fn(usize, Vec<String>, Option<String>, &mut Fetch) -> Result<RowKeyPart>,
     fetch: &mut Fetch,
 ) -> Result<Option<RowKey>> {
-    use crate::recoverability::{bases, branch_keys, term, Term};
+    use crate::recoverability::{bases, branch_keys};
+    use crate::semantic_plan::subject::{term, Term};
     let Some(bases) = bases(dtype)? else {
         return Ok(None);
     };

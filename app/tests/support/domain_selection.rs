@@ -255,11 +255,18 @@ fn d5_import_diagnostic_sites_move_and_reopen_without_changing_scope_identity() 
 #[test]
 fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua() {
     let base = format!(
-        "{DOMAINS}local extra=tq.namespace('extra');A:with_namespace(extra).value=1;return true"
+        "{DOMAINS}
+local extra=tq.namespace('extra')
+A:with_namespace(extra).value=1
+Bot:declare('id',tq.Integer,{{inverse=true}})
+local data=tq.catalog{{schema=Bot,rows={{{{id=7}}}}}}
+data.id=Bot.id
+tq.namespace('tables').BOTS=data
+return true"
     );
     let empty = "return true";
     let narrow="local core=tq.namespace('core');local extra=tq.namespace('extra');core.Bot:with_namespace(extra).value='bot';return true";
-    let consumer="local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.Bot:with_namespace(out).chosen=core.Bot.value;return true";
+    let consumer="local core=tq.namespace('core');tq.use('extra');local out=tq.namespace('out');core.Bot:with_namespace(out).chosen=core.Bot.value;return core.Bot:with_namespace(out)";
     let model = Model::new(&[
         (
             "demo/model.lua",
@@ -283,6 +290,40 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
                 })),
         "missing exact name-family subscription: {before}"
     );
+    // The initial cold build has exactly the files left by the later deletion.
+    // Read the actual saved consumer at each step, including while the narrow
+    // declaration is selected, so stale answers cannot match by accident.
+    let snapshot = |provider: &str, expected: Value| {
+        let params = json!({
+            "textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join("demo/consumer.lua"))},
+            "position":{"line":0,"character":consumer.rfind("value").unwrap() + 2}
+        });
+        let definition = model.rpc("textDocument/definition", params.clone());
+        assert_eq!(
+            definition["uri"],
+            typeql_lsp::platform::file_uri(&model.0.join(provider)),
+            "{definition}"
+        );
+        let hover = model.rpc("textDocument/hover", params.clone());
+        let file = provider.strip_prefix("demo/").unwrap();
+        assert!(hover["contents"]["value"].as_str().is_some_and(|s| s.contains(file)), "{hover}");
+        let completion = model.rpc("textDocument/completion", params);
+        let item = completion["items"].as_array().unwrap().iter()
+            .find(|item| item["label"] == "value")
+            .unwrap_or_else(|| panic!("{completion}"));
+        assert!(
+            item["documentation"]["value"].as_str().is_some_and(|s| s.contains(file)),
+            "{item}"
+        );
+        let query = aggregate_sql(&model, "demo/consumer.lua");
+        let fixture = json!({"tables":[],"queries":[{
+            "name":"chosen","sql":query["sql"],"parameters":query["parameters"],
+            "expected":[{"chosen":expected}]
+        }]});
+        assert_eq!(sql_execution::check(&fixture, false), 1);
+        json!([definition, hover, item, query["sql"], query["parameters"], query["result_columns"]])
+    };
+    let cold = snapshot("demo/base.lua", json!(1));
     let added = model.save("demo/extra.lua", narrow);
     assert_eq!(added["errors"], json!([]), "{added}");
     assert_eq!(metric_cells(&added, "extra", "value").len(), 2);
@@ -291,12 +332,19 @@ fn d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_
         before["formula"]["inputs"][1],
         selected["formula"]["inputs"][1]
     );
+    assert_ne!(snapshot("demo/extra.lua", json!("bot")), cold);
     let removed = model.save("demo/extra.lua", empty);
     assert_eq!(removed["errors"], json!([]), "{removed}");
     assert_eq!(
         metric(&first, "out", "chosen"),
         metric(&removed, "out", "chosen")
     );
+    assert_eq!(snapshot("demo/base.lua", json!(1)), cold);
+    assert!(model.command(&["owner", "stop"]).status.success());
+    let reopened = model.rebuild();
+    assert_eq!(reopened["errors"], json!([]), "{reopened}");
+    assert_eq!(metric(&reopened, "out", "chosen"), metric(&first, "out", "chosen"));
+    assert_eq!(snapshot("demo/base.lua", json!(1)), cold);
     let repaired = model.save("demo/extra.lua", narrow);
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
     assert_eq!(
@@ -345,6 +393,56 @@ fn d7_hover_completion_definition_and_execution_share_domain_selection() {
         declaration["result"]["type"],
         read_metric(&model, &report, "out", "chosen")["result"]["type"]
     );
+}
+
+#[test]
+fn d7_completion_and_display_use_the_observation_of_the_same_metric_only() {
+    let source = r#"
+local n=tq.namespace("contacts")
+tq.use(n)
+tq.set_default_namespace(n)
+n.User=tq.dimension()
+n.User:declare("email",tq.String|nil)
+n.User:declare("phone",tq.String|nil)
+n.Verified=n.User.email:defined()
+local read=n.Verified.email
+return n.Verified
+"#;
+    let file = "demo/model.lua";
+    let model = Model::new(&[(file, source)]);
+    let report = model.rebuild();
+    assert_errors(&report, &[]);
+    let prefix = "local read=n.Verified.";
+    let line = source
+        .lines()
+        .position(|line| line.starts_with(prefix))
+        .unwrap();
+    let completion = model.rpc(
+        "textDocument/completion",
+        json!({
+            "textDocument":{"uri":typeql_lsp::platform::file_uri(&model.0.join(file))},
+            "position":{"line":line,"character":prefix.len()}
+        }),
+    );
+    let shown = display(&model, file);
+    for (name, ty, nullable) in [("email", "String", false), ("phone", "Null | String", true)] {
+        let item = completion["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["label"] == name)
+            .unwrap_or_else(|| panic!("missing {name}: {completion}"));
+        assert_eq!(item["detail"], format!("{ty} · full · contacts.{name}"));
+        let column = shown["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|column| column["name"] == name)
+            .unwrap();
+        assert_eq!(column["binding"]["cell"], metric(&report, "contacts", name));
+        assert_eq!(column["type"]["name"], ty);
+        assert_eq!(column["nullable"], nullable);
+    }
 }
 
 #[test]
@@ -594,35 +692,43 @@ return true
     ]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{first}");
-    let mut selected = Vec::new();
-    for (file, name, value) in [
-        ("demo/wide.lua", "wide", 1),
-        ("demo/narrow.lua", "narrow", 2),
-    ] {
-        let inspect = display(&model, file);
-        let column = inspect["columns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|column| column["name"] == "value")
-            .unwrap();
-        let member = selected_read(&model, &first, name);
-        assert_eq!(
-            member["formula"]["inputs"][1]["Cell"], column["binding"]["cell"],
-            "{member}"
-        );
-        assert_eq!(column["applicability"], "full");
-        selected.push(column["binding"]["cell"].as_str().unwrap().to_owned());
-        let query = aggregate_sql(&model, file);
-        let fixture = json!({"tables":[],"queries":[{"name":name,"sql":query["sql"],"parameters":query["parameters"],
-            "expected":[{"id":1,"value":value},{"id":2,"value":value}]}]});
-        assert_eq!(sql_execution::check(&fixture, false), 1);
-    }
-    assert_ne!(selected[0], selected[1]);
-    let mut both = metric_cells(&first, "slots", "value");
-    both.sort();
-    selected.sort();
-    assert_eq!(selected, both);
+    let check_selection = |report: &Value| {
+        let mut selected = Vec::new();
+        let mut queries = Vec::new();
+        for (file, name, value) in [
+            ("demo/wide.lua", "wide", 1),
+            ("demo/narrow.lua", "narrow", 2),
+        ] {
+            let inspect = display(&model, file);
+            let column = inspect["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|column| column["name"] == "value")
+                .unwrap();
+            let member = selected_read(&model, report, name);
+            assert_eq!(
+                member["formula"]["inputs"][1]["Cell"], column["binding"]["cell"],
+                "{member}"
+            );
+            assert_eq!(column["applicability"], "full");
+            selected.push(column["binding"]["cell"].as_str().unwrap().to_owned());
+            let query = aggregate_sql(&model, file);
+            let fixture = json!({"tables":[],"queries":[{"name":name,"sql":query["sql"],"parameters":query["parameters"],
+                "expected":[{"id":1,"value":value},{"id":2,"value":value}]}]});
+            assert_eq!(sql_execution::check(&fixture, false), 1);
+            queries.push(json!([
+                column["binding"]["cell"], query["sql"], query["parameters"], query["result_columns"]
+            ]));
+        }
+        assert_ne!(selected[0], selected[1]);
+        let mut both = metric_cells(report, "slots", "value");
+        both.sort();
+        selected.sort();
+        assert_eq!(selected, both);
+        queries
+    };
+    let cold = check_selection(&first);
 
     let required = provider.replace("'email', tq.String | nil", "'email', tq.String");
     let duplicate = model.save("demo/provider.lua", &required);
@@ -645,6 +751,7 @@ return true
         metric_cells(&first, "slots", "value"),
         metric_cells(&restored, "slots", "value")
     );
+    assert_eq!(check_selection(&restored), cold);
 }
 
 #[test]

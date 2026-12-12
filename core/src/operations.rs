@@ -445,9 +445,9 @@ impl<'a> SqlCall<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum SqlSyntax {
+pub(crate) enum ScalarOp {
     Function,
-    /// A checked conversion by a function of the dialect.
+    /// A checked conversion using the named operation.
     Conversion,
     /// A number shown as text.
     NumberText,
@@ -455,13 +455,13 @@ pub(crate) enum SqlSyntax {
     Text,
     /// Whether a key is Unit.
     IsUnit,
-    /// A value carried as `VARIANT`.
+    /// A value with a dynamic carrier.
     Variant,
     /// The name of the physical type of a value.
     TypeName,
     /// Whether a value is a product.
     IsProduct,
-    Cast(crate::model::PhysicalType),
+    Cast(crate::scalar::ScalarKind),
     Parse(crate::sets::TextParser),
     TryText(crate::sets::TextParser),
     ConvertTimezone,
@@ -477,7 +477,7 @@ pub(crate) enum SqlSyntax {
 macro_rules! builtins {
     (
         methods { $($method:ident => $name:literal, $evaluation:expr, $display:expr $(, $construction:expr)?;)* }
-        scalar { $($scalar:ident => $call:expr, $result:literal, $min:expr, $max:expr, $syntax:expr;)* }
+        scalar { $($scalar:ident => $call:expr, $result:literal, $min:expr, $max:expr, $op:expr;)* }
     ) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
         pub(crate) enum Method { $(#[serde(rename = $name)] $method,)* }
@@ -522,9 +522,9 @@ macro_rules! builtins {
                     $(Self::$scalar => ($call, $result, $min, $max),)*
                 }
             }
-            pub(crate) fn syntax(self) -> SqlSyntax {
+            pub(crate) fn operation(self) -> ScalarOp {
                 match self {
-                    $(Self::$scalar => $syntax,)*
+                    $(Self::$scalar => $op,)*
                 }
             }
         }
@@ -608,51 +608,51 @@ builtins! {
         InMonths => "in_months", Basic(Special), None;
     }
     scalar {
-        Round => "round", "Number", 1, 2, SqlSyntax::Function;
-        Lower => "lower", "String", 1, 1, SqlSyntax::Function;
-        Upper => "upper", "String", 1, 1, SqlSyntax::Function;
-        Trim => "trim", "String", 1, 1, SqlSyntax::Function;
-        Floor => "floor", "Number", 1, 1, SqlSyntax::Function;
-        Ceil => "ceil", "Number", 1, 1, SqlSyntax::Function;
-        Abs => "abs", "Number", 1, 1, SqlSyntax::Function;
-        Substring => "substring", "String", 2, 3, SqlSyntax::Function;
-        RegexpLike => "regexp_like", "Bool", 2, 3, SqlSyntax::Function;
-        SplitPart => "split_part", "String", 3, 3, SqlSyntax::Function;
-        Contains => "contains", "Bool", 2, 2, SqlSyntax::Function;
-        CastString => "cast_string", "String", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Text);
-        NumberText => "number_text", "String", 1, 1, SqlSyntax::NumberText;
-        ToVarchar => "to_varchar", "String", 1, 2, SqlSyntax::Text;
-        ToNumber => "to_number", "Number", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::Number);
-        YearNumber => "year_number", "Number", 1, 1, SqlSyntax::Function;
-        CastNumber => "cast_number", "Number", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Decimal);
-        CastBoolean => "cast_boolean", "Bool", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Bool);
-        ParseBoolean => "parse_boolean", "Bool", 1, 1, SqlSyntax::Parse(crate::sets::TextParser::Bool);
-        CastDate => "cast_date", "Date", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Date);
-        CastTime => "cast_time", "TimeOfDay", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Time);
-        CastTimestamp => "cast_timestamp", "Time", 1, 1, SqlSyntax::Cast(crate::model::PhysicalType::Timestamp);
-        ToDate => "to_date", "Date", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::Date);
-        TryDateText => "try_date_text", "Date", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Date);
-        TryTimeText => "try_time_text", "TimeOfDay", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::TimeOfDay);
-        TryTimestampText => "try_timestamp_text", "Time", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Time);
-        TryBooleanText => "try_boolean_text", "Bool", 1, 1, SqlSyntax::TryText(crate::sets::TextParser::Bool);
-        ToTime => "to_time", "TimeOfDay", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::TimeOfDay);
-        ToDouble => "to_double", "Number", 1, 1, SqlSyntax::Conversion;
-        ToTimestampTz => "to_timestamp_tz", "Time", 1, 1, SqlSyntax::Conversion;
-        IsUnitKey => "is_unit_key", "Bool", 1, 1, SqlSyntax::IsUnit;
-        ToVariant => "to_variant", "", 1, 1, SqlSyntax::Variant;
-        TypeOf => "typeof", "String", 1, 1, SqlSyntax::TypeName;
-        IsArray => "is_array", "Bool", 1, 1, SqlSyntax::IsProduct;
-        Mod => "mod", "Number", 2, 2, SqlSyntax::Function;
-        Hour => "hour", "Number", 1, 1, SqlSyntax::Function;
-        ToTimestamp => "to_timestamp", "Time", 1, 2, SqlSyntax::Parse(crate::sets::TextParser::Time);
-        ConvertTimezone => "convert_timezone", "Time", 2, 2, SqlSyntax::ConvertTimezone;
-        Tuple => "tuple", "", 1, usize::MAX, SqlSyntax::Tuple;
-        FactKey => crate::model::FACT_KEY, "", 1, 1, SqlSyntax::FactKey;
-        UtcDate => "utc_date", "Time", 1, 1, SqlSyntax::UtcDate;
-        UtcWeek => "utc_week", "Time", 1, 1, SqlSyntax::UtcWeek;
-        AddSeconds => "add_elapsed_seconds", "Time", 2, 2, SqlSyntax::AddSeconds;
-        AddMonths => "add_calendar_months", "Time", 2, 2, SqlSyntax::AddMonths;
-        ElapsedSeconds => "elapsed_seconds", "Number", 2, 2, SqlSyntax::ElapsedSeconds;
+        Round => "round", "Number", 1, 2, ScalarOp::Function;
+        Lower => "lower", "String", 1, 1, ScalarOp::Function;
+        Upper => "upper", "String", 1, 1, ScalarOp::Function;
+        Trim => "trim", "String", 1, 1, ScalarOp::Function;
+        Floor => "floor", "Number", 1, 1, ScalarOp::Function;
+        Ceil => "ceil", "Number", 1, 1, ScalarOp::Function;
+        Abs => "abs", "Number", 1, 1, ScalarOp::Function;
+        Substring => "substring", "String", 2, 3, ScalarOp::Function;
+        RegexpLike => "regexp_like", "Bool", 2, 3, ScalarOp::Function;
+        SplitPart => "split_part", "String", 3, 3, ScalarOp::Function;
+        Contains => "contains", "Bool", 2, 2, ScalarOp::Function;
+        CastString => "cast_string", "String", 1, 1, ScalarOp::Cast(crate::scalar::ScalarKind::Text);
+        NumberText => "number_text", "String", 1, 1, ScalarOp::NumberText;
+        ToVarchar => "to_varchar", "String", 1, 2, ScalarOp::Text;
+        ToNumber => "to_number", "Number", 1, 2, ScalarOp::Parse(crate::sets::TextParser::Number);
+        YearNumber => "year_number", "Number", 1, 1, ScalarOp::Function;
+        CastNumber => "cast_number", "Number", 1, 1, ScalarOp::Cast(crate::scalar::ScalarKind::Decimal);
+        CastBoolean => "cast_boolean", "Bool", 1, 1, ScalarOp::Cast(crate::scalar::ScalarKind::Bool);
+        ParseBoolean => "parse_boolean", "Bool", 1, 1, ScalarOp::Parse(crate::sets::TextParser::Bool);
+        CastDate => "cast_date", "Date", 1, 1, ScalarOp::Cast(crate::scalar::ScalarKind::Date);
+        CastTime => "cast_time", "TimeOfDay", 1, 1, ScalarOp::Cast(crate::scalar::ScalarKind::Time);
+        CastTimestamp => "cast_timestamp", "Time", 1, 1, ScalarOp::Cast(crate::scalar::ScalarKind::Timestamp);
+        ToDate => "to_date", "Date", 1, 2, ScalarOp::Parse(crate::sets::TextParser::Date);
+        TryDateText => "try_date_text", "Date", 1, 1, ScalarOp::TryText(crate::sets::TextParser::Date);
+        TryTimeText => "try_time_text", "TimeOfDay", 1, 1, ScalarOp::TryText(crate::sets::TextParser::TimeOfDay);
+        TryTimestampText => "try_timestamp_text", "Time", 1, 1, ScalarOp::TryText(crate::sets::TextParser::Time);
+        TryBooleanText => "try_boolean_text", "Bool", 1, 1, ScalarOp::TryText(crate::sets::TextParser::Bool);
+        ToTime => "to_time", "TimeOfDay", 1, 2, ScalarOp::Parse(crate::sets::TextParser::TimeOfDay);
+        ToDouble => "to_double", "Number", 1, 1, ScalarOp::Conversion;
+        ToTimestampTz => "to_timestamp_tz", "Time", 1, 1, ScalarOp::Conversion;
+        IsUnitKey => "is_unit_key", "Bool", 1, 1, ScalarOp::IsUnit;
+        ToVariant => "to_variant", "", 1, 1, ScalarOp::Variant;
+        TypeOf => "typeof", "String", 1, 1, ScalarOp::TypeName;
+        IsArray => "is_array", "Bool", 1, 1, ScalarOp::IsProduct;
+        Mod => "mod", "Number", 2, 2, ScalarOp::Function;
+        Hour => "hour", "Number", 1, 1, ScalarOp::Function;
+        ToTimestamp => "to_timestamp", "Time", 1, 2, ScalarOp::Parse(crate::sets::TextParser::Time);
+        ConvertTimezone => "convert_timezone", "Time", 2, 2, ScalarOp::ConvertTimezone;
+        Tuple => "tuple", "", 1, usize::MAX, ScalarOp::Tuple;
+        FactKey => crate::model::FACT_KEY, "", 1, 1, ScalarOp::FactKey;
+        UtcDate => "utc_date", "Time", 1, 1, ScalarOp::UtcDate;
+        UtcWeek => "utc_week", "Time", 1, 1, ScalarOp::UtcWeek;
+        AddSeconds => "add_elapsed_seconds", "Time", 2, 2, ScalarOp::AddSeconds;
+        AddMonths => "add_calendar_months", "Time", 2, 2, ScalarOp::AddMonths;
+        ElapsedSeconds => "elapsed_seconds", "Number", 2, 2, ScalarOp::ElapsedSeconds;
     }
 }
 

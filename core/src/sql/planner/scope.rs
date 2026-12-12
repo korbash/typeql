@@ -369,7 +369,7 @@ impl Premises {
 /// The pairs of a product carry the facts of the parts of all their roles.
 #[derive(Clone, PartialEq)]
 pub(super) struct Part {
-    pub facts: Vec<(crate::recoverability::Term, crate::semantic_plan::Type)>,
+    pub facts: Vec<(crate::semantic_plan::subject::Term, crate::semantic_plan::Type)>,
     pub population: Option<crate::semantic_plan::evaluation::PartPopulation>,
 }
 

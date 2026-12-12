@@ -394,14 +394,8 @@ pub(in crate::sql) fn read(
     untrusted.null_keys = false;
     let mut population = rows.population(table)?;
     for predicate in filters {
-        let test = super::equations::independent(
-            store,
-            table,
-            &mut rows,
-            &Default::default(),
-            *predicate,
-        )?
-        .ok_or_else(|| absent("нет независимого условия принадлежности подмножеству"))?;
+        let test = super::equations::independent(store, table, &mut rows, *predicate)?
+            .ok_or_else(|| absent("нет независимого условия принадлежности подмножеству"))?;
         population = rows.cells.put(CellFormula {
             operation: Operation::Call {
                 method: Method::Filter,
@@ -411,21 +405,16 @@ pub(in crate::sql) fn read(
         })?;
     }
     // Never compare display encodings of facts, tuples, Unit or variants.
-    if key_slot.is_some() || slot.is_some() {
-        let selection = table.representation.selection.cell(store)?;
-        for (label, metric) in crate::storage::bindings::columns(store, &selection)? {
-            if [key_slot, slot].contains(&Some(label.as_str())) {
-                let crate::semantic_plan::values::StaticType::Metric(ty) =
-                    store.require_result(&metric)?.r#type
-                else {
-                    return Err(absent("нет типа хранимой метрики"));
-                };
-                if untrusted_type(&ty.result)?.1 != crate::data_tests::ReadAs::Carrier {
-                    return Err(absent(
-                        "значение не имеет независимого скалярного представления",
-                    ));
-                }
-            }
+    for name in [key_slot, slot].into_iter().flatten() {
+        let equation = table
+            .equations
+            .iter()
+            .find(|eq| eq.label == name)
+            .ok_or_else(|| absent("нет уравнения для сравнения"))?;
+        if !table.scalar(equation)? {
+            return Err(absent(
+                "значение не имеет независимого скалярного представления",
+            ));
         }
     }
     let mut fields = Vec::new();

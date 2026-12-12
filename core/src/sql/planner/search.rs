@@ -3,7 +3,11 @@
 //! reveal the remaining choices, shared operations and hidden key reads.
 //! All open branches have the safe lower bound zero. Break ties in FIFO
 //! order, expanding the most constrained newly observed choices first.
-use super::{reuse::Plan, Failure, Result, Store};
+use super::{
+    context::{Alternatives, ChoiceKey},
+    reuse::Plan,
+    Attempt, Failure, Request, Result,
+};
 use crate::interrupt::{self, SEARCH_TIMEOUT};
 use crate::statistics::{
     cost::{ComparisonMode, PlanCost},
@@ -11,7 +15,6 @@ use crate::statistics::{
 };
 use crate::CoreError;
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, VecDeque},
     mem::size_of,
     rc::Rc,
@@ -24,24 +27,27 @@ pub(super) const MAX_RETAINED_BYTES: usize = 64 << 20;
 const MEMORY: &str = "physical search memory";
 const SCOPE: &str = "One compatible recovery per population and one choice per record. Whole grouped stages, stored formulas or their inputs, enumerators and field suppliers. Normalized operations are charged once per shared execution.";
 
+pub(super) fn effective_budget_ms(requested: u64) -> u64 {
+    requested.min(MAX_BUDGET_MS)
+}
 pub(super) fn deadline(started: Instant, budget_ms: u64) -> Instant {
-    let budget = Duration::from_millis(budget_ms.min(MAX_BUDGET_MS));
+    let budget = Duration::from_millis(effective_budget_ms(budget_ms));
     // Admission and final SQL printing are outside the improvement deadline.
     started + budget - (budget / 10).min(Duration::from_millis(50))
 }
 
 #[derive(Clone, Debug)]
 struct Step {
-    key: Rc<str>,
-    count: usize,
+    key: Rc<ChoiceKey>,
+    variants: Rc<Alternatives>,
     selected: usize,
 }
 
 #[derive(Default)]
-struct Trial {
+pub(super) struct Trial {
     path: Vec<Step>,
     fixed: usize,
-    by_key: BTreeMap<Rc<str>, usize>,
+    by_key: BTreeMap<Rc<ChoiceKey>, usize>,
     bytes: usize,
     misses: u64,
     exclusions: Exclusions,
@@ -62,92 +68,62 @@ impl Trial {
         }
     }
 
-    fn choose(&mut self, key: String, count: usize) -> std::result::Result<usize, CoreError> {
-        if count == 0 {
+    pub(super) fn choose(
+        &mut self,
+        key: ChoiceKey,
+        variants: Alternatives,
+    ) -> std::result::Result<usize, CoreError> {
+        interrupt::check()?;
+        if variants.len() == 0 {
             return Err(CoreError::Invalid("no eligible implementation".into()));
         }
-        if let Some(&i) = self.by_key.get(key.as_str()) {
+        if let Some(&i) = self.by_key.get(&key) {
             let previous = &self.path[i];
-            if previous.count != count {
-                return Err(CoreError::Internal(format!(
-                    "inconsistent physical alternatives for {key}"
-                )));
+            if *previous.variants == variants {
+                return Ok(previous.selected);
             }
-            return Ok(previous.selected);
+            // A previous decision may already have contributed dependencies.
+            // Restart from its prerequisites, never reinterpret its ordinal.
+            for step in self.path.drain(i..) {
+                self.by_key.remove(&step.key);
+            }
+            self.fixed = self.fixed.min(i);
+            self.bytes = path_bytes(&self.path);
+            return Err(CoreError::Limit(REBUILD.into()));
         }
-        if count == 1 {
-            return Ok(0);
-        }
-        self.bytes = self.bytes.saturating_add(step_bytes(&key));
+        self.bytes = self
+            .bytes
+            .saturating_add(step_bytes(&key))
+            .saturating_add(variants.bytes());
         if self.bytes > MAX_QUEUE_BYTES {
             return Err(CoreError::Limit(MEMORY.into()));
         }
-        let key = Rc::<str>::from(key);
+        let key = Rc::new(key);
         self.by_key.insert(key.clone(), self.path.len());
         self.path.push(Step {
             key,
-            count,
+            variants: Rc::new(variants),
             selected: 0,
         });
         Ok(0)
     }
-}
-
-// One trial covers demand collection, growing inverse-key demand, and
-// translation. Nested requests and unwinding restore the caller's trial.
-thread_local! {
-    static TRIAL: RefCell<Option<Trial>> = const { RefCell::new(None) };
-}
-
-fn with_trial<T>(trial: Trial, f: impl FnOnce() -> T) -> (Trial, T) {
-    struct Reset(Option<Trial>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            TRIAL.set(self.0.take());
-        }
+    pub(super) fn misses(&mut self, count: u64) {
+        self.misses = self.misses.saturating_add(count);
     }
-    let _reset = Reset(TRIAL.replace(Some(trial)));
-    let result = f();
-    (TRIAL.take().unwrap(), result)
-}
-
-pub(super) fn active() -> bool {
-    TRIAL.with_borrow(Option::is_some)
-}
-
-pub(super) fn choose_for(key: String, count: usize) -> std::result::Result<usize, CoreError> {
-    interrupt::check()?;
-    TRIAL.with_borrow_mut(|current| current.as_mut().expect("active search").choose(key, count))
-}
-
-pub(super) fn incomplete_demand() {
-    misses(1);
-}
-
-pub(super) fn misses(count: u64) {
-    if count > 0 {
-        TRIAL.with_borrow_mut(|current| {
-            if let Some(trial) = current {
-                trial.misses = trial.misses.saturating_add(count);
-            }
-        });
+    pub(super) fn excluded_lag(&mut self, table: &str) {
+        self.exclusions.add("freshness", table);
     }
 }
 
-pub(crate) fn excluded_lag(table: &str) {
-    TRIAL.with_borrow_mut(|current| {
-        if let Some(trial) = current {
-            trial.exclusions.add("freshness", table);
-        }
-    });
-}
-
-fn step_bytes(key: &str) -> usize {
-    key.len() + size_of::<Step>() * 2 + size_of::<usize>() * 10
+const REBUILD: &str = "physical alternatives changed";
+fn step_bytes(key: &ChoiceKey) -> usize {
+    key.bytes() + size_of::<Step>() * 2 + size_of::<usize>() * 10
 }
 
 fn path_bytes(path: &[Step]) -> usize {
-    path.iter().map(|step| step_bytes(&step.key)).sum()
+    path.iter()
+        .map(|step| step_bytes(&step.key) + step.variants.bytes())
+        .sum()
 }
 
 /// Each unseen completion first differs at exactly one new decision.
@@ -162,8 +138,10 @@ struct Branches {
 
 impl Branches {
     fn new(trial: Trial) -> Self {
-        let mut pivots = (trial.fixed..trial.path.len()).collect::<Vec<_>>();
-        pivots.sort_unstable_by_key(|&i| std::cmp::Reverse((trial.path[i].count, i)));
+        let mut pivots = (trial.fixed..trial.path.len())
+            .filter(|&i| trial.path[i].variants.len() > 1)
+            .collect::<Vec<_>>();
+        pivots.sort_unstable_by_key(|&i| std::cmp::Reverse((trial.path[i].variants.len(), i)));
         Self {
             path: trial.path,
             pivots,
@@ -177,7 +155,7 @@ impl Branches {
         let mut prefix = self.path[..=i].to_vec();
         prefix[i].selected = self.next;
         self.next += 1;
-        if self.next == prefix[i].count {
+        if self.next == prefix[i].variants.len() {
             self.pivots.pop();
             self.next = 1;
         }
@@ -196,12 +174,16 @@ struct Frontier {
 
 impl Frontier {
     fn expand(&mut self, trial: Trial) -> bool {
-        if trial.fixed == trial.path.len() {
+        let new = trial.path[trial.fixed..]
+            .iter()
+            .filter(|s| s.variants.len() > 1)
+            .count();
+        if new == 0 {
             return true;
         }
-        self.expanded += trial.path.len() - trial.fixed;
+        self.expanded += new;
         for choice in &trial.path[trial.fixed..] {
-            self.pending = self.pending.saturating_add(choice.count - 1);
+            self.pending = self.pending.saturating_add(choice.variants.len() - 1);
         }
         let branches = Branches::new(trial);
         if self.bytes + branches.bytes > MAX_QUEUE_BYTES {
@@ -273,7 +255,7 @@ impl Exclusions {
 struct Candidate {
     plan: Plan,
     cost: PlanCost,
-    recipe: Vec<(Rc<str>, usize)>,
+    recipe: Vec<(Rc<ChoiceKey>, usize)>,
 }
 
 impl Candidate {
@@ -312,6 +294,7 @@ impl Ranking {
     fn insert(&mut self, plan: Plan, cost: PlanCost, path: &[Step]) {
         let mut recipe = path
             .iter()
+            .filter(|step| step.variants.len() > 1)
             .map(|step| (step.key.clone(), step.selected))
             .collect::<Vec<_>>();
         recipe.sort_unstable();
@@ -387,12 +370,16 @@ fn elapsed_us(started: Instant) -> u64 {
 }
 
 pub(super) fn plan(
-    store: &Store,
-    started: Instant,
-    budget_ms: u64,
-    mut attempt: impl FnMut() -> Result<Plan>,
+    request: Request<'_>,
+    mut attempt: impl FnMut(&Attempt<'_>) -> Result<Plan>,
 ) -> Result<Plan> {
-    let deadline = deadline(started, budget_ms);
+    let Request {
+        store,
+        started,
+        budget_ms,
+        deadline,
+        ..
+    } = request;
     let mut ranking = Ranking::new();
     let mut frontier = Frontier::default();
     let mut exclusions = Exclusions::default();
@@ -403,24 +390,29 @@ pub(super) fn plan(
     let stop_reason = loop {
         interrupt::check()?;
         attempts += 1;
-        let (mut observed, outcome) = with_trial(trial, || {
-            interrupt::with_search_deadline(deadline, || {
-                interrupt::check()?;
-                crate::sql::relation::with_interning(|| {
-                    // Normalization includes SQL printer preflight. Never keep
-                    // a partially built or unpriced alternative as fallback.
-                    let plan = attempt()?;
-                    let cost = plan.relation.cost(store)?;
-                    Ok((plan, cost))
-                })
+        let context = Attempt::new(request, Some(trial));
+        let outcome = interrupt::with_search_deadline(deadline, || {
+            interrupt::check()?;
+            crate::sql::relation::with_interning(|| {
+                // Normalization includes SQL printer preflight. Never keep
+                // a partially built or unpriced alternative as fallback.
+                let plan = attempt(&context)?;
+                let cost = plan.relation.cost(store)?;
+                Ok((plan, cost))
             })
         });
+        let mut observed = context.into_trial();
         // The improvement deadline is now out of scope. Mandatory
         // cancellation remains authoritative even if the trial timed out.
         interrupt::check()?;
         materialization_misses = materialization_misses.saturating_add(observed.misses);
         exclusions.merge(std::mem::take(&mut observed.exclusions));
         match outcome {
+            Err(Failure::Error(CoreError::Limit(message))) if message == REBUILD => {
+                observed.misses = 0;
+                trial = observed;
+                continue;
+            }
             Ok((plan, cost)) => {
                 if feasible == 0 {
                     first_us = elapsed_us(started);
@@ -500,7 +492,7 @@ pub(super) fn plan(
         cost,
         runner_up,
         exclusions: exclusions.0.into_values().collect(),
-        budget_ms: budget_ms.min(MAX_BUDGET_MS),
+        budget_ms,
         first_us,
         elapsed_us: elapsed_us(started),
         attempts,
@@ -518,8 +510,135 @@ pub(super) fn plan(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Store;
     use super::*;
     use std::collections::BTreeSet;
+    fn key(name: &str) -> ChoiceKey {
+        ChoiceKey::Enumerator(name.into())
+    }
+    fn variants(count: usize) -> Alternatives {
+        Alternatives::Reads((0..count).collect())
+    }
+    fn request(store: &Store, ms: u64) -> Request<'_> {
+        Request::new(store, Instant::now(), ms, Default::default())
+    }
+
+    #[test]
+    fn recipe_order_is_stable_across_all_six_families() {
+        use super::super::materializations::Want;
+        use crate::storage::CellId;
+        let cell = CellId::fixture("f");
+        let choices = [
+            (ChoiceKey::Enumerator("r".into()), variants(2)),
+            (ChoiceKey::Formula("r".into(), cell), Alternatives::Formula),
+            (
+                ChoiceKey::Group("p".into()),
+                Alternatives::Groups(vec!["r".into()], true),
+            ),
+            (ChoiceKey::Population("r".into(), "p".into()), variants(2)),
+            (
+                ChoiceKey::Stage("p".into()),
+                Alternatives::Stage {
+                    binding: "r".into(),
+                    image: "i".into(),
+                },
+            ),
+            (
+                ChoiceKey::Supplier("r".into(), Want::Cell(cell)),
+                variants(2),
+            ),
+            (
+                ChoiceKey::Supplier("r".into(), Want::Field("x".into())),
+                variants(2),
+            ),
+            (
+                ChoiceKey::Supplier("s".into(), Want::Cell(cell)),
+                variants(2),
+            ),
+        ];
+        assert!(choices.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let mut trial = Trial::default();
+        for (key, options) in choices {
+            assert_eq!(trial.choose(key, options).unwrap(), 0);
+        }
+        assert_eq!(trial.path.len(), 8);
+    }
+
+    #[test]
+    fn ordered_identities_are_verified_even_for_singletons_and_replayed_digits() {
+        for changed in [vec![3, 1], vec![1, 4], vec![1]] {
+            let mut first = Trial::default();
+            first.choose(key("fixed"), variants(2)).unwrap();
+            first
+                .choose(key("supplier"), Alternatives::Reads(vec![1, 3]))
+                .unwrap();
+            first.choose(key("dependent"), variants(2)).unwrap();
+            first.path[1].selected = 1;
+            let mut replay = Trial::new(first.path);
+            assert_eq!(
+                replay
+                    .choose(key("supplier"), Alternatives::Reads(vec![1, 3]))
+                    .unwrap(),
+                1
+            );
+            let mismatch = replay.choose(key("supplier"), Alternatives::Reads(changed));
+            assert!(matches!(mismatch,Err(CoreError::Limit(message)) if message==REBUILD));
+            assert_eq!(replay.path.len(), 1);
+        }
+        let mut trial = Trial::default();
+        trial
+            .choose(key("r"), Alternatives::Reads(vec![2]))
+            .unwrap();
+        assert!(trial
+            .choose(key("r"), Alternatives::Reads(vec![3]))
+            .is_err());
+    }
+
+    #[test]
+    fn changed_prerequisite_rebuilds_the_dependent_suffix_before_pricing() {
+        let store = Store::memory().unwrap();
+        let mut stale = true;
+        let mut priced = Vec::new();
+        let plan = plan(request(&store, 5000), |attempt| {
+            if std::mem::take(&mut stale) {
+                attempt.choose_read(key("r"), &[1, 2])?;
+                attempt.choose_read(key("dependent"), &[3, 4])?;
+            }
+            let options = [2, 1];
+            let supplier = attempt.choose_read(key("r"), &options)?;
+            priced.push(options[supplier]);
+            executable()
+        }).map_err(Failure::into_error).unwrap();
+        assert_eq!(priced, [2, 1]);
+        let report = plan.search.unwrap();
+        assert_eq!((report.attempts, report.feasible, report.expanded), (3, 2, 1));
+    }
+
+    #[test]
+    fn nested_and_cancelled_requests_do_not_inherit_the_outer_trial() {
+        let store = Store::memory().unwrap();
+        let mut digits = vec![];
+        let result = plan(request(&store, 5000), |outer| {
+            let digit = outer.choose(key("r"), variants(2))?;
+            digits.push(digit);
+            let mut inner_digits = vec![];
+            plan(request(&store, 5000), |inner| {
+                inner_digits.push(inner.choose(key("r"), variants(3))?);
+                executable()
+            })?;
+            assert_eq!(inner_digits, [0, 1, 2]);
+            let cancelled = interrupt::cancel_after(0, || outer.choose(key("unused"), variants(2)));
+            assert!(
+                matches!(cancelled,Err(CoreError::Limit(message)) if message==interrupt::CANCELLED)
+            );
+            assert_eq!(outer.choose(key("r"), variants(2))?, digit);
+            executable()
+        })
+        .map_err(Failure::into_error)
+        .unwrap();
+        assert_eq!(digits, [0, 1]);
+        assert_eq!(result.search.unwrap().feasible, 2);
+    }
 
     #[test]
     fn nine_binary_requirements_match_the_full_product_without_repeating_prefixes() {
@@ -527,19 +646,26 @@ mod tests {
         let mut trial = Trial::default();
         let mut reached = BTreeSet::new();
         loop {
-            let (attempt, mask) = with_trial(trial, || {
+            let mask = {
                 let mut mask = 0;
                 for property in 0..9 {
                     let key = format!("supplier:{property}");
-                    let index = choose_for(key.clone(), 2).unwrap();
+                    let index = trial
+                        .choose(ChoiceKey::Enumerator(key.clone()), variants(2))
+                        .unwrap();
                     // A second consumer of the same field adds no choice.
-                    assert_eq!(choose_for(key, 2).unwrap(), index);
+                    assert_eq!(
+                        trial
+                            .choose(ChoiceKey::Enumerator(key), variants(2))
+                            .unwrap(),
+                        index
+                    );
                     mask |= index << property;
                 }
                 mask
-            });
+            };
             assert!(reached.insert(mask));
-            assert!(frontier.expand(attempt));
+            assert!(frontier.expand(trial));
             let Some(next) = frontier.next() else { break };
             trial = next;
         }
@@ -547,7 +673,6 @@ mod tests {
         assert_eq!(frontier.expanded, 511);
         assert_eq!(frontier.pending, 0);
         assert_eq!(frontier.bytes, 0);
-        assert!(!active());
     }
 
     #[test]
@@ -556,17 +681,17 @@ mod tests {
         let mut trial = Trial::default();
         let mut reached = BTreeSet::new();
         loop {
-            let (attempt, solution) = with_trial(trial, || {
-                let source = choose_for("read".into(), 3).unwrap();
+            let solution = {
+                let source = trial.choose(key("read"), variants(3)).unwrap();
                 let input = match source {
                     0 => None,
-                    1 => Some(choose_for("lookup".into(), 2).unwrap()),
-                    _ => Some(choose_for("stage".into(), 3).unwrap()),
+                    1 => Some(trial.choose(key("lookup"), variants(2)).unwrap()),
+                    _ => Some(trial.choose(key("stage"), variants(3)).unwrap()),
                 };
                 (source, input)
-            });
+            };
             assert!(reached.insert(solution));
-            assert!(frontier.expand(attempt));
+            assert!(frontier.expand(trial));
             let Some(next) = frontier.next() else { break };
             trial = next;
         }
@@ -587,27 +712,24 @@ mod tests {
     fn one_large_choice_keeps_a_single_cursor_and_starts_with_the_smallest_branch() {
         let mut frontier = Frontier::default();
         let mut trial = Trial::default();
-        trial.choose("wide".into(), 1_000_000).unwrap();
-        trial.choose("narrow".into(), 2).unwrap();
+        trial.choose(key("wide"), variants(1_000_000)).unwrap();
+        trial.choose(key("narrow"), variants(2)).unwrap();
         assert!(frontier.expand(trial));
         assert_eq!(frontier.pending, 1_000_000);
         assert_eq!(frontier.queue.len(), 1);
         let mut next = frontier.next().unwrap();
-        assert_eq!(next.choose("wide".into(), 1_000_000).unwrap(), 0);
-        assert_eq!(next.choose("narrow".into(), 2).unwrap(), 1);
+        assert_eq!(next.choose(key("wide"), variants(1_000_000)).unwrap(), 0);
+        assert_eq!(next.choose(key("narrow"), variants(2)).unwrap(), 1);
         assert_eq!(frontier.pending, 999_999);
     }
 
     #[test]
     fn no_time_before_the_first_plan_is_not_proof_of_missing_storage() {
         let store = Store::memory().unwrap();
-        let result = plan(&store, Instant::now(), 0, || {
-            panic!("deadline already expired")
-        });
+        let result = plan(request(&store, 0), |_| panic!("deadline already expired"));
         assert!(
             matches!(result, Err(Failure::Error(CoreError::Invalid(message))) if message.starts_with("search_incomplete"))
         );
-        assert!(!active());
         interrupt::check().unwrap();
     }
 
@@ -626,8 +748,8 @@ mod tests {
     fn only_a_search_timeout_may_return_a_completed_candidate() {
         let store = Store::memory().unwrap();
         for completed in [1, 3] {
-            let result = plan(&store, Instant::now(), 5000, || {
-                if choose_for("read".into(), 5)? == completed {
+            let result = plan(request(&store, 5000), |context| {
+                if context.choose(key("read"), variants(5))? == completed {
                     return Err(CoreError::Limit(SEARCH_TIMEOUT.into()).into());
                 }
                 executable()
@@ -643,8 +765,8 @@ mod tests {
             assert_eq!(report.pending, 5 - completed);
             assert_eq!(report.runner_up.is_some(), completed > 1);
         }
-        let result = plan(&store, Instant::now(), 5000, || {
-            if choose_for("read".into(), 2)? == 1 {
+        let result = plan(request(&store, 5000), |context| {
+            if context.choose(key("read"), variants(2))? == 1 {
                 return Err(CoreError::Limit("mandatory".into()).into());
             }
             executable()
@@ -658,12 +780,12 @@ mod tests {
     fn retry_after_infeasible_branch_and_report_missing_demand() {
         let store = Store::memory().unwrap();
         for late in [false, true] {
-            let result = plan(&store, Instant::now(), 5000, || {
-                if choose_for("read".into(), 2)? == 0 {
+            let result = plan(request(&store, 5000), |context| {
+                if context.choose(key("read"), variants(2))? == 0 {
                     return Err(super::super::recoveries::cyclic_recovery());
                 }
                 if late {
-                    incomplete_demand();
+                    context.misses(1);
                 }
                 executable()
             })

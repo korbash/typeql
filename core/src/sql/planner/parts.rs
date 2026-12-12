@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use super::{scope::RowsId, Planner, Result};
 use crate::formula::ExpressionKind;
+use crate::semantic_plan::domains::Decision;
 use crate::semantic_plan::evaluation::Refinement;
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
@@ -178,7 +179,7 @@ impl Planner<'_> {
         if !branch.branch_types.has_type_bounds() {
             return Ok(false);
         }
-        let term = crate::recoverability::term(&cell, &mut self.fetch)?;
+        let term = crate::semantic_plan::subject::term(&cell, &mut self.fetch)?;
         Ok(self.rows(rows).branch_types.affects(&term))
     }
 
@@ -206,7 +207,7 @@ impl Planner<'_> {
             Some(rows) => {
                 let dtype = self.type_on_rows(cell, dtype, rows)?;
                 if !self.rows(rows).optional && self.rows(rows).branch_types.has_exclusions() {
-                    let term = crate::recoverability::term(cell, &mut self.fetch)?;
+                    let term = crate::semantic_plan::subject::term(cell, &mut self.fetch)?;
                     Ok(Some(self.rows(rows).branch_types.narrow(&term, dtype, |_| false)?))
                 } else {
                     Ok(Some(dtype))
@@ -305,10 +306,9 @@ impl Planner<'_> {
                 .literal(&true.into())?;
         let mut kept = Vec::new();
         for (branch, dtype) in branches.iter().zip(types) {
-            let decided = match dtype {
-                Some(dtype) if dtype.disjoint(&truth)? => Some(false),
-                Some(dtype) if dtype.subtype(&truth)? => Some(true),
-                _ => self.part_membership(formula, &branch.when, part, rows)?,
+            let decided = match Decision::selected(dtype.as_ref(), &truth)? {
+                Decision::Unknown => self.part_membership(formula, &branch.when, part, rows)?,
+                decision => decision.known(),
             };
             match decided {
                 Some(false) => {}
@@ -423,7 +423,7 @@ impl Planner<'_> {
         }
         // Recovery records describe the member populations without building
         // any selects. The engine decides membership in each of them.
-        let Some((_, recovery)) = self.store.selected_recovery(&key)? else {
+        let Some((_, recovery)) = self.attempt.recovery(&key)? else {
             return Ok(None);
         };
         if recovery.parts.is_empty() {

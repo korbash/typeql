@@ -20,7 +20,7 @@ mod description;
 pub use description::*;
 mod metrics;
 use metrics::metric_packet;
-pub(crate) use metrics::{metric_ambiguity, selection_binding};
+pub(crate) use metrics::selection_binding;
 
 #[derive(Clone)]
 pub struct PublishedModel {
@@ -701,7 +701,7 @@ fn schema_recoveries(
         let mut fetch = store.fetch();
         let mut names = |cell: &crate::storage::CellId| crate::module_graph::derivation::metric_name(store, cell);
         for formula in recovery.stored.iter().filter(|formula| formula.field.is_none()) {
-            let term = crate::recoverability::term(&formula.formula, &mut fetch)?;
+            let term = crate::semantic_plan::subject::term(&formula.formula, &mut fetch)?;
             let rendered = crate::recoverability::Deriver {
                 columns: &[],
                 fetch: &mut fetch,
@@ -762,7 +762,7 @@ fn schema_recoveries(
 fn direct_doc(store: &Store, cell: &crate::storage::CellId) -> Result<Option<String>, CoreError> {
     use crate::storage::cell_operation::Operation;
     let mut fetch = store.fetch();
-    let crate::recoverability::Term::Leaf(leaf) = crate::recoverability::term(cell, &mut fetch)?
+    let crate::semantic_plan::subject::Term::Leaf(leaf) = crate::semantic_plan::subject::term(cell, &mut fetch)?
     else {
         return Ok(None);
     };

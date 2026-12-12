@@ -13,7 +13,10 @@ use crate::semantic_plan::{
 };
 use crate::sql::data_tests::derived as sql;
 use crate::statistics::{Check, CheckKind, Counter, CounterSource, Evidence, Job, Unit};
-use crate::storage::bindings::columns;
+use crate::storage::bindings::{
+    constraints::{identity, ReadConstraint},
+    equations::Equation,
+};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -50,16 +53,15 @@ fn stage(store: &Store, metric: CellId) -> Result<Option<CheckKind>> {
 }
 
 struct Table<'a> {
-    binding: &'a str,
-    rep: &'a Representation,
+    rows: TestRelation<'a>,
     scan: String,
     derived: Option<CheckKind>,
-    measures: Vec<(String, CellId, CheckKind)>,
+    measures: Vec<(usize, CheckKind)>,
 }
 
 impl Table<'_> {
     fn is_base(&self) -> bool {
-        self.derived.is_none() && self.measures.is_empty() && !self.rep.optional
+        self.derived.is_none() && self.measures.is_empty() && !self.rows.representation.optional
     }
 }
 
@@ -79,13 +81,13 @@ fn declarations(
 fn record(
     store: &Store,
     batch: &mut Batch,
-    table: &Table<'_>,
+    table: &TestRelation<'_>,
     base: &BTreeMap<&str, &Table<'_>>,
     slot: Option<(&str, CellId)>,
     kind: CheckKind,
     comparison: Result<sql::Comparison>,
 ) -> Result<()> {
-    let mut inputs = batch::inputs(store, table.binding, table.rep)?;
+    let mut inputs = batch::inputs(store, table.binding, table.representation)?;
     let mut places = declarations(store, table.binding)?;
     let comparison = comparison.and_then(|query| {
         // Check the final plan too, including late reads introduced by
@@ -96,8 +98,12 @@ fn record(
                     "происхождение входа эталона не подтверждено".into(),
                 )
             })?;
-            inputs.extend(batch::inputs(store, input.binding, input.rep)?);
-            places.extend(declarations(store, input.binding)?);
+            inputs.extend(batch::inputs(
+                store,
+                input.rows.binding,
+                input.rows.representation,
+            )?);
+            places.extend(declarations(store, input.rows.binding)?);
         }
         Ok(query)
     });
@@ -121,15 +127,18 @@ fn record(
                 parameters: vec![],
             }
         }
+        Err(error @ CoreError::Read(crate::ReadFailure::SqlPlannerDefect { .. })) => {
+            return Err(error)
+        }
         Err(error) if error.invalidates_command() => return Err(error),
         Err(error) => Evidence::NoEvidence {
             reason: format!("Не удалось независимо пересчитать данные ({error})"),
         },
     };
     let guarantee = match slot {
-        Some((name, _)) => format!("{}.{name} совпадает с пересчётом по исходным фактам на однозначно сопоставленных ключах", table.rep.name),
-        None if table.rep.optional => format!("{} содержит только факты исходного множества, без повторов", table.rep.name),
-        None => format!("{} содержит каждый ключ исходного множества ровно один раз и не содержит других ключей", table.rep.name),
+        Some((name, _)) => format!("{}.{name} совпадает с пересчётом по исходным фактам на однозначно сопоставленных ключах", table.representation.name),
+        None if table.representation.optional => format!("{} содержит только факты исходного множества, без повторов", table.representation.name),
+        None => format!("{} содержит каждый ключ исходного множества ровно один раз и не содержит других ключей", table.representation.name),
     };
     batch.add_check(Check {
         id,
@@ -155,10 +164,7 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         let Contract::Representation(rep) = &physical.contract else {
             continue;
         };
-        let Some((database, name)) = rep.storage.table() else {
-            continue;
-        };
-        let scan = format!("{database}.{name}");
+        let scan = identity(rep)?;
         *counts.entry(scan.to_ascii_lowercase()).or_default() += 1;
         let domain = source::for_cell(&rep.domain.cell(store)?, &mut store.fetch())?;
         let derived = if domain.is_image()
@@ -174,15 +180,15 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
                 .is_none()
                 .then_some(CheckKind::Coverage)
         };
+        let rows = TestRelation::new(store, binding, rep)?;
         let mut measures = Vec::new();
-        for (label, metric) in columns(store, &rep.selection.cell(store)?)? {
-            if let Some(kind) = stage(store, metric)? {
-                measures.push((label, metric, kind));
+        for (index, equation) in rows.equations.iter().enumerate() {
+            if let Some(kind) = stage(store, equation.target)? {
+                measures.push((index, kind));
             }
         }
         tables.push(Table {
-            binding,
-            rep,
+            rows,
             scan,
             derived,
             measures,
@@ -197,20 +203,45 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         .collect::<BTreeMap<_, _>>();
     let allowed = Arc::new(
         base.values()
-            .map(|table| table.binding.to_owned())
+            .map(|table| table.rows.binding.to_owned())
             .collect::<BTreeSet<_>>(),
     );
     for table in &tables {
         if table.derived.is_none() && table.measures.is_empty() {
             continue;
         }
-        let actual = TestRelation::new(store, table.binding, table.rep)?;
+        let actual = &table.rows;
         let kind = table.derived.unwrap_or(CheckKind::Coverage);
-        let compare = |slot| sql::compile(store, &actual, slot, allowed.clone());
-        record(store, batch, table, &base, None, kind, compare(None))?;
-        for (label, metric, kind) in &table.measures {
-            let slot = Some((label.as_str(), *metric));
-            record(store, batch, table, &base, slot, *kind, compare(slot))?;
+        let reference = ReadConstraint::excluding(actual.representation)?;
+        let key = actual.row_key.subjects(store, &actual.equations)?;
+        let compare = |slot: Option<&Equation>| {
+            let Some(key) = &key else {
+                return Err(CoreError::UnavailableReference(
+                    "физический ключ не сопоставлен с ролями исходных фактов".into(),
+                ));
+            };
+            // Matching two rows on the measure under test would make the
+            // value comparison tautological. Coverage still checks the key.
+            if slot.is_some_and(|equation| key.contains(&equation.term)) {
+                return Err(CoreError::UnavailableReference(
+                    "проверяемая мера входит в ключ сопоставления".into(),
+                ));
+            }
+            sql::compile(store, actual, slot, allowed.clone(), &reference)
+        };
+        record(store, batch, actual, &base, None, kind, compare(None))?;
+        for (index, kind) in &table.measures {
+            let equation = &actual.equations[*index];
+            let slot = Some((equation.label.as_str(), equation.target));
+            record(
+                store,
+                batch,
+                actual,
+                &base,
+                slot,
+                *kind,
+                compare(Some(equation)),
+            )?;
         }
     }
     Ok(())

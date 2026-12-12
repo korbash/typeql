@@ -1099,3 +1099,55 @@ fn crosschecks_follow_logical_keys_and_the_exact_referenced_image() -> Result<()
     }
     engine.command(crate::Transaction::Commit)
 }
+
+#[test]
+fn crosschecks_cannot_use_another_contract_for_the_same_physical_scan() -> Result<()> {
+    use crate::statistics::{CheckKind, Evidence};
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("model")?;
+    let mut records = vec![
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+            "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
+        json!({"kind":"field","ref":"@typeql:value","domain":"@typeql:d","name":"amount",
+            "returns":"number"}),
+    ];
+    // Both database/table pairs lower to the same three quoted components.
+    // The namespace objects and binding addresses are distinct.
+    for (name, database, table) in [
+        ("original", "warehouse", "raw.entries"),
+        ("second", "warehouse.raw", "entries"),
+    ] {
+        let mut publication = table_with_key(
+            name,
+            json!([
+                {"name":"ENTRY","value":{"reference":"@typeql:id"}},
+                {"name":"AMOUNT","value":{"reference":"@typeql:value"}}
+            ]),
+            json!({"n:1":{"value":"ENTRY"}}),
+        );
+        let storage = &mut publication[1]["table"]["storage"]["entries"];
+        storage["s:database"]["value"] = json!(database);
+        storage["s:table"]["value"] = json!(table);
+        records.extend(publication);
+    }
+    append_fixture(&engine, row_fixture(records))?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    let batch = engine.with(|| {
+        crate::context::with(|context| crate::data_tests::batch::Batch::build(&context.store))
+    })?;
+    let coverage = batch.checks.iter()
+        .filter(|check| check.kind == CheckKind::Coverage)
+        .collect::<Vec<_>>();
+    assert_eq!(coverage.len(), 2, "{:?}", batch.checks);
+    assert!(coverage.iter().all(|check| {
+        matches!(&check.evidence, Evidence::NoEvidence { reason } if !reason.is_empty())
+    }));
+    assert!(!batch.checks.iter().any(|check| {
+        matches!(check.kind, CheckKind::StoredFormula | CheckKind::Equation)
+            && matches!(&check.evidence, Evidence::Sql { .. })
+    }));
+    assert!(batch.jobs.iter().all(|job| job.inputs.len() == 1));
+    engine.command(crate::Transaction::Commit)
+}

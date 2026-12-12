@@ -3,7 +3,7 @@ use super::{BinaryValue, Expr, Operand, Type};
 use crate::datum::Datum;
 use crate::formula::ExpressionKind;
 use crate::formula::{Expression, Metadata, Operator};
-use crate::operations::{BasicMethod, Evaluation, Method as Verb, ScalarCall};
+use crate::operations::{BasicMethod, Evaluation, Method as Verb, ScalarCall, ScalarOp};
 use crate::storage_kind::StorageKind as Kind;
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
@@ -273,7 +273,13 @@ pub(crate) fn apply(
                 )
                 .into());
             }
-            crate::sql::scalar::validate_public_cast(&receiver.value.dtype, *function, types)?;
+            if let ScalarOp::Cast(target) = function.operation() {
+                crate::scalar::validate_public_cast(
+                    &receiver.value.dtype,
+                    target,
+                    types.require("Null")?,
+                )?;
+            }
             returns = types.require(result)?.clone();
             // The text of an integer is a string that parses as an integer
             // (`tq.String(tq.Integer)`): no other text literal equals it.
@@ -284,17 +290,17 @@ pub(crate) fn apply(
             }
         }
     }
-    use crate::operations::{SqlCall, SqlSyntax};
     let call = match operation {
-        Call(function) => Some(SqlCall::Scalar(*function)),
-        Date(_) => date_plan.as_ref().and_then(|plan| plan.call.as_deref()).and_then(SqlCall::from_name),
+        Call(function) => Some(*function),
+        Date(_) => date_plan
+            .as_ref()
+            .and_then(|plan| plan.call.as_deref())
+            .and_then(ScalarCall::from_name),
         _ => None,
     };
-    if let Some(SqlCall::Scalar(function)) = call {
-        if let SqlSyntax::Parse(parser) = function.syntax() {
-            nullable |= !arguments.is_empty()
-                || !parser.guaranteed_by(&receiver.value.dtype, types.require("Null")?)?;
-        }
+    if let Some(ScalarOp::Parse(parser)) = call.map(ScalarCall::operation) {
+        nullable |= !arguments.is_empty()
+            || !parser.guaranteed_by(&receiver.value.dtype, types.require("Null")?)?;
     }
     if let Some(public) = public {
         // The absolute value of an integer is an integer.

@@ -1,0 +1,193 @@
+//! The request borrows one immutable catalogue and statistics snapshot.
+//! Only the trial's replay prefix crosses a physical branch boundary.
+use super::{
+    materializations::{Mode, Want},
+    search::{self, Trial},
+    QueryRecoveries, Store,
+};
+use crate::{storage::CellId, CoreError};
+use std::{cell::RefCell, cmp::Ordering, time::Instant};
+
+#[derive(Clone, Copy)]
+pub(super) struct Request<'a> {
+    pub store: &'a Store,
+    pub mode: Mode,
+    pub started: Instant,
+    pub budget_ms: u64,
+    pub deadline: Instant,
+}
+
+impl<'a> Request<'a> {
+    pub fn new(store: &'a Store, started: Instant, budget_ms: u64, mode: Mode) -> Self {
+        let budget_ms = search::effective_budget_ms(budget_ms);
+        Self {
+            store,
+            mode,
+            started,
+            budget_ms,
+            deadline: search::deadline(started, budget_ms),
+        }
+    }
+    pub fn direct(store: &'a Store) -> Self {
+        Self::new(
+            store,
+            Instant::now(),
+            search::MAX_BUDGET_MS,
+            Mode::default(),
+        )
+    }
+}
+
+pub(super) struct Attempt<'a> {
+    pub request: Request<'a>,
+    pub recoveries: RefCell<QueryRecoveries>,
+    trial: Option<RefCell<Trial>>,
+}
+
+impl<'a> Attempt<'a> {
+    pub fn new(request: Request<'a>, trial: Option<Trial>) -> Self {
+        Self {
+            request,
+            recoveries: Default::default(),
+            trial: trial.map(RefCell::new),
+        }
+    }
+    pub fn direct(store: &'a Store) -> Self {
+        Self::new(Request::direct(store), None)
+    }
+    pub fn store(&self) -> &'a Store {
+        self.request.store
+    }
+    pub fn into_trial(self) -> Trial {
+        self.trial.unwrap().into_inner()
+    }
+    pub fn misses(&self, count: u64) {
+        if let Some(trial) = &self.trial {
+            trial.borrow_mut().misses(count);
+        }
+    }
+    pub fn excluded_lag(&self, tables: Vec<String>) {
+        if let Some(trial) = &self.trial {
+            let mut trial = trial.borrow_mut();
+            for table in tables {
+                trial.excluded_lag(&table);
+            }
+        }
+    }
+    pub fn compare_suppliers(&self) -> bool {
+        self.trial.is_some()
+    }
+    pub fn include_enumeration(&self) -> bool {
+        self.request.mode.every || self.compare_suppliers()
+    }
+    pub fn order_populations<T: Ord>(&self, keys: &mut [T]) {
+        if self.compare_suppliers() {
+            keys.sort_unstable();
+        }
+    }
+    pub fn choose(&self, key: ChoiceKey, options: Alternatives) -> Result<usize, CoreError> {
+        self.trial
+            .as_ref()
+            .expect("explicit physical choice")
+            .borrow_mut()
+            .choose(key, options)
+    }
+    pub fn choose_read(&self, key: ChoiceKey, indices: &[usize]) -> Result<usize, CoreError> {
+        self.choose(key, Alternatives::Reads(indices.to_vec()))
+    }
+    pub fn compute_formula(&self, binding: &str, cell: CellId) -> Result<bool, CoreError> {
+        Ok(self.choose(
+            ChoiceKey::Formula(binding.into(), cell),
+            Alternatives::Formula,
+        )? == 1)
+    }
+    pub fn stage_stored(
+        &self,
+        population: &str,
+        binding: &str,
+        image: &str,
+    ) -> Result<bool, CoreError> {
+        Ok(!self.compare_suppliers()
+            || self.choose(
+                ChoiceKey::Stage(population.into()),
+                Alternatives::Stage {
+                    binding: binding.into(),
+                    image: image.into(),
+                },
+            )? == 0)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ChoiceKey {
+    Group(String),
+    Enumerator(String),
+    Supplier(String, Want),
+    Formula(String, CellId),
+    Stage(String),
+    Population(String, String),
+}
+
+impl ChoiceKey {
+    // Preserve the previous lexical family order independently of Rust
+    // declaration order. A cell precedes a field within a supplier key.
+    fn order(&self) -> (u8, &str, u8, Option<&CellId>, Option<&str>) {
+        match self {
+            Self::Enumerator(binding) => (0, binding, 0, None, None),
+            Self::Formula(binding, key) => (1, binding, 0, Some(key), None),
+            Self::Group(population) => (2, population, 0, None, None),
+            Self::Population(binding, key) => (3, binding, 0, None, Some(key)),
+            Self::Stage(population) => (4, population, 0, None, None),
+            Self::Supplier(binding, Want::Cell(cell)) => (5, binding, 0, Some(cell), None),
+            Self::Supplier(binding, Want::Field(field)) => (5, binding, 1, None, Some(field)),
+        }
+    }
+    pub fn bytes(&self) -> usize {
+        let (_, name, _, _, suffix) = self.order();
+        size_of::<Self>() + name.len() + suffix.map_or(0, str::len)
+    }
+}
+impl Ord for ChoiceKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.order().cmp(&other.order())
+    }
+}
+impl PartialOrd for ChoiceKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Alternatives {
+    // Binding names, in catalogue order. Logical computation follows them.
+    Groups(Vec<String>, bool),
+    // Exact read IDs in preference order, NOT offsets into a list of
+    // suppliers. IDs are local to the binding in ChoiceKey. Its ordered
+    // record is immutable under the request's snapshot and lag threshold.
+    Reads(Vec<usize>),
+    // Both binary decisions always try storage before computation.
+    Formula,
+    Stage { binding: String, image: String },
+}
+impl Alternatives {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Groups(names, compute) => names.len() + usize::from(*compute),
+            Self::Reads(ids) => ids.len(),
+            Self::Formula | Self::Stage { .. } => 2,
+        }
+    }
+    pub fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Groups(names, _) => {
+                    names.capacity() * size_of::<String>()
+                        + names.iter().map(String::capacity).sum::<usize>()
+                }
+                Self::Reads(ids) => ids.capacity() * size_of::<usize>(),
+                Self::Formula => 0,
+                Self::Stage { binding, image } => binding.capacity() + image.capacity(),
+            }
+    }
+}

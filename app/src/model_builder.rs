@@ -31,6 +31,15 @@ fn source_stamps(workspace: &Workspace) -> SourceStamps {
         .collect()
 }
 
+// Older watchers recorded arbitrary project JSON in the file inventory.
+// Ignore those rows on rediscovery, preserving the engine's own SDK inputs.
+fn tracked_inputs(workspace: &Workspace, paths: Vec<String>) -> impl Iterator<Item = PathBuf> + '_ {
+    paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| workspace.is_saved_input(path) || !workspace.project_path(path))
+}
+
 #[derive(Default)]
 struct Status {
     generation: u64,
@@ -233,20 +242,16 @@ impl ModelBuilder {
         let files = host.saved_files().ok_or("Missing saved file controller")?;
         let sources = source_stamps(&workspace);
         let mut paths: BTreeSet<_> = sources.keys().cloned().collect();
-        paths.extend(
-            files
-                .paths()
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(PathBuf::from),
-        );
+        paths.extend(tracked_inputs(
+            &workspace,
+            files.paths().map_err(|e| e.to_string())?,
+        ));
         files
             .record_all(paths.iter().map(|path| (path.as_path(), None)))
             .map_err(|e| e.to_string())?;
         drop(files);
         let watch_shared = shared.clone();
         let watch_journal = host.saved_file_journal().unwrap().clone();
-        let root = workspace.root.clone();
         let watched = workspace.clone();
         let watcher = if watch {
             let mut watcher =
@@ -255,19 +260,11 @@ impl ModelBuilder {
                     if matches!(event.kind, notify::EventKind::Access(_)) {
                         return;
                     }
-                    let mut paths = BTreeSet::new();
-                    for path in event.paths {
-                        if !watched.project_path(&path) {
-                            continue;
-                        }
-                        if watched.module_name(&path).is_some()
-                            || path.parent() == Some(&root)
-                                && path.extension().is_some_and(|ext| ext == "json")
-                            || path == root.join("typeql.lock")
-                        {
-                            paths.insert(path);
-                        }
-                    }
+                    let paths: BTreeSet<_> = event
+                        .paths
+                        .into_iter()
+                        .filter(|path| watched.is_saved_input(path))
+                        .collect();
                     if !paths.is_empty() && !watch_shared.stop.load(Ordering::Acquire) {
                         let Some(files) = watch_journal.read() else {
                             return;
@@ -529,17 +526,24 @@ impl ModelBuilder {
             return Ok(());
         }
         let _parse_work = self.shared.parse_work.enter();
-        let mut paths: BTreeSet<_> = paths.into_iter().collect();
+        let mut paths: BTreeSet<_> = paths
+            .into_iter()
+            .filter(|path| self.workspace.is_saved_input(path))
+            .collect();
         let files = self
             .host
             .saved_files()
             .ok_or("missing saved file controller")?;
-        paths.extend(files.paths()?.into_iter().map(PathBuf::from));
+        paths.extend(tracked_inputs(&self.workspace, files.paths()?));
         paths.extend(self.workspace.model_sources());
         self.shared
             .record_saved(&files, &paths.into_iter().collect::<Vec<_>>())
     }
-    pub(crate) fn record_saved(&self, paths: Vec<PathBuf>) -> Result<(), RequestFailure> {
+    pub(crate) fn record_saved(&self, mut paths: Vec<PathBuf>) -> Result<(), RequestFailure> {
+        paths.retain(|path| self.workspace.is_saved_input(path));
+        if paths.is_empty() {
+            return Ok(());
+        }
         if let Some(remote) = &self.remote {
             remote.call_until("saved", json!({"paths":paths}), || false)?;
             return Ok(());
@@ -802,6 +806,37 @@ pub(crate) mod tests {
         let recovered = fixture.model.rebuild(|| false).unwrap();
         assert_eq!(recovered["attempt"]["status"], "success");
         assert!(recovered["pending"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn report_notifications_and_rediscovery_preserve_revision() {
+        let fixture = Fixture::with_watcher(false);
+        let model = &fixture.model;
+        let before = model.rebuild(|| false).unwrap();
+        let path = fixture.root.join("result.json");
+        std::fs::write(&path, "{}").unwrap();
+        model.did_save(&path).unwrap();
+        model.did_change_files(vec![path.clone()]).unwrap();
+        assert_eq!(
+            model.rebuild(|| false).unwrap()["revision"],
+            before["revision"]
+        );
+
+        // Simulate a pending notification left by the former watcher.
+        model
+            .host
+            .saved_files()
+            .unwrap()
+            .record(&path, None)
+            .unwrap();
+        let recovered = model.rebuild(|| false).unwrap();
+        assert!(recovered["pending"].as_object().unwrap().is_empty());
+        std::fs::write(&path, "[]").unwrap();
+        model.did_change_files(Vec::new()).unwrap();
+        assert_eq!(
+            model.rebuild(|| false).unwrap()["revision"],
+            recovered["revision"]
+        );
     }
 
     #[test]

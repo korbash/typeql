@@ -1,5 +1,5 @@
 //! Coverage and domain specificity shared by all metric consumers.
-use crate::semantic_plan::{domains::Domain, Type};
+use crate::semantic_plan::domains::Domain;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -8,8 +8,6 @@ pub(crate) struct Declaration {
     pub(crate) id: usize,
     pub(crate) name: String,
     pub(crate) namespace: crate::storage::NameNamespace,
-    #[serde(skip)]
-    pub(crate) result: Type,
     pub(crate) semantic_id: String,
     #[serde(skip)]
     pub(crate) canonical: bool,
@@ -23,7 +21,7 @@ fn selected_candidates(
     receiver: &Domain,
     wanted: Option<&str>,
     domains: &HashMap<usize, &Domain>,
-) -> Result<(Vec<Candidate>, bool), crate::CoreError> {
+) -> Result<RankedEntry, crate::CoreError> {
     // Alias identity is structural; independent equal-domain declarations compete.
     let mut unique: Vec<&Declaration> = Vec::new();
     let mut ordered = declarations
@@ -71,7 +69,7 @@ fn selected_candidates(
     if best.is_empty() {
         best = applicable.iter().map(|(d, _)| candidate(d)).collect();
     }
-    Ok((best, full))
+    Ok(RankedEntry { best, full })
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RankMode {
@@ -79,21 +77,16 @@ pub(crate) enum RankMode {
     Interface,
 }
 
-pub(crate) struct RankRequest<'a> {
-    pub(crate) mode: RankMode,
-    pub(crate) receiver_type: &'a Type,
-    pub(crate) null: &'a Type,
-    pub(crate) name: Option<&'a str>,
-}
-
+/// Selection depends only on names and exact domains. Never infer the
+/// result here or evaluate a losing candidate to discover its value.
+#[derive(Default)]
 pub(crate) struct RankedEntry {
     pub(crate) best: Vec<Candidate>,
     pub(crate) full: bool,
-    pub(crate) result: Option<Type>,
 }
 
 pub(crate) enum Ranking {
-    Lookup(Vec<Candidate>),
+    Lookup(RankedEntry),
     Entries(BTreeMap<String, RankedEntry>),
 }
 
@@ -107,7 +100,8 @@ impl Ranking {
 }
 
 pub(crate) fn resolve_exact(
-    request: RankRequest<'_>,
+    mode: RankMode,
+    wanted: Option<&str>,
     declarations: &[Declaration],
     receiver: &Domain,
     domains: &[Domain],
@@ -117,37 +111,17 @@ pub(crate) fn resolve_exact(
         .map(|declaration| declaration.id)
         .zip(domains)
         .collect::<HashMap<_, _>>();
-    if matches!(request.mode, RankMode::Resolve) {
-        let (candidates, _) = selected_candidates(declarations, receiver, request.name, &domains)?;
-        return Ok(Ranking::Lookup(candidates));
+    if mode == RankMode::Resolve {
+        return selected_candidates(declarations, receiver, wanted, &domains).map(Ranking::Lookup);
     }
-    let by_id: HashMap<_, _> = declarations
-        .iter()
-        .map(|declaration| (declaration.id, declaration))
-        .collect();
     let names = declarations
         .iter()
         .map(|declaration| declaration.name.clone())
         .collect::<std::collections::BTreeSet<_>>();
     let mut entries = BTreeMap::new();
-    for name in &names {
-        let (best, full) = selected_candidates(declarations, receiver, Some(name), &domains)?;
-        let mut entry = RankedEntry {
-            best,
-            full,
-            result: None,
-        };
-        if entry.best.len() == 1 {
-            let declaration = by_id[&entry.best[0].id];
-            if declaration.result != Type::Absent {
-                let mut result = declaration.result.clone();
-                if !full || !request.receiver_type.disjoint(request.null)? {
-                    result = result.union(request.null)?;
-                }
-                entry.result = Some(result);
-            }
-        }
-        entries.insert(name.clone(), entry);
+    for name in names {
+        let entry = selected_candidates(declarations, receiver, Some(&name), &domains)?;
+        entries.insert(name, entry);
     }
     Ok(Ranking::Entries(entries))
 }

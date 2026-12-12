@@ -1,5 +1,6 @@
 //! Run in isolation with --ignored --nocapture --test-threads=1 and a cost_profile filter.
-//! TYPEQL_COST_SAMPLES controls independent publications. Times are not pass criteria.
+//! Run each scenario once by default. Set TYPEQL_COST_SAMPLES to request independent repeats.
+//! Times are not pass criteria.
 use super::*;
 use std::time::Instant;
 
@@ -287,8 +288,9 @@ fn coverage(out: &mut Results) {
             let mut p = shop(&src);
             let m = Model::new(&mut p);
             let stats = shop_counts(&m, 1_500_000);
-            let available = stats
-                .retaining(|key| i < covered || matches!(key, ObservationKey::Physical { .. }));
+            let (filter, _) = m.receipt().expect("receipt predicate");
+            let available = stats.retaining(|key| i < covered || key != &filter.child);
+            assert_eq!(available.get(&filter.child).is_some(), i < covered);
             read(
                 out,
                 &format!("filter_coverage/{covered}_of_4"),
@@ -432,7 +434,7 @@ fn sqlite(out: &mut Results, flip: bool) {
 fn synthetic_cost_profile() {
     let repetitions = std::env::var("TYPEQL_COST_SAMPLES")
         .map(|s| s.parse::<usize>().expect("positive sample count"))
-        .unwrap_or(5);
+        .unwrap_or(1);
     assert!(repetitions > 0);
     let mut out = Results::new();
     for i in 0..repetitions {

@@ -613,3 +613,109 @@ fn defined_union_function_domain_keeps_predicates_when_its_static_type_matches_u
         "the exact same population needs no outside-domain guard"
     );
 }
+
+#[test]
+fn a_losing_cyclic_member_is_watched_but_not_applied() {
+    use crate::storage::CellNameKey;
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let all = set(&mut cells, &item);
+    let some = set(&mut cells, &subset(&item, "Some"));
+    let broad = constant(&mut cells, &all, &item, &types["Integer"], 1);
+    let read = |cells: &mut Cells, receiver| {
+        file_selection(cells, &receiver, Some("rate"), None, vec![imported("demo")])
+    };
+    let (wide, scope, scope_cell) = read(&mut cells, all);
+    let (narrow, _, _) = read(&mut cells, some);
+    let (interface, _, _) = file_selection(
+        &mut cells,
+        &all,
+        None,
+        Some("interface"),
+        vec![imported("demo")],
+    );
+    let failed = insert(
+        &mut cells,
+        narrow.clone(),
+        Completed::new(Value::Error("cyclic rate".into()), StaticType::Error).unwrap(),
+    );
+    let generic = CellNameKey::metric("demo", "rate", all);
+    let special = CellNameKey::metric("demo", "rate", some);
+    let bindings = BTreeMap::from([
+        (generic.clone(), vec![broad]),
+        (special.clone(), vec![failed]),
+        (scope, vec![scope_cell]),
+    ]);
+    let mut select = |read: &CellFormula| {
+        evaluator
+            .select_decision(
+                read,
+                |key| {
+                    Ok(name_rows(key, &bindings)
+                        .into_iter()
+                        .map(Into::into)
+                        .collect())
+                },
+                |id: &CellId| Ok(cells[id].clone()),
+            )
+            .unwrap()
+    };
+    for read in [&wide, &interface] {
+        let selection = select(read);
+        assert!(selection.formula.operation.condition().is_none());
+        assert_eq!(selection.names, [(generic.clone(), broad)]);
+        assert!(selection
+            .formula
+            .inputs
+            .contains(&CellInput::Name(special.clone())));
+        assert!(!selection.formula.inputs.contains(&CellInput::Cell(failed)));
+    }
+    assert!(matches!(
+        select(&narrow).formula.operation.condition(),
+        Some(SelectionCondition::RejectedNameCycle { .. })
+    ));
+}
+
+#[test]
+fn membership_and_observation_are_independent_causes_of_null() {
+    use crate::semantic_plan::application::Presence;
+    let (types, item) = setup();
+    let mut evaluator = Evaluator::new(&types).unwrap();
+    let mut cells = Cells::new();
+    let all = set(&mut cells, &item);
+    let optional = nullable(&mut evaluator, &types["String"]);
+    let email = field(&mut cells, &all, &item, &optional, "email", false, true);
+    let defined = CellFormula {
+        operation: Operation::Defined,
+        inputs: vec![CellInput::Cell(email)],
+    };
+    let value = evaluate(&mut evaluator, &defined, &cells);
+    let present = insert(&mut cells, defined, value);
+    for (receiver, presence, expected) in [
+        (all, Presence::MayBeNull, &optional),
+        (present, Presence::Defined, &types["String"]),
+    ] {
+        let hint = evaluator
+            .member_analysis(
+                &receiver,
+                &cells[&receiver].1,
+                &email,
+                &cells[&email].1,
+                &mut |id: &CellId| Ok(cells[id].clone()),
+            )
+            .unwrap();
+        assert_eq!(hint.presence, presence);
+        assert_eq!(&hint.returns, expected);
+        assert!(!hint.guard_domain && !hint.guard_null);
+        let expression = evaluate(&mut evaluator, &member(&receiver, &email), &cells);
+        let StaticType::Metric(dtype) = &expression.r#type else {
+            panic!("metric")
+        };
+        assert_eq!(dtype.result, hint.returns);
+        assert_eq!(
+            metric_plan(&expression).properties.nullable,
+            receiver == all
+        );
+    }
+}

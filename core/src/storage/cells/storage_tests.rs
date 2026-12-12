@@ -21,6 +21,48 @@ fn candidate(cell: &CellId) -> Name {
         metadata: NameMetadata::fixture("fixture", None, None),
     }
 }
+
+#[test]
+fn nested_plan_records_missing_names_for_each_reader_snapshot() -> Result<()> {
+    let db = Store::memory()?;
+    let publish = || -> Result<_> {
+        db.commit()?;
+        db.begin()?;
+        Store::reader(&db.published()?)
+    };
+    let before = publish()?;
+    let key = NameKey::object("shop", "Deals");
+    let read = |store: &Store| store.cell_get_name(&key);
+    let (missing, inner) = Manifest::capture(&before, || read(&before))?;
+    assert!(missing.is_none());
+    let inner = inner.unwrap();
+    assert!(inner.valid(&before)?);
+    let (_, outer) = Manifest::capture(&before, || -> Result<()> {
+        assert!(!inner.valid(&before)?);
+        let (value, nested) = Manifest::capture(&before, || read(&before))?;
+        assert!(value.is_none() && nested.is_none());
+        Ok(())
+    })?;
+    let outer = outer.unwrap();
+    let value = candidate(&literal(&db, 1));
+    db.cell_put_name(&NameKey::object("shop", "Other"), &value)?;
+    let unrelated = publish()?;
+    assert!(outer.valid(&unrelated)?);
+    db.cell_put_name(&key, &value)?;
+    let present = publish()?;
+    assert!(!outer.valid(&present)?);
+    assert!(outer.valid(&before)?);
+    let (_, bound) = Manifest::capture(&present, || read(&present))?;
+    let bound = bound.unwrap();
+    db.cell_delete_name(&key)?;
+    let removed = publish()?;
+    assert!(outer.valid(&removed)?);
+    assert!(!bound.valid(&removed)?);
+    assert!(bound.valid(&present)?);
+    assert!(!outer.valid(&present)?);
+    Ok(())
+}
+
 fn path() -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "typeql-binary-{}-{}.redb",
@@ -250,7 +292,7 @@ fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> 
         values::{Completed, MetricPlan, MetricType, Source, StaticType, Value},
         Expr, Type,
     };
-    use crate::{invertibility, recoverability};
+    use crate::{invertibility, semantic_plan::subject};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let path = path();
@@ -280,7 +322,7 @@ fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> 
         Ok((
             source::for_cell(&id, &mut db.fetch())?.address().to_owned(),
             invertibility::invertibility(&id, &mut db.fetch())?,
-            recoverability::term(&id, &mut db.fetch())?,
+            subject::term(&id, &mut db.fetch())?,
         ))
     };
     let work = WorkCounters::default();
@@ -301,7 +343,7 @@ fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> 
     let prepare = || [
         source::cell_source(&cell, &mut db.fetch()).map(drop),
         invertibility::prepare(&id, &cell, &mut db.fetch()),
-        recoverability::prepare(&id, &cell, &mut db.fetch()),
+        subject::prepare(&id, &cell, &mut db.fetch()),
     ];
     let cancelled = || {
         let flag = Arc::new(AtomicBool::new(true));
@@ -318,7 +360,7 @@ fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> 
     }
     assert!(cell.source.get().is_none());
     assert!(cell.inverse.get().is_none());
-    assert!(cell.recovery_term.get().is_none());
+    assert!(cell.subject.get().is_none());
     assert_eq!(read(&db)?, saved);
     assert_eq!(counts(), [1; 3]);
     cancelled();
@@ -413,7 +455,7 @@ fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
             None,
         )?;
         assert_eq!(
-            db.selected_recovery(&population)?,
+            db.inspect_recovery(&population)?,
             Some(("success".into(), selected.clone()))
         );
         db.cell_names_finish()?;
@@ -422,20 +464,20 @@ fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
     {
         let db = Store::open(&path)?;
         assert_eq!(
-            db.selected_recovery(&population)?,
+            db.inspect_recovery(&population)?,
             Some(("success".into(), selected.clone()))
         );
         db.cell_names_begin();
         db.cell_delete_name(&success)?;
         assert!(db
-            .selected_recovery(&population)
+            .inspect_recovery(&population)
             .unwrap_err()
             .to_string()
             .contains("forwarded failure"));
         db.cell_names_finish()?;
         db.abort()?;
         assert_eq!(
-            db.selected_recovery(&population)?,
+            db.inspect_recovery(&population)?,
             Some(("success".into(), selected))
         );
         db.begin()?;
@@ -443,26 +485,26 @@ fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
         db.cell_names_begin();
         db.cell_put_name(&success, &db.cell_get_name(&failed)?.unwrap())?;
         assert!(db.physical_binding("success")?.is_none());
-        assert!(old_revision.selected_recovery(&population)?.is_some());
+        assert!(old_revision.inspect_recovery(&population)?.is_some());
         db.cell_names_finish()?;
         db.commit()?;
     }
     {
         let db = Store::open(&path)?;
         assert!(db
-            .selected_recovery(&population)
+            .inspect_recovery(&population)
             .unwrap_err()
             .to_string()
             .contains("forwarded failure"));
         assert!(db.physical_binding("success")?.is_none());
         db.cell_delete_name(&success)?;
         db.cell_delete_name(&failed)?;
-        assert!(db.selected_recovery(&population)?.is_none());
+        assert!(db.inspect_recovery(&population)?.is_none());
         db.commit()?;
     }
     {
         let db = Store::open(&path)?;
-        assert!(db.selected_recovery(&population)?.is_none());
+        assert!(db.inspect_recovery(&population)?.is_none());
     }
     std::fs::remove_file(path).unwrap();
     Ok(())
@@ -782,7 +824,7 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
     .population_key()?;
     let capture = |reader: &Store| -> Result<_> {
         let (choice, manifest) =
-            Manifest::capture(reader, || reader.selected_recovery(&population))?;
+            Manifest::capture(reader, || reader.inspect_recovery(&population))?;
         Ok((choice.map(|(key, _)| key), manifest.unwrap()))
     };
     let publish = || -> Result<_> {
@@ -970,11 +1012,11 @@ fn manifest_discards_failed_work_and_checks_cancellation() -> Result<()> {
     db.commit()?;
     let reader = Store::reader(&db.published()?)?;
     assert!(Manifest::capture(&reader, || -> Result<()> {
-        reader.selected_recovery("missing")?;
+        reader.inspect_recovery("missing")?;
         Err("failed plan".into())
     })
     .is_err());
-    let compile = || Manifest::capture(&reader, || reader.selected_recovery("missing"));
+    let compile = || Manifest::capture(&reader, || reader.inspect_recovery("missing"));
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
     crate::interrupt::install(flag.clone());
     let cancelled = compile();
@@ -1013,4 +1055,22 @@ fn manifest_discards_failed_work_and_checks_cancellation() -> Result<()> {
     assert!(manifest.valid(&reader)?);
     assert!(!manifest.valid(&other)?);
     Ok(())
+}
+
+impl Store {
+    fn inspect_recovery(
+        &self,
+        population: &str,
+    ) -> Result<Option<(String, crate::storage::bindings::Recovery)>> {
+        for failed in [false, true] {
+            if let Some(record) = self
+                .recovery_candidates(population, failed)?
+                .into_iter()
+                .find(|(_, recovery)| recovery.is_automatic())
+            {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
 }

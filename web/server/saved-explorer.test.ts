@@ -26,8 +26,14 @@ return true
  t.after(async()=>{await app.close();await rm(root,{recursive:true,force:true});});
  const post=(path:string,body:any)=>fetch(app.url+'/api'+path,{method:'POST',headers:{'Content-Type':'application/json','X-TypeQL-Token':app.token},body:JSON.stringify(body)});
  const selectors=[];
- for(const [name,line] of [['first',5],['second',7]] as const){
-  const hover=await post('/code/lsp',{operation:'hover',path:'lua/sample/project.lua',position:{line,character:4}});
+ const declaration=(lua:string,name:string)=>{
+  const line=lua.split('\n').indexOf('Row.'+name+'=metric');
+  assert.notEqual(line,-1,name);
+  return {line,character:'Row.'.length};
+ };
+ for(const name of ['first','second']){
+  const position=declaration(source,name);
+  const hover=await post('/code/lsp',{operation:'hover',path:'lua/sample/project.lua',position});
   assert.equal(hover.status,200,await hover.clone().text());
   const text=(await hover.json() as any).contents?.value || '';
   const link=text.match(/\[Исследовать объявление в вебе ↗\]\(([^)]+)\)/)?.[1];assert.ok(link,text);
@@ -36,14 +42,23 @@ return true
   assert.equal(selector.saved?.name,name);assert.ok(objectAddress(selector).startsWith('/c/'));
   assert.equal(typeof selector.saved?.domain,'string');assert.ok(selector.saved?.domain);
   const page=await fetch(app.url+objectAddress(selector));assert.equal(page.status,200);assert.match(page.headers.get('content-type') || '',/text\/html/);
-  const response=await post('/explorer/open',{selector,options:{kind:'graph',direction:'out',depth:1}});
+  const open=()=>post('/explorer/open',{selector,options:{kind:'graph',direction:'out',depth:1}});
+  const response=await open();
   assert.equal(response.status,200,await response.clone().text());
   const opened=await response.json() as any;
   assert.equal(opened.document.name,name);assert.equal(opened.document.description,name==='first'?'First name':'Second name');
   assert.equal(opened.document.typeLabel,'String');assert.ok(opened.document.source.name);
-  assert.equal(opened.document.definition.line,line+1);assert.deepEqual(opened.document.saved,selector.saved);
+  assert.equal(opened.document.definition.line,position.line+1);assert.deepEqual(opened.document.saved,selector.saved);
   assert.ok(Array.isArray(opened.view.nodes));
-  const sql=await post('/compile',{selector});assert.equal(sql.status,422);assert.match(await sql.text(),/SQL/);
+  // A saved name identifies a declaration. Compiling a display also needs the request file scope.
+  const sql=await post('/compile',{selector});
+  assert.equal(sql.status,422);
+  assert.deepEqual(await sql.json(),{error:'dimension display requires the request file scope'});
+  const reopened=await open();
+  assert.equal(reopened.status,200,await reopened.clone().text());
+  const document=(await reopened.json() as any).document;
+  assert.equal(document.typeLabel,'String');
+  assert.deepEqual(document.saved,selector.saved);
  }
  assert.equal(selectors[0].saved?.cell,selectors[1].saved?.cell);
  assert.equal(selectors[0].saved?.domain,selectors[1].saved?.domain);
@@ -54,14 +69,15 @@ return true
  const otherRoot=await mkdtemp(join(tmpdir(),'typeql-saved-other-'));
  await mkdir(join(otherRoot,'lua/sample'),{recursive:true});
  await writeFile(join(otherRoot,'typeql.json'),JSON.stringify({library:repository}));
- await writeFile(join(otherRoot,'lua/sample/project.lua'),source.replace('--- First name','\n\n--- Other store name'));
+ const otherSource=source.replace('--- First name','\n\n--- Other store name');
+ await writeFile(join(otherRoot,'lua/sample/project.lua'),otherSource);
  const other=await startServer(otherRoot);
  t.after(async()=>{await other.close();await rm(otherRoot,{recursive:true,force:true});});
  const otherPost=(body:any,token=other.token)=>fetch(other.url+'/api/explorer/open',{method:'POST',headers:{'Content-Type':'application/json','X-TypeQL-Token':token},body:JSON.stringify(body)});
  assert.notEqual(other.token,app.token);assert.notEqual(new URL(other.url).port,new URL(app.url).port);
  const otherOpen=await otherPost({selector:selectors[0]});assert.equal(otherOpen.status,200,await otherOpen.clone().text());
  const otherDoc=(await otherOpen.json() as any).document;
- assert.deepEqual(otherDoc.saved,selectors[0].saved);assert.equal(otherDoc.definition.line,8);assert.equal(otherDoc.description,'Other store name');
+ assert.deepEqual(otherDoc.saved,selectors[0].saved);assert.equal(otherDoc.definition.line,declaration(otherSource,'first').line+1);assert.equal(otherDoc.description,'Other store name');
  const wrongCapability=await otherPost({selector:selectors[0]},app.token);assert.equal(wrongCapability.status,403);
  const mixed=await post('/explorer/open',{selector:{...selectors[0],path:'other'}});assert.equal(mixed.status,400);
  const old=await post('/explorer/open',{selector:{locator:{uri:'file:///old.lua',position:{line:0,character:0},anchor:'0000000000000000'}}});

@@ -34,7 +34,7 @@ impl Planner<'_> {
             return defect("inverse of a non-metric");
         };
         let key = self.population_key(&plan.source, &formula)?;
-        let recovery = self.store.selected_recovery(&key)?;
+        let recovery = self.attempt.recovery(&key)?;
         let Some(stored_type) = self.declared_value_type(function)? else {
             return defect("an inverse key without a value type");
         };
@@ -252,7 +252,7 @@ impl Planner<'_> {
         let (formula, value) = self.fetch().read(function)?;
         let Plan::Metric(key) = &value.value else { return Ok(None); };
         let population = self.population_key(&key.source, &formula)?;
-        let Some((_, recovery)) = self.store.selected_recovery(&population)? else { return Ok(None); };
+        let Some((_, recovery)) = self.attempt.recovery(&population)? else { return Ok(None); };
         if recovery.parts.is_empty() { return Ok(None); }
         let current = self.inverse_key_range(receiver, rows)?;
         let original = self.inverse_key_range(receiver, base)?;
@@ -271,7 +271,7 @@ impl Planner<'_> {
         let dtype = self.type_on_rows(cell, declared, rows)?;
         if dtype.is_empty()? { return Ok(dtype); }
         let (_, completed) = self.fetch().read(cell)?;
-        let term = crate::recoverability::term(cell, &mut self.fetch)?;
+        let term = crate::semantic_plan::subject::term(cell, &mut self.fetch)?;
         let facts = self.rows(rows).branch_types.clone();
         let range = facts.probe_range(&term, &completed.value, dtype, |input| {
             self.inverse_key_range(input, rows)

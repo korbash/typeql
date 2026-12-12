@@ -2,6 +2,9 @@
 //! the DAG of a formula, on the size of its SQL).
 use super::*;
 
+#[path = "planner_populations.rs"]
+mod planner_populations;
+
 #[test]
 fn saved_conformance_sql_uses_only_verified_expression_forms() {
     let suite = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

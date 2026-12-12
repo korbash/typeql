@@ -5,90 +5,43 @@ use super::{
     batch::{self, Batch},
     *,
 };
-use crate::recoverability::{term, Term};
-use crate::semantic_plan::domains::Domain;
+use crate::semantic_plan::subject::Term;
 use crate::sql::data_tests::crosschecks::{self as sql, Comparison};
 use crate::statistics::{Check, CheckKind, Counter, CounterSource, Evidence, Job, Unit};
-use crate::storage::bindings::{columns, row_slots};
-
-struct Slot {
-    name: String,
-    label: String,
-    term: Term,
-    cell: CellId,
-}
+use crate::storage::bindings::{
+    constraints::ReadConstraint,
+    equations::{Equation, KeySubjects},
+};
 
 struct Table<'a> {
     rows: TestRelation<'a>,
     domain: CellId,
-    // A chain of filters over this exact population, never just a type.
     base: CellId,
     filters: Vec<CellId>,
-    key: Vec<(Vec<String>, Term)>,
-    slots: Vec<Slot>,
+    key: Option<KeySubjects>,
+    reference: ReadConstraint,
     inputs: BTreeMap<String, String>,
-}
-
-fn population(store: &Store, cell: &CellId) -> Result<CellId> {
-    Domain::dimension_cell(cell, &mut store.fetch())?
-        .ok_or("missing table domain")?
-        .key()
 }
 
 impl<'a> Table<'a> {
     fn new(store: &Store, binding: &'a str, rep: &'a Representation) -> Result<Self> {
-        let rows = TestRelation::new(store, binding, rep)?;
-        let mut cell = rep.domain.cell(store)?;
-        let domain = population(store, &cell)?;
-        let mut filters = Vec::new();
-        let mut fetch = store.fetch();
-        while let Some((parent, predicate)) =
-            crate::semantic_plan::evaluation::Evaluator::filter_inputs(
-                store
-                    .formula(&cell)?
-                    .ok_or("missing table domain formula")?,
-                &mut fetch,
-            )?
-        {
-            filters.push(predicate);
-            cell = parent;
-        }
-        filters.reverse();
-        let base = population(store, &cell)?;
-        let key = store
-            .row_key(binding)?
-            .ok_or("missing row key")?
-            .parts
-            .into_iter()
-            .map(|part| Ok((part.role, term(&part.metric, &mut fetch)?)))
-            .collect::<Result<Vec<_>>>()?;
-        let expressions = row_slots(store, rep)?
-            .into_iter()
-            .collect::<BTreeMap<_, _>>();
-        let mut slots = Vec::new();
-        for (name, cell) in columns(store, &rep.selection.cell(store)?)? {
-            let label = match expressions.get(&name) {
-                Some(expr) => match store.formula(expr)?.map(|f| f.operation) {
-                    Some(Operation::RowColumn(column)) => column,
-                    _ => name.clone(),
-                },
-                None => name.clone(),
-            };
-            slots.push(Slot {
-                name,
-                label,
-                term: term(&cell, &mut fetch)?,
-                cell,
-            });
-        }
-        slots.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut rows = TestRelation::new(store, binding, rep)?;
+        rows.equations.sort_by(|a, b| a.label.cmp(&b.label));
+        let domain = rep.domain.cell(store)?;
+        let (base, filters) = crate::module_graph::derivation::filter_chain(store, &domain)?;
+        let population = |cell| {
+            store
+                .cell_dimension_domain(cell)?
+                .ok_or("missing table domain")?
+                .key()
+        };
         Ok(Self {
+            key: rows.row_key.subjects(store, &rows.equations)?,
             rows,
-            domain,
-            base,
+            domain: population(&domain)?,
+            base: population(&base)?,
             filters,
-            key,
-            slots,
+            reference: ReadConstraint::excluding(rep)?,
             inputs: batch::inputs(store, binding, rep)?,
         })
     }
@@ -102,25 +55,28 @@ impl<'a> Table<'a> {
     }
 
     fn independent(&self, other: &Self) -> bool {
-        self.rows.representation.storage.table() != other.rows.representation.storage.table()
+        self.reference.allows(other.rows.representation)
     }
 
     fn name(&self) -> &str {
         &self.rows.representation.name
     }
 
-    fn slot(&self, wanted: &Term) -> Option<&Slot> {
-        self.slots.iter().find(|s| &s.term == wanted)
+    fn slot(&self, wanted: &Term) -> Option<&Equation> {
+        self.rows.equations.iter().find(|s| &s.term == wanted)
+    }
+
+    fn is_key(&self, slot: &Equation) -> bool {
+        self.key
+            .as_ref()
+            .is_some_and(|key| key.contains(&slot.term))
     }
 
     fn can_compare(&self, other: &Self) -> bool {
         !other.rows.representation.optional
             && self.independent(other)
+            && self.key.is_some()
             && self.key == other.key
-            && self
-                .key
-                .iter()
-                .all(|(_, term)| self.slot(term).is_some() && other.slot(term).is_some())
             && (self.domain == other.domain || self.base == other.domain)
     }
 }
@@ -128,7 +84,7 @@ impl<'a> Table<'a> {
 struct Claim<'a> {
     kind: CheckKind,
     actual: &'a Table<'a>,
-    slot: Option<&'a Slot>,
+    slot: Option<&'a Equation>,
     purpose: &'static str,
 }
 
@@ -153,13 +109,13 @@ impl Claim<'_> {
                 });
             }
         }
-        let subject = self.slot.map(|s| (&s.name, s.cell));
+        let subject = self.slot.map(|s| (&s.label, s.target));
         let id = fingerprint(&("cross", self.kind, &bindings, subject, &inputs))?;
         let guarantee = format!(
             "{}{} — {}{}",
             self.actual.name(),
             self.slot
-                .map(|s| format!(".{}", s.label))
+                .map(|s| format!(".{}", s.display_name()))
                 .unwrap_or_default(),
             self.purpose,
             partners
@@ -225,19 +181,10 @@ fn references(
     actual: &Table<'_>,
     tables: &[Table<'_>],
 ) -> Result<()> {
-    for slot in &actual.slots {
-        let Term::Apply {
-            function,
-            selected,
-            domain,
-            ..
-        } = &slot.term
-        else {
+    for slot in &actual.rows.equations {
+        let Some(reference) = slot.reference_key(store)? else {
             continue;
         };
-        if store.invertibility(selected)?.is_none() {
-            continue;
-        }
         let check = Claim {
             actual,
             slot: Some(slot),
@@ -246,13 +193,13 @@ fn references(
         };
         let mut found = false;
         for target in tables {
-            if Some(target.domain) != *domain
+            if target.domain != reference.domain
                 || target.rows.representation.optional
                 || !actual.independent(target)
             {
                 continue;
             }
-            let Some(key) = target.slot(function) else {
+            let Some(key) = target.slot(reference.key) else {
                 continue;
             };
             let query = sql::compile(
@@ -261,8 +208,8 @@ fn references(
                 &target.rows,
                 &[],
                 Comparison::Reference {
-                    probe: &slot.name,
-                    target_key: &key.name,
+                    probe: &slot.label,
+                    target_key: &key.label,
                 },
             );
             check.record(store, batch, &[target], query)?;
@@ -323,8 +270,8 @@ fn compare(
             );
             coverage.record(store, batch, &[other], query)?;
         }
-        for slot in &actual.slots {
-            if actual.key.iter().any(|(_, key)| key == &slot.term) {
+        for slot in &actual.rows.equations {
+            if actual.is_key(slot) {
                 continue;
             }
             let claim = Claim {
@@ -334,7 +281,7 @@ fn compare(
                 purpose: "значение совпадает с независимым вычислением",
             };
             if let Some(expected) = other.slot(&slot.term) {
-                checked.insert(&slot.name);
+                checked.insert(&slot.label);
                 if !symmetric {
                     let query = sql::compile(
                         store,
@@ -342,8 +289,8 @@ fn compare(
                         &other.rows,
                         filters,
                         Comparison::Stored {
-                            slot: &slot.name,
-                            expected_slot: &expected.name,
+                            slot: &slot.label,
+                            expected_slot: &expected.label,
                             lookup: None,
                         },
                     );
@@ -351,40 +298,27 @@ fn compare(
                 }
                 continue;
             }
-            let Term::Apply {
-                function,
-                receiver,
-                domain,
-                ..
-            } = &slot.term
-            else {
+            if !matches!(&slot.term, Term::Apply { .. }) {
                 continue;
-            };
-            for probe in &other.slots {
-                let Term::Apply {
-                    function: key,
-                    selected,
-                    receiver: input,
-                    domain: target_domain,
-                } = &probe.term
-                else {
+            }
+            for probe in &other.rows.equations {
+                let Some(reference) = probe.reference_key(store)? else {
                     continue;
                 };
-                if input != receiver
-                    || domain != target_domain
-                    || store.invertibility(selected)?.is_none()
-                {
+                let Some(function) = reference.projected(&slot.term) else {
                     continue;
-                }
+                };
                 for target in tables {
-                    if Some(target.domain) != *target_domain
+                    if target.domain != reference.domain
                         || target.rows.representation.optional
                         || !actual.independent(target)
                         || !other.independent(target)
                     {
                         continue;
                     }
-                    let (Some(id), Some(value)) = (target.slot(key), target.slot(function)) else {
+                    let (Some(id), Some(value)) =
+                        (target.slot(reference.key), target.slot(function))
+                    else {
                         continue;
                     };
                     let query = sql::compile(
@@ -393,16 +327,16 @@ fn compare(
                         &other.rows,
                         filters,
                         Comparison::Stored {
-                            slot: &slot.name,
-                            expected_slot: &probe.name,
-                            lookup: Some((&target.rows, &id.name, &value.name)),
+                            slot: &slot.label,
+                            expected_slot: &probe.label,
+                            lookup: Some((&target.rows, &id.label, &value.label)),
                         },
                     );
                     claim.record(store, batch, &[other, target], query)?;
-                    checked.insert(&slot.name);
+                    checked.insert(&slot.label);
                     break;
                 }
-                if checked.contains(&slot.name) {
+                if checked.contains(&slot.label) {
                     break;
                 }
             }
@@ -415,24 +349,22 @@ fn compare(
             "нет независимого перечисления с той же идентичностью и ролями ключа",
         )?;
     }
-    for slot in &actual.slots {
-        if checked.contains(&slot.name) || actual.key.iter().any(|(_, key)| key == &slot.term) {
+    for slot in &actual.rows.equations {
+        if checked.contains(&slot.label) || actual.is_key(slot) {
             continue;
         }
-        if let Term::Apply { selected, .. } = &slot.term {
-            if store.invertibility(selected)?.is_none() {
-                Claim {
-                    actual,
-                    slot: Some(slot),
-                    kind: CheckKind::StoredFormula,
-                    purpose: "композиция совпадает с независимым вычислением",
-                }
-                .missing(
-                    store,
-                    batch,
-                    "нет независимой ссылки и полного источника выбранного значения",
-                )?;
+        if matches!(&slot.term, Term::Apply { .. }) && slot.reference_key(store)?.is_none() {
+            Claim {
+                actual,
+                slot: Some(slot),
+                kind: CheckKind::StoredFormula,
+                purpose: "композиция совпадает с независимым вычислением",
             }
+            .missing(
+                store,
+                batch,
+                "нет независимой ссылки и полного источника выбранного значения",
+            )?;
         }
     }
     Ok(())

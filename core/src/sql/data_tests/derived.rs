@@ -3,12 +3,10 @@
 use super::crosschecks::{self, Ctes, Rows};
 use super::*;
 use crate::data_tests::ReadAs;
-use crate::sql::{
-    planner::QueryRecoveries,
-    relation::{self, JoinClause},
-    scalar,
+use crate::sql::{planner::QueryRecoveries, relation, scalar};
+use crate::storage::bindings::{
+    constraints::ReadConstraint, equations::Equation, row_key::RowKeyRule,
 };
-use crate::storage::bindings::row_key::RowKeyRule;
 use crate::CoreError;
 use std::collections::BTreeSet;
 
@@ -23,21 +21,24 @@ pub(crate) struct Comparison {
     pub scans: BTreeSet<String>,
 }
 
-fn scans(query: &Query, tables: &mut BTreeSet<String>) {
-    query.visit_selects(&mut |select| {
-        let targets = select.joins.iter().map(|join| match join {
-            JoinClause::Cross(target)
-            | JoinClause::Role(target)
-            | JoinClause::Equal { target, .. }
-            | JoinClause::Temporal { target, .. }
-            | JoinClause::On { target, .. } => target,
+/// Check the complete lowered reference before it shares CTEs with the
+/// observed side. This also covers keys and joins added after demand.
+fn reference_scans(
+    stages: &[(String, Query)],
+    output: &Query,
+    reference: &ReadConstraint,
+) -> Result<BTreeSet<String>> {
+    let mut scans = BTreeSet::new();
+    for query in stages.iter().map(|(_, body)| body).chain([output]) {
+        crate::interrupt::check()?;
+        query.visit_tables(&mut |name| {
+            scans.insert(name.to_owned());
         });
-        for input in select.from.iter().chain(targets) {
-            if let RelationRef::Table(name) = &input.relation {
-                tables.insert(name.clone());
-            }
-        }
-    });
+    }
+    for scan in &scans {
+        reference.verify_scan(scan)?;
+    }
+    Ok(scans)
 }
 
 fn stage(ctes: &mut Ctes, query: Query) -> RelationRef {
@@ -77,15 +78,14 @@ fn align(ctes: &mut Ctes, rows: &mut Rows, other: &Rows) -> Result<()> {
 pub(crate) fn compile(
     store: &Store,
     actual: &TestRelation<'_>,
-    slot: Option<(&str, CellId)>,
+    slot: Option<&Equation>,
     inputs: Arc<BTreeSet<String>>,
+    reference: &ReadConstraint,
 ) -> Result<Comparison> {
     relation::with_interning(|| {
         Type::with_proof_memo(|| {
             let root = actual.representation.domain.cell(store)?;
-            let key = store
-                .row_key(actual.binding)?
-                .ok_or("missing stored row key")?;
+            let key = &actual.row_key;
             if !matches!(
                 key.rule,
                 RowKeyRule::Projections
@@ -95,27 +95,15 @@ pub(crate) fn compile(
             ) {
                 return Err(unavailable("ключ требует сохранения идентификатора ветви"));
             }
-            if actual
-                .key
-                .iter()
-                .ne(key.parts.iter().map(|part| &part.column))
-            {
-                return Err(unavailable("порядок ролей ключа не подтверждён"));
-            }
             let mut cells = super::cells_for(store)?;
             let mut columns = Vec::new();
-            for metric in key
+            for (metric, dtype) in key
                 .parts
                 .iter()
-                .map(|part| part.metric)
-                .chain(slot.map(|(_, id)| id))
+                .map(|part| (part.metric, &part.dtype))
+                .chain(slot.map(|eq| (eq.target, &eq.result)))
             {
-                let crate::semantic_plan::values::StaticType::Metric(dtype) =
-                    store.require_result(&metric)?.r#type
-                else {
-                    return Err(unavailable("нет типа метрики для сравнения"));
-                };
-                if untrusted_type(&dtype.result)?.1 != ReadAs::Carrier {
+                if untrusted_type(dtype)?.1 != ReadAs::Carrier {
                     return Err(unavailable("для сравнения нужно типизированное скалярное представление каждой роли и меры"));
                 }
                 let id = cells.put(CellFormula::application(root, metric))?;
@@ -123,15 +111,13 @@ pub(crate) fn compile(
             }
             let (stages, query, shown) =
                 QueryRecoveries::reference(store, &cells.local, &root, &columns, inputs)?;
-            let mut tables = BTreeSet::new();
+            let tables = reference_scans(&stages, &query, reference)?;
             let mut ctes = Vec::new();
             let mut names = BTreeMap::new();
             for (name, body) in stages {
-                scans(&body, &mut tables);
                 let renamed = body.map_ctes(&|id| names.get(id).cloned());
                 names.insert(name, stage(&mut ctes, renamed));
             }
-            scans(&query, &mut tables);
             if tables.is_empty() && !(slot.is_none() && key.rule == RowKeyRule::SingleRow) {
                 return Err(unavailable("нет независимых физических входов эталона"));
             }
@@ -153,7 +139,7 @@ pub(crate) fn compile(
                 &mut ctes,
                 actual,
                 None,
-                slot.map(|(name, _)| name),
+                slot.map(|eq| eq.label.as_str()),
                 &[],
             )?;
             align(&mut ctes, &mut expected, &observed)?;
@@ -181,6 +167,7 @@ pub(crate) fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql::relation::{JoinClause, Lookup};
 
     #[test]
     fn input_certificate_covers_joins_and_all_branches() {
@@ -191,15 +178,46 @@ mod tests {
             measures.joins.push(JoinClause::Cross(from("db.users")));
             let mut extra = Select::new(vec![Sql::int(2)]);
             extra.from = Some(from("db.other"));
-            let mut tables = BTreeSet::new();
-            scans(
+            let tables = reference_scans(
+                &[],
                 &Query::union(vec![measures.query(), extra.query()], true),
-                &mut tables,
-            );
+                &ReadConstraint::Excluding("db.summary".into()),
+            )
+            .unwrap();
             assert_eq!(
                 tables,
                 BTreeSet::from(["db.facts".into(), "db.users".into(), "db.other".into()])
             );
+        });
+    }
+
+    #[test]
+    fn a_late_lookup_inside_a_key_cannot_read_the_tested_table_under_an_alias() {
+        relation::with_interning(|| {
+            let nested = Lookup::equal(
+                RelationRef::Table("DB.SUMMARY".into()),
+                Sql::int(42),
+                "id",
+                false,
+                "other_name",
+            );
+            let lookup = Lookup::equal(
+                RelationRef::Table("db.users".into()),
+                Sql::found(&nested, "buyer_id", PhysicalType::Int),
+                "id",
+                false,
+                "buyer",
+            );
+            let hidden =
+                Select::new(vec![Sql::found(&lookup, "country", PhysicalType::Text)]).query();
+            let mut output = Select::new(vec![Sql::int(1)]);
+            output.from = Some(From::plain(RelationRef::Cte("decoded".into())));
+            let result = reference_scans(
+                &[("decoded".into(), hidden)],
+                &output.query(),
+                &ReadConstraint::Excluding("db.summary".into()),
+            );
+            assert!(matches!(result, Err(CoreError::UnavailableReference(_))));
         });
     }
 

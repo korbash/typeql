@@ -3,20 +3,9 @@
 use super::{fingerprint, origin, untrusted_type, ReadAs, Result, TestRelation};
 use crate::{
     lua_boundary::DeclarationLocation,
-    semantic_plan::{values::StaticType, Type},
     statistics::{Check, CheckKind, Evidence, Unit},
-    storage::{bindings, cell_operation::Operation, CellId, CellInput, Store},
+    storage::{bindings::equations::Equation, Store},
 };
-use std::collections::{BTreeMap, BTreeSet};
-
-pub(crate) struct Equation {
-    pub label: String,
-    pub target: CellId,
-    pub expression: Option<CellId>,
-    pub columns: BTreeSet<String>,
-    pub result: Type,
-    pub scalar: bool,
-}
 
 impl Equation {
     pub fn check(
@@ -68,109 +57,82 @@ impl Equation {
     }
 }
 
-/// Follow the *left* expression only. Its domain or the declared type of
-/// row.COL cannot introduce another physical input.
-fn physical_inputs(store: &Store, expression: CellId) -> Result<BTreeSet<String>> {
-    let mut seen = BTreeSet::new();
-    let mut columns = BTreeSet::new();
-    let mut pending = vec![expression];
-    while let Some(cell) = pending.pop() {
-        if !seen.insert(cell) {
-            continue;
+impl TestRelation<'_> {
+    /// The physical inputs must remain comparable even when their logical
+    /// promises fail. Reject display encodings of facts, tuples and variants.
+    pub(crate) fn scalar(&self, slot: &Equation) -> Result<bool> {
+        if untrusted_type(&slot.result)?.1 != ReadAs::Carrier {
+            return Ok(false);
         }
-        let formula = store.formula(&cell)?.ok_or("missing slot expression")?;
-        match formula.operation {
-            Operation::RowColumn(name) => {
-                columns.insert(name);
-            }
-            Operation::Literal(_) | Operation::TypedLiteral { .. } | Operation::Set(_) => {}
-            op => {
-                let skip = usize::from(matches!(op, Operation::Case | Operation::LiftLiteral));
-                pending.extend(formula.inputs.into_iter().skip(skip).filter_map(
-                    |input| match input {
-                        CellInput::Cell(cell) => Some(cell),
-                        _ => None,
-                    },
-                ));
-            }
-        }
-    }
-    Ok(columns)
-}
-
-pub(crate) fn equations(
-    store: &Store,
-    relation: &TestRelation<'_>,
-    slots: &BTreeMap<String, CellId>,
-) -> Result<Vec<Equation>> {
-    let mut result = Vec::new();
-    let representation = relation.representation;
-    for (label, target) in bindings::columns(store, &representation.selection.cell(store)?)? {
-        let StaticType::Metric(dtype) = store.require_result(&target)?.r#type else {
-            continue;
-        };
-        let expression = slots.get(&label).copied();
-        let columns = match expression {
-            Some(id) => physical_inputs(store, id)?,
-            None => BTreeSet::from([label.clone()]),
-        };
-        let mut scalar = untrusted_type(&dtype.result)?.1 == ReadAs::Carrier;
-        for column in &columns {
-            let Some(declared) = relation.columns.get(column) else {
-                scalar = false;
-                break;
+        for column in &slot.columns {
+            let Some(declared) = self.columns.get(column) else {
+                return Ok(false);
             };
-            scalar &= untrusted_type(declared)?.1 == ReadAs::Carrier;
+            if untrusted_type(declared)?.1 != ReadAs::Carrier {
+                return Ok(false);
+            }
         }
-        result.push(Equation {
-            label,
-            target,
-            expression,
-            columns,
-            result: dtype.result,
-            scalar,
-        });
+        Ok(true)
     }
-    Ok(result)
 }
 
-#[test]
-fn shared_expression_inputs_do_not_provide_independent_evidence() {
-    use crate::storage::{
-        cell_operation::{Argument, Method},
-        CellFormula,
+/// The forward and inverse comparisons share the same exclusion. Drop the
+/// tested slot even when it reads no columns (e.g. a constant expression).
+#[derive(Clone, Copy)]
+pub(crate) enum AllowedInputs<'a> {
+    IndependentTable,
+    Except(&'a Equation),
+}
+
+impl AllowedInputs<'_> {
+    pub(crate) fn allows(self, slot: &Equation) -> bool {
+        match self {
+            Self::IndependentTable => true,
+            Self::Except(tested) => tested.label != slot.label && self.disjoint(&slot.columns),
+        }
+    }
+
+    pub(crate) fn disjoint(self, columns: &std::collections::BTreeSet<String>) -> bool {
+        match self {
+            Self::IndependentTable => true,
+            Self::Except(tested) => tested.columns.iter().all(|denied| {
+                columns
+                    .iter()
+                    .all(|input| !input.eq_ignore_ascii_case(denied))
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        semantic_plan::{identity::BuiltinKind, subject::Term, Type},
+        storage::CellId,
     };
-    let store = Store::memory().unwrap();
-    let put = |operation, inputs: Vec<CellId>| {
-        store
-            .cell_put(&CellFormula {
-                operation,
-                inputs: inputs.into_iter().map(CellInput::Cell).collect(),
-            })
-            .unwrap()
-    };
-    let column = |name: &str| put(Operation::RowColumn(name.into()), vec![]);
-    let status = column("STATUS");
-    let other = column("BACKUP_STATUS");
-    let first = put(
-        Operation::Call {
-            method: Method::Coalesce,
-            arguments: vec![Argument::Input(1)],
-        },
-        vec![status, other],
-    );
-    let normalized = put(
-        Operation::Call {
-            method: Method::Lower,
-            arguments: vec![],
-        },
-        vec![first],
-    );
-    let inputs = physical_inputs(&store, normalized).unwrap();
-    assert_eq!(
-        inputs,
-        BTreeSet::from(["BACKUP_STATUS".into(), "STATUS".into()])
-    );
-    assert!(!inputs.is_disjoint(&physical_inputs(&store, status).unwrap()));
-    assert!(inputs.is_disjoint(&physical_inputs(&store, column("HAS_RECEIPT")).unwrap()));
+
+    #[test]
+    fn excluded_input_cannot_be_reintroduced_by_a_renamed_slot_or_nested_recipe() {
+        let make = |label: &str, columns: &[&str]| {
+            let target = CellId::fixture(label);
+            Equation {
+                label: label.to_owned(),
+                target,
+                term: Term::Leaf(target),
+                expression: None,
+                columns: columns.iter().map(|name| (*name).to_owned()).collect(),
+                result: Type::builtin(BuiltinKind::String),
+                column: None,
+            }
+        };
+        let observed = make("receipt", &["HAS_RECEIPT"]);
+        let allowed = AllowedInputs::Except(&observed);
+        assert!(!allowed.allows(&make("same_input", &["HAS_RECEIPT"])));
+        assert!(!allowed.allows(&make("expression", &["STATUS", "HAS_RECEIPT"])));
+        assert!(!allowed.allows(&make("receipt", &[])));
+        assert!(allowed.allows(&make("independent", &["STATUS"])));
+        // A late dependency of the recovered recipe must also be rejected.
+        assert!(!allowed.disjoint(&["has_receipt".to_owned()].into()));
+    }
 }

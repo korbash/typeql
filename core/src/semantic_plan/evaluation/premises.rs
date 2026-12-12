@@ -4,11 +4,11 @@
 //! a literal. Ranges are knowledge about rows, not types: the type algebra
 //! does not see them. The premises of a set are a property of its cell,
 //! computed once and kept beside it like the static test of a predicate.
-use super::case::{projection_bucket, projection_relative_to, Fetch, PredicateBound};
+use super::case::{Fetch, Implication, Outcome, PredicateBound};
 use super::*;
 use crate::datum::Datum;
 use crate::sets::Node;
-use crate::recoverability::{Term, TermBucket};
+use crate::semantic_plan::subject::{projection_bucket, projection_relative_to, Term, TermBucket};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -230,7 +230,7 @@ impl Evaluator {
         if !branch.has_type_bounds() {
             return Ok(dtype);
         }
-        branch.narrow(&crate::recoverability::term(&cell, fetch)?, dtype, may_keep_open)
+        branch.narrow(&crate::semantic_plan::subject::term(&cell, fetch)?, dtype, may_keep_open)
     }
 
     pub(crate) fn add_predicate_premises(
@@ -255,17 +255,18 @@ impl Evaluator {
         let mut changed = false;
         let mut impossible = false;
         self.for_each_test(predicate, accepted, fetch, |proof| {
-            if let Some(bound) = proof.decision(accepted)? {
-                let (_, entire, _) = proof.subject().expect("decision subject");
-                if bound.bound != *entire || !bound.excluded.is_empty() {
+            match proof.implication(Outcome::branch(accepted))? {
+                Some(Implication::Restrict { entire, bound, .. })
+                    if bound.bound != *entire || !bound.excluded.is_empty() => {
                     impossible |= facts.add_bound(bound, entire, &may_keep_open)?;
                     changed = true;
                 }
-            }
-            if let Some((_, subject, range)) = proof.interval(accepted, false) {
-                facts.insert_range(subject.clone(), range.clone());
-                impossible |= facts.range(subject).is_some_and(|range| range.is_empty());
-                changed = true;
+                Some(Implication::Range(_, subject, range)) => {
+                    facts.insert_range(subject.clone(), range.clone());
+                    impossible |= facts.range(subject).is_some_and(|range| range.is_empty());
+                    changed = true;
+                }
+                _ => {}
             }
             Ok(())
         })?;
@@ -727,6 +728,16 @@ mod tests {
         assert!(integer(511).subtype(&early)? && early.disjoint(&integer(0))?);
         assert_eq!(facts.narrow(&subject, finite, |_| true)?, integer(512));
         Ok(())
+    }
+
+    #[test]
+    fn adjacent_large_integer_bounds_keep_the_open_endpoint() {
+        let a = 1_i64 << 53;
+        let interval = Interval { lower: end(a, false), upper: end(a + 1, true) };
+        assert!(!interval.is_empty());
+        assert_eq!(interval.contains(&integer(a)), Some(false));
+        assert_eq!(interval.contains(&integer(a + 1)), Some(true));
+        assert_eq!(interval.contains(&integer(a + 2)), Some(false));
     }
 
     #[test]

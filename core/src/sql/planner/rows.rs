@@ -5,6 +5,7 @@ use super::layout::Value;
 use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
 use crate::model::{Column, StorageKind};
+use crate::semantic_plan::domains::Decision;
 use crate::semantic_plan::values::{Source, StaticType, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
 use crate::sql::relation::{Clause, Expression, From, NativeOp, Query, RelationRef, Select};
@@ -117,7 +118,7 @@ impl Planner<'_> {
     ) -> Result<Vec<Scope>> {
         // A population with a selected implementation is read from it, even
         // when it could be computed (a stored image or filter).
-        if !matches!(source, Source::Read { .. }) && self.store.selected_recovery(key)?.is_some() {
+        if !matches!(source, Source::Read { .. }) && self.attempt.recovery(key)?.is_some() {
             return self.recovered_selects(formula, source, key, conditions);
         }
         let (mut scopes, below) = match source {
@@ -247,21 +248,20 @@ impl Planner<'_> {
             crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool)
                 .literal(&true.into())?;
         let mut cells = Vec::new();
-        let mut holds = Some(true);
+        let mut holds = Decision::Proved;
         for (_, conjunct) in self.conjuncts(formula, predicate)? {
             match conjunct {
                 crate::semantic_plan::Expr::Input(cell) => cells.push(cell),
-                _ => holds = None,
+                _ => holds = Decision::Unknown,
             }
         }
         for dtype in self.assuming(&cells, part)? {
-            match dtype {
-                Some(dtype) if dtype.disjoint(&truth)? => return Ok(Some(false)),
-                Some(dtype) if dtype.subtype(&truth)? => {}
-                _ => holds = None,
+            holds = holds.and(Decision::selected(dtype.as_ref(), &truth)?);
+            if holds == Decision::Disproved {
+                break;
             }
         }
-        Ok(holds)
+        Ok(holds.known())
     }
 
     /// The select `scope` with the conditions of a filter predicate, read on
@@ -448,7 +448,7 @@ impl Planner<'_> {
         product: CellId,
         parts: Vec<(Option<String>, Arc<super::scope::Part>)>,
     ) -> Result<RowsId> {
-        use crate::recoverability::Term;
+        use crate::semantic_plan::subject::Term;
         use crate::storage::{cell_operation::Operation, CellInput};
         let mut facts = match parts.as_slice() {
             [(_, part)] => part.facts.clone(),
@@ -467,7 +467,7 @@ impl Planner<'_> {
                     let applied = Term::Apply {
                         function: Arc::new(subject.clone()),
                         selected: *selected,
-                        domain: crate::recoverability::application_domain(selected, &mut self.fetch)?,
+                        domain: crate::semantic_plan::subject::application_domain(selected, &mut self.fetch)?,
                         receiver: receiver.clone(),
                     };
                     facts.push((applied, bound.clone()));
@@ -1023,7 +1023,7 @@ impl Planner<'_> {
         key: &str,
         conditions: &[CellId],
     ) -> Result<Vec<Scope>> {
-        let Some((_, recovery)) = self.store.selected_recovery(key)? else {
+        let Some((_, recovery)) = self.attempt.recovery(key)? else {
             let resolved =
                 crate::semantic_plan::values::resolve_source(source, formula, self.fetch())?;
             // A declared dimension without a selected implementation has no
@@ -1343,6 +1343,11 @@ impl Planner<'_> {
 
     /// The relation of a physical read, registered for `finish`.
     pub(super) fn read(&mut self, binding: &str) -> Result<RelationRef> {
+        if !self.attempt.recoveries.borrow().permits_reference(binding) {
+            return Err(crate::CoreError::UnavailableReference(
+                format!("эталон требует исключённый источник {binding}"),
+            ).into());
+        }
         if let Some(read) = self.reads.get(binding) {
             return Ok(RelationRef::Cte(read.name.clone()));
         }
@@ -1435,7 +1440,7 @@ impl Planner<'_> {
                 } else {
                     key
                 };
-                (ReadStorage::Table(format!("{database}.{table}")), key)
+                (ReadStorage::Table(crate::storage::bindings::constraints::scan(&database, &table)), key)
             }
             Storage::Finite { rows } => (ReadStorage::Rows(rows), Vec::new()),
         };

@@ -34,11 +34,7 @@ struct Table {
 
 impl Table {
     fn applies(&self, domain: &Domain) -> Result<bool> {
-        if self.table.optional {
-            domain.equivalent(&self.domain)
-        } else {
-            domain.covers(&self.domain)
-        }
+        Ok(self.table.read_kind(domain, &self.domain)?.is_some())
     }
 }
 
@@ -395,10 +391,7 @@ fn automatic_selection(
     // A qualified metric in an equation need not be imported by any
     // publishing file. Recover its exact declared field without granting
     // that namespace visibility or changing any logical lookup.
-    let mut names = BTreeMap::<_, usize>::new();
-    for (name, _) in &members {
-        *names.entry(name.clone()).or_default() += 1;
-    }
+    let mut names = super::bindings::view_name_counts(&members);
     // Only a unique member is already usable. Its exact cell needs no
     // further coverage proof, but its formula may use other hidden fields.
     let visible = members

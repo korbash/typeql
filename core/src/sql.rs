@@ -1,13 +1,11 @@
 //! SQL of display requests: the planner builds a relational query from cell
 //! plans and recovery records; the relational passes place it and print it.
 use crate::model::{Column, StorageKind};
-use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod data_tests;
 pub(crate) mod planner;
 mod relation;
-pub(crate) const SHAPE_MATCHES: &str = "matches_value_shape";
 pub(crate) mod scalar;
 #[cfg(test)]
 mod tests;

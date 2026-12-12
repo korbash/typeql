@@ -388,7 +388,7 @@ impl Evaluator {
                 carrier,
                 nullable: scalar.nullable,
             },
-            crate::sql::scalar::PhysicalType::logical(&scalar.dtype)?,
+            crate::scalar::ScalarKind::logical(&scalar.dtype)?,
         )?;
         let nullable = scalar.nullable;
         self.complete_check(

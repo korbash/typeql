@@ -141,7 +141,7 @@ pub(crate) struct Cell {
     pub source: OnceLock<crate::semantic_plan::source::ResolvedSource>,
     pub dimension: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
     pub declaration_domain: OnceLock<Option<crate::semantic_plan::domains::Domain>>,
-    pub recovery_term: OnceLock<Arc<crate::recoverability::Term>>,
+    pub subject: OnceLock<Arc<crate::semantic_plan::subject::Term>>,
     pub inverse: OnceLock<Option<crate::invertibility::Invertibility>>,
     pub inverse_step: OnceLock<crate::invertibility::InverseStep>,
     pub metric_leaves: OnceLock<crate::invertibility::MetricLeaves>,
@@ -163,7 +163,7 @@ impl Cell {
             source: OnceLock::new(),
             dimension: OnceLock::new(),
             declaration_domain: OnceLock::new(),
-            recovery_term: OnceLock::new(),
+            subject: OnceLock::new(),
             inverse: OnceLock::new(),
             inverse_step: OnceLock::new(),
             metric_leaves: OnceLock::new(),
@@ -358,7 +358,7 @@ impl Store {
         crate::semantic_plan::source::cell_source(&cell, &mut inputs)?;
         if matches!(cell.result.value, crate::semantic_plan::values::Value::Metric(_)) {
             crate::invertibility::prepare(&id, &cell, &mut inputs)?;
-            crate::recoverability::prepare(&id, &cell, &mut inputs)?;
+            crate::semantic_plan::subject::prepare(&id, &cell, &mut inputs)?;
         }
         self.save_formula(id, &cell.formula)?;
         self.save_result(id, &cell.result)?;

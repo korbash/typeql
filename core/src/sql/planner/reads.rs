@@ -14,7 +14,7 @@ type Result<T> = std::result::Result<T, crate::CoreError>;
 /// literals, or to its bound when it has none (`None` when unknown), with the
 /// term of the discriminator metric.
 struct PartFacts {
-    subject: crate::recoverability::Term,
+    subject: crate::semantic_plan::subject::Term,
     facts: Vec<Option<Type>>,
 }
 
@@ -32,7 +32,7 @@ fn part_facts_of(recovery: &Recovery, fetch: &mut dyn ReadCells) -> Result<Optio
         return Ok(None);
     };
     Ok(Some(PartFacts {
-        subject: crate::recoverability::term(&discriminator.metric, fetch)?,
+        subject: crate::semantic_plan::subject::term(&discriminator.metric, fetch)?,
         facts,
     }))
 }
@@ -58,7 +58,7 @@ fn part_bounds(
 
 pub(super) struct Parts {
     pub(super) selection: Vec<usize>,
-    pub(super) facts: Vec<Option<(crate::recoverability::Term, Type)>>,
+    pub(super) facts: Vec<Option<(crate::semantic_plan::subject::Term, Type)>>,
 }
 
 pub(super) fn inverse_keys_overlap(stored: &Type, probe: &Type) -> Result<bool> {

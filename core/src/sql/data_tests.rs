@@ -72,57 +72,57 @@ impl TestRows<'_, '_> {
             inputs: Cells::cells([self.read, self.selection, self.row]),
         })
     }
+}
 
-    /// Evaluate the left side over physical inputs. ImplementationSlot
-    /// would give the result the logical promise we are testing.
-    fn expression(&mut self, id: CellId) -> Result<CellId> {
-        if let Some(&known) = self.rewritten.get(&id) {
-            return Ok(known);
-        }
-        let mut formula = self
-            .cells
-            .store
-            .formula(&id)?
-            .ok_or("missing row expression")?;
-        let value = match &formula.operation {
-            Operation::RowColumn(name) => self.column_value(name)?,
-            _ => {
-                for (i, input) in formula.inputs.iter_mut().enumerate() {
-                    if let CellInput::Cell(cell) = input {
-                        *cell = if i == 0 && matches!(formula.operation, Operation::Case) {
-                            self.read
-                        } else {
-                            self.expression(*cell)?
-                        };
-                    }
-                }
-                self.cells.put(formula)?
-            }
-        };
-        self.rewritten.insert(id, value);
-        Ok(value)
+impl crate::module_graph::derivation::RowExpression for TestRows<'_, '_> {
+    fn substitutions(&mut self) -> &mut BTreeMap<CellId, CellId> {
+        &mut self.rewritten
     }
 
-    fn population(&mut self, relation: &TestRelation<'_>) -> Result<CellId> {
-        use crate::module_graph::derivation::stored_columns;
-        use crate::recoverability::Deriver;
-        if relation.conditions.is_empty() {
-            return Ok(self.read);
-        }
+    fn physical_column(&mut self, name: &str) -> Result<CellId> {
+        self.column_value(name)
+    }
+}
+
+impl TestRows<'_, '_> {
+    /// Unfold only the supplied equations. A test can narrow this set
+    /// without implementing its own recovery or inverse rules.
+    fn rewrite<'a>(
+        &mut self,
+        equations: impl Iterator<Item = &'a crate::storage::bindings::equations::Equation>,
+        targets: &[CellId],
+    ) -> Result<Vec<Option<CellId>>> {
         let store = self.cells.store;
-        let selection = crate::storage::bindings::columns(store, &self.selection)?;
+        let selection = equations
+            .map(|slot| (slot.label.clone(), slot.target))
+            .collect::<Vec<_>>();
         let mut fetch = store.fetch();
-        let columns = stored_columns(store, &selection, &self.slots, &mut fetch)?;
+        let columns = crate::module_graph::derivation::stored_columns(
+            store,
+            &selection,
+            &self.slots,
+            &mut fetch,
+        )?;
         let mut names = |cell: &CellId| crate::module_graph::metric_name(store, cell);
-        let mut deriver = Deriver {
+        let mut deriver = crate::recoverability::Deriver {
             columns: &columns,
             fetch: &mut fetch,
             names: &mut names,
         };
         let values = deriver.unfold()?;
+        targets
+            .iter()
+            .map(|target| deriver.rewrite(target, self, &values))
+            .collect()
+    }
+
+    fn population(&mut self, relation: &TestRelation<'_>) -> Result<CellId> {
+        if relation.conditions.is_empty() {
+            return Ok(self.read);
+        }
         let mut population = self.read;
-        for condition in &relation.conditions {
-            let Some(predicate) = deriver.rewrite(condition, self, &values)? else {
+        for predicate in self.rewrite(relation.equations.iter(), &relation.conditions)? {
+            let Some(predicate) = predicate else {
                 if !relation.representation.row_inverse.is_empty() {
                     return Err(crate::CoreError::UnavailableReference(
                         "условие with_inverse нельзя вычислить по колонкам этой таблицы".into(),
@@ -162,7 +162,10 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
 
     fn column(&mut self, name: &str) -> Result<CellId> {
         match self.slots.get(name) {
-            Some(&expression) => self.expression(expression),
+            Some(&expression) => {
+                use crate::module_graph::derivation::RowExpression;
+                self.over_read(self.cells.store, expression)
+            }
             None => self.column_value(name),
         }
     }
@@ -213,6 +216,7 @@ fn test_rows<'c, 's>(
         inputs: Cells::cells([domain]),
     })?;
     let mut untrusted = Untrusted {
+        scan: crate::storage::bindings::constraints::ReadConstraint::pinned(representation)?,
         binding: relation.binding.into(),
         columns: BTreeMap::new(),
         null_keys: true,
@@ -254,8 +258,10 @@ fn test_rows<'c, 's>(
         read,
         selection,
         row,
-        slots: crate::storage::bindings::row_slots(store, representation)?
-            .into_iter()
+        slots: relation
+            .equations
+            .iter()
+            .filter_map(|eq| eq.expression.map(|id| (eq.label.clone(), id)))
             .collect(),
         rewritten: BTreeMap::new(),
     };
@@ -565,7 +571,7 @@ pub(crate) fn full_count(database: &str, table: &str) -> Result<String> {
     super::relation::with_interning(|| {
         let mut select = Select::new(vec![count_if(vec![]).aliased("C0")]);
         select.from = Some(From::aliased(
-            RelationRef::Table(format!("{database}.{table}")),
+            RelationRef::Table(crate::storage::bindings::constraints::scan(database, table)),
             "t",
         ));
         super::relation::normalize(&[], &select.query(), &Default::default(), &[])?.print()
@@ -794,6 +800,8 @@ pub(crate) fn summaries(
         violation(id, p);
     }
     untrusted.null_keys = false;
+    let population_checks =
+        equations::population_prerequisites(relation, batch, &rows, population, &summary)?;
     let mut unavailable = std::collections::BTreeSet::new();
     for (mut check, predicate, output) in summary.checks {
         match counterexamples(
@@ -841,13 +849,11 @@ pub(crate) fn summaries(
         }
     }
     if !r.optional {
-        if let Some(domain) = store.cell_dimension_domain(&r.domain.cell(store)?)? {
-            let population = domain.key()?.to_string();
-            let prerequisites = ["row_key", "fact_key"]
-                .iter()
-                .filter_map(|kind| batch.ids.get(&format!("{kind}:{}", r.name)).cloned())
-                .collect::<Vec<_>>();
-            if !prerequisites.is_empty() {
+        if let Some(prerequisites) =
+            population_checks.filter(|ids| ids.iter().all(|id| !unavailable.contains(id)))
+        {
+            if let Some(domain) = store.cell_dimension_domain(&r.domain.cell(store)?)? {
+                let population = domain.key()?.to_string();
                 predicates.push(Predicate::Facts);
                 sources.push(CounterSource::Observation {
                     key: ObservationKey::Logical {

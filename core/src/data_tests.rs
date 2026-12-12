@@ -70,6 +70,8 @@ pub struct TestOrigin {
 pub(crate) struct TestRelation<'a> {
     pub binding: &'a str,
     pub representation: &'a Representation,
+    pub row_key: RowKey,
+    pub equations: Vec<crate::storage::bindings::equations::Equation>,
     /// Rule 7 conditions of this publication alone.
     pub conditions: Vec<CellId>,
     /// Physical columns with their declared types.
@@ -266,9 +268,7 @@ pub(crate) fn untrusted_type(declared: &Type) -> Result<(Type, ReadAs)> {
     }
     // Values of several kinds are decoded by the read per kind (`TYPEOF`):
     // a value of a kind outside them would read as NULL.
-    if crate::sql::scalar::PhysicalType::logical(&widened)?
-        == crate::sql::scalar::PhysicalType::Variant
-    {
+    if crate::scalar::ScalarKind::logical(&widened)? == crate::scalar::ScalarKind::Variant {
         return Ok((
             Type::builtin(BuiltinKind::String).union(&null)?,
             ReadAs::Opaque,
@@ -344,15 +344,8 @@ impl<'a> TestRelation<'a> {
         row_key: &RowKey,
     ) -> Result<Self> {
         let domain = representation.domain.cell(store)?;
-        let conditions = if representation.row_inverse.is_empty() {
-            crate::module_graph::derivation::filter_chain(store, &domain)?
-        } else {
-            representation
-                .row_inverse
-                .iter()
-                .map(|condition| condition.cell(store))
-                .collect::<Result<Vec<_>>>()?
-        };
+        let (conditions, _) =
+            crate::module_graph::derivation::row_conditions(store, representation, &domain)?;
         let key = row_key
             .parts
             .iter()
@@ -362,6 +355,8 @@ impl<'a> TestRelation<'a> {
         Ok(Self {
             binding,
             representation,
+            row_key: row_key.clone(),
+            equations: representation.equations(store)?,
             conditions,
             columns,
             key,
@@ -376,7 +371,6 @@ fn table_tests(
     tests: &mut Vec<DataTest>,
     mut batch: Option<&mut batch::Batch>,
 ) -> Result<()> {
-    use crate::storage::bindings::{columns as composition, key_columns, row_columns, row_slots};
     let Storage::Table {
         database,
         table,
@@ -399,28 +393,20 @@ fn table_tests(
     for (column, cell) in &physical {
         columns.insert(column.clone(), declared_type(store, cell)?);
     }
-    // The formula each column stores by a slot of one column (`t.COL = f` or
-    // `t[row.COL] = f`, semantics §5.3): the rule the row key is inferred by.
-    let selection = composition(store, &representation.selection.cell(store)?)?;
-    let stored = key_columns(
-        &selection,
-        &row_columns(store, representation)?,
-        &row_slots(store, representation)?,
-        &mut |cell| store.formula(cell)?.ok_or_else(|| "a slot expression has no formula".into()),
-    )?
-    .into_iter()
-    .filter(|(_, cell)| {
-        !matches!(store.formula(cell), Ok(Some(formula)) if matches!(formula.operation, Operation::RowColumn(_)))
-    })
-    .collect::<BTreeMap<_, _>>();
+    let domain = representation.domain.cell(store)?;
+    let relation = TestRelation::from_columns(store, binding, representation, columns, &row_key)?;
+    let mut stored = BTreeMap::new();
+    for equation in &relation.equations {
+        if let Some(column) = &equation.column {
+            stored.entry(column.clone()).or_insert(equation.target);
+        }
+    }
     let subject_of = |column: &str| -> Result<Option<String>> {
         match stored.get(column) {
             Some(cell) => crate::module_graph::metric_name(store, cell).map(Some),
             None => Ok(None),
         }
     };
-    let domain = representation.domain.cell(store)?;
-    let relation = TestRelation::from_columns(store, binding, representation, columns, &row_key)?;
     let key = &relation.key;
     let mut row_premises = Vec::new();
     if !relation.conditions.is_empty() {
@@ -448,9 +434,15 @@ fn table_tests(
         None
     } else {
         Some((
-            selection.iter().cloned().collect::<BTreeMap<_, _>>(),
-            row_slots(store, representation)?
-                .into_iter()
+            relation
+                .equations
+                .iter()
+                .map(|eq| (&eq.label, eq.target))
+                .collect::<BTreeMap<_, _>>(),
+            relation
+                .equations
+                .iter()
+                .filter_map(|eq| eq.expression.map(|id| (&eq.label, id)))
                 .collect::<BTreeMap<_, _>>(),
         ))
     };

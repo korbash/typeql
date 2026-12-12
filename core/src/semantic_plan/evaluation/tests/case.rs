@@ -565,7 +565,7 @@ fn opposite_outcomes_share_the_live_proof_without_changing_the_subject() -> Resu
     }).collect());
     let positive = e.set_premises(set, &mut reader)?;
     let proof = e.predicate_proof(test, &mut reader)?;
-    let subject = crate::recoverability::term(&x, &mut reader)?;
+    let subject = crate::semantic_plan::subject::term(&x, &mut reader)?;
     assert!(positive.bound_of(&subject)?.unwrap().disjoint(&expected)?);
     // A cold rejected proof may be retried after cancellation.
     assert!(matches!(crate::interrupt::cancel_after(0, || proof.decision(false)),
@@ -592,6 +592,7 @@ fn opposite_outcomes_share_the_live_proof_without_changing_the_subject() -> Resu
 
 #[test]
 fn rejected_ordering_requires_a_total_condition_and_conjunction_does_not_invert_each_operand() -> Result<()> {
+    use super::super::case::{Implication, Outcome};
     let (types, item) = temporal_types();
     let mut e = Evaluator::new(&types)?;
     let mut cells = Cells::new();
@@ -614,8 +615,16 @@ fn rejected_ordering_requires_a_total_condition_and_conjunction_does_not_invert_
     let one = number.literal(&1.into())?;
     let two = number.literal(&2.into())?;
     let mut fetch = |id: &CellId| Ok(cells[id].clone());
-    let x = crate::recoverability::term(&x, &mut fetch)?;
-    let y = crate::recoverability::term(&y, &mut fetch)?;
+    let x = crate::semantic_plan::subject::term(&x, &mut fetch)?;
+    let y = crate::semantic_plan::subject::term(&y, &mut fetch)?;
+    let proof = e.predicate_proof(maybe, &mut fetch)?;
+    assert!(proof.implication(Outcome::NotTrue)?.is_none());
+    let Some(Implication::Range(_, subject, range)) = proof.implication(Outcome::False)? else {
+        panic!("an explicit FALSE comparison has the opposite range");
+    };
+    assert_eq!(subject, &y);
+    assert_eq!(range.contains(&one), Some(false));
+    assert_eq!(range.contains(&two), Some(true));
     let mut facts = FilterAssumptions::default();
     for test in [both, maybe] {
         assert_eq!(e.assume_predicate(test, false, &mut facts, &mut fetch, |_| false)?, Refinement::Same);
@@ -665,7 +674,7 @@ fn filter_case_and_key_read_keep_correlated_roles_on_the_same_parent() -> Result
     let dtype = result_type(&cells[&code].1).clone();
     assert_eq!(e.filtered_value_type(&filtered, &code, dtype.clone(), &mut fetch)?, two);
     assert_eq!(e.filtered_value_type(&filtered, &other, dtype.clone(), &mut fetch)?, dtype);
-    let key = crate::recoverability::term(&code, &mut fetch)?;
+    let key = crate::semantic_plan::subject::term(&code, &mut fetch)?;
     for (selected, expected) in [(true, two), (false, one.union(&types["Null"])?) ] {
         let mut branch = FilterAssumptions::default();
         e.assume_predicate(test, selected, &mut branch, &mut fetch, |_| true)?;

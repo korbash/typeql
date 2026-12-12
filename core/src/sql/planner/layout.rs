@@ -702,7 +702,7 @@ impl Planner<'_> {
     }
 
     pub(super) fn reference_key_metric(&self, dtype: &Type) -> Result<Option<(crate::storage::CellId, Type)>> {
-        Ok(reference_key_metric(self.store, dtype)?)
+        Ok(reference_key_metric(self.attempt, dtype)?)
     }
 
     /// The layout of the identity of facts of `base`.
@@ -1437,13 +1437,13 @@ fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(
     let root = Type::Base(BaseIdentity::Declared(nominal("A")));
     // Resolve A → B → A before the scalar alternative becomes available.
     let mut attempts = 0;
-    let mut attempt = |_| {
+    let mut attempt = |context: &super::Attempt<'_>, _| {
         attempts += 1;
         let temporary = Default::default();
         let formulas = Default::default();
         let conditions = Default::default();
         let decisions = Default::default();
-        let mut planner = super::planner(&store, &temporary, &formulas, &conditions, &decisions, None)?;
+        let mut planner = super::planner(context, &temporary, &formulas, &conditions, &decisions, None)?;
         let result = planner.component_layout(&root);
         assert!(planner.type_slots.values().all(Option::is_some));
         let layout = result?;
@@ -1461,10 +1461,10 @@ fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(
             search: None,
         })
     };
-    assert!(matches!(QueryRecoveries::plan(&store, &mut attempt),
+    assert!(matches!(QueryRecoveries::plan(super::Request::direct(&store), &mut attempt),
         Err(Failure::NoStorage { message, .. }) if message == "cyclic recovery through inverse keys"));
     publish("b_by_id", b, number)?;
-    QueryRecoveries::plan(&store, attempt).map_err(Failure::into_error)?;
+    QueryRecoveries::plan(super::Request::direct(&store), attempt).map_err(Failure::into_error)?;
     assert_eq!(attempts, 3);
     Ok(())
 }
@@ -1495,9 +1495,10 @@ mod row_failure_tests {
 /// The selected identity metric of the facts of a reference type and its
 /// value type: the total injective metric that decodes the fact.
 pub(super) fn reference_key_metric(
-    store: &crate::storage::Store,
+    attempt: &super::Attempt<'_>,
     dtype: &Type,
 ) -> std::result::Result<Option<(crate::storage::CellId, Type)>, crate::CoreError> {
+    let store = attempt.store();
     if super::stored::nominal_domain(dtype)?.is_none() {
         return Ok(None);
     }
@@ -1507,7 +1508,7 @@ pub(super) fn reference_key_metric(
             domain: dtype.clone(),
         }
         .population_key()?;
-        if let Some((_, recovery)) = store.selected_recovery(&key)? {
+        if let Some((_, recovery)) = attempt.recovery(&key)? {
             if !recovery.is_fact_value() {
                 let selection = recovery.target_selection.cell(store)?;
                 if let Some((_, identity)) =

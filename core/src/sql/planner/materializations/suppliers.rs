@@ -1,6 +1,7 @@
 //! One path through the query search. Branch by the source of each want,
 //! not by subsets of the tables. The union gives precisely the reads used,
 //! including non-minimal covers and a shared read used by several wants.
+use super::ChoiceKey;
 use super::{planning_charge, BTreeMap, BTreeSet, Core, Decision, Demand, Requests, Want};
 
 // Stable even when reference_keys expands demand and decides this record
@@ -10,17 +11,16 @@ pub(super) fn supplier(
     enumerator: usize,
     want: &Want,
     recipes: &[usize],
-    choose: &mut impl FnMut(String, usize) -> Core<usize>,
+    choose: &mut impl FnMut(ChoiceKey, &[usize]) -> Core<usize>,
 ) -> Core<usize> {
-    if let [only] = recipes {
-        return Ok(*only);
+    let key = ChoiceKey::Supplier(binding.into(), want.clone());
+    if let Ok(pos) = recipes.binary_search(&enumerator) {
+        let mut ordered = recipes.to_vec();
+        ordered[..=pos].rotate_right(1);
+        Ok(ordered[choose(key, &ordered)?])
+    } else {
+        Ok(recipes[choose(key, recipes)?])
     }
-    let index = choose(format!("supplier:{binding:?}:{want:?}"), recipes.len())?;
-    Ok(match recipes.binary_search(&enumerator) {
-        Ok(_) if index == 0 => enumerator,
-        Ok(pos) if index <= pos => recipes[index - 1],
-        _ => recipes[index],
-    })
 }
 
 pub(super) fn select(
@@ -28,13 +28,10 @@ pub(super) fn select(
     enumerators: &[usize],
     demand: &Demand,
     requests: &Requests<'_>,
-    mut choose: impl FnMut(String, usize) -> Core<usize>,
+    mut choose: impl FnMut(ChoiceKey, &[usize]) -> Core<usize>,
 ) -> Core<Decision> {
     // A proven partition is a record with one read and no other suppliers.
-    let enumerator = match enumerators {
-        [only] => *only,
-        _ => enumerators[choose(format!("enumerator:{binding}"), enumerators.len())?],
-    };
+    let enumerator = enumerators[choose(ChoiceKey::Enumerator(binding.into()), enumerators)?];
     let mut reads = BTreeSet::from([enumerator]);
     let mut fields = BTreeMap::new();
     let mut cells = BTreeMap::new();
@@ -94,7 +91,11 @@ mod tests {
         };
         for mask in 0..512 {
             let mut digits = mask;
-            let decision = select("r", &[0], &demand, &requests, |_, count| {
+            let decision = select("r", &[0], &demand, &requests, |_, options| {
+                let count = options.len();
+                if count == 1 {
+                    return Ok(0);
+                }
                 assert_eq!(count, 2);
                 let choice = digits % count;
                 digits /= count;
@@ -127,7 +128,11 @@ mod tests {
         };
         let mut seen = BTreeSet::new();
         for mut digits in 0..8 {
-            let decision = select("r", &[0, 2], &demand, &requests, |_, count| {
+            let decision = select("r", &[0, 2], &demand, &requests, |_, options| {
+                let count = options.len();
+                if count == 1 {
+                    return Ok(0);
+                }
                 let choice = digits % count;
                 digits /= count;
                 Ok(choice)

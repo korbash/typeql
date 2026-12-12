@@ -490,7 +490,7 @@ impl Planner<'_> {
                         Some(role) => self.role_value(&product, role, carrier),
                         None => self.field_value(&product, field.position, carrier),
                     }
-                } else if name == crate::sql::SHAPE_MATCHES {
+                } else if name == crate::formula::ValueShape::MATCHES {
                     // Whether a union value is of one alternative shape.
                     let [operand] = arguments.as_slice() else {
                         return defect("shape test of several values");

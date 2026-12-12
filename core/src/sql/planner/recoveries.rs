@@ -5,7 +5,10 @@ mod independent;
 use super::materializations::{Decision, Decisions, Mode};
 use super::reuse::Plan;
 use super::scope::RowsId;
-use super::{Failure, Planner, Result, Store, Value};
+use super::{
+    context::{Alternatives, ChoiceKey},
+    Attempt, Failure, Planner, Request, Result, Store, Value,
+};
 use crate::storage::{bindings::Recovery, CellId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +17,7 @@ type Core<T> = std::result::Result<T, crate::CoreError>;
 struct Group {
     population: String,
     index: usize,
-    physical: usize,
+    physical: Vec<String>,
     compute: bool,
 }
 
@@ -83,8 +86,36 @@ pub(crate) struct QueryRecoveries {
     reference_inputs: Option<std::sync::Arc<BTreeSet<String>>>,
 }
 
+impl Attempt<'_> {
+    pub(super) fn recovery(&self, population: &str) -> Core<Option<(String, Recovery)>> {
+        if let Some(record) = self.recoveries.borrow().selected(population) {
+            return Ok(record);
+        }
+        let store = self.store();
+        let mut eligible = Vec::new();
+        for (binding, recovery) in store.recovery_candidates(population, false)? {
+            let (record, excluded) = store.recovery_for_lag(recovery, store.query_max_lag)?;
+            self.excluded_lag(excluded);
+            if let Some(record) = record {
+                eligible.push((binding, record));
+            }
+        }
+        self.recoveries
+            .borrow_mut()
+            .choose(self, population, eligible)
+    }
+
+    pub(super) fn rebuild(&self) {
+        let mut query = self.recoveries.borrow_mut();
+        query.selected.clear();
+        query.records.clear();
+        query.probe = Probe::default();
+        query.failed_recipe = None;
+    }
+}
+
 impl QueryRecoveries {
-    pub(crate) fn selected(&self, population: &str) -> Option<Option<(String, Recovery)>> {
+    fn selected(&self, population: &str) -> Option<Option<(String, Recovery)>> {
         Some(
             self.selected
                 .get(population)?
@@ -97,12 +128,13 @@ impl QueryRecoveries {
         self.records.get(binding).cloned()
     }
 
-    pub(crate) fn choose(
+    fn choose(
         &mut self,
-        store: &Store,
+        context: &Attempt<'_>,
         population: &str,
         mut eligible: Vec<(String, Recovery)>,
     ) -> Core<Option<(String, Recovery)>> {
+        let store = context.store();
         if let Some(inputs) = &self.reference_inputs {
             independent::restrict(&mut eligible, inputs);
         }
@@ -120,28 +152,49 @@ impl QueryRecoveries {
             false
         };
         let count = eligible.len() + usize::from(compute);
-        let index = if count > 1 && super::search::active() {
-            super::search::choose_for(format!("group:{population}"), count)?
-        } else if count > 1 {
-            match self
+        let names = || {
+            eligible
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        };
+        let index = if count > 0 && context.compare_suppliers() {
+            context.choose(
+                ChoiceKey::Group(population.into()),
+                Alternatives::Groups(names(), compute),
+            )?
+        } else {
+            if let Some(i) = self
                 .choices
                 .iter()
-                .find(|choice| choice.population == population)
+                .position(|choice| choice.population == population)
             {
-                Some(choice) => choice.index,
-                None => {
-                    self.choices.push(Group {
-                        population: population.to_owned(),
-                        index: 0,
-                        physical: eligible.len(),
-                        compute,
-                    });
-                    0
+                let choice = &self.choices[i];
+                if choice.compute == compute && choice.physical == names() {
+                    return self.select(store, population, eligible, choice.index);
                 }
+                self.choices.truncate(i);
             }
-        } else {
+            if count > 1 {
+                self.choices.push(Group {
+                    population: population.into(),
+                    index: 0,
+                    physical: names(),
+                    compute,
+                });
+            }
             0
         };
+        self.select(store, population, eligible, index)
+    }
+
+    fn select(
+        &mut self,
+        store: &Store,
+        population: &str,
+        mut eligible: Vec<(String, Recovery)>,
+        index: usize,
+    ) -> Core<Option<(String, Recovery)>> {
         if index >= eligible.len() {
             self.selected.insert(population.into(), None);
             return Ok(None);
@@ -224,8 +277,8 @@ impl QueryRecoveries {
             // Computing a derived set is a fallback. Only physical groups
             // become additional choices after a successful translation.
             choice.index += 1;
-            if choice.index < choice.physical
-                || (!successful && choice.compute && choice.index == choice.physical)
+            if choice.index < choice.physical.len()
+                || (!successful && choice.compute && choice.index == choice.physical.len())
             {
                 self.choices.push(choice);
                 return true;
@@ -235,22 +288,11 @@ impl QueryRecoveries {
     }
 
     pub(super) fn plan(
-        store: &Store,
-        mut attempt: impl FnMut(Mode) -> Result<Plan>,
+        request: Request<'_>,
+        mut attempt: impl FnMut(&Attempt<'_>, Mode) -> Result<Plan>,
     ) -> Result<Plan> {
-        struct Reset<'a>(&'a Store, Option<QueryRecoveries>);
-        impl Drop for Reset<'_> {
-            fn drop(&mut self) {
-                self.0.query_recoveries.replace(self.1.take());
-            }
-        }
-        let _reset = Reset(store, store.query_recoveries.replace(Some(Self::default())));
-        if super::search::active() {
-            // The outer frontier owns retries. Each probe must start with
-            // fresh selections, including dependencies discovered in decode.
-            return attempt(Mode::default());
-        }
-        let (forced, every) = crate::interrupt::choice_mode();
+        let mut context = Attempt::new(request, None);
+        let Mode { forced, every } = request.mode;
         let mut direct = every;
         let mut checked = Checked::default();
         let mut first = None;
@@ -268,19 +310,21 @@ impl QueryRecoveries {
                     every,
                 }
             };
+            if local != 0 {
+                context.rebuild();
+            }
             // Probe plans are independent DAGs. Release each temporary
             // interner while measuring work across attempts.
             let result = if every {
-                crate::sql::relation::with_interning(|| attempt(mode))
+                crate::sql::relation::with_interning(|| attempt(&context, mode))
             } else {
-                attempt(mode)
+                attempt(&context, mode)
             };
-            let mut active = store.query_recoveries.borrow_mut();
-            let query = active.as_mut().unwrap();
+            let query = context.recoveries.get_mut();
             if direct {
                 direct = false;
                 match result {
-                    Ok(mut plan) if query.choices.iter().all(|group| group.physical <= 1) => {
+                    Ok(mut plan) if query.choices.iter().all(|group| group.physical.len() <= 1) => {
                         plan.materializations
                             .retain(|choice| choice.approximate || choice.alternatives > 1);
                         return Ok(plan);
@@ -333,13 +377,15 @@ impl Planner<'_> {
     /// Record a missing premise only when an actual recipe reads it.
     /// A stored composition may bypass its intermediate references entirely.
     pub(super) fn decode(&mut self, cell: &CellId, rows: RowsId) -> Result<Value> {
-        if let Some(query) = self.store.query_recoveries.borrow_mut().as_mut() {
+        {
+            let mut query = self.attempt.recoveries.borrow_mut();
             if !query.decoding.insert(*cell) {
                 return Err(cyclic_recovery());
             }
         }
         let result = self.cell(cell, rows);
-        if let Some(query) = self.store.query_recoveries.borrow_mut().as_mut() {
+        {
+            let mut query = self.attempt.recoveries.borrow_mut();
             query.decoding.remove(cell);
             if matches!(result, Err(Failure::NoStorage { .. })) {
                 query.failed_recipe.get_or_insert(*cell);

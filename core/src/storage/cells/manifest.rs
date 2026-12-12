@@ -164,24 +164,29 @@ pub(crate) struct Manifest {
     publication: Mutex<Arc<()>>,
     reads: Reads,
     fingerprint: [u8; 32],
-    pub(crate) budget_ms: Option<u64>,
     weight: usize,
 }
 
 impl Manifest {
-    pub(crate) fn capture<T, E: From<crate::CoreError>>(
-        store: &Store,
-        compile: impl FnOnce() -> std::result::Result<T, E>,
-    ) -> std::result::Result<(T, Option<Self>), E> {
-        let Some(publication) = &store.publication else {
-            return compile().map(|plan| (plan, None));
-        };
+    // A nested hit would skip recording its dependencies in the enclosing
+    // manifest. Rebuild under the active recorder without opening a new one.
+    fn reusable_publication(store: &Store) -> Option<&Arc<()>> {
         if !store.read_only
             || store.name_draft.borrow().is_some()
             || store.plan_reads.borrow().is_some()
         {
-            return compile().map(|plan| (plan, None));
+            return None;
         }
+        store.publication.as_ref()
+    }
+
+    pub(crate) fn capture<T, E: From<crate::CoreError>>(
+        store: &Store,
+        compile: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<(T, Option<Self>), E> {
+        let Some(publication) = Self::reusable_publication(store) else {
+            return compile().map(|plan| (plan, None));
+        };
         struct Recording<'a>(&'a Store);
         impl Drop for Recording<'_> {
             fn drop(&mut self) {
@@ -228,17 +233,13 @@ impl Manifest {
                 publication: Mutex::new(publication.clone()),
                 reads,
                 fingerprint,
-                budget_ms: store.query_cost.as_ref().map(|options| options.budget_ms),
                 weight,
             }),
         ))
     }
 
     pub(crate) fn valid(&self, store: &Store) -> Result<bool> {
-        if !store.read_only || store.name_draft.borrow().is_some() {
-            return Ok(false);
-        }
-        let Some(publication) = &store.publication else {
+        let Some(publication) = Self::reusable_publication(store) else {
             return Ok(false);
         };
         poll()?;

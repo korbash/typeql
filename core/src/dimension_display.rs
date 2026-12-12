@@ -408,27 +408,13 @@ pub(crate) fn project(
     let mut evaluator = crate::module_graph::cell_evaluator()?;
     let mut local = LocalCells::new();
     let mut columns = Vec::new();
-    for (name, entry) in selection.response.entries().into_iter().flatten() {
-        let best = &entry.best;
-        if best.is_empty() {
-            continue;
-        }
-        if best.len() != 1 {
-            return Err(crate::read_model::metric_ambiguity(
-                store,
-                &selection.candidates,
-                best,
-                name,
-                scope.path.as_deref(),
-                crate::AmbiguityContext::DimensionDisplay,
-            )?);
-        }
-        let index = best[0].id - 1;
-        let (key, metric) = selection
-            .candidates
-            .get(index)
-            .ok_or("missing selected display metric")?;
-        let application = CellFormula::application(*cell, *metric);
+    for member in selection.members(
+        store,
+        scope.path.as_deref(),
+        crate::AmbiguityContext::DimensionDisplay,
+    ) {
+        let member = member?;
+        let application = CellFormula::application(*cell, *member.cell);
         let (id, application) = store.temporary_cell(&mut evaluator, &mut local, application)?;
         let selected = &application.result;
         if let OwnedValue::Error(cause) = &selected.value {
@@ -439,23 +425,18 @@ pub(crate) fn project(
         else {
             return Err("display column has no metric plan".into());
         };
-        let nullable = !entry.full || metric_plan.properties.nullable;
         let result = presentation.owned(engine, store, &metric_type.result)?;
         columns.push(ProjectedColumn {
-            name: name.clone(),
-            cell: metric.clone(),
+            name: member.name.into(),
+            cell: *member.cell,
             r#type: result,
-            nullable,
-            applicability: if entry.full {
-                Applicability::Full
-            } else {
-                Applicability::Partial
-            },
+            nullable: metric_plan.properties.nullable,
+            applicability: member.applicability,
             binding: crate::read_model::selection_binding(
                 store,
-                key.as_ref(),
-                metric,
-                name,
+                member.key,
+                member.cell,
+                member.name,
                 scope.path.as_deref(),
             )?,
             expression: metric_plan.expression.clone(),

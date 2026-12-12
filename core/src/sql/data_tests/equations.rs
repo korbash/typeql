@@ -6,66 +6,60 @@ use super::{
     Result, Store, Summary, TestRelation, TestRows, Type,
 };
 use crate::{
-    data_tests::{
-        batch::Batch,
-        equations::{equations, Equation},
-    },
-    recoverability::{self, Build, Deriver, Recipe, Term},
+    data_tests::{batch::Batch, equations::AllowedInputs},
+    recoverability::{self, Build, Recipe},
+    semantic_plan::subject::{term, Term},
     semantic_plan::domains::Domain,
     statistics::{CheckKind, CounterSource, Evidence, ObservationKey, Origin, Subset},
+    storage::bindings::equations::Equation,
     storage::ReadCells,
 };
 use std::collections::BTreeSet;
+
+fn scalar_inputs<'a>(relation: &'a TestRelation<'_>) -> Result<Vec<&'a Equation>> {
+    let mut inputs = Vec::new();
+    for equation in &relation.equations {
+        if relation.scalar(equation)? {
+            inputs.push(equation);
+        }
+    }
+    Ok(inputs)
+}
 
 pub(super) fn independent(
     store: &Store,
     relation: &TestRelation<'_>,
     rows: &mut TestRows<'_, '_>,
-    excluded: &BTreeSet<String>,
     metric: CellId,
 ) -> Result<Option<CellId>> {
-    let slots = equations(store, relation, &rows.slots)?;
-    reconstruct(store, rows, &slots, excluded, None, metric)
+    let slots = scalar_inputs(relation)?;
+    reconstruct(store, rows, &slots, AllowedInputs::IndependentTable, metric)
 }
 
 fn reconstruct(
     store: &Store,
     rows: &mut TestRows<'_, '_>,
-    slots: &[Equation],
-    excluded: &BTreeSet<String>,
-    tested: Option<&str>,
+    slots: &[&Equation],
+    allowed: AllowedInputs<'_>,
     metric: CellId,
 ) -> Result<Option<CellId>> {
-    // Drop overlapping equations BEFORE unfolding. Otherwise an inverse,
-    // arithmetic step or case discriminator could reintroduce the tested value.
-    let members = slots
-        .iter()
-        .filter(|slot| {
-            slot.scalar && Some(slot.label.as_str()) != tested && slot.columns.is_disjoint(excluded)
-        })
-        .map(|slot| (slot.label.clone(), slot.target))
-        .collect::<Vec<_>>();
-    let mut fetch = store.fetch();
-    let columns =
-        crate::module_graph::derivation::stored_columns(store, &members, &rows.slots, &mut fetch)?;
-    let mut names = |id: &CellId| crate::module_graph::metric_name(store, id);
-    let mut deriver = Deriver {
-        columns: &columns,
-        fetch: &mut fetch,
-        names: &mut names,
-    };
-    let values = deriver.unfold()?;
-    let target = recoverability::term(&metric, deriver.fetch)?;
+    let target = term(&metric, &mut store.fetch())?;
     // A selected member can wrap a published scalar formula. Only unwrap
     // when the term preserved the direct application (no membership guard).
     let body = match target {
         Term::Other { cell, .. } => cell,
         _ => metric,
     };
-    deriver
-        .rewrite(&body, rows, &values)?
-        .map(|value| on_read(rows, value))
-        .transpose()
+    let candidates = slots.iter().copied().filter(|slot| allowed.allows(slot));
+    let Some(value) = rows.rewrite(candidates, &[body])?.pop().flatten() else {
+        return Ok(None);
+    };
+    // Check the final implementation as well. A nested inverse, arithmetic
+    // step or discriminator must not read any of the excluded columns.
+    if !allowed.disjoint(&inputs(rows, &[value])) {
+        return Ok(None);
+    }
+    on_read(rows, value).map(Some)
 }
 
 // A full binding may store a constant. It still compares once per fact.
@@ -196,15 +190,17 @@ fn logical(domain: Domain) -> Result<ObservationKey> {
     })
 }
 
+/// Both the enumerator and any filter over it count facts only when the
+/// identity and the columns used by the row predicate have been checked.
 fn prerequisites(
     batch: &Batch,
     name: &str,
     key: &[String],
     columns: BTreeSet<String>,
-    equation: String,
+    equation: Option<String>,
 ) -> Option<Vec<String>> {
-    let mut required =
-        BTreeSet::from([equation, batch.ids.get(&format!("row_key:{name}"))?.clone()]);
+    let mut required = BTreeSet::from([batch.ids.get(&format!("row_key:{name}"))?.clone()]);
+    required.extend(equation);
     if key.len() == 1 {
         required.insert(batch.ids.get(&format!("fact_key:{name}"))?.clone());
     }
@@ -216,6 +212,41 @@ fn prerequisites(
         }
     }
     Some(required.into_iter().collect())
+}
+
+fn include_result_checks(summary: &Summary, needed: &BTreeSet<CellId>, required: &mut Vec<String>) {
+    for (check, _, fields) in &summary.checks {
+        if matches!(check.kind, CheckKind::NotNull | CheckKind::ValueType)
+            && fields.iter().any(|(_, field)| needed.contains(field))
+        {
+            required.push(check.id.clone());
+        }
+    }
+    required.sort();
+    required.dedup();
+}
+
+pub(super) fn population_prerequisites(
+    relation: &TestRelation<'_>,
+    batch: &Batch,
+    rows: &TestRows<'_, '_>,
+    scope: CellId,
+    summary: &Summary,
+) -> Result<Option<Vec<String>>> {
+    let store = rows.cells.store;
+    let table = relation.representation;
+    if table.optional
+        || parameterized(store, &[table.domain.cell(store)?])?
+        || parameterized(store, &relation.conditions)?
+    {
+        return Ok(None);
+    }
+    let (needed, columns) = dependencies(rows, &[scope]);
+    let Some(mut required) = prerequisites(batch, &table.name, &relation.key, columns, None) else {
+        return Ok(None);
+    };
+    include_result_checks(summary, &needed, &mut required);
+    Ok(Some(required))
 }
 
 /// Use the logical predicate to name a population, and the same rewritten
@@ -249,13 +280,15 @@ fn observation(
         &relation.representation.name,
         &relation.key,
         columns,
-        id,
+        Some(id),
     ) else {
         return Ok(None);
     };
     let store = rows.cells.store;
     let domain = relation.representation.domain.cell(store)?;
-    if parameterized(store, &[domain, equation.target])? {
+    if parameterized(store, &[domain, equation.target])?
+        || parameterized(store, &relation.conditions)?
+    {
         return Ok(None);
     }
     let filter = binary(rows, Method::Filter, domain, equation.target)?;
@@ -296,13 +329,7 @@ fn result_checks(
     equation: &Equation,
     actual: CellId,
 ) -> Result<()> {
-    let Some(expression) = equation.expression else {
-        return Ok(());
-    };
-    if matches!(
-        store.require_cell(&expression)?.formula.operation,
-        Operation::RowColumn(_)
-    ) {
+    if equation.column.is_some() {
         return Ok(());
     }
     let null = Type::builtin(BuiltinKind::Null);
@@ -353,23 +380,20 @@ pub(super) fn append(
     rows: &mut TestRows<'_, '_>,
     summary: &mut Summary,
 ) -> Result<()> {
-    let slots = equations(store, relation, &rows.slots)?;
+    let slots = scalar_inputs(relation)?;
     let scope = rows.population(relation)?;
     let mut counted = BTreeSet::new();
     let mut observations = Vec::new();
-    for equation in &slots {
-        let target = recoverability::term(&equation.target, &mut store.fetch())?;
-        let (forward, inverse) = match &target {
-            Term::Inverted { inverse, .. } => (inverse.forward, Some(inverse)),
-            _ => (equation.target, None),
-        };
+    for equation in &relation.equations {
+        let inverse = recoverability::explicit(&equation.term, &mut store.fetch())?;
+        let forward = inverse.as_ref().map_or(equation.target, |rule| rule.forward);
         let mut check = equation.check(
             store,
             relation,
             CheckKind::Equation,
             "значение строки совпадает с формулой, вычисленной по другим колонкам",
         )?;
-        if !equation.scalar {
+        if !relation.scalar(equation)? {
             check.evidence = Evidence::NoEvidence {
                 reason: "Нужна независимая типизированная раскладка ключа или значения.".into(),
             };
@@ -392,14 +416,7 @@ pub(super) fn append(
         };
         result_checks(store, relation, rows, summary, equation, actual)?;
         let independent = |rows: &mut TestRows<'_, '_>, metric| {
-            reconstruct(
-                store,
-                rows,
-                &slots,
-                &equation.columns,
-                Some(&equation.label),
-                metric,
-            )
+            reconstruct(store, rows, &slots, AllowedInputs::Except(equation), metric)
         };
         let compare = |rows: &mut TestRows<'_, '_>,
                        left,
@@ -486,15 +503,7 @@ pub(super) fn append(
     for (mut source, subset, expected, actual) in observations {
         if let CounterSource::Observation { prerequisites, .. } = &mut source {
             let needed = dependencies(rows, &[expected, scope, actual]).0;
-            for (check, _, fields) in &summary.checks {
-                if matches!(check.kind, CheckKind::NotNull | CheckKind::ValueType)
-                    && fields.iter().any(|(_, field)| needed.contains(field))
-                {
-                    prerequisites.push(check.id.clone());
-                }
-            }
-            prerequisites.sort();
-            prerequisites.dedup();
+            include_result_checks(summary, &needed, prerequisites);
         }
         batch.subsets.push(subset);
         summary.observation(source, expected);
@@ -521,13 +530,19 @@ mod tests {
         let columns = BTreeSet::from(["STATUS".into(), "FLAG".into()]);
         let key = ["ID".to_owned()];
         let required =
-            prerequisites(&batch, "d", &key, columns.clone(), "equation".into()).unwrap();
+            prerequisites(&batch, "d", &key, columns.clone(), Some("equation".into())).unwrap();
         assert_eq!(
             required,
             ["distinct", "equation", "present", "receipt", "status", "valid_id"]
         );
+        let scope = BTreeSet::from(["STATUS".into()]);
+        assert_eq!(
+            prerequisites(&batch, "d", &key, scope.clone(), None).unwrap(),
+            ["distinct", "present", "status", "valid_id"]
+        );
         batch.ids.remove("fact_key:d");
-        assert!(prerequisites(&batch, "d", &key, columns, "equation".into()).is_none());
+        assert!(prerequisites(&batch, "d", &key, scope, None).is_none());
+        assert!(prerequisites(&batch, "d", &key, columns, Some("equation".into())).is_none());
     }
     #[test]
     fn nullable_role_is_not_a_missing_scalar_key() {
@@ -536,7 +551,13 @@ mod tests {
         batch.ids.insert("not_null:d:DAY".into(), "day".into());
         let key = ["DAY".into(), "REGION".into()];
         let required =
-            prerequisites(&batch, "d", &key, BTreeSet::new(), "equation".into()).unwrap();
+            prerequisites(&batch, "d", &key, BTreeSet::new(), Some("equation".into())).unwrap();
         assert_eq!(required, ["day", "distinct", "equation"]);
+        assert_eq!(
+            prerequisites(&batch, "d", &key, BTreeSet::new(), None).unwrap(),
+            ["day", "distinct"]
+        );
+        batch.ids.remove("row_key:d");
+        assert!(prerequisites(&batch, "d", &key, BTreeSet::new(), None).is_none());
     }
 }

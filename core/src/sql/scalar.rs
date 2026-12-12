@@ -1,67 +1,12 @@
 //! Scalar carriers shared by column binding, projection and dialect lowering.
 use super::relation::FormatMask;
-use super::{Call, Guard, NativeOp, Result, ScalarCall, Sql, SqlSyntax, StorageKind};
+use super::{Call, Guard, NativeOp, Result, Sql};
 use crate::formula::Operator;
 pub(crate) use crate::model::PhysicalType;
-use crate::semantic_plan::{dates::Unit, identity::BuiltinKind, Type};
-use crate::sets::{Node, Predicate};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Conversion {
-    Exact,
-    Lossy,
-    Fallible,
-    Unsupported,
-}
-
-pub(crate) enum LogicalScalar<'a> {
-    Type(&'a Type),
-    Declared(StorageKind),
-}
-
-impl<'a> From<&'a Type> for LogicalScalar<'a> {
-    fn from(value: &'a Type) -> Self {
-        Self::Type(value)
-    }
-}
-
-impl From<StorageKind> for LogicalScalar<'_> {
-    fn from(value: StorageKind) -> Self {
-        Self::Declared(value)
-    }
-}
+use crate::scalar::require_conversion;
+pub(super) use crate::scalar::Conversion;
 
 impl PhysicalType {
-    pub(crate) fn logical<'a>(value: impl Into<LogicalScalar<'a>>) -> Result<Self> {
-        let kind = match value.into() {
-            LogicalScalar::Declared(kind) => kind,
-            LogicalScalar::Type(dtype) => {
-                let (dtype, kind) = dtype.scalar_storage()?;
-                if kind == StorageKind::Number {
-                    let integer =
-                        Type::refined(Type::builtin(BuiltinKind::Number), Predicate::Integer);
-                    if dtype.subtype(&integer)? {
-                        return Ok(Self::Int);
-                    }
-                }
-                if kind == StorageKind::DateTime && date_only(&dtype) {
-                    return Ok(Self::Date);
-                }
-                kind
-            }
-        };
-        Ok(match kind {
-            StorageKind::Boolean => Self::Bool,
-            StorageKind::Number => Self::Decimal,
-            StorageKind::String | StorageKind::Null => Self::Text,
-            StorageKind::Date => Self::Date,
-            StorageKind::DateTime => Self::Timestamp,
-            StorageKind::Time => Self::Time,
-            StorageKind::Any => Self::Variant,
-            _ => return Err(format!("no SQL type for {kind}").into()),
-        })
-    }
-
     pub(crate) fn projection(self) -> &'static str {
         match self {
             Self::Bool => "boolean",
@@ -95,21 +40,6 @@ impl PhysicalType {
             Self::Timestamp => "TIMESTAMP_TZ",
             Self::Time => "TIME",
             Self::Variant => "VARIANT",
-        }
-    }
-
-    pub(super) fn conversion(self, target: Self) -> Conversion {
-        use Conversion::*;
-        use PhysicalType::*;
-        match (self, target) {
-            (a, b) if a == b => Exact,
-            (_, Variant) | (Int, Decimal) | (Date, Timestamp) | (Bool, Int | Decimal) => Exact,
-            (Int | Decimal, Double) | (Decimal, Int) | (Timestamp, Date | Time) => Lossy,
-            (Int | Decimal | Double | Bool | Date | Timestamp | Time | Variant, Text) => Exact,
-            (Text | Variant, _) | (Double, Decimal | Int) | (Int | Decimal | Double, Bool) => {
-                Fallible
-            }
-            _ => Unsupported,
         }
     }
 
@@ -226,21 +156,6 @@ impl Cast {
     }
 }
 
-fn require_conversion<T>(
-    source: PhysicalType,
-    target: PhysicalType,
-    proof: Option<T>,
-) -> Result<T> {
-    proof.ok_or_else(|| {
-        format!(
-            "no checked SQL conversion from {} to {}",
-            source.name(),
-            target.name()
-        )
-        .into()
-    })
-}
-
 pub(super) fn may_reject(source: PhysicalType, target: PhysicalType) -> bool {
     source.conversion(target) != Conversion::Exact
 }
@@ -295,23 +210,6 @@ fn convert(
             .into_iter()
             .chain(proof.map(Guard::condition)),
     ))
-}
-
-pub(crate) fn validate_public_cast(
-    receiver: &Type,
-    function: ScalarCall,
-    types: &crate::temporal::Types,
-) -> Result<()> {
-    let SqlSyntax::Cast(target) = function.syntax() else {
-        return Ok(());
-    };
-    let nonnull = receiver.without_null(types.require("Null")?)?;
-    if nonnull.is_empty()? {
-        return Ok(());
-    }
-    let source = PhysicalType::logical(&nonnull)?;
-    let supported = source.conversion(target) != Conversion::Unsupported;
-    require_conversion(source, target, supported.then_some(()))
 }
 
 pub(super) fn typed_null(target: PhysicalType) -> Sql {
@@ -469,21 +367,6 @@ pub(super) fn tagged_payload(value: &Sql, target: PhysicalType) -> Sql {
 
 pub(super) fn product_cast(target: PhysicalType) -> Cast {
     Cast::new(PhysicalType::Variant, target, CastMode::Checked)
-}
-
-fn date_only(dtype: &Type) -> bool {
-    match dtype.logical_node() {
-        Some(Node::Literal { primitive, .. }) => date_only(primitive),
-        Some(Node::Union { parts }) => parts.iter().all(date_only),
-        Some(Node::Intersection { parts }) => parts.iter().any(date_only),
-        _ => matches!(
-            dtype.predicate(),
-            Some(Predicate::Temporal {
-                unit: Some(Unit::Day | Unit::Week | Unit::Month | Unit::Quarter | Unit::Year),
-                ..
-            })
-        ),
-    }
 }
 
 pub(super) fn timestamp_literal(utc: &str) -> Sql {

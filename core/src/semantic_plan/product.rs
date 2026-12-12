@@ -83,7 +83,7 @@ pub(super) fn project_role(expression: Expr, dtype: &Type, name: &str, null: &Ty
 fn projected_role(expression: Expr, index: usize, role: &str, dtype: &Type) -> Result<Expr> {
     Ok(Expr::Node(Box::new(Expression {
         meta: Metadata {
-            physical_type: Some(crate::sql::scalar::PhysicalType::logical(dtype)?),
+            physical_type: Some(crate::scalar::ScalarKind::logical(dtype)?),
             field_name: Some(role.to_owned()),
             product_field: Some(crate::formula::ProductField {
                 position: index,
@@ -129,7 +129,7 @@ pub(crate) fn lower_projection(
                     ..Default::default()
                 },
                 kind: ExpressionKind::Call {
-                    name: crate::sql::SHAPE_MATCHES.into(),
+                    name: crate::formula::ValueShape::MATCHES.into(),
                     arguments: vec![expression.clone()],
                 },
             }));

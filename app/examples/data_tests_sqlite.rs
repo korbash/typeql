@@ -24,6 +24,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn fixture_database() -> rusqlite::Result<Connection> {
+    use rusqlite::{
+        functions::FunctionFlags,
+        types::{Value, ValueRef},
+    };
+    let db = Connection::open_in_memory()?;
+    // SQLite's math functions are optional. An integer ID must never pass
+    // through f64, even for the integrality test ID = FLOOR(ID).
+    db.create_scalar_function(
+        "FLOOR",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Integer(n) => Value::Integer(n),
+                ValueRef::Real(n) => Value::Real(n.floor()),
+                ValueRef::Null | ValueRef::Text(_) | ValueRef::Blob(_) => Value::Null,
+            })
+        },
+    )?;
+    Ok(db)
+}
+
 fn execute(manifest: StatisticsManifest) -> Result<CompletedRun, Box<dyn std::error::Error>> {
     let scope = AccessScope {
         connection: "sqlite-fixture".into(),
@@ -36,7 +59,7 @@ fn execute(manifest: StatisticsManifest) -> Result<CompletedRun, Box<dyn std::er
     {
         return Err("unsupported fixture version, scope or slice".into());
     }
-    let db = Connection::open_in_memory()?;
+    let db = fixture_database()?;
     let tables = load(
         &db,
         match manifest.slice.as_deref() {
@@ -202,12 +225,33 @@ mod tests {
     use typeql_core::statistics::{Counter, CounterSource, ObservationKey, Origin};
 
     #[test]
+    fn integer_summary_preserves_large_ids_and_rejects_fractional_and_missing_ids() {
+        let db = fixture_database().unwrap();
+        let counts: (i64, i64, i64) = db
+            .query_row(
+                r#"WITH "users"("ID") AS (
+                VALUES (9007199254740993), (9223372036854775807), (0), (-1.25), (2.5), (NULL)
+            )
+            SELECT COUNT(CASE WHEN NOT COALESCE(("users"."ID" = FLOOR("users"."ID")), FALSE)
+                              THEN 1 END) AS "C0",
+                   COUNT(CASE WHEN FLOOR("ID") IS NULL THEN 1 END) AS "C1",
+                   COUNT(CASE WHEN FLOOR("ID") = -2 THEN 1 END) AS "C2"
+            FROM "users""#,
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (3, 1, 1));
+    }
+
+    #[test]
     fn sqlite_reads_the_complete_fixture_before_returning_counters() {
         for (slice, expected) in [("clean", [6, 4, 0]), ("dirty", [8, 4, 1])] {
             let job = Job {
                 id: "summary".into(),
                 sql: "SELECT COUNT(*) AS physical_rows,
-                    COUNT(CASE WHEN ID IS NOT NULL AND STATUS='paid' THEN 1 END) AS paid,
+                    COUNT(CASE WHEN COALESCE((ID = FLOOR(ID)), FALSE)
+                               AND STATUS='paid' THEN 1 END) AS paid,
                     COUNT(ID) - COUNT(DISTINCT ID) AS duplicates FROM dwh.DEALS"
                     .into(),
                 parameters: vec![],

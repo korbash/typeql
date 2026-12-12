@@ -222,8 +222,8 @@ impl Resolver<'_> {
             },
         )?;
         match selected.response {
-            Ranking::Lookup(best) if selected.formula.operation.condition().is_none() => {
-                Ok(match best.as_slice() {
+            Ranking::Lookup(entry) if selected.formula.operation.condition().is_none() => {
+                Ok(match entry.best.as_slice() {
                     [candidate] => Some(selected.candidates[candidate.id - 1].1),
                     _ => None,
                 })

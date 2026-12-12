@@ -9,6 +9,7 @@ use super::*;
 pub(crate) struct Untrusted {
     /// The binding of the tested table.
     pub binding: String,
+    pub scan: crate::storage::bindings::constraints::ReadConstraint,
     /// Physical columns read with these types instead of their promised
     /// ones; each of them may be NULL.
     pub columns: BTreeMap<String, crate::semantic_plan::Type>,
@@ -17,6 +18,24 @@ pub(crate) struct Untrusted {
 }
 
 impl Untrusted {
+    /// A binding check in Planner::read guards the choice. Validate the
+    /// resulting physical plan as well, including postponed dependencies.
+    fn verify(
+        &self,
+        ctes: &[(String, Query)],
+        output: &Query,
+    ) -> std::result::Result<(), crate::CoreError> {
+        let mut result = Ok(());
+        for body in ctes.iter().map(|(_, query)| query).chain([output]) {
+            body.visit_tables(&mut |name| {
+                if result.is_ok() {
+                    result = self.scan.verify_scan(name);
+                }
+            });
+        }
+        result
+    }
+
     pub(super) fn column(&self, binding: &str, name: &str) -> Option<crate::semantic_plan::Type> {
         (self.binding == binding)
             .then(|| self.columns.get(name).cloned())
@@ -65,7 +84,8 @@ pub(crate) fn compile_test(
             // The root is a pinned ImplementationRead. No choice pass,
             // query cache or assumptions from the displayed model.
             let decisions = materializations::Decisions::default();
-            let mut planner = planner(store, temporary, &formulas, &conditions, &decisions, None)
+            let context = super::Attempt::direct(store);
+            let mut planner = planner(&context, temporary, &formulas, &conditions, &decisions, None)
                 .map_err(Failure::into_error)?;
             planner.untrusted = Some(untrusted);
             let (mut query, shown) = planner
@@ -78,6 +98,7 @@ pub(crate) fn compile_test(
             };
             let (query, result_columns) = wrap(&mut wrapped, query, &shown)?;
             let ctes = wrapped.ctes;
+            untrusted.verify(&ctes, &query)?;
             let roles = output_roles(&mut planner);
             let sql = super::super::relation::normalize(&ctes, &query, &roles, &planner.layouts)?
                 .print()?;
@@ -108,7 +129,8 @@ impl Untrusted {
         let formulas = DisplayFormulas::default();
         let conditions = HashMap::new();
         let decisions = materializations::Decisions::default();
-        let mut planner = planner(store, temporary, &formulas, &conditions, &decisions, None)
+        let context = super::Attempt::direct(store);
+        let mut planner = planner(&context, temporary, &formulas, &conditions, &decisions, None)
             .map_err(Failure::into_error)?;
         planner.untrusted = Some(self);
         let (mut query, shown) = planner
@@ -123,6 +145,33 @@ impl Untrusted {
         let roles = output_roles(&mut planner);
         let (ctes, query) =
             super::super::relation::flat::normalize(&ctes, &query, &roles, &planner.layouts)?;
+        self.verify(&ctes, &query)?;
         Ok((ctes, query, shown))
     }
+}
+
+#[test]
+fn pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte() {
+    use crate::sql::relation::{with_interning, From, RelationRef, Select};
+    use crate::storage::bindings::constraints::ReadConstraint;
+    with_interning(|| {
+        let test = Untrusted {
+            binding: "an_alias".into(),
+            scan: ReadConstraint::Pinned("dwh.entries".into()),
+            columns: BTreeMap::new(),
+            null_keys: true,
+        };
+        let scan = |table: &str| {
+            let mut select = Select::new(vec![crate::sql::Sql::int(1)]);
+            select.from = Some(From::aliased(RelationRef::Table(table.into()), "source"));
+            select.query()
+        };
+        let own = scan("dwh.entries");
+        assert!(test.verify(&[], &own).is_ok());
+        let ctes = [("later".into(), scan("dwh.copy"))];
+        assert!(matches!(
+            test.verify(&ctes, &own),
+            Err(crate::CoreError::UnavailableReference(_))
+        ));
+    })
 }

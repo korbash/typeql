@@ -2808,19 +2808,19 @@ fn read_rows(statement: &mut rusqlite::Statement<'_>, named: bool) -> rusqlite::
 }
 
 #[cfg(feature = "sql-check")]
-pub const PROBE_VM_STEPS: i32 = 20_000_000;
+pub const PROBE_SQL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(feature = "sql-check")]
+fn install_probe_timeout(db: &Connection, timeout: std::time::Duration) -> rusqlite::Result<()> {
+    // The interval controls how often SQLite polls the clock. Only elapsed
+    // time can interrupt the query here.
+    let start = std::time::Instant::now();
+    db.progress_handler(1_000, Some(move || start.elapsed() >= timeout))
+}
 
 #[cfg(feature = "sql-check")]
 pub fn probe_rows(mut query: ProbeQuery, sql: &str, parameters: &Json, tables: &Json, bindings: &Json, named: bool) -> rusqlite::Result<(Vec<String>, Vec<Json>)> {
     let db = seeded(tables);
-    // Wide and deeply nested historical plans also exercise the adapter.
-    // Count VM instructions so a bad plan cannot stall the corpus.
-    const INTERVAL: i32 = 1_000;
-    let mut steps = PROBE_VM_STEPS;
-    db.progress_handler(INTERVAL, Some(move || {
-        steps -= INTERVAL;
-        steps <= 0
-    }))?;
     let translated = if list(parameters).is_empty() && bindings.as_object().is_some_and(|values| values.is_empty()) {
         assert!(placeholders(&query.statements).is_empty(), "parameter contract");
         let _ = VisitMut::visit(&mut query.statements, &mut Translate);
@@ -2828,6 +2828,7 @@ pub fn probe_rows(mut query: ProbeQuery, sql: &str, parameters: &Json, tables: &
     } else {
         translate(sql, parameters, bindings)
     };
+    install_probe_timeout(&db, PROBE_SQL_TIMEOUT)?;
     let mut statement = db.prepare(&translated)?;
     read_rows(&mut statement, named)
 }
@@ -3133,6 +3134,22 @@ fn list(value: &Json) -> &[Json] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "sql-check")]
+    #[test]
+    fn sqlite_probe_polls_elapsed_time_and_can_run_again() -> rusqlite::Result<()> {
+        let db = Connection::open_in_memory()?;
+        // Finite even if the interrupt hook regresses.
+        let query = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+                     SELECT count(*) FROM n";
+        let count = || db.query_row(query, [], |row| row.get::<_, i64>(0));
+        install_probe_timeout(&db, std::time::Duration::ZERO)?;
+        assert!(matches!(count(), Err(rusqlite::Error::SqliteFailure(code, _))
+            if code.code == rusqlite::ErrorCode::OperationInterrupted));
+        install_probe_timeout(&db, PROBE_SQL_TIMEOUT)?;
+        assert_eq!(count()?, 5000);
+        Ok(())
+    }
 
     #[test]
     fn native_numeric_text_preserves_documented_rules_and_round_trips() {

@@ -1,5 +1,6 @@
 //! Saved inputs for the same semantic operation bodies as declaration calls.
 //! No Lua, storage lookups, current name lookups or persistent scratch metadata.
+use crate::semantic_plan::subject::projection_relative_to;
 use super::{
     source::{self, Kind, ResolvedSource},
     values::{Completed, MetricPlan, MetricType, Source, StaticType, Value},
@@ -27,7 +28,7 @@ pub(crate) use premises::{truncation_preimage, TruncationTest};
 #[cfg(test)]
 pub(crate) use premises::End;
 pub(crate) use case::{
-    current_fact_input, projection_relative_to, same_fact_population, Assumption, FilterBound, PartPopulation,
+    current_fact_input, same_fact_population, Assumption, FilterBound, PartPopulation,
     PredicateProof,
 };
 mod declarations;

@@ -8,6 +8,62 @@
 E обозначает прежнюю реализацию с явным восстановлением. M0–M3 описывают алгоритм
 выбора, A — тестовую модель поиска. Их ограничения не определяют публичный API.
 
+### Матрица архитектурных проверок
+
+Ниже приведены имена тестов и ожидаемые различия. При сравнении реализаций
+на одном срезе с выполненными контрактами сверять схему, параметры, типизированные
+строки с кратностью, роли и присутствие. Порядок проверять там, где он задан.
+Сохранять независимые расчёты и ограничения на структуру SQL.
+
+| Сценарий | Проверки | Что должно наблюдаться |
+|---|---|---|
+| 1. Вложение доменов | [d5_one_proven_inclusion_registers_and_selects_exactly_until_email_becomes_required](../app/tests/support/domain_selection.rs) | Даже если email есть у всех, широкое чтение даёт 1, узкое 2. Обязательность email в объявлении вызывает дубликат, откат восстанавливает выбор. |
+| 2. Регистрация и смена кандидата | `d5_exact_filters_prove_equal_disjoint_nested_and_crossing_domains`, `d5_crossing_and_unknown_domains_fail_registration_even_when_hidden`, `d5_aliases_and_repeated_views_of_one_object_do_not_compete`, `d6_new_domain_candidate_reselects_and_disappearance_repairs_without_consumer_lua`, `d7_hover_completion_definition_and_execution_share_domain_selection` | Различать пересечение и неизвестность. Алиасы не конкурируют. После правки LSP и SQL используют один выбор. |
+| 3. Место наблюдения | `membership_and_observation_are_independent_causes_of_null`, `ordered_fallback_keeps_false_zero_empty_string_and_only_reachable_types`, `filter_and_part_agree_on_applied_nullable_role_after_exclusions`, `d5_country_constraints_stay_on_the_selected_reference` | Наблюдение относится к своему получателю и роли. Сохранить проверки присутствия, значения `false`, `0` и пустую строку. |
+| 4. Комплект хранения | [independent_checks_do_not_constrain_requests_or_borrow_unlisted_tables](../app/src/model_builder/callable_rebuild_tests/automatic_storage.rs), `reference_targets_participate_in_freshness_without_a_separate_requirement` | Модель допустима без хранения. Невыполнимое требование диагностируется отдельно. Успешная проверка не закрепляет план. |
+| 5. Идентичность и покрытие | `forced_choices_span_only_usable_identity_groups`, `partial_coverage_is_a_valid_publication_but_cannot_enumerate_the_whole_set`, `optional_equations_apply_to_missing_rows_and_every_used_table_must_be_fresh`, `independent_copies_of_filtered_branches_can_form_one_complete_partition`, `d5_stored_images_of_the_same_type_keep_their_own_population` | Учитывать полное разбиение и отсутствующие строки. Тип образа и подпись факта не определяют идентичность. |
+| 6. Две меры, затем три и снова две | [t_o_withdrawn](../spec/probes/materializations/t_o_withdrawn.lua), `an_unstored_third_measure_reopens_the_whole_group_stage`, `late_measure_reopens_the_group_instead_of_mixing_stored_and_computed_columns` | Недостающая мера возвращает расчёт всей группировки. После удаления меры восстановить прежнее решение. |
+| 7. Границы этапа | `rvd/f03_filter_then_window_lookup`, `rvd/f04_window_then_filter_lookup_agg`, `all_six_aggregates_over_exact_null_have_no_observations`, `empty_sql_cube_total_preserves_the_fact_and_has_null_observations`, `factory_preserves_actual_all_and_unit_keys_at_each_level` | Сохранить состав строк, порядок и рамку окна. На пустом входе итог куба остаётся, меры равны null. Отличать Unit от строки «all». |
+| 8. Синтетический счётчик | [the_receipt_counter_changes_the_winner_and_revalidates_both_alternatives](../app/src/model_builder/callable_rebuild_tests/cost_selection.rs) | При 799 999, 800 000 и 800 001 оплаченной сделке выбрать соответственно Lookup, Wide, Wide. В точке равенства цена 3 000 000, разница со вторым планом 0. |
+| 9. Свежесть и путь к стране | `edits_to_predicate_and_freshness_agree_with_a_cold_search`, `both_planners_can_read_stored_country_without_a_user_source`, `stored_country_in_two_files_keeps_both_suppliers` | В [модели](../app/tests/fixtures/data_cost/model.lua) при 15 мин исключить EVENTS_WIDE. При 5 мин доступен ID, для страны данных недостаточно. Без ограничения сохранить обоих поставщиков одного пути из разных файлов. |
+| 10. Независимые и связанные варианты | `nine_independent_pairs_have_all_minimal_covers`, `nine_pairs_have_all_512_covers`, `nine_binary_requirements_match_the_full_product_without_repeating_prefixes`, `overlapping_scalar_covers_match_exhaustive_subsets`, `deep_scalar_chains_terminate_on_a_leaf_or_a_cycle`, `late_key_reads_cannot_escape_the_reference_or_reuse_another_attempt` | Девять бинарных решений дают 512 комбинаций. Цикл не завершает вывод. Ограничения действуют и на поздний ключ. |
+| 11. Остановка | `no_time_before_the_first_plan_is_not_proof_of_missing_storage`, `only_a_search_timeout_may_return_a_completed_candidate`, `nested_and_cancelled_requests_do_not_inherit_the_outer_trial` | Различать отсутствие решения и незавершённый поиск. При истечении времени поиска можно вернуть готовый план. Вложение и отмена изолированы. |
+| 12. Проверка уравнения | [Манифест проб](../spec/probes/data_tests.json), `sqlite_reads_the_complete_fixture_before_returning_counters`, `excluded_input_cannot_be_reintroduced_by_a_renamed_slot_or_nested_recipe`, `pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte` | Сохранить контрпримеры и `no_evidence`. Для clean у DEALS 6 строк и 4 оплаченных сделки. Для dirty доступны 8 физических строк, логический счётчик заблокирован. |
+| 13. Обновление плана | `reuse_checks_missing_and_losing_observations_on_the_same_publication`, `more_time_reopens_only_unfinished_searches`, `plan_reuse_distinguishes_unlimited_zero_and_positive_lag`, `query_scope_age_and_slices_are_rechecked_even_when_the_run_does_not_change`, `formula_and_binding_edits_match_cold_and_reopened_models` | Появление оценки и правка проигравшего варианта могут изменить выбор. Перепроверить роль, срез, возраст и порог. При одинаковых входах завершённый поиск согласуется с холодным. Независимая правка допускает повторное использование. |
+
+В сценариях 4, 8, 9 и 11 дополнительно сверить полный логический тип
+до запроса и после неудачи планирования. `full_types_without_any_physical_publication`
+и `full_types_survive_timeout_price_reversal_and_lag_exclusion` проверяют независимость
+типизации от доступности источников, цен и времени на поиск.
+
+Собрать актуальные бинарники и LSP. При использовании фильтра сверить,
+что выбраны нужные тесты. Для всей матрицы нужны и тесты без префикса.
+
+```sh
+cargo test --manifest-path core/Cargo.toml --test layers
+cargo test --manifest-path core/Cargo.toml --lib
+cargo run --manifest-path tools/typeql-dev/Cargo.toml -- build
+cargo test --manifest-path app/Cargo.toml --test integration d5_
+cargo test --manifest-path app/Cargo.toml --test integration d6_
+cargo test --manifest-path app/Cargo.toml --test integration d7_
+cargo test --manifest-path app/Cargo.toml --lib cost_selection
+cargo test --manifest-path app/Cargo.toml --test integration
+cargo test --manifest-path app/Cargo.toml --lib
+cargo test --manifest-path app/Cargo.toml --example data_tests_sqlite
+bin/typeql-check --probes . --all-choices materializations
+bin/typeql-check --probes . rvd
+bin/typeql-check --probes . data_tests
+```
+
+[Принудительные пробы](../spec/probes/README.md) покрывают до восьми комбинаций
+на запрос. Исчерпывающее сравнение малых задач в строке 10 проверяет сам перебор.
+Для замеров отдельно повторить [профиль сохранённой модели](../README.md#quick-saved-model-evaluation)
+и `cargo test --manifest-path app/Cargo.toml --lib synthetic_cost_profile -- --ignored --nocapture`.
+Число повторов второго профиля задаёт `TYPEQL_COST_SAMPLES`.
+Сравнивать на одной машине и одинаковой сборке холодный запуск, повтор, локальную
+правку и смену привязки. Синтетические оценки строки 8 задаются отдельно от
+счётчиков, измеряемых на малом наборе SQLite.
+
 ### Приёмка экспериментального поиска
 
 Проверить [перенесённые пробы](../spec/probes/README.md#перенос-проверок-данных)

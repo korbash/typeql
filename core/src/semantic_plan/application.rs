@@ -21,17 +21,36 @@ pub(crate) fn direct_set_metric(
     Ok(matches!(fetch.cell(receiver)?.result.value, Value::Set { .. }).then_some(*function))
 }
 
+/// Presence on a non-null input inside the declaration domain. The two
+/// outer guards of an application remain independent of this proof.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Presence {
+    MayBeNull,
+    Total,
+    Defined,
+    ObservedGroup,
+    Refined,
+}
+
 pub(crate) struct Analysis {
     pub returns: Type,
-    pub nullable: bool,
+    pub presence: Presence,
     pub empty: bool,
     pub guard_domain: bool,
     pub guard_null: bool,
 }
+impl Analysis {
+    pub fn nullable(&self) -> bool {
+        self.empty || self.guard_null || self.guard_domain || self.presence == Presence::MayBeNull
+    }
+}
+
 pub(crate) fn analyze(
     receiver: &Type,
     domain: &Type,
     result: &Type,
+    dynamic: bool,
+    proof: Presence,
     types: &crate::temporal::Types,
 ) -> Result<Analysis> {
     let null = types.require("Null")?;
@@ -40,7 +59,7 @@ pub(crate) fn analyze(
     if !empty && nonnull.disjoint(domain)? {
         return Err("selected metric is not applicable to receiver domain".into());
     }
-    let guard_domain = !empty && !nonnull.subtype(domain)?;
+    let guard_domain = !empty && (!nonnull.subtype(domain)? || dynamic);
     let guard_null = !empty && !receiver.disjoint(null)?;
     let returns = if empty {
         null.clone()
@@ -49,35 +68,27 @@ pub(crate) fn analyze(
     } else {
         result.clone()
     };
-    let nullable = !returns.disjoint(null)?;
+    let presence = if result.disjoint(null)? {
+        proof
+    } else {
+        Presence::MayBeNull
+    };
     Ok(Analysis {
         returns,
-        nullable,
+        presence,
         empty,
         guard_domain,
         guard_null,
     })
 }
-pub(crate) struct Input {
-    pub function: crate::storage::CellId,
-    pub receiver: crate::storage::CellId,
-    pub receiver_type: Type,
-    pub domain: Type,
-    pub result: Type,
-    /// Exact domain population, read through the selected function input.
-    pub population: Population,
-}
-pub(crate) struct Output {
-    pub expression: Expr,
-    pub analysis: Analysis,
-}
-pub(crate) fn apply(input: Input, types: &crate::temporal::Types) -> Result<Output> {
-    let mut analysis = analyze(&input.receiver_type, &input.domain, &input.result, types)?;
-    if !analysis.empty && input.population.dynamic {
-        analysis.guard_domain = true;
-        analysis.nullable = true;
-        analysis.returns = analysis.returns.union(types.require("Null")?)?;
-    }
+/// Materialize guards only for consumers that need an expression. The
+/// editor can stop after the very same analysis of these two inputs.
+pub(crate) fn expression(
+    function: crate::storage::CellId,
+    receiver: crate::storage::CellId,
+    population: Population,
+    analysis: &Analysis,
+) -> Result<Expr> {
     let null = || {
         Expr::Node(Box::new(Expression {
             meta: Metadata::default(),
@@ -87,10 +98,7 @@ pub(crate) fn apply(input: Input, types: &crate::temporal::Types) -> Result<Outp
     let mut expression = if analysis.empty {
         null()
     } else {
-        Expr::Apply {
-            function: input.function,
-            receiver: input.receiver.clone(),
-        }
+        Expr::Apply { function, receiver }
     };
     let guard = |when, then_value| {
         Expr::Node(Box::new(Expression {
@@ -104,12 +112,8 @@ pub(crate) fn apply(input: Input, types: &crate::temporal::Types) -> Result<Outp
     if analysis.guard_domain {
         // The selected function supplies one exact domain population, including
         // its predicates. Type decomposition cannot invent component populations.
-        let check = crate::membership::Check::Lookup(input.domain);
-        let when = membership::build(
-            &check,
-            &Expr::Input(input.receiver.clone()),
-            &[input.population],
-        )?;
+        let check = crate::membership::Check::Lookup(population.target.clone());
+        let when = membership::build(&check, &Expr::Input(receiver), &[population])?;
         expression = guard(when, expression);
     }
     if analysis.guard_null {
@@ -120,14 +124,11 @@ pub(crate) fn apply(input: Input, types: &crate::temporal::Types) -> Result<Outp
                     ..Default::default()
                 },
                 kind: ExpressionKind::NullCheck {
-                    value: Expr::Input(input.receiver),
+                    value: Expr::Input(receiver),
                 },
             })),
             expression,
         );
     }
-    Ok(Output {
-        expression,
-        analysis,
-    })
+    Ok(expression)
 }

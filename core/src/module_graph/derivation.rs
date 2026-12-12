@@ -5,7 +5,8 @@
 use super::bindings::{recovery_properties, RecoveryProperties};
 use super::*;
 use crate::lua_boundary::ScalarSyntax;
-use crate::recoverability::{term, Deriver, StoredColumn};
+use crate::recoverability::{Deriver, StoredColumn};
+use crate::semantic_plan::subject::{term, term_on};
 use crate::semantic_plan::values::StaticType;
 use crate::storage::bindings::{
     columns, Contract, FieldDerivation, ReadKind, RecoveryDiscriminator, RecoveryRole,
@@ -33,9 +34,7 @@ impl PreparedRecovery {
         let properties = &self.properties;
         properties.identifying.candidates().len() == 1
             && properties.promised.iter().all(|(name, _)| {
-                properties.identifying.hidden(name) || self.derived.reads.iter().any(|read| {
-                    read.fields.iter().any(|(field, _)| &field.field == name)
-                })
+                properties.identifying.hidden(name) || self.derived.provides(name)
             })
     }
 }
@@ -51,6 +50,20 @@ pub(super) struct Derived {
     pub reads: Vec<DerivedRead>,
     pub parts: Vec<DerivedPart>,
     pub discriminator: Option<RecoveryDiscriminator>,
+}
+
+impl Derived {
+    pub(super) fn provides(&self, name: &str) -> bool {
+        self.reads.iter().any(|read| read.fields.iter().any(|(field, _)| field.field == name))
+    }
+
+    /// The tables of a proof include all parts of a partition, even though
+    /// its single union read has no table binding of its own.
+    pub(super) fn bindings(&self) -> BTreeSet<&String> {
+        self.reads.iter().map(|read| &read.binding)
+            .chain(self.parts.iter().map(|part| &part.binding))
+            .collect()
+    }
 }
 
 /// The identifying fields of a recovery (semantics §5.4, §5.4.2).
@@ -132,7 +145,7 @@ struct Part {
 /// premise it misses.
 struct PromisedProperty {
     name: String,
-    term: crate::recoverability::Term,
+    term: crate::semantic_plan::subject::Term,
     domain: Option<crate::semantic_plan::Type>,
     result: crate::semantic_plan::Type,
     projection: Option<Vec<String>>,
@@ -219,7 +232,7 @@ fn names(parts: &[Part]) -> String {
 }
 
 type PartitionTest = (
-    crate::recoverability::Term,
+    crate::semantic_plan::subject::Term,
     CellId,
     crate::semantic_plan::Type,
     crate::semantic_plan::Type,
@@ -353,7 +366,7 @@ fn maximal_partitions(
 fn overlapping_partitions_enumerate_all_maximal_groups_and_allow_cancellation() -> Result<()> {
     // The middle branch overlaps both outside branches. An independent
     // pair of copies must combine with either resolution of that overlap.
-    use crate::recoverability::Term;
+    use crate::semantic_plan::subject::Term;
     use crate::semantic_plan::{domains::Domain, identity::BuiltinKind, Type};
     let number = Type::builtin(BuiltinKind::Number);
     let literal = |i| number.literal(&Datum::Integer(i));
@@ -414,12 +427,7 @@ impl Graph {
         )?;
         let mut sets = AutomaticGroups::new();
         for derived in groups.groups {
-            let used = derived
-                .reads
-                .iter()
-                .map(|read| &read.binding)
-                .chain(derived.parts.iter().map(|part| &part.binding))
-                .collect::<BTreeSet<_>>();
+            let used = derived.bindings();
             let sources = bindings
                 .iter()
                 .filter(|(_, key)| used.contains(*key))
@@ -476,7 +484,7 @@ impl Graph {
         sources: &BTreeMap<String, String>,
         role: RecoveryRole,
     ) -> Result<Alternatives> {
-        let explicit = matches!(role, RecoveryRole::Required { explicit: true, .. });
+        let explicit = role.explicit();
         let store = &crate::context::current().store;
         let StaticType::Set(target_type) = store.require_result(target)?.r#type else {
             return Err("recovery target must be a dimension".into());
@@ -507,8 +515,8 @@ impl Graph {
                 domain,
                 source,
             };
-            let same_set = target_domain.equivalent(&candidate)?;
-            if part.source.optional && !same_set {
+            let kind = part.source.read_kind(&target_domain, &candidate)?;
+            if part.source.optional && kind.is_none() {
                 if !explicit {
                     continue;
                 }
@@ -520,11 +528,11 @@ impl Graph {
                 )
                 .into());
             }
-            if same_set && part.source.optional {
+            if kind == Some(ReadKind::Optional) {
                 optional.push(part);
-            } else if same_set {
+            } else if kind == Some(ReadKind::Whole) {
                 whole.push(part);
-            } else if target_domain.covers(&candidate)? {
+            } else if kind == Some(ReadKind::Part) {
                 parts.push(part);
                 domains.push(candidate);
             } else if explicit {
@@ -589,7 +597,7 @@ impl Graph {
                 };
                 Ok(PromisedProperty {
                     name: name.clone(),
-                    term: term(cell, &mut read_fetch)?,
+                    term: term_on(cell, &target_domain, &mut read_fetch)?,
                     domain,
                     result,
                     projection,
@@ -768,7 +776,7 @@ impl Graph {
         }
         let discriminator = match tests.first() {
             Some(Some((term, _, _, _))) if partition => {
-                use crate::recoverability::Term;
+                use crate::semantic_plan::subject::Term;
                 let mut cursor = term;
                 let mut roles = Vec::new();
                 while let Term::Project { parent, role } = cursor {
@@ -991,7 +999,7 @@ impl Graph {
         };
         // Each candidate defines a maximal compatible group. An optional
         // read or a filtered part may join a group, never enumerate it.
-        let explicit = matches!(role, RecoveryRole::Required { explicit: true, .. });
+        let explicit = role.explicit();
         let mut choices = Alternatives::default();
         for identity in identifying.candidates() {
             let compatible = |part: &PartDerived| identity.iter().all(|name| stores(part, name));
@@ -1187,7 +1195,7 @@ impl Graph {
         let wanted = term(property, &mut read_fetch)?;
         Ok(matches!(
             term(&predicate, &mut read_fetch)?,
-            crate::recoverability::Term::Presence { value, absent: false } if *value == wanted
+            crate::semantic_plan::subject::Term::Presence { value, absent: false } if *value == wanted
         ))
     }
 
@@ -1255,16 +1263,7 @@ impl Graph {
         // Rule 7: the condition on rows, explicit or derived from the filters
         // of the stored set over its stored columns; a chain of filters is
         // their conjunction.
-        let (conditions, explicit) = match part.source.row_inverse.as_slice() {
-            [] => (filter_chain(store, &part.domain)?, false),
-            conditions => (
-                conditions
-                    .iter()
-                    .map(|condition| condition.cell(store))
-                    .collect::<Result<Vec<_>>>()?,
-                true,
-            ),
-        };
+        let (conditions, explicit) = row_conditions(store, &part.source, &part.domain)?;
         let mut population = read;
         let mut row_premise = None;
         for condition in conditions {
@@ -1440,9 +1439,9 @@ impl Graph {
             substituted: BTreeMap::new(),
             present: None,
         };
-        let base_property = |term: &crate::recoverability::Term| -> Result<bool> {
+        let base_property = |term: &crate::semantic_plan::subject::Term| -> Result<bool> {
             Ok(match term {
-                crate::recoverability::Term::Leaf(leaf) => matches!(
+                crate::semantic_plan::subject::Term::Leaf(leaf) => matches!(
                     store.formula(leaf)?.map(|formula| formula.operation),
                     Some(Operation::SourceField { .. })
                 ),
@@ -1563,38 +1562,46 @@ impl RecipeBuild<'_> {
         crate::recoverability::Build::literal(self, &Datum::Null)
     }
 
-    /// The expression of a full binding over the read: each `row.COL` is the
-    /// read column `COL`; the rest of the expression is kept (a slot is read
-    /// as the value of its expression on the row).
-    fn over_read(&mut self, cell: CellId) -> Result<CellId> {
-        if let Some(known) = self.substituted.get(&cell) {
-            return Ok(*known);
+}
+
+/// Substitute a physical expression once per input DAG. The caller supplies
+/// the read's column cells, including their (possibly widened) types. The
+/// slot's promised type and any optional presence guard belong to its caller.
+pub(crate) trait RowExpression: crate::recoverability::Build {
+    fn substitutions(&mut self) -> &mut BTreeMap<CellId, CellId>;
+    fn physical_column(&mut self, name: &str) -> Result<CellId>;
+
+    fn over_read(&mut self, store: &crate::storage::Store, cell: CellId) -> Result<CellId> {
+        if let Some(&known) = self.substitutions().get(&cell) {
+            return Ok(known);
         }
-        let store = &crate::context::current().store;
-        let formula = store
-            .formula(&cell)?
+        let mut formula = store.formula(&cell)?
             .ok_or_else(|| CoreError::Internal("expression cell without a formula".into()))?;
         let result = match &formula.operation {
-            Operation::RowColumn(name) => self.graph.read_column(self.read, self.selection, self.row, name)?,
+            Operation::RowColumn(name) => self.physical_column(name)?,
             _ => {
-                let mut inputs = Vec::with_capacity(formula.inputs.len());
-                for (index, input) in formula.inputs.iter().enumerate() {
-                    // The receiver of a `case` over the facts of the table is
-                    // the read population.
+                for (index, input) in formula.inputs.iter_mut().enumerate() {
                     if index == 0 && matches!(formula.operation, Operation::Case) {
-                        inputs.push(CellInput::Cell(self.read));
-                        continue;
+                        *input = CellInput::Cell(self.read());
+                    } else if let CellInput::Cell(id) = input {
+                        *id = self.over_read(store, *id)?;
                     }
-                    inputs.push(match input {
-                        CellInput::Cell(input) => CellInput::Cell(self.over_read(*input)?),
-                        name => name.clone(),
-                    });
                 }
-                complete(CellFormula { operation: formula.operation.clone(), inputs })?
+                self.complete(formula)?
             }
         };
-        self.substituted.insert(cell, result);
+        self.substitutions().insert(cell, result);
         Ok(result)
+    }
+}
+
+impl RowExpression for RecipeBuild<'_> {
+    fn substitutions(&mut self) -> &mut BTreeMap<CellId, CellId> {
+        &mut self.substituted
+    }
+
+    fn physical_column(&mut self, name: &str) -> Result<CellId> {
+        self.graph.read_column(self.read, self.selection, self.row, name)
     }
 }
 
@@ -1651,7 +1658,7 @@ fn decoded_parent(
             Some(CellInput::Cell(parent)) => *parent,
             _ => return Ok(None),
         },
-        (Operation::Member(_), _) => match crate::invertibility::member_inputs(&formula, fetch)? {
+        (Operation::Member(_), _) => match crate::semantic_plan::subject::member_inputs(&formula, fetch)? {
             Some((receiver, _)) => receiver,
             None => return Ok(None),
         },
@@ -1666,7 +1673,10 @@ fn decoded_parent(
 
 /// The predicates of the chain `D:filter(a):filter(b)` of a stored set,
 /// innermost first.
-pub(crate) fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Result<Vec<CellId>> {
+pub(crate) fn filter_chain(
+    store: &crate::storage::Store,
+    cell: &CellId,
+) -> Result<(CellId, Vec<CellId>)> {
     let mut predicates = Vec::new();
     let mut cell = *cell;
     while let Some((receiver, predicate)) = filter_of(store, &cell)? {
@@ -1674,7 +1684,23 @@ pub(crate) fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Resu
         cell = receiver;
     }
     predicates.reverse();
-    Ok(predicates)
+    Ok((cell, predicates))
+}
+
+/// Rule 7 uses the publication's explicit inverse in place of (not in
+/// addition to) inferred predicates. The latter may be unrepresentable.
+pub(crate) fn row_conditions(
+    store: &crate::storage::Store,
+    source: &crate::storage::bindings::Representation,
+    domain: &CellId,
+) -> Result<(Vec<CellId>, bool)> {
+    match source.row_inverse.as_slice() {
+        [] => Ok((filter_chain(store, domain)?.1, false)),
+        conditions => Ok((
+            conditions.iter().map(|condition| condition.cell(store)).collect::<Result<_>>()?,
+            true,
+        )),
+    }
 }
 
 impl crate::recoverability::Build for RecipeBuild<'_> {
@@ -1692,7 +1718,7 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
         let untyped_column = store
             .formula(&expression)?
             .is_some_and(|formula| matches!(formula.operation, Operation::RowColumn(_)) && formula.inputs.len() == 1);
-        let mut value = self.over_read(expression)?;
+        let mut value = self.over_read(store, expression)?;
         // A column the short form names without `t:row` has the formula's
         // type already; otherwise the slot types the value by its formula.
         if !untyped_column {

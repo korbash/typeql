@@ -180,7 +180,7 @@ impl Planner<'_> {
         let facts = self.reader_facts(rows)?;
         let roles = match receiver {
             Some(cell) if matches!(cell.result.value, Plan::Metric(_) | Plan::Literal { .. }) => {
-                super::conditions::value_roles(self.store, &mut self.evaluator, &mut self.fetch, &cell.formula.id()?, &facts)?
+                super::conditions::value_roles(self.attempt, &mut self.evaluator, &mut self.fetch, &cell.formula.id()?, &facts)?
             }
             _ => {
                 let image = self.rows(rows).bindings.iter()
@@ -191,14 +191,14 @@ impl Planner<'_> {
                 match image.filter(|_| !own) {
                     Some(image) => super::conditions::image_roles(&mut self.evaluator, &mut self.fetch, &image, &facts)?,
                     None if !own => match super::conditions::key_type(&mut self.fetch, key)? {
-                        Some(dtype) => super::conditions::current_roles(self.store, &dtype, &facts)?,
+                        Some(dtype) => super::conditions::current_roles(self.attempt, &dtype, &facts)?,
                         None => return Ok(None),
                     },
                     None => return Ok(None),
                 }
             }
         };
-        let components = super::conditions::components(self.store, &mut self.fetch, key)?;
+        let components = super::conditions::components(self.attempt, &mut self.fetch, key)?;
         Ok(super::conditions::conjunction(&mut self.fetch, &components, roles)?)
     }
 
@@ -365,17 +365,11 @@ impl Planner<'_> {
     /// by the image fact (`true` for the one fact of `Unit`), and whose
     /// columns are the stored measures.
     /// Readers find a group by its key as in any stage; a key without a row
-    /// reads null. A measure the pass did not see read is a miss: its stage
-    /// is built from the input beside this one. `None`: not served.
+    /// reads null. A missed measure reopens demand for the entire stage.
     fn served_column(&mut self, function: &CellId, input: &StageInput, keyed: bool) -> Result<Option<(usize, usize)>> {
-        let Some(served) = self.served_stage(input.population()) else {
+        let Some((image, want)) = self.decisions.served_measure(input, function)? else {
             return Ok(None);
         };
-        let Some(want) = served.measures.get(function).cloned() else {
-            self.materialization_misses += 1;
-            return Ok(None);
-        };
-        let image = served.image.clone();
         let Some(record) = self.record(&image)? else {
             return defect("a served stage without the record of its image");
         };
@@ -408,13 +402,6 @@ impl Planner<'_> {
         let rows = self.stages[index].scope.rows;
         let value = self.record_want(&record, &want, rows)?;
         Ok(Some((index, self.stage_add(index, value.sql))))
-    }
-
-    /// Stored measures and the image supplying them, for both a lookup by
-    /// key and a read on the image's own rows.
-    pub(super) fn served_stage(&self, population: &str) -> Option<&super::materializations::StageDemand> {
-        let binding = self.decisions.stages.get(population)?;
-        Some(&self.decisions.records[binding].stages[population])
     }
 
     /// An image can supply a measure unless that measure reads the image's
@@ -495,8 +482,8 @@ impl Planner<'_> {
         let key = self.rows(rows).image_stage
             .and_then(|index| self.stages[index].group_cell);
         match key {
-            Some(key) => Ok(crate::recoverability::term(function, self.fetch())?
-                == crate::recoverability::term(&key, self.fetch())?),
+            Some(key) => Ok(crate::semantic_plan::subject::term(function, self.fetch())?
+                == crate::semantic_plan::subject::term(&key, self.fetch())?),
             None => Ok(false),
         }
     }
@@ -734,7 +721,7 @@ impl Planner<'_> {
                 self.evaluator.add_predicate_premises(*condition, &mut facts, &mut self.fetch)?;
             }
             let roles = super::conditions::image_roles(&mut self.evaluator, &mut self.fetch, &image, &facts)?;
-            let components = super::conditions::components(self.store, &mut self.fetch, key)?;
+            let components = super::conditions::components(self.attempt, &mut self.fetch, key)?;
             let reader = super::conditions::conjunction(&mut self.fetch, &components, roles)?;
             self.check_input(&input_key, &reader)?;
         }
@@ -952,7 +939,7 @@ impl Planner<'_> {
                 return defect("window of another expression");
             };
             let facts = self.reader_facts(rows)?;
-            let reader = super::conditions::partition_reader(self.store, &mut self.evaluator, &mut self.fetch, partition_by, &facts)?;
+            let reader = super::conditions::partition_reader(self.attempt, &mut self.evaluator, &mut self.fetch, partition_by, &facts)?;
             self.check_read(index, &reader)?;
         }
         // The window on the stage rows: each operand computed in every part.
@@ -1417,7 +1404,8 @@ fn shared_group_projections() -> std::result::Result<(), crate::CoreError> {
         let formulas = Default::default();
         let conditions = Default::default();
         let decisions = Default::default();
-        let mut planner = super::planner(db, &tmp, &formulas, &conditions, &decisions, None)
+        let context = super::Attempt::direct(db);
+        let mut planner = super::planner(&context, &tmp, &formulas, &conditions, &decisions, None)
             .map_err(super::Failure::into_error)?;
         let before = counts();
         for _ in 0..3 {

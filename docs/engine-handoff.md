@@ -26,6 +26,26 @@
 действовало прежнее правило явного списка источников. Прототип A исследовал поиск
 при экспериментальных ограничениях. Эти результаты не удостоверяют новый контракт.
 
+## Где принимается решение
+
+[Матрица проверок](engine-rollout.md#матрица-архитектурных-проверок) связывает
+сценарии с тестами. При переносе правил между слоями проверять также
+[границы зависимостей](../core/tests/layers.rs), включая импорты с псевдонимами
+и область действия имён. Например, `semantic_proofs_cannot_call_the_physical_solver_or_sql`
+и `catalog_and_translation_cannot_select_an_alternative` проверяют запрещённые
+обращения. Направление зависимости проверяется отдельно от поведения.
+
+| Решение | Владелец и граница | Контроль |
+|---|---|---|
+| Выбор и тип | [Ранжирование](../core/src/dimensions.rs) сообщает победителя и покрытие. [Применение](../core/src/semantic_plan/evaluation/application.rs) выводит результат для его получателя. В ранжировании и показе нет отдельных правил добавления null. | `a_losing_cyclic_member_is_watched_but_not_applied`, `d7_completion_and_display_use_the_observation_of_the_same_metric_only` |
+| Сопоставление выражений и приведения | [Термы](../core/src/semantic_plan/subject.rs) общие для доказательств и восстановления. [Правила скаляров](../core/src/scalar.rs) проверяют приведения без вызова SQL. `ScalarKind` сохраняет представление типа. | `projections_do_not_cross_opaque_stages_or_receiver_paths`, `public_casts_use_the_non_null_refinement_and_keep_the_diagnostic` |
+| Хранимая цепочка обращений | [StoredApplications](../core/src/semantic_plan/values.rs) объединяет один путь из разных файлов. Совпадения конечного имени у buyer и seller недостаточно. Логические входы сохраняются. | `stored_applications_match_across_scopes_only_on_the_same_path`, строка 9 |
+| Восстановление | [Каталог рецептов](../core/src/storage/bindings/options.rs) перечисляет исполнимые варианты после ограничений. Перевод не выводит их заново. | `only_executable_options_in_read_order`, `freshness_preserves_recipe_indices_and_requires_a_complete_enumerator` |
+| Спрос, выбор и поздние обращения | [Контекст попытки](engine-planning.md#контекст-и-повтор-решений) заменяет состояние поиска в потоке. Сбор спроса и перевод используют [общие решения](../core/src/sql/planner/materializations/realization.rs) для формулы, свойства и группировки. | `held_recipe_never_overrides_explicit_computation_or_costed_supplier`, строки 6 и 11 |
+| Повтор варианта | [Поиск](../core/src/sql/planner/search.rs) сверяет ключи и состав вариантов перед повтором. Принтер не участвует в выборе. | `ordered_identities_are_verified_even_for_singletons_and_replayed_digits`, `changed_prerequisite_rebuilds_the_dependent_suffix_before_pricing` |
+| Независимость проверок | [Ограничения источников](data-contract-tests.md#независимость-входов) применяются и к скрытым входам. Эталон не может доказать уравнение через ту же таблицу под другим именем. | `reference_requires_an_independent_enumerator_and_never_uses_saved_measures`, строка 12 |
+| Повтор измерений и плана | [Статистика](../core/src/statistics/tests.rs) перепроверяет задания и доказательства. [Кэш плана](../core/src/sql/planner/reuse.rs) проверяет и проигравшие варианты, и пропуски. | `planning_reuses_only_identical_jobs_and_their_unchanged_proofs`, строка 13 |
+
 ## Повторное чтение опубликованной модели
 
 При проверке переноса эксперимента на новый контракт учитывать следующие условия.

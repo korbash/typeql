@@ -149,6 +149,7 @@ mod tests {
         validate("CompletedRun", &run).unwrap();
         assert!(validate("AcceptanceReport", &run).is_err());
         let mut report = json!({
+            "run_id": "run",
             "rejection": null, "checks": {"key": {"status": "fail", "violations": 1}},
             "jobs": {}, "freshness": {}, "observations": [{
                 "job": "count", "column": "n", "key": {"kind": "logical", "population": "events"},
@@ -157,6 +158,11 @@ mod tests {
             }]
         });
         validate("AcceptanceReport", &report).unwrap();
+        report.as_object_mut().unwrap().remove("run_id");
+        assert!(validate("AcceptanceReport", &report).is_err());
+        report["run_id"] = json!(42);
+        assert!(validate("AcceptanceReport", &report).is_err());
+        report["run_id"] = json!("run");
         report["observations"][0]["key"]["table"] = json!("Events");
         assert!(validate("AcceptanceReport", &report).is_err());
     }

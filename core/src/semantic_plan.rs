@@ -14,6 +14,7 @@ pub(crate) mod identity;
 pub(crate) mod membership;
 pub(crate) mod product;
 pub(crate) mod source;
+pub(crate) mod subject;
 mod types;
 pub(crate) mod values;
 use serde::{Deserialize, Serialize};

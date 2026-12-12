@@ -340,7 +340,7 @@ impl Evaluator {
         }
         // A declared inverse for a catalog column promises distinct literals.
         for (name, cell) in members {
-            let crate::recoverability::Term::Leaf(leaf) = crate::recoverability::term(cell, fetch)?
+            let crate::semantic_plan::subject::Term::Leaf(leaf) = crate::semantic_plan::subject::term(cell, fetch)?
             else {
                 continue;
             };

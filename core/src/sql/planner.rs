@@ -15,6 +15,8 @@ mod alternatives;
 mod apply;
 mod calls;
 mod conditions;
+mod context;
+use context::{Attempt,Request};
 mod data_tests;
 pub(super) use data_tests::{compile_test, Untrusted, Wrap};
 mod display;
@@ -24,7 +26,7 @@ mod parts;
 mod pipeline;
 mod reads;
 mod recoveries;
-pub(crate) mod search;
+mod search;
 pub(crate) use recoveries::QueryRecoveries;
 mod reuse;
 pub(crate) use reuse::Plans;
@@ -74,6 +76,8 @@ pub(super) enum Failure {
     Undisplayable,
     /// A read of a restricted stage input the restriction does not cover.
     Uncovered(scope::StageInput),
+    /// A reader absent from the demand of an otherwise stored group.
+    LateMeasure(CellId),
     Error(crate::CoreError),
 }
 
@@ -119,6 +123,10 @@ impl Failure {
                 message: format!("SQL planner defect: an uncovered read of the restricted stage {}", stage.population()),
                 location: None,
             }),
+            Self::LateMeasure(cell) => crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
+                message: format!("SQL planner defect: missing measure {cell} after rebuilding its group"),
+                location: None,
+            }),
             Self::NoStorage { message, .. } => message.into(),
             Self::Error(error) => error,
         }
@@ -153,39 +161,40 @@ fn compile_view(
         Ok(formulas) => (formulas, None),
         Err(error) => (DisplayFormulas::default(), Some(error)),
     };
-    let legacy_deadline = search::deadline(started, search::MAX_BUDGET_MS);
-    let build = |cells: &mut LocalCells| {
-        QueryRecoveries::plan(store, |mode| {
-            compile_attempt(store, view, &formulas, display_error.clone(), cells, mode, legacy_deadline)
-        })
-    };
+    let (forced, every) = crate::interrupt::choice_mode();
+    let mode = materializations::Mode { forced, every };
     if let Some(options) = &store.query_cost {
-        if display_error.is_none() && crate::interrupt::choice_mode() == (None, false) {
-            // Retain the immutable projection inputs, not the synthetic
-            // conditions of an earlier candidate.
-            return search::plan(store, started, options.budget_ms, || build(&mut temporary.clone()));
+        if display_error.is_none() && forced.is_none() && !every {
+            let request = Request::new(store, started, options.budget_ms, mode);
+            return search::plan(request, |attempt| {
+                compile_attempt(attempt, view, &formulas, None, temporary, mode)
+            });
         }
     }
-    build(temporary)
+    let request = Request::new(store, started, search::MAX_BUDGET_MS, mode);
+    QueryRecoveries::plan(request, |attempt, mode| {
+        compile_attempt(attempt, view, &formulas, display_error.clone(), temporary, mode)
+    })
 }
 
 fn compile_attempt(
-    store: &Store,
+    attempt: &Attempt<'_>,
     view: &View<'_>,
     formulas: &DisplayFormulas,
     display_error: Option<crate::CoreError>,
-    temporary: &mut LocalCells,
+    projection: &LocalCells,
     mode: materializations::Mode,
-    legacy_deadline: std::time::Instant,
 ) -> Result<reuse::Plan> {
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
-    // makes one more stage whole, so the retries are bounded.
+    // makes one more stage whole or adds a previously unseen measure.
     let View { root, columns, .. } = *view;
     let mut whole = HashSet::new();
-    // Only immutable formulas survive another attempt in `temporary`.
-    // Recompute reader restrictions, demand and physical choices below.
+    let mut late = std::collections::BTreeSet::new();
     loop {
+        // Share the projection's immutable cells. Synthetic reader conditions
+        // belong to this attempt, including when a stage becomes whole.
+        let temporary = &mut projection.clone();
         let demand_phase = Phase::Demand.enter();
         let mut evaluator = crate::module_graph::cell_evaluator()?;
         // The restricted source may have its own recovery. Removing that
@@ -193,11 +202,11 @@ fn compile_attempt(
         // An unsupported optional proof can fall back to the full input. Keep
         // resource, cancellation and engine failures visible to the request.
         let (reader_conditions, demand) = match conditions::collect(
-            store, temporary, &mut evaluator, root, columns, formulas, &whole,
+            attempt, temporary, &mut evaluator, root, columns, formulas, &whole, &late,
         ) {
             Ok(collected) => collected,
             Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
-                search::incomplete_demand();
+                attempt.misses(1);
                 crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
                 Default::default()
             }
@@ -205,13 +214,18 @@ fn compile_attempt(
         };
         drop(demand_phase);
         let choice_phase = Phase::Choice.enter();
-        let decisions = materializations::decide_all(store, &demand, mode, legacy_deadline)?;
+        let decisions = materializations::decide_all(attempt, &demand, mode, attempt.request.deadline)?;
         if mode.every {
-            store.query_recoveries.borrow_mut().as_mut().unwrap().probe(&decisions);
+            attempt.recoveries.borrow_mut().probe(&decisions);
         }
         drop(choice_phase);
-        match plan(store, temporary, formulas, &reader_conditions, &decisions, view, display_error.clone()) {
+        match plan(attempt, temporary, formulas, &reader_conditions, &decisions, view, display_error.clone()) {
+            Err(Failure::LateMeasure(cell)) if late.insert(cell) => {
+                attempt.rebuild();
+                crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
+            }
             Err(Failure::Uncovered(stage)) if whole.insert(stage.clone()) => {
+                attempt.rebuild();
                 crate::interrupt::count_work(crate::interrupt::WorkKind::ReaderConditionMisses);
             }
             result => return result,
@@ -229,14 +243,16 @@ struct View<'a> {
 }
 
 fn planner<'a>(
-    store: &'a Store,
+    attempt: &'a Attempt<'a>,
     temporary: &'a BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
     formulas: &'a DisplayFormulas,
     reader_conditions: &'a HashMap<scope::StageInput, conditions::Restricted>,
     decisions: &'a materializations::Decisions,
     diagnostic_path: Option<&str>,
 ) -> Result<Planner<'a>> {
+    let store = attempt.store();
     Ok(Planner {
+        attempt,
         store,
         display_formulas: formulas,
         diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
@@ -288,7 +304,7 @@ fn planner<'a>(
         decisions,
         records: HashMap::new(),
         materialization_misses: 0,
-        stored_recipes: HashMap::new(),
+        value_recipes: HashMap::new(),
         rows_records: HashMap::new(),
         joined_reads: HashMap::new(),
         values: HashMap::new(),
@@ -309,7 +325,7 @@ fn planner<'a>(
 
 /// One plan of a view with the given restrictions of stage inputs.
 fn plan(
-    store: &Store,
+    attempt: &Attempt<'_>,
     temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
     formulas: &DisplayFormulas,
     reader_conditions: &HashMap<scope::StageInput, conditions::Restricted>,
@@ -319,11 +335,11 @@ fn plan(
 ) -> Result<reuse::Plan> {
     let _phase = Phase::Translation.enter();
     let View { root, columns, places, population_place, diagnostic_path } = *view;
-    let mut planner = planner(store, temporary, formulas, reader_conditions, decisions, diagnostic_path)?;
+    let mut planner = planner(attempt, temporary, formulas, reader_conditions, decisions, diagnostic_path)?;
     let translated = planner.display(root, columns, places, population_place, display_error)
         .and_then(|(mut query, columns)| Ok((planner.finish(&mut query)?, query, columns)));
     // A missing demand can hide a viable branch even if translation fails.
-    search::misses(planner.materialization_misses);
+    attempt.misses(planner.materialization_misses);
     let (ctes, query, result_columns) = translated?;
     crate::interrupt::count_work_units(
         crate::interrupt::WorkKind::RestrictedStageInputs,
@@ -396,6 +412,7 @@ pub(crate) fn compile_metrics(
 }
 
 pub(super) struct Planner<'a> {
+    attempt: &'a Attempt<'a>,
     store: &'a Store,
     display_formulas: &'a DisplayFormulas,
     diagnostic_path: String,
@@ -474,12 +491,12 @@ pub(super) struct Planner<'a> {
     records: HashMap<String, Arc<materializations::Record>>,
     /// Properties read that the demand pass did not foresee.
     materialization_misses: u64,
-    /// The recipes of each stored formula of each record (`materializations`).
-    stored_recipes: HashMap<(String, CellId), Arc<[(usize, CellId)]>>,
+    /// The recipes of each requested value of each record (`materializations`).
+    value_recipes: HashMap<(String, materializations::Want), Arc<[(usize, CellId)]>>,
     /// The recovered populations each rows hold, once per rows.
     rows_records: HashMap<RowsId, Arc<[apply::RecoveredBinding]>>,
     /// The reads of a recovery record joined by identity on rows, by the
-    /// rows and the binding of the read (`materializations::property_source`).
+    /// rows and the binding of the read (`materializations::realization`).
     joined_reads: HashMap<RowsId, std::collections::BTreeSet<String>>,
     /// The rows of a lookup population keep a relation per part. Each
     /// relation supplies all the metrics read by that lookup path.

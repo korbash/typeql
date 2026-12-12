@@ -5,8 +5,8 @@
 //! record (`conditions::walk`), `decide` chooses the set of reads of least
 //! cost that covers it, and the planner takes the decision here, and only
 //! here: which read enumerates the facts (`enumerator`), which read a
-//! property is taken from (`property_source`) and whether a stored formula
-//! is read from a table or computed (`stored_source`).
+//! property or stored formula is taken from, or whether the formula is
+//! computed (`realization`).
 //!
 //! A stage of aggregates (an input grouped by a key) whose image's record
 //! stores every measure the query reads from it is read from that record
@@ -33,13 +33,14 @@
 //! outside them is computed), and counted (`WorkKind::MaterializationMisses`):
 //! the pass can lose only an optimisation, never rows.
 mod covers;
+mod realization;
+pub(super) use realization::{FormulaPath, ValueRead};
 mod suppliers;
 
-use super::scope::RowsId;
 use super::search;
-use super::{Planner, Result};
+use super::{context::ChoiceKey, Attempt, Planner, Result};
 use crate::interrupt::planning_charge;
-use crate::storage::bindings::{ReadKind, Recovery};
+use crate::storage::bindings::{ReadKind, Recovery, RecoveryGoal};
 use crate::storage::CellId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -200,8 +201,8 @@ pub(crate) struct Mode {
 /// of the referenced set (`reference_keys`) demands that key of the
 /// referenced record; the decisions are made again until the demand is
 /// stable (it only grows, so this ends).
-pub(crate) fn decide_all(
-    store: &crate::storage::Store,
+pub(super) fn decide_all(
+    attempt: &Attempt<'_>,
     demand: &BTreeMap<String, Demand>,
     mode: Mode,
     deadline: Instant,
@@ -215,17 +216,17 @@ pub(crate) fn decide_all(
         for (binding, wanted) in &demand {
             planning_charge(1)?;
             if !recoveries.contains_key(binding) {
-                recoveries.insert(binding.clone(), recovery_of(store, binding)?);
+                recoveries.insert(binding.clone(), attempt.recoveries.borrow().record(binding));
             }
             let Some(recovery) = &recoveries[binding] else { continue };
-            let (decision, explanation) = decide(store, binding, recovery, wanted, forced.as_mut(), mode.every, deadline)?;
+            let (decision, explanation) = decide(attempt, binding, recovery, wanted, forced.as_mut(), mode.every, deadline)?;
             decisions.records.insert(binding.clone(), decision);
             decisions.explained.extend(explanation);
         }
         let mut grown = false;
         for (binding, decision) in &decisions.records {
             let Some(recovery) = &recoveries[binding] else { continue };
-            for (key_binding, field) in reference_keys(store, recovery, decision)? {
+            for (key_binding, field) in reference_keys(attempt, recovery, decision)? {
                 planning_charge(1)?;
                 grown |= demand.entry(key_binding).or_default().wants.insert(Want::Field(field));
             }
@@ -248,40 +249,25 @@ pub(crate) fn decide_all(
 /// it is taken by, as (record of the referenced set, its field). The
 /// planner reads that key on the referenced record's rows when it resolves
 /// the reference.
-pub(crate) fn reference_keys(
-    store: &crate::storage::Store,
+pub(super) fn reference_keys(
+    attempt: &Attempt<'_>,
     recovery: &Recovery,
     decision: &Decision,
 ) -> Result<Vec<(String, String)>> {
     let mut keys = Vec::new();
+    let store = attempt.store();
     let mut fetch = store.fetch();
     for want in &decision.demand {
         planning_charge(1)?;
-        let cell = match want {
-            Want::Field(field) => {
-                let Some(source) = decision.source(recovery, field) else { continue };
-                let Some(derivation) =
-                    recovery.reads[source].fields.iter().find(|derivation| derivation.field == *field)
-                else {
-                    continue;
-                };
-                derivation.cell.clone()
-            }
-            Want::Cell(key) => {
-                let Some(Some(source)) = decision.cells.get(key) else { continue };
-                recovery
-                    .stored_recipes(key)
-                    .find(|(read, _)| read == source)
-                    .and_then(|(_, stored)| stored.cell.clone())
-            }
-        };
-        let Some(cell) = cell else { continue };
+        let Some(source) = decision.planned(recovery, want) else { continue };
+        let Some(option) = want.options(recovery).find(|option| option.index == source) else { continue };
+        let cell = option.cell;
         for function in store.inverse_functions(&cell.cell(store)?)?.iter() {
             planning_charge(1)?;
             let cell = crate::storage::ReadCells::source_cell(&mut fetch, function)?;
             let crate::semantic_plan::values::Value::Metric(_) = &cell.result.value else { continue };
             let Some(source) = crate::semantic_plan::source::cell_source(&cell, &mut fetch)? else { continue };
-            let Some((binding, referenced)) = store.selected_recovery(source.address())? else { continue };
+            let Some((binding, referenced)) = attempt.recovery(source.address())? else { continue };
             let index = FieldIndex::build(store, &referenced)?;
             let declared = store.physical_declared_metric(function)?;
             if let Some(name) = index.declared(function).or(index.declared(&declared)) {
@@ -290,21 +276,6 @@ pub(crate) fn reference_keys(
         }
     }
     Ok(keys)
-}
-
-/// The recovery of a record by its binding key.
-fn recovery_of(store: &crate::storage::Store, binding: &str) -> Result<Option<Recovery>> {
-    use crate::storage::bindings::Contract;
-    if let Some(query) = store.query_recoveries.borrow().as_ref() {
-        return Ok(query.record(binding));
-    }
-    Ok(match store.checked_physical_binding(binding)? {
-        Some(physical) => match physical.contract {
-            Contract::Recovery(recovery) => store.recovery_for_lag(recovery, store.query_max_lag)?,
-            _ => None,
-        },
-        None => None,
-    })
 }
 
 /// The requests of a demand on one record: the reads that store each want,
@@ -323,13 +294,10 @@ impl<'a> Requests<'a> {
             if requests.recipes.contains_key(&want) {
                 continue;
             }
-            let recipes = match &want {
-                Want::Field(field) => recovery.recipes(field).map(|(index, _)| index).collect(),
-                Want::Cell(key) => {
-                    pending.extend(demand.inputs.get(key).into_iter().flatten().cloned());
-                    recovery.stored_recipes(key).map(|(index, _)| index).collect()
-                }
-            };
+            if let Want::Cell(key) = &want {
+                pending.extend(demand.inputs.get(key).into_iter().flatten().cloned());
+            }
+            let recipes = want.reads(recovery);
             requests.recipes.insert(want, recipes);
         }
         Ok(requests)
@@ -719,8 +687,8 @@ fn legacy(
     Ok(Selection { decision, alternatives, approximate, rejected })
 }
 
-pub(crate) fn decide(
-    store: &crate::storage::Store,
+pub(super) fn decide(
+    attempt: &Attempt<'_>,
     binding: &str,
     recovery: &Recovery,
     demand: &Demand,
@@ -730,9 +698,9 @@ pub(crate) fn decide(
 ) -> Result<(Decision, Option<crate::sql::MaterializationChoice>)> {
     let reads = &recovery.reads;
     let first = recovery
-        .enumerators()
+        .options(RecoveryGoal::Facts)
         .next()
-        .map(|(index, _)| index)
+        .map(|option| option.index)
         .ok_or_else(|| crate::CoreError::Internal("a recovery without a read that enumerates its facts".into()))?;
     planning_charge(1)?;
     let requests = Requests::new(recovery, demand)?;
@@ -740,10 +708,11 @@ pub(crate) fn decide(
     let was_forced = forced.is_some();
     let every = every || was_forced;
     let single = reads.len() == 1 || reads[first].kind == ReadKind::Partition;
-    let costed = search::active();
+    let store = attempt.store();
+    let costed = attempt.compare_suppliers();
     let Selection { decision, alternatives, approximate, rejected } = if costed {
-        let enumerators = recovery.enumerators().map(|(index, _)| index).collect::<Vec<_>>();
-        let decision = suppliers::select(binding, &enumerators, demand, &requests, search::choose_for)?;
+        let enumerators = recovery.options(RecoveryGoal::Facts).map(|option| option.index).collect::<Vec<_>>();
+        let decision = suppliers::select(binding, &enumerators, demand, &requests, |key, options| attempt.choose_read(key, options))?;
         // The global search owns the alternatives, not the legacy mixed radix.
         Selection { decision, alternatives: 1, approximate: false, rejected: Vec::new() }
     } else {
@@ -830,7 +799,7 @@ impl Decision {
         if let Some(&read) = self.fields.get(field) {
             return Some(read);
         }
-        let recipes = recovery.recipes(field).map(|(index, _)| index).collect::<Vec<_>>();
+        let recipes = Want::Field(field.into()).reads(recovery);
         self.preferred(&recipes)
     }
 
@@ -1007,7 +976,7 @@ impl Planner<'_> {
     /// The record selected for the population `key`, with the decision of
     /// this query; one per record and query.
     pub(super) fn record(&mut self, key: &str) -> Result<Option<Arc<Record>>> {
-        let Some((binding, recovery)) = self.store.selected_recovery(key)? else {
+        let Some((binding, recovery)) = self.attempt.recovery(key)? else {
             return Ok(None);
         };
         if let Some(known) = self.records.get(&binding) {
@@ -1017,7 +986,7 @@ impl Planner<'_> {
         // demand, the first enumerator by name.
         let decision = match self.decisions.records.get(&binding) {
             Some(decision) => decision.clone(),
-            None => decide(self.store, &binding, &recovery, &Demand::default(), None, false, Instant::now())?.0,
+            None => decide(self.attempt, &binding, &recovery, &Demand::default(), None, false, Instant::now())?.0,
         };
         let fields = recovery
             .reads
@@ -1030,148 +999,17 @@ impl Planner<'_> {
         Ok(Some(record))
     }
 
-    /// The read of `record` whose table population is `key`, read on rows
-    /// that hold read `held` (a column of another table of the record): a
-    /// read outside the decision is a miss.
-    pub(super) fn read_of_population(
-        &mut self,
-        record: &Record,
-        held: usize,
-        key: &str,
-    ) -> Result<Option<usize>> {
-        let mut matches = Vec::new();
-        for (index, read) in record.recovery.reads.iter().enumerate() {
-            if self.read_key(&read.population)?.as_deref() == Some(key) {
-                matches.push(index);
-                if !search::active() {
-                    break;
-                }
-            }
-        }
-        let index = match matches.as_slice() {
-            [] => return Ok(None),
-            [only] => *only,
-            _ => matches[search::choose_for(format!("population:{:?}:{key}", record.binding), matches.len())?],
-        };
-        if index != held && !record.decision.reads.contains(&index) {
-            self.materialization_misses += 1;
-        }
-        Ok(Some(index))
-    }
-
     /// The read of `record` that enumerates its facts.
     pub(super) fn enumerator(&self, record: &Record) -> usize {
         record.decision.enumerator
     }
 
-    /// The read `field` is taken from on `rows`, which hold read `current`
-    /// of `record`; `None` when no read recovers it. A property the pass
-    /// did not see read is a miss: it is served by a read of the set, one
-    /// already joined on the rows, or the first by name.
-    pub(super) fn property_source(
-        &mut self,
-        rows: RowsId,
-        record: &Record,
-        current: usize,
-        field: &str,
-    ) -> Result<Option<usize>> {
-        let decision = &record.decision;
-        if let Some(&read) = decision.fields.get(field) {
-            return Ok(Some(read));
-        }
-        let recipes = record.recovery.recipes(field).map(|(index, _)| index).collect::<Vec<_>>();
-        if recipes.is_empty() {
-            return Ok(None);
-        }
-        if search::active() {
-            self.materialization_misses += 1;
-            return Ok(Some(suppliers::supplier(
-                &record.binding, decision.enumerator, &Want::Field(field.to_owned()), &recipes, &mut search::choose_for,
-            )?));
-        }
-        if recipes.contains(&current) {
-            return Ok(Some(current));
-        }
-        let preferred = decision.preferred(&recipes);
-        if preferred.is_some() && decision.demand.contains(&Want::Field(field.to_owned())) {
-            return Ok(preferred);
-        }
-        self.materialization_misses += 1;
-        let joined = self.joined_reads.get(&rows);
-        Ok(preferred
-            .or_else(|| {
-                recipes.iter().copied().find(|index| {
-                    joined.is_some_and(|joined| joined.contains(&record.recovery.reads[*index].binding))
-                })
-            })
-            .or(recipes.first().copied()))
-    }
-
-    /// The recipes of the stored formula `key` in `record`: each read that
-    /// supplies it with the implementation cell over that read. Built once
-    /// per record and formula.
-    pub(super) fn stored_recipes(&mut self, record: &Record, key: &CellId) -> Result<Arc<[(usize, CellId)]>> {
-        let address = (record.binding.clone(), *key);
-        if let Some(known) = self.stored_recipes.get(&address) {
-            return Ok(known.clone());
-        }
-        let mut recipes = Vec::new();
-        for (read, stored) in record.recovery.stored_recipes(key) {
-            if let Some(cell) = &stored.cell {
-                recipes.push((read, cell.cell(self.store)?));
-            }
-        }
-        let recipes: Arc<[(usize, CellId)]> = recipes.into();
-        self.stored_recipes.insert(address, recipes.clone());
-        Ok(recipes)
-    }
-
-    /// The read the stored formula `key` is taken from on `rows`, which
-    /// hold read `held` of `record`; `None`: it is computed. The decision
-    /// says which; a read held by the rows serves it without a join. A
-    /// formula the pass did not see read is a miss: it is taken from a read
-    /// the rows hold or the decision chose, else computed.
-    pub(super) fn stored_source(
-        &mut self,
-        rows: RowsId,
-        record: &Record,
-        held: usize,
-        key: &CellId,
-        recipes: &[(usize, CellId)],
-    ) -> Result<Option<usize>> {
-        let stores = |index: usize| recipes.iter().any(|(read, _)| *read == index);
-        Ok(match record.decision.cells.get(key) {
-            Some(None) => None,
-            Some(Some(_)) if !search::active() && stores(held) => Some(held),
-            Some(Some(source)) => Some(*source),
-            None => {
-                // The pass and the planner disagree: always a miss.
-                self.materialization_misses += 1;
-                if search::active() {
-                    if recipes.is_empty() || search::choose_for(format!("formula:{}:{key}", record.binding), 2)? == 1 {
-                        return Ok(None);
-                    }
-                    let reads = recipes.iter().map(|(read, _)| *read).collect::<Vec<_>>();
-                    return Ok(Some(suppliers::supplier(
-                        &record.binding, record.decision.enumerator, &Want::Cell(*key), &reads, &mut search::choose_for,
-                    )?));
-                }
-                if stores(held) {
-                    return Ok(Some(held));
-                }
-                let joined = self.joined_reads.get(&rows);
-                recipes.iter().map(|(read, _)| *read).find(|read| {
-                    record.decision.reads.contains(read)
-                        || joined.is_some_and(|joined| joined.contains(&record.recovery.reads[*read].binding))
-                })
-            }
-        })
-    }
 }
 
 /// Index each target view by declaration. Its local names can differ
 /// from the original property names on both the set and its subsets.
 pub(crate) struct FieldIndex {
+    applications: crate::semantic_plan::values::StoredApplications,
     declared: std::collections::HashMap<CellId, String>,
 }
 
@@ -1181,11 +1019,28 @@ impl FieldIndex {
         recovery: &Recovery,
     ) -> std::result::Result<Self, crate::CoreError> {
         let selection = recovery.target_selection.cell(store)?;
-        let mut index = Self { declared: Default::default() };
+        let mut index = Self { declared: Default::default(), applications: Default::default() };
+        let mut fetch = store.fetch();
+        for entry in &recovery.stored {
+            if entry.read.is_none() || entry.cell.is_none() {
+                continue;
+            }
+            index.applications.register(entry.formula, &mut fetch)?;
+        }
         for (name, cell) in crate::storage::bindings::columns(store, &selection)? {
             index.declared.entry(cell).or_insert(name);
         }
         Ok(index)
+    }
+
+    /// Resolve a cross-scope application to the real stored cell so demand,
+    /// recipes and the supplier decision all keep the same identity.
+    pub(crate) fn stored_key(
+        &self,
+        key: CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> Core<CellId> {
+        self.applications.resolve(key, fetch)
     }
 
     /// The field whose declared property is `field`.
@@ -1294,24 +1149,16 @@ pub(crate) fn stage_measures(
     if !recovery.parts.is_empty() {
         return Ok(measures);
     }
-    let whole = |index: usize| matches!(recovery.reads[index].kind, ReadKind::Whole | ReadKind::Optional);
     let mut seen = BTreeSet::new();
     for stored in &recovery.stored {
         planning_charge(1)?;
         if !seen.insert((stored.formula, stored.field.clone())) {
             continue;
         }
-        let (want, everywhere) = match &stored.field {
-            Some(field) => {
-                let mut recipes = recovery.recipes(field).map(|(index, _)| index).peekable();
-                let some = recipes.peek().is_some();
-                (Want::Field(field.clone()), some && recipes.all(whole))
-            }
-            None => {
-                let mut recipes = recovery.stored_recipes(&stored.formula).map(|(index, _)| index).peekable();
-                let some = recipes.peek().is_some();
-                (Want::Cell(stored.formula), some && recipes.all(whole))
-            }
+        let want = stored.field.clone().map_or(Want::Cell(stored.formula), Want::Field);
+        let everywhere = {
+            let mut options = want.options(recovery).peekable();
+            options.peek().is_some() && options.all(|option| matches!(option.read.kind, ReadKind::Whole | ReadKind::Optional))
         };
         if !everywhere {
             continue;

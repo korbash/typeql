@@ -361,6 +361,74 @@ pub(crate) fn stored_key(start: CellId, fetch: &mut dyn ReadCells) -> Result<Cel
     MetricOrigin::Stored.find(start, fetch)
 }
 
+/// A member on a related fact remains an application, including the guards
+/// generated from its typed receiver and exact selected declaration. Lookup
+/// scopes and name subscriptions do not change that application. Only follow
+/// ordinary member links; a narrowed publication, arbitrary CASE or stage
+/// keeps its own stored key. The comparison token is never a graph input.
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct StoredApplication {
+    population: CellId,
+    root: CellId,
+    steps: Vec<(CellId, TypeId)>,
+}
+
+fn stored_application(
+    mut key: CellId,
+    fetch: &mut dyn ReadCells,
+) -> Result<Option<StoredApplication>> {
+    use crate::storage::cell_operation::Operation;
+    let mut steps = Vec::new();
+    let mut population = None;
+    loop {
+        let cell = fetch.source_cell(&key)?;
+        let Operation::Member(member) = &cell.formula.operation else { break };
+        if member.projection || member.condition.is_some() {
+            break;
+        }
+        let Some((receiver, selected)) = super::subject::member_inputs(&cell.formula, fetch)?
+        else { break };
+        let input = fetch.source_cell(&receiver)?;
+        if !matches!(input.result.value, Value::Metric(_))
+            || !matches!(cell.result.value, Value::Metric(_))
+        {
+            break;
+        }
+        if population.is_none() {
+            population = cell_source(&cell, fetch)?.map(|source| source.id());
+        }
+        steps.push((selected, input.result.r#type.identity()));
+        key = stored_key(receiver, fetch)?;
+    }
+    Ok(population.map(|population| StoredApplication {
+        population,
+        root: key,
+        steps,
+    }))
+}
+
+/// A record's sorted formulas give each equivalent path one real cell.
+/// The consumer retains every recipe and its own table, including ties.
+#[derive(Default)]
+pub(crate) struct StoredApplications(std::collections::HashMap<StoredApplication, CellId>);
+
+impl StoredApplications {
+    pub(crate) fn register(&mut self, key: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+        let Some(application) = stored_application(key, fetch)? else {
+            return Ok(key);
+        };
+        Ok(*self.0.entry(application).or_insert(key))
+    }
+
+    pub(crate) fn resolve(&self, key: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+        if self.0.is_empty() {
+            return Ok(key);
+        }
+        let application = stored_application(key, fetch)?;
+        Ok(application.and_then(|app| self.0.get(&app).copied()).unwrap_or(key))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum MetricOrigin {
     Property,
@@ -717,6 +785,79 @@ mod tests {
             },
         }))
     }
+    #[test]
+    fn stored_applications_match_across_scopes_only_on_the_same_path() -> Result<()> {
+        use crate::storage::{CellOverlay, Store};
+        let store = Store::memory()?;
+        let id = CellId::fixture;
+        let mut cells = BTreeMap::new();
+        let deal = scalar_type("Deal");
+        let user = scalar_type("User");
+        let base = Source::Nominal { domain: deal.clone() };
+        let relation = StaticType::Metric(MetricType {
+            domain: deal.clone(), result: user.clone(),
+        });
+        let result = StaticType::Metric(MetricType {
+            domain: deal.clone(), result: scalar_type("Number"),
+        });
+        for name in ["buyer", "seller"] {
+            cells.insert(id(name), GraphCell::new(
+                formula(name, &[]),
+                Completed::new(metric(base.clone(), Expr::unit()), relation.clone())?,
+            ));
+        }
+        for name in ["country", "city"] {
+            cells.insert(id(name), GraphCell::new(
+                formula(name, &[]),
+                Completed::new(
+                    metric(Source::Nominal { domain: user.clone() }, Expr::unit()),
+                    StaticType::Metric(MetricType {
+                        domain: user.clone(), result: scalar_type("Number"),
+                    }),
+                )?,
+            ));
+        }
+        let restricted = Source::Filter {
+            input: Box::new(base.clone()), predicate: Expr::Input(id("paid")), proof: None,
+        };
+        cells.insert(id("paid_buyer"), GraphCell::new(
+            formula("restricted", &["paid", "buyer"]),
+            Completed::new(
+                metric(restricted, Expr::Input(id("buyer"))),
+                relation.clone(),
+            )?,
+        ));
+        // Lookup and publication cells differ between model and report.
+        for name in ["local", "imported"] {
+            cells.insert(id(name), GraphCell::new(
+                formula(name, &["buyer"]),
+                Completed::new(metric(base.clone(), Expr::Input(id("buyer"))), relation.clone())?,
+            ));
+        }
+        for (name, receiver, selected) in [
+            ("stored", "local", "country"),
+            ("query", "imported", "country"),
+            ("seller_country", "seller", "country"),
+            ("paid_country", "paid_buyer", "country"),
+            ("other", "local", "city"),
+        ] {
+            let input = id(receiver);
+            let expression = Expr::Apply { receiver: input, function: id(selected) };
+            cells.insert(id(name), GraphCell::new(
+                CellFormula::application(input, id(selected)),
+                Completed::new(metric(Source::Input(input), expression), result.clone())?,
+            ));
+        }
+        let mut fetch = CellOverlay { store: &store, local: &cells };
+        let mut key = |name: &str| stored_application(id(name), &mut fetch);
+        let stored = key("stored")?.expect("composition");
+        assert_eq!(key("query")?.as_ref(), Some(&stored));
+        for other in ["seller_country", "paid_country", "other"] {
+            assert_ne!(key(other)?.as_ref(), Some(&stored));
+        }
+        Ok(())
+    }
+
     #[test]
     fn stored_formula_keys_require_exact_population_and_survive_interruption() -> Result<()> {
         use crate::storage::{CellOverlay, Store};

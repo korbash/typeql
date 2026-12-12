@@ -94,10 +94,6 @@ struct Pool {
 #[derive(Default)]
 pub(crate) struct Plans(Mutex<Pool>);
 
-fn reusable_search(previous_ms: u64, requested_ms: u64, best_found: bool) -> bool {
-    !best_found || requested_ms <= previous_ms
-}
-
 impl Plans {
     pub(crate) fn root(&self, sdk: TypeId, id: CellId) -> Option<Arc<GraphCell>> {
         self.0
@@ -124,12 +120,13 @@ impl Plans {
         };
         // Validation and printing never run under the owner's lock.
         if let Some(options) = &store.query_cost {
-            let (Some(report), Some(budget)) =
-                (&candidate.plan.search, candidate.manifest.budget_ms)
-            else {
+            let Some(report) = &candidate.plan.search else {
                 return Ok(None);
             };
-            if !reusable_search(budget, options.budget_ms, report.best_found()) {
+            // Only a larger effective allowance can reopen an unfinished search.
+            if report.best_found()
+                && super::search::effective_budget_ms(options.budget_ms) > report.budget_ms
+            {
                 return Ok(None);
             }
         }
@@ -418,7 +415,15 @@ mod tests {
         metric: CellId,
         name: &str,
     ) -> CompiledQuery {
-        let store = Store::reader(model).unwrap();
+        query_with_reader(Store::reader(model).unwrap(), root, metric, name)
+    }
+
+    fn query_with_reader(
+        store: std::rc::Rc<Store>,
+        root: CellId,
+        metric: CellId,
+        name: &str,
+    ) -> CompiledQuery {
         let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
@@ -429,10 +434,44 @@ mod tests {
 
     #[test]
     fn more_time_reopens_only_unfinished_searches() {
-        assert!(reusable_search(20, 200, false));
-        assert!(reusable_search(20, 20, true));
-        assert!(reusable_search(20, 1, true));
-        assert!(!reusable_search(20, 21, true));
+        use crate::statistics::{
+            search::{SearchStatus, StopReason},
+            PlanningOptions,
+        };
+        let (model, root, metric) = model();
+        let limit = super::super::search::MAX_BUDGET_MS;
+        let ordinary = query(&model, root, metric, "value");
+        assert!(ordinary.search.is_none());
+        let compile = |budget_ms, hit| {
+            let options = PlanningOptions {
+                budget_ms,
+                ..Default::default()
+            };
+            let store = Store::reader_with_cost(&model, None, Some(options)).unwrap();
+            let counters = WorkCounters::default();
+            let _guard = counters.enter();
+            let result = query_with_reader(store, root, metric, "value");
+            assert_eq!(counters.count(WorkKind::SqlPlanHits), u64::from(hit));
+            assert_eq!(result.sql, ordinary.sql);
+            result.search.unwrap()
+        };
+        // Exercise the real cache without depending on wall-clock exhaustion.
+        let interrupted = || {
+            let mut pool = model.plans.0.lock().unwrap();
+            let entry = Arc::get_mut(pool.entries.front_mut().unwrap()).unwrap();
+            let report = entry.plan.search.as_mut().unwrap();
+            report.status = SearchStatus::BestFound;
+            report.stop_reason = StopReason::Time;
+        };
+        assert_eq!(compile(limit / 2, false).status, SearchStatus::Optimal);
+        assert_eq!(compile(limit, true).budget_ms, limit / 2);
+        interrupted();
+        assert!(compile(limit / 2, true).best_found());
+        assert!(compile(limit / 4, true).best_found());
+        assert_eq!(compile(limit, false).status, SearchStatus::Optimal);
+        interrupted();
+        assert!(compile(u64::MAX, true).best_found());
+        assert!(query(&model, root, metric, "value").search.is_none());
     }
 
     #[test]

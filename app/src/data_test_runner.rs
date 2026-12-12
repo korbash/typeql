@@ -184,9 +184,12 @@ mod tests {
         assert!(run(&manifest, &directory.join("missing"), &file).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "previous");
         completed.slice = manifest.slice.clone();
-        publish(&manifest, completed.clone(), &file).unwrap();
+        let report = publish(&manifest, completed.clone(), &file).unwrap();
+        let packet = crate::saved::wire(&report).unwrap();
+        typeql_protocol::contract::validate("AcceptanceReport", &packet).unwrap();
         let bytes = fs::read(&file).unwrap();
         let saved: SavedRun = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report.run_id, saved.run.id());
         assert_eq!(
             serde_json::to_value(&saved.manifest).unwrap(),
             serde_json::to_value(&manifest).unwrap()

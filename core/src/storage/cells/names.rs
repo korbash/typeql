@@ -826,68 +826,49 @@ impl Store {
             .transpose()
     }
 
-    pub(crate) fn selected_recovery(
+    /// Ordered published groups for one population. Even a negative read is
+    /// part of the plan manifest. Failed bindings have their own diagnostic
+    /// range and do not invalidate otherwise usable groups.
+    pub(crate) fn recovery_candidates(
         &self,
         population: &str,
-    ) -> Result<Option<(String, super::super::bindings::Recovery)>> {
+        failed: bool,
+    ) -> Result<Vec<(String, super::super::bindings::Recovery)>> {
         if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
             reads.population(population);
         }
-        let mut query = self.query_recoveries.borrow_mut();
-        if let Some(known) = query.as_ref().and_then(|query| query.selected(population)) {
-            return Ok(known);
-        }
         let mut eligible = Vec::new();
-        for failed in [false, true] {
-            // Only index inspection reports the cause of a failed binding.
-            if failed && query.is_some() {
-                break;
-            }
-            let selector = (population.into(), failed);
-            let candidates = {
-                let revision = self.revision_index.borrow();
-                let current = self.name_draft.borrow();
-                let draft = current.as_ref().map(|draft| &draft.names);
-                revision
-                    .names
-                    .recoveries(&selector)
-                    .filter(|key| draft.is_none_or(|draft| draft.get(key).is_none()))
-                    .chain(
-                        draft
-                            .into_iter()
-                            .flat_map(|draft| draft.recoveries(&selector)),
-                    )
-                    .cloned()
-                    .collect::<BTreeSet<_>>()
+        let selector = (population.into(), failed);
+        let candidates = {
+            let revision = self.revision_index.borrow();
+            let current = self.name_draft.borrow();
+            let draft = current.as_ref().map(|draft| &draft.names);
+            revision
+                .names
+                .recoveries(&selector)
+                .filter(|key| draft.is_none_or(|draft| draft.get(key).is_none()))
+                .chain(
+                    draft
+                        .into_iter()
+                        .flat_map(|draft| draft.recoveries(&selector)),
+                )
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        for key in candidates {
+            let NameKey::Project(ProjectName::Binding(binding)) = key else {
+                unreachable!("recovery selector indexes only binding names");
             };
-            for key in candidates {
-                let NameKey::Project(ProjectName::Binding(binding)) = key else {
-                    unreachable!("recovery selector indexes only binding names");
-                };
-                let Some(contract) = self.checked_physical_binding(&binding)? else {
-                    continue;
-                };
-                let Contract::Recovery(recovery) = contract.contract else {
-                    return Err("population binding has no recovery contract".into());
-                };
-                // An index inspection outside planning returns the published
-                // record itself. Planning always validates the eligible reads.
-                if query.is_none() && self.query_max_lag.is_none() && recovery.is_automatic() {
-                    return Ok(Some((binding, recovery)));
-                }
-                crate::interrupt::planning_charge(1)?;
-                if let Some(record) = self.recovery_for_lag(recovery, self.query_max_lag)? {
-                    if query.is_none() {
-                        return Ok(Some((binding, record)));
-                    }
-                    eligible.push((binding, record));
-                }
-            }
+            let Some(contract) = self.checked_physical_binding(&binding)? else {
+                continue;
+            };
+            let Contract::Recovery(recovery) = contract.contract else {
+                return Err("population binding has no recovery contract".into());
+            };
+            crate::interrupt::planning_charge(1)?;
+            eligible.push((binding, recovery));
         }
-        match query.as_mut() {
-            Some(query) => query.choose(self, population, eligible),
-            None => Ok(None),
-        }
+        Ok(eligible)
     }
 
     /// Save `binding` under `key` with the Name at `address`.

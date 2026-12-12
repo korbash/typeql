@@ -52,6 +52,7 @@ mod explorer;
 mod formula;
 mod metric_properties;
 mod module_graph;
+mod scalar;
 mod semantic_plan;
 mod storage_kind;
 mod type_presentation;

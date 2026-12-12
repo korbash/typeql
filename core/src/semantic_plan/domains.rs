@@ -30,6 +30,43 @@ pub(crate) enum Compatibility {
     Unknown,
 }
 
+/// Evidence for a proposition about a population. A failed search is
+/// inconclusive. Errors (including cancellation) travel through Result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Decision {
+    Proved,
+    Disproved,
+    Unknown,
+}
+
+impl Decision {
+    pub(crate) fn known(self) -> Option<bool> {
+        match self {
+            Self::Proved => Some(true),
+            Self::Disproved => Some(false),
+            Self::Unknown => None,
+        }
+    }
+
+    /// Does every row select this branch or filter? NULL rejects a row
+    /// just like FALSE, but does not establish a FALSE comparison.
+    pub(crate) fn selected(dtype: Option<&Type>, truth: &Type) -> Result<Self> {
+        Ok(match dtype {
+            Some(dtype) if dtype.disjoint(truth)? => Self::Disproved,
+            Some(dtype) if dtype.subtype(truth)? => Self::Proved,
+            _ => Self::Unknown,
+        })
+    }
+
+    pub(crate) fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Disproved, _) | (_, Self::Disproved) => Self::Disproved,
+            (Self::Proved, Self::Proved) => Self::Proved,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 impl Domain {
     pub(crate) fn population(&self) -> &ResolvedSource {
         &self.source
@@ -167,19 +204,28 @@ impl Domain {
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
+        Ok(self.coverage(receiver)? == Decision::Proved)
+    }
+
+    fn coverage(&self, receiver: &Self) -> Result<Decision> {
         // The same population at the same bound covers itself, including
         // the empty case. A narrowing can retain the source address while
         // changing the upper bound (see nonnull), so check both.
         if self.source.id() == receiver.source.id() && self.upper == receiver.upper {
-            return Ok(true);
+            return Ok(Decision::Proved);
         }
         if receiver.is_empty()? {
-            return Ok(true);
+            return Ok(Decision::Proved);
         }
+        // A disjoint upper bound supplies no witness of a receiver fact.
         if self.upper.disjoint(&receiver.upper)? {
-            return Ok(false);
+            return Ok(Decision::Unknown);
         }
-        covers(&self.source, &receiver.source, Some(&receiver.upper))
+        Ok(if covers(&self.source, &receiver.source, Some(&receiver.upper))? {
+            Decision::Proved
+        } else {
+            Decision::Unknown
+        })
     }
 
     pub(crate) fn equivalent(&self, other: &Self) -> Result<bool> {
@@ -198,16 +244,17 @@ impl Domain {
     }
 
     pub(crate) fn compatibility(&self, other: &Self) -> Result<Compatibility> {
-        let ab = self.covers(other)?;
-        let ba = other.covers(self)?;
-        if ab && ba {
+        let ab = self.coverage(other)?;
+        let ba = other.coverage(self)?;
+        if ab.and(ba) == Decision::Proved {
             return Ok(Compatibility::Equal);
         }
-        if ab || ba || self.disjoint(other)? {
+        if ab == Decision::Proved || ba == Decision::Proved || self.disjoint(other)? {
             return Ok(Compatibility::Compatible);
         }
-        if self.has_facts_outside(other)?
-            && other.has_facts_outside(self)?
+        // Only incomparable candidates need a search for witnesses.
+        if self.refute_inclusion(other)? == Decision::Disproved
+            && other.refute_inclusion(self)? == Decision::Disproved
             && (self.has_facts_inside(other)? || other.has_facts_inside(self)?)
         {
             return Ok(Compatibility::Overlap);
@@ -224,13 +271,13 @@ impl Domain {
         Ok(false)
     }
 
-    fn has_facts_outside(&self, other: &Self) -> Result<bool> {
+    fn refute_inclusion(&self, other: &Self) -> Result<Decision> {
         for witness in witnesses(&self.source) {
             if other.disjoint(&Self::typed(witness))? {
-                return Ok(true);
+                return Ok(Decision::Disproved);
             }
         }
-        Ok(false)
+        Ok(Decision::Unknown)
     }
 }
 
@@ -670,6 +717,36 @@ mod tests {
         assert!(numbers.covers(&numbers)?);
         assert!(!numbers.covers(&strings)?);
         assert!(!strings.covers(&numbers)?);
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_predicates_supply_no_witness_of_inequality() -> Result<()> {
+        let upper = Type::builtin(BuiltinKind::Number);
+        let filtered = |predicate| -> Result<Domain> {
+            Ok(Domain {
+                upper: upper.clone(),
+                source: ResolvedSource::owned(&Source::Filter {
+                    proof: None,
+                    input: Box::new(Source::Nominal { domain: upper.clone() }),
+                    predicate: Expr::Input(predicate),
+                })?,
+            })
+        };
+        let a = filtered(CellId::fixture("a"))?;
+        let b = filtered(CellId::fixture("b"))?;
+        assert_ne!(a.key()?, b.key()?);
+        assert_eq!(a.coverage(&b)?, Decision::Unknown);
+        assert_eq!(a.refute_inclusion(&b)?, Decision::Unknown);
+        assert!(matches!(a.compatibility(&b)?, Compatibility::Unknown));
+
+        let one = upper.literal(&1.into())?;
+        let two = upper.literal(&2.into())?;
+        let three = upper.literal(&3.into())?;
+        let a = Domain::typed(one.union(&two)?);
+        let b = Domain::typed(two.union(&three)?);
+        assert_eq!(a.refute_inclusion(&b)?, Decision::Disproved);
+        assert!(matches!(a.compatibility(&b)?, Compatibility::Overlap));
         Ok(())
     }
 

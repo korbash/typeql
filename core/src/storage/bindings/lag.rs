@@ -22,9 +22,10 @@ impl Store {
         &self,
         mut recovery: Recovery,
         max_lag: Option<u64>,
-    ) -> Result<Option<Recovery>> {
+    ) -> Result<(Option<Recovery>, Vec<String>)> {
+        let mut excluded = Vec::new();
         if !recovery.is_automatic() {
-            return Ok(None);
+            return Ok((None, excluded));
         }
         if max_lag.is_some() {
             let mut eligible = BTreeSet::new();
@@ -33,7 +34,7 @@ impl Store {
                 if self.source_meets_lag(binding, max_lag) {
                     eligible.insert(binding.clone());
                 } else {
-                    crate::sql::planner::search::excluded_lag(name);
+                    excluded.push(name.clone());
                 }
             }
             if recovery
@@ -41,7 +42,7 @@ impl Store {
                 .iter()
                 .any(|part| !eligible.contains(&part.binding))
             {
-                return Ok(None);
+                return Ok((None, excluded));
             }
             recovery
                 .sources
@@ -66,7 +67,10 @@ impl Store {
             });
         }
         let enumerates = recovery.enumerators().next().is_some();
-        Ok(enumerates.then_some(recovery))
+        if enumerates {
+            recovery.coalesce_stored_applications(self)?;
+        }
+        Ok((enumerates.then_some(recovery), excluded))
     }
 }
 
@@ -146,11 +150,16 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
         });
     }
     assert_eq!(
-        store.recovery_for_lag(record.clone(), None)?.as_ref(),
+        store.recovery_for_lag(record.clone(), None)?.0.as_ref(),
         Some(&record)
     );
-    assert!(store.recovery_for_lag(record.clone(), Some(899))?.is_none());
-    let fresh = store.recovery_for_lag(record.clone(), Some(900))?.unwrap();
+    assert!(store
+        .recovery_for_lag(record.clone(), Some(899))?
+        .0
+        .is_none());
+    let (fresh, excluded) = store.recovery_for_lag(record.clone(), Some(900))?;
+    assert_eq!(excluded, ["catalog", "daily"]);
+    let fresh = fresh.unwrap();
     assert_eq!(fresh.reads.len(), 2);
     let recipes = fresh
         .stored_recipes(&formula)
@@ -162,7 +171,7 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
         explicit: true,
         max_lag: None,
     };
-    assert!(store.recovery_for_lag(record.clone(), None)?.is_none());
+    assert!(store.recovery_for_lag(record.clone(), None)?.0.is_none());
     record.role = RecoveryRole::Automatic;
     record.reads.truncate(1);
     record.reads[0].kind = ReadKind::Partition;
@@ -177,7 +186,10 @@ fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Re
             bound: None,
         })
         .collect();
-    assert!(store.recovery_for_lag(record.clone(), Some(900))?.is_none());
-    assert!(store.recovery_for_lag(record, Some(86400))?.is_some());
+    assert!(store
+        .recovery_for_lag(record.clone(), Some(900))?
+        .0
+        .is_none());
+    assert!(store.recovery_for_lag(record, Some(86400))?.0.is_some());
     Ok(())
 }

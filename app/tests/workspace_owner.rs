@@ -640,8 +640,30 @@ return Item
     };
     assert!(measured("raw.json", "v1"));
     assert!(measured("archive.json", "v1"));
+    let report = |file: &str| {
+        read(&[
+            "data-tests",
+            "--report",
+            file,
+            "--scope",
+            "scope.json",
+            "--slice",
+            "v1",
+        ])
+    };
+    let accepted = report("archive.json");
+    assert_eq!(accepted, report("raw.json"));
+    assert!(accepted["rejection"].is_null());
+    assert!(accepted["run_id"].is_string());
     fs::write(&path, format!("-- shifted declaration locations\n{source}")).unwrap();
     fixture.success(&["rebuild"]);
+    // Neither a raw answer nor an archived check verdict proves the current
+    // model. The archive can still supply compatible sizes for planning.
+    let stale = report("archive.json");
+    assert_eq!(stale["rejection"]["kind"], "model");
+    assert_eq!(stale["run_id"], accepted["run_id"]);
+    assert_eq!(stale, report("raw.json"));
+    assert!(!measured("raw.json", "v1"));
     assert!(measured("archive.json", "v1"));
     assert!(!measured("archive.json", "v2"));
 }

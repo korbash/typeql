@@ -574,12 +574,7 @@ impl Graph {
         // Every promised property recovered by at least one read.
         let held = promised
             .iter()
-            .filter(|(name, _)| {
-                derived
-                    .reads
-                    .iter()
-                    .any(|read| read.fields.iter().any(|(field, _)| field.field == *name))
-            })
+            .filter(|(name, _)| derived.provides(name))
             .collect::<Vec<_>>();
         let selection = complete(CellFormula {
             operation: Operation::Composition(held.iter().map(|(name, _)| name.clone()).collect()),
@@ -615,8 +610,8 @@ impl Graph {
                 if *name == identity {
                     continue;
                 }
-                if let crate::recoverability::Term::Leaf(leaf) =
-                    crate::recoverability::term(cell, &mut fetch)?
+                if let crate::semantic_plan::subject::Term::Leaf(leaf) =
+                    crate::semantic_plan::subject::term(cell, &mut fetch)?
                 {
                     if matches!(
                         store.formula(&leaf)?.map(|formula| formula.operation),
@@ -864,20 +859,10 @@ impl Graph {
                 continue;
             }
             let recovery = store.recovery_recipe(&entry.cell)?;
-            if !recovery.is_automatic() {
-                continue;
-            }
-            let other = recovery.target.cell(store)?;
-            let Some(candidate) = store.cell_dimension_domain(&other)? else {
-                continue;
-            };
-            if candidate.covers(&domain)? {
-                candidates.push((
-                    !domain.equivalent(&candidate)?,
-                    declaration,
-                    recovery,
-                    other,
-                ));
+            if let Some((other, candidate)) = recovery.reference_target(store, &domain)? {
+                // Coverage was proved by reference_target. Prefer exact
+                // populations when the reverse inclusion holds too.
+                candidates.push((!domain.covers(&candidate)?, declaration, recovery, other));
             }
         }
         candidates.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -976,8 +961,8 @@ impl Graph {
             let Some((_, cell)) = promised.iter().find(|(known, _)| known == candidate) else {
                 return Ok(Err(missing));
             };
-            let cell = match crate::recoverability::term(cell, &mut fetch)? {
-                crate::recoverability::Term::Leaf(leaf) => leaf,
+            let cell = match crate::semantic_plan::subject::term(cell, &mut fetch)? {
+                crate::semantic_plan::subject::Term::Leaf(leaf) => leaf,
                 _ => *cell,
             };
             if cell != metric {
@@ -1016,12 +1001,7 @@ impl Graph {
                 Err(_) => return Ok(Err(missing)),
             };
         let tables = selected_bindings(tables, &derived);
-        fields.retain(|(field, _)| {
-            derived
-                .reads
-                .iter()
-                .any(|read| read.fields.iter().any(|(recipe, _)| &recipe.field == field))
-        });
+        fields.retain(|(field, _)| derived.provides(field));
         let Some(identity) = derived.identity.first().cloned() else {
             return Ok(Err(missing));
         };
@@ -1140,7 +1120,7 @@ impl Graph {
                     return Err(NOT_A_TABLE.into());
                 };
                 if !table.meets_lag(Some(limit)) {
-                    if matches!(role, RecoveryRole::Required { explicit: true, .. }) {
+                    if role.explicit() {
                         return Err(format!(
                             "require_storage: {name} не удовлетворяет max_lag = {limit} с"
                         )
@@ -1463,12 +1443,7 @@ fn selected_bindings(
     mut bindings: BTreeMap<String, String>,
     derived: &super::derivation::Derived,
 ) -> BTreeMap<String, String> {
-    let used = derived
-        .reads
-        .iter()
-        .map(|read| &read.binding)
-        .chain(derived.parts.iter().map(|part| &part.binding))
-        .collect::<BTreeSet<_>>();
+    let used = derived.bindings();
     bindings.retain(|_, binding| used.contains(&*binding));
     bindings
 }
@@ -1543,7 +1518,7 @@ const STORED_SUBJECT_NODES: usize = 32;
 /// A formula rendered over the stored fact (`buyer.country`).
 fn render_formula(store: &crate::storage::Store, formula: &CellId) -> Result<String> {
     let mut fetch = store.fetch();
-    let term = crate::recoverability::term(formula, &mut fetch)?;
+    let term = crate::semantic_plan::subject::term(formula, &mut fetch)?;
     let mut names = |cell: &CellId| super::derivation::metric_name(store, cell);
     crate::recoverability::Deriver {
         columns: &[],
@@ -1560,10 +1535,11 @@ fn render_formula(store: &crate::storage::Store, formula: &CellId) -> Result<Str
 fn promised_fields(
     store: &crate::storage::Store,
     target: &CellId,
+    target_domain: &crate::semantic_plan::domains::Domain,
     visible: &[(String, CellId)],
     bindings: &BTreeMap<String, String>,
 ) -> Result<Vec<(String, CellId)>> {
-    use crate::recoverability::{term, Term};
+    use crate::semantic_plan::subject::{term, term_on, Term};
     let mut fetch = store.fetch();
     let crate::semantic_plan::values::StaticType::Set(dtype) = store.require_result(target)?.r#type
     else {
@@ -1575,7 +1551,7 @@ fn promised_fields(
     let projections = row_key::fact_projections_on(
         &dtype,
         visible,
-        store.cell_dimension_domain(target)?.as_ref(),
+        Some(target_domain),
         &mut fetch,
     )?;
     let derived = projections.is_some() || crate::recoverability::bases(&dtype)?.is_none();
@@ -1599,7 +1575,7 @@ fn promised_fields(
             .iter()
             .flatten()
             .any(|(projection, _)| *projection == index);
-        let requested = term(cell, &mut fetch)?;
+        let requested = term_on(cell, target_domain, &mut fetch)?;
         let declared = match &requested {
             Term::Leaf(leaf) => matches!(
                 store.formula(leaf)?.map(|formula| formula.operation),
@@ -1634,21 +1610,21 @@ pub(super) fn recovery_properties(
 ) -> Result<RecoveryProperties> {
     use crate::semantic_plan::domains::Domain;
     let fields = view_columns(store, visible)?;
-    let mut promised = promised_fields(store, target, &fields, bindings)?;
+    let target_domain = store
+        .cell_dimension_domain(target)?
+        .ok_or("expected a dimension")?;
+    let mut promised = promised_fields(store, target, &target_domain, &fields, bindings)?;
     // A view limits the properties to check. The identity can still use
     // an injective key or a complete set of projections outside it.
     // Include a scalar image’s empty role path as well as tuple components.
     let mut hidden = BTreeSet::new();
     let mut fetch = store.fetch();
-    let target_domain = store
-        .cell_dimension_domain(target)?
-        .ok_or("expected a dimension")?;
     let null =
         crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
     let mut known = Vec::new();
     for (_, cell) in &promised {
         if store.invertibility(cell)?.is_some() {
-            known.push(crate::recoverability::term(cell, &mut fetch)?);
+            known.push(crate::semantic_plan::subject::term(cell, &mut fetch)?);
         }
     }
     for binding in bindings.values() {
@@ -1665,7 +1641,7 @@ pub(super) fn recovery_properties(
             {
                 continue;
             }
-            let term = crate::recoverability::term(&cell, &mut fetch)?;
+            let term = crate::semantic_plan::subject::term(&cell, &mut fetch)?;
             if known.contains(&term) {
                 continue;
             }
@@ -1759,8 +1735,8 @@ fn recovery_identity(
         if store.invertibility(cell)?.is_none() {
             continue;
         }
-        let rank = match crate::recoverability::term(cell, &mut fetch)? {
-            crate::recoverability::Term::Leaf(leaf) => leaf,
+        let rank = match crate::semantic_plan::subject::term(cell, &mut fetch)? {
+            crate::semantic_plan::subject::Term::Leaf(leaf) => leaf,
             _ => *cell,
         };
         ranked.push((rank, name.clone()));
@@ -1780,16 +1756,23 @@ fn recovery_identity(
     .into())
 }
 
+/// Only unique names in a view can be promised or used directly by
+/// automatic recovery. Keep ambiguous names reserved for qualification.
+pub(super) fn view_name_counts(members: &[(String, CellId)]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::<String, usize>::new();
+    for (name, _) in members {
+        *counts.entry(name.clone()).or_default() += 1;
+    }
+    counts
+}
+
 /// The metrics of a target view a requirement can promise: a name selected
 /// ambiguously, on several domains (each base of a union), is no property
 /// of the target.
 fn view_columns(store: &crate::storage::Store, visible: &CellId) -> Result<Vec<(String, CellId)>> {
     match store.require_result(visible)?.value {
         crate::semantic_plan::values::Value::Composition { members, .. } => {
-            let mut counts = BTreeMap::<String, usize>::new();
-            for (name, _) in &members {
-                *counts.entry(name.clone()).or_default() += 1;
-            }
+            let counts = view_name_counts(&members);
             Ok(members
                 .into_iter()
                 .filter(|(name, _)| counts[name] == 1)

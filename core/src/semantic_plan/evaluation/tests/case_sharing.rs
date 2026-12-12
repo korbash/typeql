@@ -196,7 +196,7 @@ fn a_known_part_selects_a_case_arm_with_linear_semantic_work() {
         for selected in [n, n - 1, n] {
             let assumed = number.literal(&selected.into()).unwrap();
             let assumption = crate::semantic_plan::evaluation::Assumption {
-                facts: vec![(crate::recoverability::Term::Leaf(amount), assumed.clone())],
+                facts: vec![(crate::semantic_plan::subject::Term::Leaf(amount), assumed.clone())],
                 part: Some(crate::semantic_plan::evaluation::PartPopulation {
                     included: "known-part".into(),
                     parents: vec![],

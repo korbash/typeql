@@ -35,13 +35,7 @@ struct FileStamp {
 impl SelectionStamp {
     fn read(workspace: &Workspace) -> Result<Self, String> {
         let mut files = Vec::new();
-        for path in [
-            workspace.root.join("typeql.json"),
-            workspace.root.join("typeql.local.json"),
-            workspace.root.join("typeql.lock"),
-            workspace.library.join("sdk.json"),
-            workspace.library.join("checksums.json"),
-        ] {
+        for path in workspace.selection_paths() {
             let file = match fs::metadata(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -79,6 +73,22 @@ fn descriptor(path: &Path) -> Result<Descriptor, String> {
     }
 }
 impl Workspace {
+    fn selection_paths(&self) -> [PathBuf; 5] {
+        [
+            self.root.join("typeql.json"),
+            self.root.join("typeql.local.json"),
+            self.root.join("typeql.lock"),
+            self.library.join("sdk.json"),
+            self.library.join("checksums.json"),
+        ]
+    }
+
+    pub(crate) fn is_saved_input(&self, path: &Path) -> bool {
+        self.is_module(path)
+            || path.parent() == Some(self.root.as_path())
+                && self.selection_paths().iter().any(|config| config == path)
+    }
+
     pub(crate) fn project_path(&self, path: &Path) -> bool {
         let Ok(relative) = path.strip_prefix(&self.root) else {
             return false;
@@ -100,8 +110,12 @@ impl Workspace {
         })
     }
 
+    fn is_module(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|ext| ext == "lua") && self.project_path(path)
+    }
+
     pub(crate) fn module_name(&self, path: &Path) -> Option<String> {
-        if path.extension().is_none_or(|ext| ext != "lua") || !self.project_path(path) {
+        if !self.is_module(path) {
             return None;
         }
         let relative = path.strip_prefix(&self.root).ok()?;
@@ -125,7 +139,7 @@ impl Workspace {
                 if let Ok(kind) = entry.file_type() {
                     if kind.is_dir() {
                         directories.push(path);
-                    } else if kind.is_file() && self.module_name(&path).is_some() {
+                    } else if kind.is_file() && self.is_module(&path) {
                         files.insert(path);
                     }
                 }
@@ -768,6 +782,36 @@ mod tests {
             .verify_selection(Some("abc"), Some(&digest))
             .unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn only_project_descriptors_and_modules_are_saved_inputs() {
+        let root = std::env::temp_dir();
+        let mut workspace = Workspace {
+            root: root.clone(),
+            library: root.join("sdk"),
+        };
+        for name in [
+            "typeql.json",
+            "typeql.local.json",
+            "typeql.lock",
+            "sub/a.lua",
+        ] {
+            assert!(workspace.is_saved_input(&root.join(name)), "{name}");
+        }
+        for name in [
+            "scope.json",
+            "sub/typeql.json",
+            "sdk.json",
+            "checksums.json",
+            "sdk/file.lua",
+            ".typeql/file.lua",
+        ] {
+            assert!(!workspace.is_saved_input(&root.join(name)), "{name}");
+        }
+        workspace.library = root.clone();
+        assert!(workspace.is_saved_input(&root.join("sdk.json")));
+        assert!(workspace.is_saved_input(&root.join("checksums.json")));
+        assert!(!workspace.is_saved_input(&root.join("lua/typeql/file.lua")));
     }
     #[test]
     fn model_discovery_excludes_a_nested_sdk_and_accepts_a_project_inside_an_sdk_tree() {

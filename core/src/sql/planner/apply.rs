@@ -21,7 +21,7 @@ struct PlannerRecords<'p, 'a>(&'p mut Planner<'a>);
 
 impl super::materializations::SubsetRecords for PlannerRecords<'_, '_> {
     fn recovered(&mut self, key: &str) -> std::result::Result<bool, crate::CoreError> {
-        Ok(self.0.store.selected_recovery(key)?.is_some())
+        Ok(self.0.attempt.recovery(key)?.is_some())
     }
 
     fn declared(&mut self, key: &str, function: &CellId, behind: &CellId) -> std::result::Result<Option<String>, crate::CoreError> {
@@ -204,7 +204,7 @@ impl Planner<'_> {
                     _ => None,
                 });
             if let Some((fields, record, held)) = recovered {
-                if let Some(index) = self.read_of_population(&record, held, key)? {
+                if let Some(index) = self.population_read(&record, held, key)? {
                     let joined = self.joined(&fields, &record, index, rows)?;
                     return self.cell(function, joined);
                 }
@@ -361,7 +361,7 @@ impl Planner<'_> {
         // A population without storage of its own (a value type, a union of
         // bases) has no rows to find the fact in: the function reads the fact
         // itself, and its parts find their own rows.
-        if self.store.selected_recovery(population)?.is_none() {
+        if self.attempt.recovery(population)?.is_none() {
             if source.filter().is_some() {
                 // The rows of the fact enumerate a set that filters narrow to
                 // the function's population: it is read on those rows where
@@ -734,44 +734,18 @@ impl Planner<'_> {
         }
         let own = crate::semantic_plan::values::stored_key(*function, self.fetch())?;
         for RecoveredBinding { fields, record, held } in recovered.iter().cloned() {
-            let recipes = self.stored_recipes(&record, &own)?;
-            if recipes.is_empty() {
-                continue;
+            use super::materializations::{ValueRead, Want};
+            let own = record.index.stored_key(own, self.fetch())?;
+            match self.value_read(rows, &record, held, &Want::Cell(own))? {
+                ValueRead::Unavailable => continue,
+                ValueRead::Compute => return Ok(None),
+                ValueRead::Read { index, implementation } => {
+                    let on = if Some(index) == held { rows } else { self.joined(&fields, &record, index, rows)? };
+                    return Ok(Some(self.decode(&implementation, on)?));
+                }
             }
-            // Rows of one read of a record of several that carry no
-            // record (a joined read): the formula is computed, and the pass,
-            // which saw it read on the record, is told by a miss.
-            let Some(held) = held else {
-                self.materialization_misses += 1;
-                return Ok(None);
-            };
-            return self.stored_value(&fields, &record, held, &own, &recipes, rows);
         }
         Ok(None)
-    }
-
-    /// A stored scalar and a served measure use the same choice of read
-    /// and the same join by identity.
-    fn stored_value(
-        &mut self,
-        fields: &std::collections::BTreeMap<String, CellId>,
-        record: &super::materializations::Record,
-        held: usize,
-        key: &CellId,
-        recipes: &[(usize, CellId)],
-        rows: RowsId,
-    ) -> Result<Option<Value>> {
-        let Some(source) = self.stored_source(rows, record, held, key, recipes)? else {
-            return Ok(None);
-        };
-        let Some(&(_, implementation)) = recipes.iter().find(|(read, _)| *read == source) else {
-            return defect("a stored formula without its recipe");
-        };
-        let on = match source == held {
-            true => rows,
-            false => self.joined(fields, record, source, rows)?,
-        };
-        Ok(Some(self.decode(&implementation, on)?))
     }
 
     /// What `want` of `record` is on `rows`, which hold its facts: a
@@ -783,26 +757,23 @@ impl Planner<'_> {
         want: &super::materializations::Want,
         rows: RowsId,
     ) -> Result<Value> {
-        use super::materializations::Want;
+        use super::materializations::{ValueRead, Want};
         let bound = self.recovered_bindings(rows)?.iter().find(|bound| bound.record.binding == record.binding).cloned();
         let Some(RecoveredBinding { fields, record, held: Some(held) }) = bound else {
             return defect("a want of a record read on rows that do not hold its read");
         };
-        match want {
-            Want::Field(name) => {
-                let Some((decoded, on)) = self.recorded_field(&fields, Some(&(record.clone(), held)), name, rows)? else {
-                    return defect("a served measure without its recipe");
-                };
-                self.decode(&decoded, on)
+        let ValueRead::Read { index, implementation } = self.value_read(rows, &record, Some(held), want)? else {
+            return defect("a served measure without its recipe");
+        };
+        let on = if index == held { rows } else { self.joined(&fields, &record, index, rows)? };
+        let decoded = match want {
+            Want::Field(name) if index == held => {
+                let Some(decoded) = fields.get(name) else { return defect("a held measure without its field") };
+                *decoded
             }
-            Want::Cell(key) => {
-                let recipes = self.stored_recipes(&record, key)?;
-                match self.stored_value(&fields, &record, held, key, &recipes, rows)? {
-                    Some(value) => Ok(value),
-                    None => defect("a served measure without a table"),
-                }
-            }
-        }
+            _ => implementation,
+        };
+        self.decode(&decoded, on)
     }
 
     /// A measure of a stage served by the record whose facts `rows` hold
@@ -816,10 +787,7 @@ impl Planner<'_> {
         let Plan::Metric(plan) = &cell.result.value else { return Ok(None) };
         let Source::Group { group_key: Some(_), .. } = &plan.source else { return Ok(None) };
         let stage = super::scope::StageInput::grouped_cell(function, self.fetch())?;
-        let Some(served) = self.served_stage(stage.population()) else { return Ok(None) };
-        let (Some(want), image) = (served.measures.get(function).cloned(), served.image.clone()) else {
-            return Ok(None);
-        };
+        let Some((image, want)) = self.decisions.served_measure(&stage, function)? else { return Ok(None) };
         // Rows that hold a read of the image's record hold its facts.
         let Some(record) = self.record(&image)? else { return Ok(None) };
         if !self.recovered_bindings(rows)?.iter().any(|bound| bound.record.binding == record.binding && bound.held.is_some()) {
@@ -890,13 +858,11 @@ impl Planner<'_> {
         rows: RowsId,
     ) -> Result<Option<(CellId, RowsId)>> {
         if let Some((record, held)) = record {
-            if let Some(source) = self.property_source(rows, record, *held, name)? {
-                if source != *held {
-                    let Some(decoded) = record.fields[source].get(name).copied() else {
-                        return defect("a recipe without its field");
-                    };
-                    let joined = self.joined(fields, record, source, rows)?;
-                    return Ok(Some((decoded, joined)));
+            use super::materializations::{ValueRead, Want};
+            if let ValueRead::Read { index, implementation } = self.value_read(rows, record, Some(*held), &Want::Field(name.into()))? {
+                if index != *held {
+                    let joined = self.joined(fields, record, index, rows)?;
+                    return Ok(Some((implementation, joined)));
                 }
             }
         }
@@ -915,7 +881,7 @@ impl Planner<'_> {
         &mut self,
         key: &str,
     ) -> Result<Option<crate::semantic_plan::Type>> {
-        let Some((_, recovery)) = self.store.selected_recovery(key)? else {
+        let Some((_, recovery)) = self.attempt.recovery(key)? else {
             return Ok(None);
         };
         self.recovery_type(&recovery)
@@ -1299,7 +1265,8 @@ fn prepared_metric_and_read_keys_reuse_source_recipes() -> std::result::Result<(
     let formulas = Default::default();
     let conditions = Default::default();
     let decisions = Default::default();
-    let mut planner = super::planner(&store, &temporary, &formulas, &conditions, &decisions, None)
+    let context = super::Attempt::direct(&store);
+    let mut planner = super::planner(&context, &temporary, &formulas, &conditions, &decisions, None)
         .map_err(super::Failure::into_error)?;
     let work = WorkCounters::default();
     let _guard = work.enter();
@@ -1325,7 +1292,8 @@ fn shared_union_fact_keeps_the_first_bound_member_even_if_null() -> std::result:
     let formulas = Default::default();
     let conditions = Default::default();
     let decisions = Default::default();
-    let mut planner = super::planner(&store, &temporary, &formulas, &conditions, &decisions, None)
+    let context = super::Attempt::direct(&store);
+    let mut planner = super::planner(&context, &temporary, &formulas, &conditions, &decisions, None)
         .map_err(super::Failure::into_error)?;
     let dtype = Type::builtin(BuiltinKind::Number);
     let mut counts = Vec::new();
@@ -1383,7 +1351,8 @@ fn part_application_uses_the_fact_domain_not_a_discriminator_value() -> std::res
     let formulas = Default::default();
     let conditions = Default::default();
     let decisions = Default::default();
-    let mut planner = super::planner(&store, &temporary, &formulas, &conditions, &decisions, None)
+    let context = super::Attempt::direct(&store);
+    let mut planner = super::planner(&context, &temporary, &formulas, &conditions, &decisions, None)
         .map_err(super::Failure::into_error)?;
     let number = Type::builtin(BuiltinKind::Number);
     let string = Type::builtin(BuiltinKind::String);
@@ -1398,7 +1367,7 @@ fn part_application_uses_the_fact_domain_not_a_discriminator_value() -> std::res
         )?,
     )?;
     let cell = store.require_cell(&id)?;
-    let tag = crate::recoverability::Term::Leaf(CellId::digest(b"tag"));
+    let tag = crate::semantic_plan::subject::Term::Leaf(CellId::digest(b"tag"));
     let population = PartPopulation {
         included: "strings".into(), parents: vec!["whole".into()],
         domain: Some(string), excluded: Vec::new(),

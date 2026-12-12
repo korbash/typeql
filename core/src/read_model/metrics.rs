@@ -55,7 +55,9 @@ pub(super) fn cell_packet(
         store,
         engine,
         types,
+        cell,
         &completed,
+        &mut store.fetch(),
         name,
         binding,
         &selection,
@@ -67,7 +69,9 @@ fn metric_view(
     store: &Store,
     engine: &crate::Engine,
     types: &TypePresentation,
+    receiver: &crate::storage::CellId,
     completed: &crate::semantic_plan::values::Completed,
+    fetch: &mut dyn crate::storage::ReadCells,
     name: &str,
     binding: Option<&BindingView>,
     selection: &Selection,
@@ -114,40 +118,26 @@ fn metric_view(
     }
     .describe();
     let mut metrics = Vec::new();
-    for (name, entry) in selection.response.entries().into_iter().flatten() {
-        let candidate = match entry.best.as_slice() {
-            [] => continue,
-            [candidate] => candidate,
-            _ => {
-                return Err(metric_ambiguity(
-                    store,
-                    &selection.candidates,
-                    &entry.best,
-                    name,
-                    path,
-                    crate::AmbiguityContext::Expression,
-                )?)
-            }
-        };
-        let (key, cell) = &selection.candidates[candidate.id - 1];
-        let binding = selection_binding(store, key.as_ref(), cell, name, path)?;
-        let completed = store.require_result(cell)?;
-        let StaticType::Metric(dtype) = &completed.r#type else {
+    let mut evaluator = crate::semantic_plan::evaluation::Evaluator::new(&store.sdk_types())?;
+    for member in selection.members(store, path, crate::AmbiguityContext::Expression) {
+        let member = member?;
+        let selected = fetch.cell(member.cell)?;
+        // An invalid declaration has no type to offer for completion.
+        // Reading it directly still reports its original cause.
+        if !matches!(selected.result.r#type, StaticType::Metric(_)) {
             continue;
-        };
-        let result_type = entry.result.as_ref().unwrap_or(&dtype.result);
-        let result = types.owned(engine, store, result_type)?;
+        }
+        let analysis =
+            evaluator.member_analysis(receiver, completed, member.cell, &selected.result, fetch)?;
+        let result = types.owned(engine, store, &analysis.returns)?;
+        let binding = selection_binding(store, member.key, member.cell, member.name, path)?;
         metrics.push(MetricMember {
-            name: name.clone(),
+            name: member.name.into(),
             type_label: result.name,
             definition: binding.definition.clone(),
             description: binding.description.clone(),
             binding,
-            applicability: if entry.full {
-                Applicability::Full
-            } else {
-                Applicability::Partial
-            },
+            applicability: member.applicability,
         });
     }
     let descriptor = SymbolicView {
@@ -169,6 +159,53 @@ fn metric_view(
     } else {
         ExpressionView::Metric(descriptor)
     }))
+}
+
+pub(crate) struct SelectedMember<'a> {
+    pub name: &'a str,
+    pub key: Option<&'a Key>,
+    pub cell: &'a crate::storage::CellId,
+    pub applicability: Applicability,
+}
+
+impl Selection {
+    /// Iterate only unambiguous interface members. Preserve the consumer's
+    /// diagnostic context and stop at the first failure in display order.
+    pub(crate) fn members<'a>(
+        &'a self,
+        store: &'a Store,
+        path: Option<&'a str>,
+        context: crate::AmbiguityContext,
+    ) -> impl Iterator<Item = Result<SelectedMember<'a>, CoreError>> + 'a {
+        self.response
+            .entries()
+            .into_iter()
+            .flatten()
+            .filter(|(_, entry)| !entry.best.is_empty())
+            .map(move |(name, entry)| {
+                let [candidate] = entry.best.as_slice() else {
+                    return Err(metric_ambiguity(
+                        store,
+                        &self.candidates,
+                        &entry.best,
+                        name,
+                        path,
+                        context,
+                    )?);
+                };
+                let (key, cell) = &self.candidates[candidate.id - 1];
+                Ok(SelectedMember {
+                    name,
+                    key: key.as_ref(),
+                    cell,
+                    applicability: if entry.full {
+                        Applicability::Full
+                    } else {
+                        Applicability::Partial
+                    },
+                })
+            })
+    }
 }
 
 fn candidate_metadata(
@@ -207,7 +244,7 @@ pub(crate) fn selection_binding(
     })
 }
 
-pub(crate) fn metric_ambiguity(
+fn metric_ambiguity(
     store: &Store,
     candidates: &[(Option<Key>, crate::storage::CellId)],
     best: &[crate::dimensions::Candidate],
@@ -528,7 +565,12 @@ impl Reader<'_> {
             self.store,
             engine,
             types,
+            &current,
             &completed,
+            &mut crate::storage::CellOverlay {
+                store: self.store,
+                local: &self.views,
+            },
             name,
             binding.as_ref(),
             &decision,
