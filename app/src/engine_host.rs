@@ -62,6 +62,7 @@ enum Message {
         BTreeMap<String, Option<String>>,
         Answer<RebuildOutcome>,
     ),
+    Scan(Workspace, typeql_protocol::lua::ParseWork, Answer<(), RequestFailure>),
     Refresh(
         Workspace,
         crate::inputs::Snapshot,
@@ -425,29 +426,7 @@ impl Host {
     }
     pub fn refresh(&self, workspace: Workspace) -> mpsc::Receiver<Result<(), RequestFailure>> {
         let (send, receive) = mpsc::channel();
-        let sender = self.sender.clone();
-        let parse_work = self.parse_work.clone();
-        std::thread::spawn(move || {
-            let _parse_work = parse_work.enter();
-            let snapshot = crate::saved::catch_request_panic("Semantic inputs", || {
-                crate::inputs::Snapshot::scan(
-                    &workspace.root,
-                    Some(&workspace.library),
-                    &[],
-                    None,
-                    &[],
-                )
-            })
-            .and_then(|result| result.map_err(RequestFailure::from));
-            match snapshot {
-                Ok(snapshot) => {
-                    let _ = sender.send(Message::Refresh(workspace, snapshot, send));
-                }
-                Err(error) => {
-                    let _ = send.send(Err(error));
-                }
-            }
-        });
+        let _ = self.sender.send(Message::Scan(workspace, self.parse_work.clone(), send));
         receive
     }
     pub fn stats(&self) -> Result<Value, String> {

@@ -10,7 +10,7 @@ impl Graph {
                 return Err("x._value is not available as an operand; publish the display computation as an ordinary metric".into());
             }
             let receiver = self.syntax_cell(record.receiver)?;
-            let decision = self.lookup_decision_for(
+            let (decision, _) = self.lookup_decision_for(
                 Some(&record.name),
                 &record.scope,
                 record

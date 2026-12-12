@@ -330,7 +330,7 @@ fn eligible(lookup: &Arc<Lookup>, alias: &str, known: &mut HashMap<Arc<Lookup>, 
 fn uses(select: &Select, alias: &str) -> LookupUses {
     let mut uses = LookupUses::new();
     let mut known = HashMap::new();
-    select.visit_expressions(|value| {
+    select.expressions().for_each(|value| {
         value.visit_found(&mut |lookup, column| {
             // A probe that needs another row operator or a guard stays where
             // its dependencies and demand are available. A no-key aggregate

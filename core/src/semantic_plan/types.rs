@@ -764,6 +764,21 @@ impl Type {
         .into())
     }
 
+    /// Borrow the sole literal without materializing a finite union.
+    pub(crate) fn single_literal(&self) -> Option<(&Self, &Datum)> {
+        let node = match self.plain_node()? {
+            Node::Union { parts } => {
+                let [only] = parts.as_slice() else { return None };
+                only.plain_node()?
+            }
+            node => node,
+        };
+        match node {
+            Node::Literal { primitive, value } => Some((primitive, value)),
+            _ => None,
+        }
+    }
+
     /// Enumerate an exact finite bound in its canonical literal carriers.
     pub(crate) fn finite_literals(&self) -> Option<Vec<(Self, Datum)>> {
         let alternatives = match self.plain_node() {
@@ -806,6 +821,15 @@ impl Type {
             fields.push(Component { name: field.name.clone(), dtype });
         }
         Ok(Some(std::borrow::Cow::Owned(fields)))
+    }
+
+    pub(crate) fn project_roles(&self, roles: &[String], null: &Self) -> Result<Option<Self>> {
+        let mut dtype = self.clone();
+        for role in roles {
+            let Some(field) = dtype.role_projection(role, null)? else { return Ok(None) };
+            dtype = field.dtype;
+        }
+        Ok(Some(dtype))
     }
 
     pub(crate) fn role_projection(&self, name: &str, null: &Self) -> Result<Option<FieldProjection>> {

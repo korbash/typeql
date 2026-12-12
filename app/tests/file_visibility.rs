@@ -2187,6 +2187,94 @@ return first.Product
 }
 
 #[test]
+fn factory_symbolic_arguments_keep_wrapper_identity_and_view_on_replay() {
+    let provider = r#"
+local ns=tq.namespace('FactorySymbols')
+ns.Item=tq.dimension()
+ns.pick=function(x,y) return rawequal(x,y),y,{again=y} end
+ns.wrap=function(x,n)
+  local a=x:with_namespace(n)
+  return {a=a},x:with_namespace(n),a
+end
+return true
+"#;
+    let caller = r#"
+local ns=tq.use('FactorySymbols')
+local item=ns.Item
+local a=item:with_namespace(ns)
+local b=item:with_namespace(ns)
+local c=item:with_namespace(tq.namespace('FactoryOther'))
+assert(not rawequal(a,b))
+local function verify(x,y)
+  local same,result,t=ns.pick(x,y)
+  assert(same==rawequal(x,y))
+  assert(rawequal(result,y) and rawequal(t.again,y))
+end
+verify(a,b)
+verify(a,a)
+verify(a,c)
+local nested,other,alias=ns.wrap(item,ns)
+assert(rawequal(nested.a,alias) and not rawequal(other,alias))
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", caller), ("demo/provider.lua", provider)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    let second = model.save("demo/model.lua", &format!("local marker=1\n{caller}"));
+    assert_eq!(second["errors"], json!([]), "{second}");
+    // Two pairs of distinct wrappers and the fresh outputs can replay.
+    assert_eq!(second["attempt"]["memo_hits"], 3, "{second}");
+}
+
+#[test]
+fn factory_table_inputs_preserve_mutation_and_identity_without_expanding_shared_paths() {
+    let provider = r#"
+local ns=tq.namespace('FactoryTables')
+ns.touch=function(x)
+  x.hits=(x.hits or 0)+1
+  return x, {same=x}
+end
+ns.same=function(a,b) return rawequal(a,b) end
+ns.is_shared=function(x) return rawequal(x.left,x.right) end
+local captured={}
+captured.self=captured
+ns.snapshot=function() return captured, {same=captured}, nil, captured end
+return true
+"#;
+    let caller = r#"
+local ns=tq.use('FactoryTables')
+for _=1,2 do
+  local x={}
+  local a,b=ns.touch(x)
+  assert(x.hits==1 and rawequal(x,a) and rawequal(x,b.same))
+end
+local t={}
+assert(not ns.same({},{}))
+assert(ns.same(t,t))
+assert(not ns.is_shared({left={},right={}}))
+assert(ns.is_shared({left=t,right=t}))
+local tree={}
+for _=1,64 do tree={left=tree,right=tree} end
+assert(ns.is_shared(tree))
+local cycle={}
+cycle.left,cycle.right=cycle,cycle
+assert(ns.is_shared(cycle))
+local a,b,c,d=ns.snapshot()
+assert(rawequal(a,a.self) and rawequal(a,b.same) and c==nil and rawequal(a,d))
+assert(a.changed==nil)
+a.changed=true
+return true
+"#;
+    let model = Model::new(&[("demo/model.lua", caller), ("demo/provider.lua", provider)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    let second = model.save("demo/model.lua", &format!("local marker=1\n{caller}"));
+    assert_eq!(second["errors"], json!([]), "{second}");
+    // Only the zero-argument snapshot can be replayed.
+    assert_eq!(second["attempt"]["memo_hits"], 1, "{second}");
+}
+
+#[test]
 fn saved_namespace_functions_remain_callable_and_reuse_memo() {
     let provider = r#"
 local ns=tq.namespace('Functions')
@@ -2215,4 +2303,20 @@ return true
     assert_eq!(second["errors"], json!([]), "{second}");
     assert_eq!(second["attempt"]["memo_hits"], 1, "{second}");
     assert_eq!(constructor_executions(&model.0), 1);
+}
+
+#[test]
+fn a_detached_member_is_not_a_method_even_with_the_original_receiver() {
+    let base = "local n=tq.namespace('v') local D=tq.dimension() n.D=D";
+    let valid = format!("{base}\nreturn D:with_namespace(n)");
+    let model = Model::new(&[("demo/model.lua", &valid)]);
+    let first = model.rebuild();
+    assert_eq!(first["errors"], json!([]), "{first}");
+    for call in ["local f=D.with_namespace return f(D,n)", "return D.with_namespace(D,n)"] {
+        let source = format!("{base}\n{call}");
+        let report = model.save("demo/model.lua", &source);
+        assert!(report["errors"].as_array().is_some_and(|e| !e.is_empty()), "{report}");
+    }
+    let repaired = model.save("demo/model.lua", &valid);
+    assert_eq!(repaired["errors"], json!([]), "{repaired}");
 }

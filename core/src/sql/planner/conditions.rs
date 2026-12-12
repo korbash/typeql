@@ -476,9 +476,9 @@ fn constraint_of(declared: &Type, known: Known, role: &str) -> Option<Constraint
         .and_then(clean)
         .filter(|narrowed| *narrowed != declared)
         .and_then(|narrowed| narrowed.finite_literals())
-        .map(|literals| literals.into_iter()
-            .filter_map(|(primitive, value)| primitive.literal(&value).ok())
-            .collect::<Vec<_>>());
+        .and_then(|literals| literals.into_iter()
+            .map(|(primitive, value)| primitive.literal(&value).ok())
+            .collect::<Option<Vec<_>>>());
     match (literals, range) {
         (Some(values), range) if !values.is_empty() => {
             let values = match range {
@@ -548,15 +548,13 @@ impl Synthesis<'_> {
 
     /// A literal cell of `literal`, in `carrier` when that type admits it.
     fn literal(&mut self, literal: &Type, carrier: Option<Type>) -> Result<Option<CellId>> {
-        let literals = literal.finite_literals().unwrap_or_default();
-        let [(primitive, value)] = literals.as_slice() else { return Ok(None) };
-        let (primitive, value) = (primitive.clone(), value.clone());
+        let Some((primitive, value)) = literal.single_literal() else { return Ok(None) };
         if let Some(carrier) = carrier {
-            if let Ok(Some(cell)) = self.typed_literal(&carrier, &value) {
+            if let Some(cell) = self.typed_literal(&carrier, value)? {
                 return Ok(Some(cell));
             }
         }
-        self.typed_literal(&primitive, &value)
+        self.typed_literal(primitive, value)
     }
 
     fn typed_literal(&mut self, primitive: &Type, value: &crate::datum::Datum) -> Result<Option<CellId>> {
@@ -797,6 +795,18 @@ mod tests {
         assert!(!covers(&stage(half_open), &reader(Constraint::Values(vec![literal(4)]))));
         // A range never implies a literal set.
         assert!(!covers(&[vec![(day, Constraint::Values(vec![literal(2)]))]], &reader(Constraint::Range(closed))));
+    }
+
+    #[test]
+    fn coverage_does_not_round_a_reader_into_the_stage_range() {
+        let key = CellId::digest(b"large integer");
+        let upper = number().literal(&Datum::Integer(i64::MAX)).unwrap();
+        let next = number().literal(&Datum::Unsigned(1 << 63)).unwrap();
+        let interval = Interval { lower: None, upper: Some(end_at(upper.clone(), true)) };
+        let stage = vec![vec![(key, Constraint::Range(interval))]];
+        let reader = |value| Some(vec![(key, Constraint::Values(vec![value]))]);
+        assert!(covers(&stage, &reader(upper)));
+        assert!(!covers(&stage, &reader(next)));
     }
 
     #[test]

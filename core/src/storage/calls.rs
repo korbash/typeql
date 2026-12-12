@@ -16,6 +16,7 @@ struct Saved {
     diagnostics: BTreeSet<CellNameKey>,
 }
 pub(super) struct Frame {
+    arity: usize,
     key: String,
     caller: NameOwner,
     pub(super) inputs: modules::CodeInputs,
@@ -85,7 +86,8 @@ impl Store {
         if let Some(reason) = request.reason {
             return Ok(bypass(reason));
         }
-        let (key, handles) = match code::signature(db, &request.code, request.arguments, resolve) {
+        let arity = request.arguments.len();
+        let key = match code::signature(db, &request.code, request.arguments, resolve) {
             Ok(signature) => signature,
             Err(CoreError::Invalid(reason)) => return Ok(bypass(reason)),
             Err(error) => return Err(error),
@@ -168,7 +170,7 @@ impl Store {
                 let outputs = saved
                     .outputs
                     .iter()
-                    .map(|output| outputs::project(db, output, &handles))
+                    .map(|output| outputs::project(db, output))
                     .collect::<Result<_>>()?;
                 return Ok(CallMemo::Hit {
                     key,
@@ -187,6 +189,7 @@ impl Store {
             })?;
         }
         db.call_frames.borrow_mut().push(Frame {
+            arity,
             key: key.clone(),
             caller,
             inputs: Default::default(),
@@ -206,7 +209,7 @@ impl Store {
     ) -> Result<()> {
         let key = request.key;
         let frame = self.call_cancel(&key)?;
-        let outputs = outputs::capture(self, &key, &frame.caller, request.results, resolve)?;
+        let outputs = outputs::capture(self, &key, &frame.caller, frame.arity, request.results, resolve)?;
         let mut names = Vec::new();
         for (public, mut value) in frame.names {
             // A produced declaration is rooted independently of its mutable public

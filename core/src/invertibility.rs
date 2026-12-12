@@ -179,9 +179,7 @@ pub(crate) fn prepare(
     cell: &crate::storage::GraphCell,
     fetch: &mut Fetch,
 ) -> Result<()> {
-    let proof = prove(metric, cell, fetch, 0)?;
-    let _ = cell.inverse.set(proof);
-    Ok(())
+    proof_for(metric, cell, fetch, 0).map(drop)
 }
 
 fn invertibility_at(
@@ -193,13 +191,24 @@ fn invertibility_at(
         return Ok(None);
     }
     let cell = fetch.cell(metric)?;
+    proof_for(metric, &cell, fetch, depth)
+}
+
+fn proof_for(
+    metric: &CellId,
+    cell: &crate::storage::GraphCell,
+    fetch: &mut Fetch,
+    depth: usize,
+) -> Result<Option<Invertibility>> {
+    crate::interrupt::charge(0)?;
     let complete = depth + cell.result.depth as usize <= crate::semantic_plan::depth::MAX_FORMULA_DEPTH;
     if complete {
         if let Some(proof) = cell.inverse.get() {
             return Ok(proof.clone());
         }
     }
-    let proof = prove(metric, &cell, fetch, depth)?;
+    crate::interrupt::check()?;
+    let proof = prove(metric, cell, fetch, depth)?;
     if complete {
         let _ = cell.inverse.set(proof.clone());
     }
@@ -389,15 +398,6 @@ fn integral(value: &Datum) -> bool {
     }
 }
 
-fn numeric(value: &Datum) -> Option<f64> {
-    match value {
-        Datum::Integer(value) => Some(*value as f64),
-        Datum::Unsigned(value) => Some(*value as f64),
-        Datum::Number(value) if value.is_finite() => Some(*value),
-        _ => None,
-    }
-}
-
 /// The rule-5 inverse of `operator` with one literal operand and the value
 /// at the `None` position.
 fn undo(operator: Operator, operands: &[Option<Datum>; 2]) -> Option<Undo> {
@@ -406,7 +406,7 @@ fn undo(operator: Operator, operands: &[Option<Datum>; 2]) -> Option<Undo> {
         [Some(literal), None] => (literal, false),
         _ => return None,
     };
-    let number = numeric(literal)?;
+    let nonzero = !literal.numeric_order(&Datum::Integer(0))?.is_eq();
     let literal = Some(literal.clone());
     Some(match (operator, value_first) {
         // y = x + c or c + x: x = y - c.
@@ -428,7 +428,7 @@ fn undo(operator: Operator, operands: &[Option<Datum>; 2]) -> Option<Undo> {
             integer: false,
         },
         // y = x * c or c * x with c ≠ 0: x = y / c.
-        (Operator::Multiply, _) if number != 0.0 => Undo::Binary {
+        (Operator::Multiply, _) if nonzero => Undo::Binary {
             operator: Operator::Divide,
             operands: [None, literal],
             integer: false,

@@ -88,9 +88,7 @@ impl Planner<'_> {
                     &plan.source, &formula, self.fetch(),
                 )?;
                 let target = if source.dynamic_population(true) {
-                    self.derive(target, "restricted-lookup".into(), |rows| {
-                        rows.lookup_filter = true;
-                    })
+                    self.derive(target, super::RowChange::RestrictedLookup)
                 } else {
                     target
                 };

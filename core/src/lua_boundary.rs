@@ -729,7 +729,8 @@ pub enum LuaValue<Input> {
         entries: Vec<(OutputKey, LuaValue<Input>)>,
     },
     Alias(Vec<OutputKey>),
-    Argument(Vec<ArgumentKey>),
+    /// One-based input slot. Keep the existing single-element wire path.
+    Argument([usize; 1]),
 }
 
 pub type ModuleInput = LuaValue<DimensionInput>;
@@ -749,9 +750,15 @@ impl OutputTables {
             &[OutputKey],
             Option<DeclarationLocation>,
         ) -> Result<Saved, crate::CoreError>,
-        module: bool,
+        call_arity: Option<usize>,
     ) -> Result<LuaValue<Saved>, crate::CoreError> {
         use LuaValue::*;
+        if call_arity.is_some()
+            && matches!(&value, Symbolic { .. } | Fact { .. } | Namespace(_))
+            && !self.0.insert(path.clone())
+        {
+            return Err("duplicate Lua return address".into());
+        }
         Ok(match value {
             Literal(
                 value @ (Datum::Boolean(_)
@@ -760,7 +767,7 @@ impl OutputTables {
                 | Datum::Number(_)
                 | Datum::String(_)),
             ) => Literal(value),
-            Literal(Datum::Null) if !module => Literal(Datum::Null),
+            Literal(Datum::Null) if call_arity.is_some() => Literal(Datum::Null),
             Symbolic {
                 input,
                 shape,
@@ -784,7 +791,8 @@ impl OutputTables {
                 annotated,
             },
             Namespace(view) => Namespace(view),
-            Callable(key) if module => Callable(key),
+            Callable(key) if call_arity.is_none() => Callable(key),
+            Argument([i]) if i > 0 && i <= call_arity.unwrap_or(0) => Argument([i]),
             Container {
                 path: address,
                 entries,
@@ -796,7 +804,7 @@ impl OutputTables {
                     .into_iter()
                     .map(|(key, value)| {
                         path.push(key.clone());
-                        let value = self.capture(value, path, logical, module);
+                        let value = self.capture(value, path, logical, call_arity);
                         path.pop();
                         Ok((key, value?))
                     })
@@ -826,19 +834,6 @@ pub struct CallStart {
     pub(crate) code: CallableKey,
     pub(crate) arguments: Vec<MemoValue<DimensionInput>>,
     pub(crate) reason: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum ArgumentKey {
-    Index(usize),
-    Field(String),
-}
-
-pub(crate) struct ArgumentHandle {
-    pub(crate) path: Vec<ArgumentKey>,
-    pub(crate) input: CellInput,
-    pub(crate) view: Option<NamespaceView>,
 }
 
 #[derive(Serialize)]

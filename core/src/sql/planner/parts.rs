@@ -9,17 +9,11 @@ use crate::semantic_plan::{Expr, Type};
 use crate::storage::{CellFormula, CellId};
 use crate::{recoverability::Term, sets::Node};
 
-#[derive(Clone)]
-pub(super) struct PredicateBound {
-    term: Term,
-    bound: Type,
-    ancestors: Vec<(Term, Type)>,
-    excluded: Vec<Type>,
-}
+pub(super) use crate::semantic_plan::evaluation::PredicateBound;
 
 /// Restrictions of one subject. Finite exclusions share their prefix
 /// between sibling decisions and never enlarge the accumulated bound.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct BranchType {
     subject: Term,
     bound: Option<Type>,
@@ -75,15 +69,13 @@ impl Planner<'_> {
         if self.rows(rows).premises.contains(predicate, accepted) {
             return Ok(rows);
         }
-        let Some(PredicateBound { term, bound, .. }) =
-            self.predicate_bound(predicate, accepted, false)?
-        else {
+        let proof = self.evaluator.predicate_proof(predicate, &mut self.fetch)?;
+        let Some((term, bound)) = proof.restriction(accepted)? else {
             return Ok(rows);
         };
         let mut premises = self.rows(rows).premises.clone();
         premises.insert(predicate, accepted, term, bound)?;
-        let address = format!("filter predicate:{predicate:?}:{accepted}");
-        Ok(self.derive(rows, address, |context| context.premises = premises))
+        Ok(self.derive(rows, super::RowChange::Assume { predicate, accepted, premises }))
     }
 
     pub(super) fn branch_premise(
@@ -102,7 +94,8 @@ impl Planner<'_> {
         let proof = if let Some(&known) = self.branch_bounds.get(&decision) {
             known
         } else {
-            let proof = self.predicate_bound(predicate, accepted, true)?.map(|proof| {
+            let test = self.evaluator.predicate_proof(predicate, &mut self.fetch)?;
+            let proof = test.branch_bound(accepted, &mut self.fetch)?.map(|proof| {
                 let index = self.branch_proofs.len();
                 self.branch_proofs.push(proof);
                 index
@@ -278,45 +271,6 @@ impl Planner<'_> {
         Ok(dtype)
     }
 
-    fn predicate_bound(
-        &mut self,
-        predicate: CellId,
-        accepted: bool,
-        branch: bool,
-    ) -> Result<Option<PredicateBound>> {
-        let Some(test) = self.evaluator.static_test(predicate, &mut self.fetch)? else {
-            return Ok(None);
-        };
-        let term = crate::recoverability::term(&test.subject, &mut self.fetch)?;
-        if branch && !accepted && test.ancestors.is_empty() {
-            if let Some(literals) = test.bound.finite_literals() {
-                let excluded = literals.into_iter()
-                    .map(|(primitive, value)| primitive.literal(&value))
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                return Ok(Some(PredicateBound {
-                    term, bound: test.entire, ancestors: Vec::new(), excluded,
-                }));
-            }
-        }
-        let bound = if accepted {
-            test.bound
-        } else {
-            test.entire.restrict(&test.bound.negate())?
-        };
-        if bound == test.entire { return Ok(None); }
-        let mut ancestors = Vec::new();
-        if branch {
-            let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-            for (parent, dtype, roles) in test.ancestors {
-                ancestors.push((
-                    crate::recoverability::term(&parent, &mut self.fetch)?,
-                    dtype.restrict_projection(&roles, &bound, &null)?,
-                ));
-            }
-        }
-        Ok(Some(PredicateBound { term, bound, ancestors, excluded: Vec::new() }))
-    }
-
     /// The value type that a scalar operation can rely on here.
     fn operand_type(&mut self, operand: &Expr, rows: Option<super::scope::RowsId>) -> Result<Option<Type>> {
         let (cell, actual_rows) = match operand {
@@ -419,24 +373,17 @@ impl Planner<'_> {
         rows: super::scope::RowsId,
         exact: bool,
     ) -> Result<Type> {
-        use crate::semantic_plan::evaluation::projection_relative_to;
+        use crate::semantic_plan::evaluation::{projected_bound, ProjectedBound};
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let mut path = Vec::new();
         for entry in self.rows(rows).branch_types.iter() {
-            let mut path = Vec::new();
-            if !projection_relative_to(term, &entry.subject, &mut path) { continue; }
-            if path.is_empty() {
-                if let Some(bound) = &entry.bound { dtype = dtype.restrict(bound)?; }
-                dtype = entry.restrict(dtype, exact)?;
+            let Some(projected) = projected_bound(term, &entry.subject, entry.bound.as_ref(), &null, &mut path)? else {
                 continue;
+            };
+            dtype = projected.restrict(dtype)?;
+            if matches!(projected, ProjectedBound::Direct(_)) {
+                dtype = entry.restrict(dtype, exact)?;
             }
-            let mut bound = entry.bound.clone();
-            for role in path {
-                bound = match bound {
-                    Some(bound) => bound.role_projection(&role, &null)?.map(|field| field.dtype),
-                    None => break,
-                };
-            }
-            if let Some(bound) = bound { dtype = dtype.restrict(&bound)?; }
         }
         Ok(dtype)
     }

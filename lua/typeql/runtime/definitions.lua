@@ -45,7 +45,7 @@ M.execute_code=execute_code
 local instantiate=require("typeql.lsp.callable_environment").instantiate
 function M.execute_module(chunk,name,path,source,on_error)
   local previous=executing_module
-  executing_module={name=name,source=source};loaded_sources[path]=source
+  executing_module={name=name,source=source,reported={}};loaded_sources[path]=source
   local function run()
     return N.execute_code(xpcall,chunk,N.capture_failure)
   end
@@ -188,7 +188,7 @@ end
 local function encoder(mode,context)
   local module=mode=='module'
   local argument=mode=='argument'
-  local active,seen={},{}
+  local seen={}
   local function encode(input,path)
     local kind=type(input)
     if kind=='boolean' or kind=='number' or kind=='string' or
@@ -198,38 +198,21 @@ local function encoder(mode,context)
       end
       return {kind='Literal',value=input==nil and J.null or input}
     end
+    if mode=='output' then
+      if context[input] then return {kind='Argument',value=J.array{context[input]}} end
+      if seen[input] then return {kind='Alias',value=seen[input]} end
+      seen[input]=path
+    end
     local symbolic=logical_output(input,not argument)
     if symbolic then return {kind='Symbolic',value=symbolic} end
     local ns=NS.state(input)
     if ns and not ns.source then
       return {kind='Namespace',value={namespace=ns.namespace or ns.name,views=ns.views or J.array()}}
     end
-    local plain=require('typeql.util').is_plain(input)
     if argument then
-      local mt=getmetatable(input)
-      if kind~='table' or not (plain or type(mt)=='table' and mt.__typeql_json_kind) then
-        unsupported('runtime arguments need a fresh callable invocation')
-      end
-      if active[input] then unsupported('cyclic callable arguments') end
-      active[input]=true
-      local array=#input>0 or mt and mt.__typeql_json_kind=='array'
-      local result=array and J.array() or J.object()
-      for key in pairs(input) do
-        if array then
-          if type(key)~='number' or key%1~=0 or key<1 or key>#input then
-            unsupported('mixed table arguments need a fresh invocation')
-          end
-        elseif type(key)~='string' then
-          unsupported('callable option names must be strings')
-        end
-      end
-      if array then
-        for i=1,#input do result[i]=encode(input[i]) end
-      else
-        for key,item in pairs(input) do result[key]=encode(item) end
-      end
-      active[input]=nil
-      return {kind=array and 'List' or 'Map',value=result}
+      -- Mutable inputs can escape or be changed. Even walking their shape can
+      -- run metamethods or expand a shared table exponentially.
+      unsupported('runtime arguments need a fresh callable invocation')
     end
     if D.is_value(input) then return {kind='Fact',value=fact_output(input)} end
     if module then
@@ -246,10 +229,12 @@ local function encoder(mode,context)
         return {kind='Callable',value=key}
       end
     end
-    if not plain then unsupported(module and 'uncacheable Lua module result' or 'uncacheable Lua return value') end
-    if seen[input] then return {kind='Alias',value=seen[input]} end
-    seen[input]=path
-    if module then context.tables[J.encode(path)]=input end
+    if not require('typeql.util').is_plain(input) then unsupported(module and 'uncacheable Lua module result' or 'uncacheable Lua return value') end
+    if module then
+      if seen[input] then return {kind='Alias',value=seen[input]} end
+      seen[input]=path
+      context.tables[J.encode(path)]=input
+    end
     local entries=J.array()
     for _,name in ipairs(sorted(input)) do
       local key=module_key(name)
@@ -264,29 +249,34 @@ end
 
 local function decoder(tables,args)
   tables=tables or {}
-  local references={}
-  local function decode(spec)
+  local function decode(spec,parent,slot)
     local kind,value=spec.kind,spec.value
     if kind=='Literal' then return clean(value) end
     if kind=='Callable' then return module_function(value) end
     if kind=='Namespace' then return NS.restore_view(value) end
     if kind=='Fact' then return restore_fact(value) end
-    if kind=='Argument' then
-      local argument=args
-      for _,key in ipairs(value) do argument=argument[key] end
-      return argument
+    if kind=='Argument' then return args[value[1]] end
+    if kind=='Symbolic' then return restore_logical(value) end
+    if kind=='Alias' then
+      if not args then return assert(tables[J.encode(value)],'missing Lua module alias') end
+      local target=tables[value[1].Return+1]
+      for i=2,#value do target=rawget(target,output_key(value[i])) end
+      return assert(target,'missing Lua return alias')
     end
-    if kind=='Symbolic' then
-      if not args then return restore_logical(value) end
-      local key=J.encode(value)
-      if not references[key] then references[key]=restore_logical(value) end
-      return references[key]
-    end
-    if kind=='Alias' then return assert(tables[J.encode(value)],'missing Lua return table alias') end
     assert(kind=='Container','unknown Lua result '..tostring(kind))
-    local key=J.encode(value.path)
-    local result=tables[key] or {};tables[key]=result
-    for _,entry in ipairs(value.entries) do result[output_key(entry[1])]=decode(entry[2]) end
+    local result
+    if args then
+      -- Make the container visible to its own children before decoding them.
+      result={}
+      parent[slot]=result
+    else
+      local key=J.encode(value.path)
+      result=tables[key] or {};tables[key]=result
+    end
+    for _,entry in ipairs(value.entries) do
+      local key=output_key(entry[1])
+      result[key]=decode(entry[2],result,key)
+    end
     return result
   end
   return decode
@@ -304,8 +294,8 @@ end
 
 function M.module_result(output,tables) return decoder(tables)(output) end
 
-local function call_outputs(values)
-  local encode=encoder('output')
+local function call_outputs(values,slots)
+  local encode=encoder('output',slots)
   local results=J.array()
   for i=1,values.n do results[i]=encode(values[i],J.array{{Return=i-1}}) end
   return results
@@ -322,20 +312,31 @@ function M.invoke(fn,...)
     end
   end
   local args=table.pack(...)
-  local arguments=J.array()
-  local argument=encoder('argument')
-  local _,reason=encode_optional(function()
-    for i=1,args.n do arguments[i]=argument(args[i]) end
+  local slots={}
+  local arguments,reason=encode_optional(function()
+    local arguments=J.array()
+    local argument=encoder('argument')
+    for i=1,args.n do
+      local input=args[i]
+      local encoded=argument(input)
+      if encoded.kind=='Symbolic' or encoded.kind=='Namespace' then
+        -- Two distinct wrappers may denote the same cell. The key cannot
+        -- distinguish that call from one passing the same wrapper twice.
+        if slots[input] then unsupported('repeated Lua argument identity') end
+        slots[input]=i
+      end
+      arguments[i]=encoded
+    end
     return arguments
   end)
   local name=assert(clean(spec.module_name),'missing callable module')
-  local memo=N.request{operation='storage',method='exported_call_start',code=assert(spec.code),arguments=arguments,
+  local memo=N.request{operation='storage',method='exported_call_start',code=assert(spec.code),arguments=arguments or J.array(),
     reason=reason}
   if memo.hit then
     local values={}
     M.constructor_memo_hits=(M.constructor_memo_hits or 0)+1
-    local output=decoder(nil,args)
-    for i,spec in ipairs(memo.outputs) do values[i]=output(spec) end
+    local output=decoder(values,args)
+    for i,spec in ipairs(memo.outputs) do values[i]=output(spec,values,i) end
     return table.unpack(values,1,#memo.outputs)
   end
   active_calls[#active_calls+1]={key=spec.code,location=spec.address and spec.address.location}
@@ -348,8 +349,12 @@ function M.invoke(fn,...)
       error('exported Lua implementation is unavailable',0)
     end
     local source=spec.compiled_source or entry and entry.source
-    if source then
+    -- Rust maps positions against the last compiled text for each path.
+    -- Scope the observation to one execution, including nested calls.
+    local reported=executing_module and executing_module.reported
+    if source and (not reported or reported[spec.path]~=source) then
       N.request{operation='storage',method='runtime_source',path=spec.path,source=source}
+      if reported then reported[spec.path]=source end
     end
     target=instantiate(target)
     local values=table.pack(execute_code(function(...)
@@ -357,7 +362,7 @@ function M.invoke(fn,...)
       return D.scope.with_origin(spec.path,spec.line,target,...)
     end,table.unpack(args,1,args.n)))
     if memo.key then
-      local results=encode_optional(call_outputs,values)
+      local results=encode_optional(call_outputs,values,slots)
       if results then
         N.request{operation='storage',method='exported_call_finish',key=memo.key,results=results}
       else

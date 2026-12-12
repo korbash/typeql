@@ -1143,6 +1143,14 @@ fn a_checked_name_miss_repairs_the_saved_member_without_lua_and_losers_can_becom
             |id: &CellId| Ok(cells[id].clone()),
         )
         .unwrap();
+    let Some(SelectionCondition::RejectedNameConflict { conflicts }) = ambiguous.operation.condition() else {
+        panic!("missing conflict on selected formula");
+    };
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].name, "a");
+    assert_eq!(conflicts[0].bindings.len(), 2);
+    assert!(conflicts[0].bindings.contains(&key_a));
+    assert!(conflicts[0].bindings.contains(&key_b));
     let failed = evaluator
         .evaluate(&ambiguous, |id: &CellId| Ok(cells[id].clone()))
         .unwrap();

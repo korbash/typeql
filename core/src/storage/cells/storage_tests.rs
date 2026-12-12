@@ -183,6 +183,59 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
 }
 
 #[test]
+fn saved_and_reloaded_read_sources_share_the_same_recipe() -> Result<()> {
+    use crate::interrupt::{with_test_plan_budget, WorkCounters, WorkKind};
+    use crate::semantic_plan::{
+        identity::BuiltinKind, source,
+        values::{Completed, SetPlan, Source, StaticType, Value},
+        Expr, Type,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let db = Store::memory()?;
+    let dtype = Type::builtin(BuiltinKind::Number);
+    let save = |label: &str, inputs, source| db.save_cell(
+        Formula {
+            operation: operation::Operation::fixture(label.into(), operation::Datum::Null),
+            inputs,
+        },
+        Completed::new(
+            Value::Set { plan: SetPlan::Static(dtype.clone()), source: Some(source) },
+            StaticType::Set(dtype.clone()),
+        )?,
+    );
+    let read = save("read", vec![], Source::Read { binding: "table".into() })?;
+    let filtered = save("filter", vec![Input::Cell(read)], Source::Filter {
+        input: Box::new(Source::Input(read)),
+        predicate: Expr::Node(Box::new(crate::formula::Expression {
+            meta: Default::default(),
+            kind: crate::formula::ExpressionKind::Literal { value: true.into() },
+        })),
+        proof: None,
+    })?;
+    let work = WorkCounters::default();
+    let _guard = work.enter();
+    let get = |id| source::for_cell(&id, &mut db.fetch());
+    let saved = get(filtered)?;
+    assert_eq!(saved.read_binding(), Some("table"));
+    assert_ne!(saved.address(), get(read)?.address());
+    assert_eq!(work.count(WorkKind::SourceRecipes), 0);
+    let flag = Arc::new(AtomicBool::new(true));
+    crate::interrupt::install(flag.clone());
+    let cancelled = get(filtered);
+    flag.store(false, Ordering::Release);
+    assert!(matches!(cancelled, Err(crate::CoreError::Limit(message)) if message == crate::interrupt::CANCELLED));
+    db.load_cells()?;
+    assert!(with_test_plan_budget(0, || get(filtered)).is_err());
+    assert!(db.require_cell(&filtered)?.source.get().is_none());
+    assert_eq!(get(filtered)?.address(), saved.address());
+    assert_eq!(get(filtered)?.read_binding(), Some("table"));
+    assert_eq!(get(read)?.read_binding(), Some("table"));
+    assert_eq!(work.count(WorkKind::SourceRecipes), 2);
+    Ok(())
+}
+
+#[test]
 fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
     use crate::semantic_plan::{
         identity::BuiltinKind,

@@ -104,6 +104,25 @@ pub(super) fn run_actor(
                 Some(Message::RebuildFinish(success, pending, answer)) => {
                     let _ = answer.send(state.end_rebuild(success, pending));
                 }
+                Some(Message::Scan(workspace, parse_work, answer)) => {
+                    let previous = state.snapshot.clone();
+                    let sender = send.clone();
+                    std::thread::spawn(move || {
+                        let _parse_work = parse_work.enter();
+                        let snapshot = crate::saved::catch_request_panic("Semantic inputs", || {
+                            previous.rescan(&workspace.root, Some(&workspace.library))
+                        })
+                        .and_then(|result| result.map_err(RequestFailure::from));
+                        match snapshot {
+                            Ok(snapshot) => {
+                                let _ = sender.send(Message::Refresh(workspace, snapshot, answer));
+                            }
+                            Err(error) => {
+                                let _ = answer.send(Err(error));
+                            }
+                        }
+                    });
+                }
                 Some(Message::Refresh(workspace, snapshot, answer)) => {
                     state.refreshes.push_back((workspace, snapshot, answer))
                 }
@@ -210,7 +229,7 @@ struct State {
     commits: u64,
     methods: BTreeMap<String, (u64, u64)>,
     engine_hash: String,
-    snapshot: crate::inputs::Snapshot,
+    snapshot: Arc<crate::inputs::Snapshot>,
     refreshes: VecDeque<(
         Workspace,
         crate::inputs::Snapshot,
@@ -247,7 +266,7 @@ impl State {
         if self.workspace.store_path() != std::path::Path::new(":memory:") {
             let inputs = self.inputs();
             let engine = self.engines.get_mut(&1).unwrap();
-            Self::start_saved_script(engine, session, inputs, self.snapshot.clone())?;
+            Self::start_saved_script(engine, session, inputs, (*self.snapshot).clone())?;
             let entry = self.sessions.get_mut(&session).unwrap();
             entry.binding = None;
             entry.engine = Some(1);
@@ -255,7 +274,7 @@ impl State {
             return Ok(1);
         }
         let mut engine = Engine::memory()?;
-        engine.configure_snapshot(self.inputs(), self.snapshot.clone())?;
+        engine.configure_snapshot(self.inputs(), (*self.snapshot).clone())?;
         self.sequence += 1;
         let id = self.sequence;
         self.engines.insert(
@@ -325,7 +344,7 @@ impl State {
             commits: 0,
             methods: BTreeMap::new(),
             engine_hash,
-            snapshot,
+            snapshot: Arc::new(snapshot),
             refreshes: VecDeque::new(),
             scripts: VecDeque::new(),
             rebuilds: VecDeque::new(),
@@ -657,9 +676,9 @@ impl State {
         }
         workspace.verify().map_err(CoreError::Invalid)?;
         self.workspace = workspace;
-        self.snapshot = snapshot;
+        self.snapshot = Arc::new(snapshot);
         let inputs = self.inputs();
-        let snapshot = self.snapshot.clone();
+        let snapshot = (*self.snapshot).clone();
         if self.rebuilding {
             self.engines[&1]
                 .engine
@@ -1008,7 +1027,7 @@ impl State {
             }
             let finish_transient_command = command == Transaction::Commit && engine_id == 1;
             let result = if let Some(inputs) = resumed_script {
-                Self::start_saved_script(engine, session, inputs, self.snapshot.clone())
+                Self::start_saved_script(engine, session, inputs, (*self.snapshot).clone())
             } else if finish_transient_command {
                 engine.with_engine(Engine::finish_script)
             } else {

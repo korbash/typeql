@@ -433,31 +433,38 @@ pub(super) fn share_physical_expressions(
 
 /// Whether repeating every shared value at each of its readers stays
 /// within a small multiple of the expression graph.
-fn expansion_is_small(roots: &[Sql], selected: &HashSet<SqlId>) -> bool {
-    const LIMIT: usize = 4096;
-    fn size(value: &Sql, memo: &mut HashMap<SqlId, usize>) -> usize {
-        if let Some(&known) = memo.get(&value.1) {
-            return known;
-        }
-        let total = inputs(value)
-            .iter()
-            .fold(1usize, |total, part| total.saturating_add(size(part, memo)))
-            .min(LIMIT);
-        memo.insert(value.1, total);
-        total
-    }
-    let mut graph = HashSet::new();
-    let mut order = Vec::new();
-    for root in roots {
-        if postorder(root, &mut graph, &mut order).is_err() {
+fn expansion_is_small(roots: &[Sql], order: &[&Sql]) -> bool {
+    // Reuse the charged postorder. A fixed cap below this threshold can
+    // misclassify an exponentially expanding branch of a wide graph.
+    let limit = order.len().saturating_mul(3).saturating_add(64);
+    let mut sizes = HashMap::with_capacity(order.len());
+    for value in order {
+        let size = inputs(value).iter().fold(1usize, |total, child| {
+            total.saturating_add(sizes[&child.1])
+        });
+        if size > limit {
             return false;
         }
+        sizes.insert(value.1, size);
     }
-    let mut memo = HashMap::new();
-    let expanded = roots.iter().fold(0usize, |total, root| {
-        total.saturating_add(size(root, &mut memo))
-    });
-    !selected.is_empty() && expanded <= 3 * graph.len() + 64
+    roots.iter().fold(0usize, |total, root| {
+        total.saturating_add(sizes[&root.1])
+    }) <= limit
+}
+
+#[test]
+fn a_wide_graph_does_not_hide_an_exponential_branch() {
+    let mut value = Sql::column("input", "x", PhysicalType::Int, true);
+    for _ in 0..40 {
+        value = Sql::binary(Operator::Add, value.clone(), value, false);
+    }
+    let root = Sql::native(
+        NativeOp::Coalesce,
+        std::iter::once(value).chain((0..1400).map(Sql::int)),
+    );
+    let mut order = Vec::new();
+    postorder(&root, &mut HashSet::new(), &mut order).unwrap();
+    assert!(!expansion_is_small(std::slice::from_ref(&root), &order));
 }
 
 fn remember(known: &mut HashMap<String, HashSet<String>>, name: &str, query: &Query) {
@@ -802,7 +809,8 @@ fn place_select(
     }
     // Postorder: every value follows the values it reads.
     let definitions = order
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|value| selected.contains(&value.1))
         .cloned()
         .collect::<Vec<_>>();
@@ -883,7 +891,7 @@ fn place_select(
         && filter.is_empty()
         // Repeating a window or an aggregate would repeat work on rows.
         && !definitions.iter().any(|value| value.any_node(|node| aggregate(node) || window(node)))
-        && expansion_is_small(&roots, &selected)
+        && expansion_is_small(&roots, &order)
     {
         // A layer would only project its input: repeat the small values.
         return Ok(select.query());

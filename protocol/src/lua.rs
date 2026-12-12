@@ -14,15 +14,34 @@ use tree_sitter::{Node, Parser};
 /// Parse work of one owner (a model), counted on every thread that enters its
 /// scope. Parses outside any scope belong to no owner and are not counted.
 #[derive(Clone, Debug, Default)]
-pub struct ParseWork(Arc<AtomicU64>);
+pub struct ParseWork(Arc<ParseCounts>);
+
+#[derive(Debug, Default)]
+struct ParseCounts {
+    token_requests: AtomicU64,
+    parser_runs: AtomicU64,
+    view_requests: AtomicU64,
+}
 
 thread_local! {
     static CURRENT_PARSE_WORK: RefCell<Option<ParseWork>> = const { RefCell::new(None) };
 }
 
 impl ParseWork {
+    pub(crate) fn current() -> Option<Self> {
+        CURRENT_PARSE_WORK.with(|current| current.borrow().clone())
+    }
+
+    /// Historical total of token and returned-view requests, including memo hits.
     pub fn count(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+        self.token_requests() + self.0.view_requests.load(Ordering::Relaxed)
+    }
+    pub fn token_requests(&self) -> u64 {
+        self.0.token_requests.load(Ordering::Relaxed)
+    }
+    /// Tree-sitter runs for tokens, charged to the owner filling the memo.
+    pub fn parser_runs(&self) -> u64 {
+        self.0.parser_runs.load(Ordering::Relaxed)
     }
     /// Attribute parses on this thread to this owner until the scope drops;
     /// the previous owner is restored afterwards.
@@ -33,10 +52,10 @@ impl ParseWork {
             _thread: std::marker::PhantomData,
         }
     }
-    fn record() {
+    fn record(counter: impl FnOnce(&ParseCounts) -> &AtomicU64) {
         CURRENT_PARSE_WORK.with(|current| {
             if let Some(work) = current.borrow().as_ref() {
-                work.0.fetch_add(1, Ordering::Relaxed);
+                counter(&work.0).fetch_add(1, Ordering::Relaxed);
             }
         });
     }
@@ -91,7 +110,7 @@ impl Tokens {
     fn parse_mode(source: &str, tolerant: bool) -> Option<Self> {
         static STRICT: Memo<Option<Tokens>> = Memo::new();
         static TOLERANT: Memo<Option<Tokens>> = Memo::new();
-        ParseWork::record();
+        ParseWork::record(|work| &work.token_requests);
         if tolerant { &TOLERANT } else { &STRICT }
             .get(source, || Self::analyze(source, tolerant))
     }
@@ -100,6 +119,7 @@ impl Tokens {
         parser
             .set_language(&tree_sitter_lua::LANGUAGE.into())
             .ok()?;
+        ParseWork::record(|work| &work.parser_runs);
         let tree = parser.parse(source, None)?;
         if !tolerant
             && (tree.root_node().has_error() || has_invalid_identifier(source, tree.root_node()))
@@ -485,7 +505,7 @@ pub struct Statement {
 /// text in strings/comments. This is diagnostic position data only.
 pub fn returned_view_line(source: &str) -> Option<usize> {
     static MEMO: Memo<Option<usize>> = Memo::new();
-    ParseWork::record();
+    ParseWork::record(|work| &work.view_requests);
     MEMO.get(source, || view_line(source))
 }
 fn view_line(source: &str) -> Option<usize> {

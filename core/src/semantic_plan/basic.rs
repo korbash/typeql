@@ -415,7 +415,7 @@ fn equality(left: &Input, right: &Input, types: &crate::temporal::Types) -> Resu
     if a.disjoint(&b)? {
         return Ok(Some(false));
     }
-    let singleton = a.finite_literals().is_some_and(|values| values.len() == 1);
+    let singleton = a.single_literal().is_some();
     Ok((singleton && a == b).then_some(true))
 }
 
@@ -423,10 +423,7 @@ fn equality(left: &Input, right: &Input, types: &crate::temporal::Types) -> Resu
 fn truth(input: &Input, types: &crate::temporal::Types) -> Result<Option<bool>> {
     let null = types.require("Null")?;
     let value = exact(input).without_null(null)?;
-    Ok(match value.finite_literals().as_deref() {
-        Some([(_, value)]) => value.as_bool(),
-        _ => None,
-    })
+    Ok(value.single_literal().and_then(|(_, value)| value.as_bool()))
 }
 
 #[cfg(test)]

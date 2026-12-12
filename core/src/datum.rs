@@ -1,6 +1,7 @@
 //! Values shared by formula, set and SQL kernels.
 use serde::{Deserialize, Serialize};
 use std::{
+    cmp::Ordering,
     collections::BTreeMap,
     hash::{Hash, Hasher},
 };
@@ -204,6 +205,36 @@ impl Datum {
         matches!(self, Self::Number(value) if !value.is_finite())
     }
 
+    /// Proof order on finite numeric values, independent of storage identity.
+    pub(crate) fn numeric_order(&self, other: &Self) -> Option<Ordering> {
+        fn integer(value: &Datum) -> Option<i128> {
+            match value {
+                Datum::Integer(v) => Some(i128::from(*v)),
+                Datum::Unsigned(v) => Some(i128::from(*v)),
+                _ => None,
+            }
+        }
+
+        fn compare_mixed(int: i128, float: f64) -> Option<Ordering> {
+            // Even saturating at i128's limits stays beyond every i64/u64.
+            // On a tie with truncation, the signed fraction decides.
+            match int.cmp(&(float as i128)) {
+                Ordering::Equal => 0.0_f64.partial_cmp(&float.fract()),
+                order => Some(order),
+            }
+        }
+
+        if self.is_nonfinite() || other.is_nonfinite() {
+            return None;
+        }
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a.partial_cmp(b),
+            (Self::Number(a), b) => Some(compare_mixed(integer(b)?, *a)?.reverse()),
+            (a, Self::Number(b)) => compare_mixed(integer(a)?, *b),
+            (a, b) => Some(integer(a)?.cmp(&integer(b)?)),
+        }
+    }
+
     pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(value) => Some(value),
@@ -251,6 +282,36 @@ impl Datum {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_order_preserves_integer_precision_and_signed_fractions() {
+        use Datum::{Integer, Number, Unsigned};
+        let ordered = [
+            Number(-f64::MAX),
+            Integer(i64::MIN),
+            Number(-1.5),
+            Integer(-1),
+            Number(-0.5),
+            Integer(0),
+            Number(0.5),
+            Integer(1),
+            Integer(i64::MAX),
+            Unsigned(1 << 63),
+            Unsigned((1 << 63) + 1),
+            Unsigned(u64::MAX),
+            Number(2.0_f64.powi(64)),
+            Number(f64::MAX),
+        ];
+        for (i, a) in ordered.iter().enumerate() {
+            for (j, b) in ordered.iter().enumerate() {
+                assert_eq!(a.numeric_order(b), Some(i.cmp(&j)), "{a:?} vs {b:?}");
+            }
+        }
+        assert_eq!(Integer(0).numeric_order(&Number(-0.0)), Some(Ordering::Equal));
+        assert_eq!(Number(f64::NAN).numeric_order(&Integer(0)), None);
+        assert_eq!(Integer(0).numeric_order(&Number(f64::INFINITY)), None);
+        assert_eq!(Datum::Null.numeric_order(&Integer(0)), None);
+    }
 
     #[test]
     fn json_numeric_carriers_keep_serde_number_order() {

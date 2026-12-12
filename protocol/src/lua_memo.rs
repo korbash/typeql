@@ -6,9 +6,8 @@
 //!
 //! Keys are the SHA-256 of the bytes. A per-key once-cell runs the analysis
 //! outside the map lock, so concurrent requests for one text wait for a single
-//! parse and different texts never serialize on each other. `ParseWork` is
-//! charged by the callers before the lookup, so an owner's count is the same
-//! whether or not an earlier owner already parsed the text.
+//! parse and different texts never serialize on each other. ParseWork tracks
+//! logical requests before lookup separately from runs inside the initializer.
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,

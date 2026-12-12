@@ -686,6 +686,58 @@ fn files_are_independent_and_require_is_diagnosed() {
 }
 
 #[test]
+fn repeated_factory_calls_transfer_source_once_per_caller() {
+    let work = WorkCounters::default();
+    let _counts = work.enter();
+    let mut project = Project::new();
+    project.write("a_provider.lua", Some("tq.namespace('batch').get=function(x) return x.i end"));
+    let caller = "local ns=tq.use('batch')\nfor i=1,16 do assert(ns.get({i=i})==i) end";
+    for path in ["b.lua", "c.lua"] {
+        project.write(path, Some(caller));
+    }
+    let report = project.model().rebuild(|| false).unwrap();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["memo_hits"], 0);
+    assert_eq!(work.count(WorkKind::FactorySourceTransfers), 2);
+    project.write("b.lua", Some(&caller.replace("16", "17")));
+    let report = project.model().rebuild(|| false).unwrap();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(work.count(WorkKind::FactorySourceTransfers), 3);
+}
+
+#[test]
+fn ambiguous_member_uses_the_selected_declarations_and_imports_after_repair() {
+    let mut project = Project::new();
+    let source = r#"local raw = tq.namespace('raw')
+local left = tq.use('left')
+local right = tq.use('right', {rename = {cost = 'amount'}})
+raw.Row = tq.dimension()
+raw.Row:with_namespace(left):declare('amount', tq.Number)
+raw.Row:with_namespace(right):declare('cost', tq.Number)
+local value = raw.Row.amount
+"#;
+    let check_conflict = |project: &mut Project| {
+        let report = project.model().rebuild(|| false).unwrap();
+        let error = report["errors"].as_array().unwrap().iter()
+            .find(|error| error["message"] == "ambiguous metric amount")
+            .unwrap_or_else(|| panic!("missing ambiguity: {report}"));
+        let related = error["related"].as_array().unwrap().iter()
+            .filter_map(|site| site["name"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        for label in ["left.amount", "right.cost", "tq.use(left)", "tq.use(right)"] {
+            assert!(related.contains(label), "{label}: {error}");
+        }
+    };
+    project.write("project.lua", Some(source));
+    check_conflict(&mut project);
+    let repaired = source.replace("cost = 'amount'", "cost = 'other'");
+    project.write("project.lua", Some(&repaired));
+    assert_eq!(project.model().rebuild(|| false).unwrap()["errors"], json!([]));
+    project.write("project.lua", Some(source));
+    check_conflict(&mut project);
+}
+
+#[test]
 fn factory_capture_mutations_stay_in_the_invocation() {
     let mut project = Project::new();
     project.write("project.lua", Some(VIEW));
@@ -732,17 +784,46 @@ fn module_work_follows_changed_files_and_callable_users() {
         for index in 0..size {
             project.write(&format!("file{index}.lua"), Some("return tq.Unit"));
         }
-        assert_eq!(
-            project.model().rebuild(|| false).unwrap()["attempt"]["modules_executed"],
-            size
-        );
-        let before = work.count(WorkKind::ModuleSchedule);
+        let parses = project.model().host.parse_work().clone();
+        let profile = |model: &ModelBuilder, phase: &str, expected: u64| {
+            let requests = parses.token_requests();
+            let runs = parses.parser_runs();
+            let scheduled = work.count(WorkKind::ModuleSchedule);
+            let visits = work.count(WorkKind::CellWaveVisits);
+            let report = model.rebuild(|| false).unwrap();
+            let attempt = &report["attempt"];
+            let requests = parses.token_requests() - requests;
+            let runs = parses.parser_runs() - runs;
+            let scheduled = work.count(WorkKind::ModuleSchedule) - scheduled;
+            let visits = work.count(WorkKind::CellWaveVisits) - visits;
+            eprintln!(
+                "files={size} phase={phase} token_requests={requests} parser_runs={runs} \
+                 scheduled={scheduled} wave_visits={visits} new_cells={} writes={}",
+                attempt["new_cells"], attempt["writes"]
+            );
+            assert_eq!(report["errors"], json!([]), "{phase}: {report}");
+            assert_eq!(attempt["modules_executed"], expected, "{phase}: {attempt}");
+            assert_eq!(scheduled, expected, "{phase}");
+            assert!(runs <= requests, "{phase}");
+            if phase == "local" {
+                assert!(requests <= 4, "one save triggered {requests} tokenizations");
+            }
+            if expected == 0 {
+                assert_eq!(attempt["status"], "noop");
+                assert_eq!((requests, runs, visits), (0, 0, 0));
+                assert_eq!(attempt["writes"], 0);
+                assert_eq!(attempt["new_cells"], 0);
+            } else {
+                assert_eq!(attempt["status"], "success");
+                assert!(requests > 0, "{phase}");
+            }
+        };
+        profile(project.model(), "cold", size);
+        profile(project.model(), "repeat", 0);
+        let before_save = (parses.token_requests(), parses.parser_runs());
         project.write("file0.lua", Some("return tq.String"));
-        assert_eq!(
-            project.model().rebuild(|| false).unwrap()["attempt"]["modules_executed"],
-            1
-        );
-        assert_eq!(work.count(WorkKind::ModuleSchedule) - before, 1);
+        assert_eq!((parses.token_requests(), parses.parser_runs()), before_save);
+        profile(project.model(), "local", 1);
     }
     let mut project = Project::new();
     let chain = 24;

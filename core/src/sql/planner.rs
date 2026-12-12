@@ -10,6 +10,8 @@
 //! (`values::cell`): the rows carry the part and the stage, and the result
 //! never depends on the select being built, so each node of the formula DAG
 //! is translated once per rows.
+#[cfg(test)]
+mod alternatives;
 mod apply;
 mod calls;
 mod conditions;
@@ -32,7 +34,7 @@ use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::values::Completed;
 use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
 use crate::lua_boundary::DeclarationLocation;
-use scope::{CteRows, LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
+use scope::{RowChange, CteRows, LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use layout::Value;
@@ -158,11 +160,15 @@ fn compile_view(
     // The readers' restrictions of stage inputs, found before any SQL
     // (docs/sql-generation.md §7); their predicate cells join the overlay.
     let mut evaluator = crate::module_graph::cell_evaluator()?;
-    // The pass reports nothing: on any error it gives no restrictions, and
-    // the planner meets the error on its own path, with its own context.
-    let mut reader_conditions =
-        conditions::collect(store, &mut temporary, &mut evaluator, root, columns, &formulas)
-            .unwrap_or_default();
+    // An unsupported optional proof can fall back to the full input. Keep
+    // resource, cancellation and engine failures visible to the request.
+    let mut reader_conditions = match conditions::collect(
+        store, &mut temporary, &mut evaluator, root, columns, &formulas,
+    ) {
+        Ok(restrictions) => restrictions,
+        Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => HashMap::new(),
+        Err(error) => return Err(error.into()),
+    };
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
     // makes one more stage whole, so the retries are bounded.
@@ -377,9 +383,7 @@ pub(super) struct Planner<'a> {
     product_path: Vec<ProductRole>,
     /// Binding the logical fact and assumptions of one selected storage part.
     parts: HashMap<(RowsId, String, usize), RowsId>,
-    /// Rows derived from other rows (a binding, a part, a stage), by the
-    /// rows and what was added (with the fact a product binding binds).
-    derived: HashMap<(RowsId, String, Option<Value>), RowsId>,
+    derived: HashMap<(RowsId, std::sync::Arc<RowChange>), RowsId>,
     /// Rows reached through a lookup, by the rows of the target, the
     /// lookup and whether a fact may have no row.
     found_rows: HashMap<(RowsId, std::sync::Arc<super::relation::Lookup>, bool), RowsId>,
@@ -568,40 +572,37 @@ impl Planner<'_> {
         &self.rows[id]
     }
 
-    /// Rows derived from `id` by `change`, once per rows and `what`.
-    fn derive(&mut self, id: RowsId, what: String, change: impl FnOnce(&mut Rows)) -> RowsId {
-        self.derive_with(id, what, None, change)
-    }
-
-    /// Rows derived from `id` by `change`, once per rows, `what` and the
-    /// value `with` that the change adds.
-    fn derive_with(
-        &mut self,
-        id: RowsId,
-        what: String,
-        with: Option<Value>,
-        change: impl FnOnce(&mut Rows),
-    ) -> RowsId {
-        let key = (id, what, with);
-        if let Some(known) = self.derived.get(&key) {
-            return *known;
+    fn derive(&mut self, id: RowsId, change: RowChange) -> RowsId {
+        let change = std::sync::Arc::new(change);
+        let key = (id, change.clone());
+        if let Some(&known) = self.derived.get(&key) {
+            #[cfg(test)]
+            {
+                let mut expected = self.rows(id).clone();
+                change.apply(&mut expected);
+                if let Some(base) = expected.branch_start {
+                    expected.branch_start = Some(self.derived[&(base, change)]);
+                }
+                assert!(expected == *self.rows(known), "derived row context mismatch");
+            }
+            return known;
         }
-        let mut rows = self.rows[id].clone();
-        change(&mut rows);
+        let mut rows = self.rows(id).clone();
+        change.apply(&mut rows);
         if let Some(base) = rows.branch_start {
-            let base_key = (base, key.1.clone(), key.2.clone());
-            let base = match self.derived.get(&base_key) {
-                Some(base) => *base,
+            let base_key = (base, change.clone());
+            let unbranched = match self.derived.get(&base_key) {
+                Some(&known) => known,
                 None => {
-                    let mut unbranched = rows.clone();
-                    unbranched.premises = self.rows(base).premises.clone();
-                    unbranched.clear_branch();
-                    let base = self.add_rows(unbranched);
-                    self.derived.insert(base_key, base);
-                    base
+                    let mut unbranched = self.rows(base).clone();
+                    change.apply(&mut unbranched);
+                    debug_assert!(unbranched.branch_start.is_none());
+                    let next = self.add_rows(unbranched);
+                    self.derived.insert(base_key, next);
+                    next
                 }
             };
-            rows.branch_start = Some(base);
+            rows.branch_start = Some(unbranched);
         }
         let derived = self.add_rows(rows);
         self.derived.insert(key, derived);
@@ -613,22 +614,12 @@ impl Planner<'_> {
         if self.rows(id).binding(key) == Some(&binding) {
             return id;
         }
-        // The binding of a population read from the rows is the same for
-        // the same rows; a product binds a fact of its own.
-        let with = match &binding {
-            scope::Binding::Product { fact } => Some(fact.clone()),
-            _ => None,
-        };
-        let key = key.to_owned();
-        self.derive_with(id, format!("bind:{key}"), with, |rows| {
-            rows.bindings.push((key, binding));
-        })
+        self.derive(id, RowChange::Bind(key.to_owned(), binding))
     }
 
     /// The rows of all facts of the population `key` (no filter applies).
     fn whole(&mut self, id: RowsId, key: &str) -> RowsId {
-        let key = key.to_owned();
-        self.derive(id, format!("whole:{key}"), |rows| rows.whole = Some(key))
+        self.derive(id, RowChange::Whole(Some(key.to_owned())))
     }
 
     /// The rows of a select narrowed by a filter: no longer all facts of
@@ -637,7 +628,7 @@ impl Planner<'_> {
         if self.rows(id).whole.is_none() {
             return id;
         }
-        self.derive(id, "filtered".into(), |rows| rows.whole = None)
+        self.derive(id, RowChange::Whole(None))
     }
 
     /// Operands read before SQL can evaluate windows must read their
@@ -646,16 +637,12 @@ impl Planner<'_> {
         if self.rows(id).before_window {
             return id;
         }
-        self.derive(id, "before window".into(), |rows| rows.before_window = true)
+        self.derive(id, RowChange::BeforeWindow)
     }
 
     /// The rows `id` whose facts belong to `part`.
     fn in_part(&mut self, id: RowsId, part: std::sync::Arc<scope::Part>) -> RowsId {
-        let population = part.population.as_ref().map(|population| {
-            (&population.included, &population.parents, &population.excluded, &population.domain)
-        });
-        let what = format!("part:{population:?}:{:?}", part.facts);
-        self.derive(id, what, |rows| rows.part = Some(part))
+        self.derive(id, RowChange::Part(Some(part)))
     }
 
     /// The rows `id` without an assumption about a part.
@@ -663,12 +650,12 @@ impl Planner<'_> {
         if self.rows(id).part.is_none() {
             return id;
         }
-        self.derive(id, "no part".into(), |rows| rows.part = None)
+        self.derive(id, RowChange::Part(None))
     }
 
     /// The rows `id` on which the aggregates of the groups `key` are computed.
     fn in_stage(&mut self, id: RowsId, stage: usize) -> RowsId {
-        self.derive(id, format!("stage:{stage}"), |rows| rows.stage = Some(stage))
+        self.derive(id, RowChange::Stage(stage))
     }
 
     /// The rows of the root population with one column per displayed metric:

@@ -90,37 +90,11 @@ pub(super) fn complete_at_subject(
     related: Vec<RelatedLocation>,
     subject: crate::storage::DiagnosticSubject,
 ) -> Result<CellId> {
-    let selection = formula.operation.is_lookup().then(|| formula.clone());
     let cell = complete(formula)?;
     let mut diagnostic = DiagnosticSite::from(location.clone());
     diagnostic.related = related;
-    if let Some(formula) = selection {
-        if matches!(
-            formula.operation.condition(),
-            Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameConflict { .. })
-        ) {
-            let mut evaluator = cell_evaluator()?;
-            let (_, chosen) = evaluator.select_with_names(
-                &formula,
-                |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-                crate::storage::CURRENT_CELLS,
-            )?;
-            let mut related = Vec::new();
-            let labels = crate::context::with(|c| {
-                c.store
-                    .metric_diagnostic_labels(chosen.iter().map(|(key, cell)| (key, cell)))
-            })?;
-            for ((key, cell), label) in chosen.iter().zip(labels) {
-                for binding in crate::context::with(|c| c.store.cell_get_name(&key))?
-                    .into_iter()
-                    .filter(|binding| &binding.cell == cell)
-                {
-                    related.extend(binding.metadata.related(Some(label.clone())));
-                }
-            }
-            diagnostic.related = related;
-        }
-    }
+    // The conflict condition already records the exact names. Resolve their
+    // current declaration and import sites once, in cell_publish_error.
     crate::context::with(|c| {
         c.store
             .cell_publish_error_subject_at(&cell, diagnostic, None, subject)

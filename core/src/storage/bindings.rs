@@ -1008,14 +1008,27 @@ impl Store {
     }
     /// The declared metric selected by a member or a saved alias.
     pub(crate) fn physical_declared_metric(&self, function: &CellId) -> Result<CellId> {
+        Self::declared_key(function, false, |id| {
+            let formula = self.formula(id)?.ok_or("missing inverse key formula")?;
+            Ok((formula, self.require_result(id)?))
+        })
+    }
+
+    /// For an inverse every intermediate selection must be total and unique.
+    fn declared_key(
+        function: &CellId,
+        invertible: bool,
+        mut read: impl FnMut(&CellId) -> Result<(CellFormula, crate::semantic_plan::values::Completed)>,
+    ) -> Result<CellId> {
         let mut metric = *function;
         loop {
-            let formula = self
-                .formula(&metric)?
-                .ok_or("missing inverse key formula")?;
-            let Value::Metric(plan) = self.require_result(&metric)?.value else {
+            let (formula, value) = read(&metric)?;
+            let Value::Metric(plan) = value.value else {
                 return Err("inverse lookup requires a metric".into());
             };
+            if invertible && (!plan.unique || plan.properties.nullable) {
+                return Err("inverse lookup requires a nonnull invertible key".into());
+            }
             match (formula.operation, plan.expression) {
                 (Operation::NamedValue { .. }, Expr::Input(input))
                 | (
@@ -1087,28 +1100,8 @@ impl Store {
         let mut fetch = self.fetch();
         let domain = Domain::metric_cell(function, &mut fetch)?
             .ok_or("inverse lookup requires a metric domain")?;
-        let mut metric = *function;
-        // Unwrap the selected member or a saved alias. The exact domain above
-        // still belongs to the receiver of the inverse, including any subset.
-        loop {
-            let (formula, value) = fetch.read(&metric)?;
-            let Value::Metric(plan) = value.value else {
-                return Err("inverse lookup requires a metric".into());
-            };
-            if invertible && (!plan.unique || plan.properties.nullable) {
-                return Err("inverse lookup requires a nonnull invertible key".into());
-            }
-            match (formula.operation, plan.expression) {
-                (Operation::NamedValue { .. }, Expr::Input(input))
-                | (
-                    Operation::Member(_),
-                    Expr::Apply {
-                        function: input, ..
-                    },
-                ) => metric = input,
-                _ => break,
-            }
-        }
+        // Keep the original receiver's exact domain through aliases.
+        let metric = Self::declared_key(function, invertible, |id| fetch.read(id))?;
 
         // Rule 4: the selected table that stores the key, fixed when the
         // recovery was derived.

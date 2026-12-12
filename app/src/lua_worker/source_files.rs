@@ -151,7 +151,8 @@ impl Sources {
         if let Some(message) = unusable {
             return Ok((None, lua.create_string(message)?));
         }
-        let indexed = indexed_source(&source);
+        let model = matches!(environment.raw_get::<LuaValue>("__typeql_dot")?, LuaValue::Function(_));
+        let indexed = marked_source(&source, model);
         let chunk = lua
             .load(indexed.as_ref())
             .set_name(format!("@{path}"))
@@ -272,8 +273,15 @@ fn source_path(source: &str) -> Option<String> {
 // the key before compiling, while keeping ordinary Lua table indexing and
 // source line numbers intact.
 pub(super) fn indexed_source(source: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    marked_source(source, false)
+}
+
+// Mark the result of a dot read. The VM still performs the lookup and
+// every call (including SELF, tail calls and varargs) in its original order.
+fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
     use std::{borrow::Cow, collections::BTreeMap};
-    if !source.contains(&b'[') {
+    let dots = model && source.contains(&b'.');
+    if !dots && !source.contains(&b'[') {
         return Cow::Borrowed(source);
     }
     let mut parser = tree_sitter::Parser::new();
@@ -286,10 +294,40 @@ pub(super) fn indexed_source(source: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     if tree.root_node().has_error() {
         return Cow::Borrowed(source);
     }
-    let mut edits = BTreeMap::<usize, (usize, Option<&[u8]>)>::new();
+    enum Read { Dot, Index }
+    #[derive(Default)]
+    struct Edit {
+        open: Vec<Read>,
+        close: usize,
+        replace: Option<u8>,
+    }
+    let mut edits = BTreeMap::<usize, Edit>::new();
+    let mut declaration_end = 0;
+    let mut has_reads = false;
+    // Keep the marker lexical even when user code rebinds _ENV.
+    let mut used = std::collections::BTreeSet::new();
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
+        if dots && node.kind() == "identifier" {
+            let word = &source[node.byte_range()];
+            if word.starts_with(b"__tq_read") {
+                used.insert(word);
+            }
+        }
+        if dots && node.kind() == "function_declaration" {
+            if let Some(name) = node.child_by_field_name("name") {
+                declaration_end = name.end_byte();
+            }
+        }
+        if dots && node.kind() == "dot_index_expression"
+            && node.start_byte() >= declaration_end
+            && node.parent().is_none_or(|parent| parent.kind() != "variable_list")
+        {
+            has_reads = true;
+            edits.entry(node.start_byte()).or_default().open.push(Read::Dot);
+            edits.entry(node.end_byte()).or_default().close += 1;
+        }
         if node.kind() == "bracket_index_expression"
             && node.parent().is_none_or(|parent| parent.kind() != "variable_list")
             && node.child_by_field_name("field")
@@ -298,11 +336,11 @@ pub(super) fn indexed_source(source: &[u8]) -> std::borrow::Cow<'_, [u8]> {
                 .and_then(integer_token)
                 .is_some()
         {
-            edits.entry(node.start_byte()).or_default().0 += 1;
+            edits.entry(node.start_byte()).or_default().open.push(Read::Index);
             for child in node.children(&mut node.walk()) {
                 match child.kind() {
-                    "[" => edits.entry(child.start_byte()).or_default().1 = Some(b","),
-                    "]" => edits.entry(child.start_byte()).or_default().1 = Some(b")"),
+                    "[" => edits.entry(child.start_byte()).or_default().replace = Some(b','),
+                    "]" => edits.entry(child.start_byte()).or_default().replace = Some(b')'),
                     _ => {}
                 }
             }
@@ -316,15 +354,33 @@ pub(super) fn indexed_source(source: &[u8]) -> std::borrow::Cow<'_, [u8]> {
                     return Cow::Borrowed(source);
                 }
                 let mut output = Vec::with_capacity(source.len() + edits.len() * 8);
+                let marker = (0..=used.len())
+                    .map(|n| format!("__tq_read{n}"))
+                    .find(|name| !used.contains(name.as_bytes()))
+                    .unwrap();
+                if has_reads {
+                    output.extend_from_slice(b"local ");
+                    output.extend_from_slice(marker.as_bytes());
+                    output.extend_from_slice(b"=__typeql_dot;");
+                }
                 let mut previous = 0;
-                for (offset, (open, replacement)) in edits {
+                for (offset, edit) in edits {
                     output.extend_from_slice(&source[previous..offset]);
-                    for _ in 0..open {
-                        output.extend_from_slice(b"__typeql_index(");
+                    output.extend(std::iter::repeat_n(b')', edit.close));
+                    // The original '(' separated a keyword from the receiver.
+                    if !edit.open.is_empty() && source[offset] == b'(' {
+                        output.push(b' ');
+                    }
+                    for kind in edit.open {
+                        output.extend_from_slice(match kind {
+                            Read::Dot => marker.as_bytes(),
+                            Read::Index => b"__typeql_index",
+                        });
+                        output.push(b'(');
                     }
                     previous = offset;
-                    if let Some(replacement) = replacement {
-                        output.extend_from_slice(replacement);
+                    if let Some(replacement) = edit.replace {
+                        output.push(replacement);
                         previous += 1;
                     }
                 }
@@ -506,4 +562,45 @@ fn tuple_index_syntax_preserves_plain_lua_assignment_and_nested_reads() {
         indexed.as_ref(),
         b"__typeql_index(rows,1)[slot] = __typeql_index(__typeql_index(pair,1),0x2)\nreturn __typeql_index(rows,1)[slot], pair[1.0], pair[key]"
     );
+}
+
+#[test]
+fn dot_marker_preserves_keyword_boundaries() {
+    let lua = Lua::new();
+    lua.load("function __typeql_dot(x) return x end").exec().unwrap();
+    let marked = marked_source(b"local t={n=42}\nreturn(t).n", true);
+    assert_eq!(lua.load(marked.as_ref()).eval::<i32>().unwrap(), 42);
+}
+
+#[test]
+fn dot_read_marks_only_expressions_and_keeps_lua_call_semantics() {
+    let source = br#"
+local __tq_read0 = false
+local t = {inner = {array = {{n=42}}}}
+function t.inner:pass(...) return self, ... end
+function t.inner.send(...) return ... end
+local count = 0
+local function receiver() count=count+1 return t.inner end
+local function tail(...) return receiver():pass(...) end
+local a,b,c,d=tail(1,nil,3)
+assert(count==1 and a==t.inner and b==1 and c==nil and d==3)
+local f=t.inner.pass
+assert(f(a)==a)
+t.inner.array[1].n=t.inner.array[1].n+1
+assert(t.inner.array[1].n==43)
+do
+    local _ENV = {obj = a}
+    obj.answer = obj.send(7)
+end
+assert(a.answer==7)
+return t.inner.send(1,2,3)
+"#;
+    let lua = Lua::new();
+    lua.load("function __typeql_dot(x) return x end function __typeql_index(t,i) return t[i] end")
+        .exec().unwrap();
+    let marked = marked_source(source, true);
+    let text = std::str::from_utf8(&marked).unwrap();
+    assert!(text.contains("local f=__tq_read1(__tq_read1(t.inner).pass)"), "{text}");
+    assert_eq!(text.lines().count(), std::str::from_utf8(source).unwrap().lines().count());
+    assert_eq!(lua.load(text).eval::<(i32,i32,i32)>().unwrap(), (1,2,3));
 }

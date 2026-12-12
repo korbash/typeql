@@ -469,7 +469,7 @@ impl Store {
             result.output,
             &mut Vec::new(),
             &mut |input, path, construction| capture.root(logical(input)?, path, construction),
-            true,
+            None,
         )?;
         for (key, cell, construction) in capture.roots {
             self.cell_put_name(

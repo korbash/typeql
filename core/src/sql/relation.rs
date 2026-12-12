@@ -1438,17 +1438,17 @@ impl Select {
         Query::new(Node::Select(self))
     }
 
-    pub(super) fn visit_expressions(&self, mut visit: impl FnMut(&Sql)) {
-        self.projection.iter().for_each(&mut visit);
-        self.clauses.iter().flat_map(Clause::expressions).for_each(&mut visit);
-        for join in &self.joins {
-            match join {
-                JoinClause::Equal { keys, .. } => keys.iter().map(|key| &key.probe).for_each(&mut visit),
-                JoinClause::Temporal { probe, .. } => visit(probe),
-                JoinClause::On { condition, .. } => condition.iter().for_each(&mut visit),
-                JoinClause::Cross(_) | JoinClause::Role(_) => {}
-            }
-        }
+    pub(super) fn expressions(&self) -> impl Iterator<Item = &Sql> {
+        let joins = self.joins.iter().flat_map(|join| {
+            let (keys, terms): (&[JoinKey], &[Sql]) = match join {
+                JoinClause::Equal { keys, .. } => (keys, &[]),
+                JoinClause::Temporal { probe, .. } => (&[], std::slice::from_ref(probe)),
+                JoinClause::On { condition, .. } => (&[], condition),
+                JoinClause::Cross(_) | JoinClause::Role(_) => (&[], &[]),
+            };
+            keys.iter().map(|key| &key.probe).chain(terms)
+        });
+        self.projection.iter().chain(self.clauses.iter().flat_map(Clause::expressions)).chain(joins)
     }
 }
 
@@ -1479,7 +1479,7 @@ impl Query {
                     visit(name);
                 }
             }
-            select.visit_expressions(|value| {
+            select.expressions().for_each(|value| {
                 value.visit_lookups(&mut |lookup| {
                     if let RelationRef::Cte(name) = &lookup.relation {
                         visit(name);

@@ -14,9 +14,16 @@ use std::{
     time::{Duration, Instant},
 };
 use typeql_core::interrupt::{WorkCounters, WorkKind};
-use typeql_lsp::{cli::probe_project, workspace::Workspace};
+use typeql_lsp::{
+    cli::{probe_project, ProjectProbe},
+    workspace::Workspace,
+};
 
-const WORK_METRICS: [(&str, WorkKind); 19] = [
+const WORK_METRICS: [(&str, WorkKind); 23] = [
+    ("factory_source_transfers", WorkKind::FactorySourceTransfers),
+    ("module_schedule", WorkKind::ModuleSchedule),
+    ("cell_wave_visits", WorkKind::CellWaveVisits),
+    ("name_cycle_visits", WorkKind::NameCycleVisits),
     ("sql_nodes", WorkKind::SqlNodes),
     ("sql_intern_requests", WorkKind::SqlInternRequests),
     ("sql_demand_nodes", WorkKind::SqlDemandNodes),
@@ -231,6 +238,9 @@ fn install_modules(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[derive(Default)]
 struct Timing {
+    // The shared memo charges its initializer to the winning worker. This
+    // belongs with observed costs, never deterministic growth assertions.
+    parser_runs: Option<u64>,
     setup: Duration,
     rebuild: Duration,
     plan: Duration,
@@ -310,17 +320,23 @@ fn observe(
     timing.setup = setup.elapsed();
     let work = WorkCounters::default();
     let _scope = work.enter();
-    let (diagnostics, compiled) = probe_project(
+    let ProjectProbe {
+        diagnostics,
+        compiled,
+        parse_work,
+    } = probe_project(
         workspace,
         &entry,
         modules.is_dir(),
         &mut timing.rebuild,
         &mut timing.plan,
     )?;
+    timing.parser_runs = Some(parse_work.parser_runs());
     let measured = count_growth_work.then(|| {
         WORK_METRICS
             .into_iter()
             .map(|(name, kind)| (name.to_owned(), json!(work.count(kind))))
+            .chain([("token_requests".to_owned(), json!(parse_work.token_requests()))])
             .collect::<serde_json::Map<String, Value>>()
     });
     let Some(compiled) = compiled else {
@@ -708,7 +724,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if rule["metric"] == "nodes" {
                 node_cases.insert(id);
             }
-            if WORK_METRICS.iter().any(|(name, _)| rule["metric"] == *name) {
+            if rule["metric"] == "token_requests"
+                || WORK_METRICS.iter().any(|(name, _)| rule["metric"] == *name)
+            {
                 work_cases.insert(id);
             }
         }
@@ -781,7 +799,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                                 &shared,
                                 &mut timing,
                                 node_cases.contains(case.id().as_str()),
-                                work_cases.contains(case.id().as_str()),
+                                observe_only || work_cases.contains(case.id().as_str()),
                             )
                         },
                     )) {
@@ -797,7 +815,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     };
                     // Inspection aid: TYPEQL_PROBE_PRINT also prints observations of a checked run.
                     if observe_only || std::env::var_os("TYPEQL_PROBE_PRINT").is_some() {
-                        println!("{}", json!({"case":case.id(),"actual":actual}));
+                        println!("{}", json!({"case":case.id(),"actual":actual,"parser_runs":timing.parser_runs}));
                     }
                     *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     results.lock().unwrap().push((index, actual, timing));
@@ -1236,6 +1254,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn growth_checks_every_doubling() {
+        let run = |sizes: Value, values: [Value; 3]| {
+            let observations = ["a", "b", "c"].into_iter()
+                .zip(values.iter())
+                .map(|(id, v)| (id.to_owned(), (v, false)))
+                .collect();
+            let rules = json!({"g": {
+                "metric": "work", "models": sizes, "max_per_doubling": 3
+            }});
+            check_growth(&rules, &observations, "")
+        };
+        let sizes = json!([[1,"a"],[2,"b"],[4,"c"]]);
+        let counts = |a: i64, b: i64, c: i64| [a, b, c].map(|work| json!({"metrics": {"work": work}}));
+        assert_eq!(run(sizes.clone(), counts(1, 3, 9)), Ok(0));
+        assert_eq!(run(sizes.clone(), counts(1, 4, 13)), Ok(2));
+        assert_eq!(run(sizes.clone(), counts(i64::MAX, i64::MAX, 1)), Ok(0));
+        assert!(run(json!([[1,"a"],[2,"b"]]), counts(1, 2, 3)).is_err());
+        assert!(run(json!([[1,"a"],[2,"b"],[5,"c"]]), counts(1, 2, 3)).is_err());
+        let mut missing = counts(1, 2, 3);
+        missing[1] = json!({});
+        assert!(run(sizes, missing).is_err());
+    }
+
+    #[test]
     fn memory_limit_defaults_parses_megabytes_and_zero_disables_it() {
         let default = Some(DEFAULT_MEMORY_LIMIT_MB << 20);
         assert_eq!(memory_limit(None), Ok(default));
@@ -1551,6 +1593,12 @@ fn check_growth(
         {
             continue;
         }
+        let doubling = rule.get("max_per_doubling");
+        if doubling.is_some()
+            && ["per_output", "limit", "nonlinear_debt"].iter().any(|key| rule.get(*key).is_some())
+        {
+            return Err(format!("{name}: conflicting growth rules"));
+        }
         if let Some(limit) = rule.get("per_output") {
             let limit = limit.as_u64().filter(|&value| value > 0)
                 .ok_or("invalid work per printed node limit")?;
@@ -1626,6 +1674,21 @@ fn check_growth(
             return Err(format!(
                 "{name}: need at least three increasing family sizes"
             ));
+        }
+        if let Some(factor) = doubling {
+            let factor = factor.as_i64().filter(|&n| n > 0)
+                .ok_or_else(|| format!("{name}: expected positive max_per_doubling"))?;
+            for pair in samples.windows(2) {
+                let [(a, x), (b, y)] = pair else { unreachable!() };
+                if *a <= 0 || a.checked_mul(2) != Some(*b) || *x < 0 || *y < 0 {
+                    return Err(format!("{name}: invalid doubling samples {pair:?}"));
+                }
+                if i128::from(*y) > i128::from(*x) * i128::from(factor) {
+                    failures += 1;
+                    eprintln!("{name}: {metric} grew more than {factor}x on doubling {pair:?}");
+                }
+            }
+            continue;
         }
         let debt = rule["nonlinear_debt"].as_str();
         let mut nonlinear = false;

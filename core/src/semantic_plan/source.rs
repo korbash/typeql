@@ -162,6 +162,13 @@ impl ResolvedSource {
         self.0.filter_root.as_ref().unwrap_or(self)
     }
 
+    pub(crate) fn read_binding(&self) -> Option<&str> {
+        match self.unfiltered().kind() {
+            Kind::Read(binding) => Some(binding),
+            _ => None,
+        }
+    }
+
     /// Terminal read rows have an execution-local separator, not public facts.
     pub(crate) fn execution_local_identity(&self) -> bool {
         *self.0.execution_local.get_or_init(|| match self.kind() {
@@ -353,6 +360,7 @@ pub(crate) fn resolve(
 }
 
 pub(crate) fn cell_source(cell: &GraphCell, fetch: &mut dyn ReadCells) -> Result<Option<ResolvedSource>> {
+    crate::interrupt::charge(0)?;
     Resolver { fetch, active: BTreeSet::new() }.cell(cell)
 }
 

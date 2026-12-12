@@ -28,7 +28,7 @@ pub(crate) use premises::{truncation_preimage, TruncationTest};
 pub(crate) use premises::End;
 pub(crate) use case::{
     current_fact_input, projection_relative_to, same_fact_population, Assumption, FilterAssumptions, FilterBound, PartPopulation,
-    PredicateProof,
+    projected_bound, PredicateBound, PredicateProof, ProjectedBound,
 };
 mod declarations;
 mod images;

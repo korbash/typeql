@@ -101,9 +101,9 @@ impl File {
         }
     }
     pub fn read(path: &Path, root: Option<&Path>) -> Result<Self, String> {
-        Self::read_cancellable(path, root, None)
+        Self::read_cancellable(path, root, None, None)
     }
-    fn read_cancellable(path: &Path, root: Option<&Path>, cancel: Option<&AtomicBool>) -> Result<Self, String> {
+    fn read_cancellable(path: &Path, root: Option<&Path>, cancel: Option<&AtomicBool>, previous: Option<&Self>) -> Result<Self, String> {
         check_cancelled(cancel)?;
         let Some(mut input) = open_input(path, root).map_err(|e| format!("{}: {e}", path.display()))? else {
             return Ok(Self { stamp: None, hash: None, semantic_hash: None });
@@ -136,13 +136,15 @@ impl File {
                 path.display()
             ));
         }
-        Ok(Self {
-            stamp: Some(before),
-            hash: Some(format!("{:x}", hash.finalize())),
-            semantic_hash: source
-                .and_then(|s| String::from_utf8(s).ok())
-                .map(|s| crate::lua::fingerprint(&s)),
-        })
+        let hash = format!("{:x}", hash.finalize());
+        let semantic_hash = previous
+            .filter(|file| file.hash.as_ref() == Some(&hash))
+            .and_then(|file| file.semantic_hash.clone())
+            .or_else(|| {
+                source.and_then(|s| String::from_utf8(s).ok())
+                    .map(|s| crate::lua::fingerprint(&s))
+            });
+        Ok(Self { stamp: Some(before), hash: Some(hash), semantic_hash })
     }
 }
 
@@ -251,6 +253,23 @@ impl Snapshot {
         artifacts_only: &[PathBuf],
         cancel: Option<&AtomicBool>,
     ) -> Result<Self, String> {
+        Self::scan_with(root, library, extra, hint, Some(artifacts_only), cancel)
+    }
+
+    /// Recheck every byte. Only reuse Lua fingerprints from this owner's
+    /// previous scan, after the content hash has been recomputed.
+    pub fn rescan(&self, root: &Path, library: Option<&Path>) -> Result<Self, String> {
+        Self::scan_with(root, library, &[], Some(self), None, None)
+    }
+
+    fn scan_with(
+        root: &Path,
+        library: Option<&Path>,
+        extra: &[PathBuf],
+        hint: Option<&Self>,
+        artifacts_only: Option<&[PathBuf]>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Self, String> {
         check_cancelled(cancel)?;
         let begin = Instant::now();
         let entries = paths(root, library)?;
@@ -282,10 +301,12 @@ impl Snapshot {
         let next = AtomicUsize::new(0);
         let reads = AtomicUsize::new(0);
         let count = THREADS.min(paths.len());
+        let parse_work = crate::lua::ParseWork::current();
         let parts = std::thread::scope(|scope| {
             let mut workers = Vec::new();
             for _ in 0..count {
                 workers.push(scope.spawn(|| {
+                    let _parse_scope = parse_work.as_ref().map(crate::lua::ParseWork::enter);
                     let mut results = Vec::new();
                     loop {
                         if let Err(error) = check_cancelled(cancel) {
@@ -296,18 +317,19 @@ impl Snapshot {
                         let Some(path) = paths.get(i) else {
                             break;
                         };
-                        let cached = hint.and_then(|s| s.files.get(path)).filter(|file| {
+                        let previous = hint.and_then(|s| s.files.get(path));
+                        let cached = previous.filter(|file| {
                             // ctime/inode are needed to accept a cross-process
                             // digest even if a writer restores size and mtime.
                             cfg!(unix)
-                                && (artifacts_only.is_empty() || artifacts_only.contains(path))
+                                && artifacts_only.is_some_and(|paths| paths.is_empty() || paths.contains(path))
                                 && file.unchanged_in(path, Some(root))
                         });
                         let file = match cached {
                             Some(file) => Ok(file.clone()),
                             None => {
                                 reads.fetch_add(1, Ordering::Relaxed);
-                                File::read_cancellable(path, Some(root), cancel)
+                                File::read_cancellable(path, Some(root), cancel, previous.filter(|_| artifacts_only.is_none()))
                             }
                         };
                         results.push(file.map(|file| (path.clone(), file)));
@@ -409,7 +431,7 @@ mod tests {
     fn cancelled_scans_never_publish_a_partial_or_reused_snapshot() {
         let cancel = AtomicBool::new(true);
         assert_eq!(
-            File::read_cancellable(Path::new("not-opened.lua"), None, Some(&cancel)).unwrap_err(),
+            File::read_cancellable(Path::new("not-opened.lua"), None, Some(&cancel), None).unwrap_err(),
             "input scan cancelled"
         );
         assert_eq!(
@@ -462,6 +484,91 @@ mod tests {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn rescan_reads_all_content_and_parses_only_changed_lua() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("project");
+        let sdk = fixture.0.join("sdk");
+        let first = fixture.scan(None, false);
+        let work = crate::lua::ParseWork::default();
+        let changed = {
+            let _scope = work.enter();
+            let same = first.rescan(&root, Some(&sdk)).unwrap();
+            assert_eq!(same.content_reads, 2);
+            assert_eq!(work.token_requests(), 0);
+            fs::write(root.join("lua/model.lua"), "return 3").unwrap();
+            let changed = same.rescan(&root, Some(&sdk)).unwrap();
+            assert_eq!(changed.content_reads, 2);
+            assert_eq!(work.token_requests(), 1);
+            assert_ne!(same.tree_hash, changed.tree_hash);
+            changed
+        };
+        let clean = Snapshot::scan(&root, Some(&sdk), &[], None, &[]).unwrap();
+        assert_eq!(changed.tree_hash, clean.tree_hash);
+        assert_eq!(changed.layout_hash, clean.layout_hash);
+    }
+    #[test]
+    fn rescan_matches_cold_after_trivia_rename_sdk_switch_and_deletion() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("project");
+        let sdk = fixture.0.join("sdk");
+        let other = fixture.0.join("other");
+        let original = root.join("lua/model.lua");
+        let renamed = root.join("lua/renamed.lua");
+        fs::rename(sdk.join("lua/sdk.lua"), sdk.join("lua/typeql.lua")).unwrap();
+        fs::create_dir_all(other.join("lua")).unwrap();
+        fs::write(other.join("lua/typeql.lua"), "return 3").unwrap();
+
+        let rescan = |before: &Snapshot, library: &Path, requests: u64| {
+            let work = crate::lua::ParseWork::default();
+            let next = {
+                let _scope = work.enter();
+                before.rescan(&root, Some(library)).unwrap()
+            };
+            assert_eq!(work.token_requests(), requests);
+            let cold = Snapshot::scan(&root, Some(library), &[], None, &[]).unwrap();
+            assert_eq!(serde_json::to_value(&next).unwrap(), serde_json::to_value(cold).unwrap());
+            next
+        };
+        let first = Snapshot::scan(&root, Some(&sdk), &[], None, &[]).unwrap();
+        fs::write(&original, "-- comment\nreturn  1\n").unwrap();
+        let trivia = rescan(&first, &sdk, 1);
+        assert_ne!(first.hash(&original), trivia.hash(&original));
+        assert_eq!(first.tree_hash, trivia.tree_hash);
+
+        fs::rename(&original, &renamed).unwrap();
+        let moved = rescan(&trivia, &sdk, 1);
+        assert_eq!(trivia.hash(&original), moved.hash(&renamed));
+        assert!(!moved.files.contains_key(&original));
+        assert_ne!(trivia.tree_hash, moved.tree_hash);
+        assert_eq!(trivia.layout_hash, moved.layout_hash);
+
+        let switched = rescan(&moved, &other, 2);
+        assert_ne!(moved.layout_hash, switched.layout_hash);
+        fs::remove_file(&renamed).unwrap();
+        let deleted = rescan(&switched, &other, 0);
+        assert!(!deleted.files.contains_key(&renamed));
+        assert_ne!(switched.tree_hash, deleted.tree_hash);
+        assert_eq!(switched.layout_hash, deleted.layout_hash);
+    }
+
+    #[test]
+    fn parallel_scan_attributes_lua_reads_to_the_calling_owner() {
+        let fixture = Fixture::new();
+        let work = crate::lua::ParseWork::default();
+        {
+            let _scope = work.enter();
+            let first = fixture.scan(None, false);
+            assert_eq!(work.token_requests(), 2);
+            assert_eq!(work.parser_runs(), 2);
+            fixture.scan(Some(&first), false);
+            assert_eq!(work.token_requests(), if cfg!(unix) { 2 } else { 4 });
+        }
+        let before = work.count();
+        fixture.scan(None, false);
+        assert_eq!(work.count(), before);
+    }
+
     #[test]
     fn shared_hashes_cover_tree_dependencies_and_startup_handoff() {
         let fixture = Fixture::new();

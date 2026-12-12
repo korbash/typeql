@@ -640,11 +640,18 @@ function M.length(kind) return node('sdk',{name='length',symbol_kind=kind}) end
 function M.unsupported_operator(operator)
   return node('sdk',{name='unsupported_operator',operator=operator})
 end
+-- Only a syntactic dot read can escape into a later call with the same
+-- receiver. Keep the original value, including ordinary Lua functions.
+function M.dot_read(value)
+  local member=members[value]
+  if member then member.dot=true end
+  return value
+end
 function M.call(value,...)
   local args=table.pack(...)
   local member=members[value]
   if member then
-    if rawequal(args[1],member.receiver) then
+    if not member.dot and rawequal(args[1],member.receiver) then
       member.called=true
       if member.invoke then return member.invoke(table.unpack(args,1,args.n)) end
       return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,table.pack(table.unpack(args,2,args.n)))

@@ -141,23 +141,24 @@ impl Graph {
         receiver: &CellId,
         interface: bool,
     ) -> Result<crate::semantic_plan::evaluation::Selection> {
-        self.lookup_decision_for(
+        let (decision, _) = self.lookup_decision_for(
             record["name"].as_str(),
             &Self::display_scope(record)?,
             record["location"]["path"].as_str(),
             receiver,
             interface,
-        )
+        )?;
+        Ok(decision)
     }
-    pub(super) fn lookup_decision_for(
+    pub(in crate::module_graph) fn lookup_decision_for(
         &self,
         name: Option<&str>,
         context: &DisplayScope,
         path: Option<&str>,
         receiver: &CellId,
         interface: bool,
-    ) -> Result<crate::semantic_plan::evaluation::Selection> {
-        let (scope, _) = self.file_scope_value_for(context, path)?;
+    ) -> Result<(crate::semantic_plan::evaluation::Selection, crate::scope::FileScope)> {
+        let (scope, file_scope) = self.file_scope_value_for(context, path)?;
         let scope_key = Self::selection_scope_key_for(context, path);
         let formula = CellFormula {
             operation: {
@@ -178,14 +179,15 @@ impl Graph {
             inputs: vec![
                 crate::storage::CellInput::Cell(receiver.clone()),
                 crate::storage::CellInput::Cell(scope),
-                crate::storage::CellInput::Name(scope_key.clone()),
+                crate::storage::CellInput::Name(scope_key),
             ],
         };
         let mut evaluator = cell_evaluator()?;
-        evaluator.select_decision(
+        let decision = evaluator.select_decision(
             &formula,
             |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
             crate::storage::CURRENT_CELLS,
-        )
+        )?;
+        Ok((decision, file_scope))
     }
 }

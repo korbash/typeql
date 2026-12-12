@@ -3,7 +3,7 @@ use super::*;
 #[cfg(test)]
 use crate::formula::ExpressionKind;
 use crate::lua_boundary::{
-    ArgumentHandle, ArgumentKey, CallableKey, DimensionInput, MemoValue, NamespaceView,
+    CallableKey, DimensionInput, MemoValue, NamespaceView,
 };
 
 #[derive(Serialize)]
@@ -11,18 +11,14 @@ enum CanonicalArgument {
     Literal(crate::datum::Datum),
     Symbol(CellInput, Option<NamespaceView>),
     Namespace(NamespaceView),
-    List(Vec<CanonicalArgument>),
-    Map(BTreeMap<String, CanonicalArgument>),
 }
 
 pub(super) fn unavailable(reason: impl std::fmt::Display) -> CoreError {
     CoreError::Invalid(format!("exported Lua memo: {reason}"))
 }
 fn argument(
-    mut path: Vec<ArgumentKey>,
     value: MemoValue<DimensionInput>,
     resolve: &mut impl FnMut(DimensionInput) -> Result<CellInput>,
-    handles: &mut Vec<ArgumentHandle>,
 ) -> Result<CanonicalArgument> {
     Ok(match value {
         MemoValue::Literal(value)
@@ -33,39 +29,12 @@ fn argument(
         {
             CanonicalArgument::Literal(value)
         }
-        MemoValue::Symbolic { input, view, .. } => {
-            let input = resolve(input)?;
-            handles.push(ArgumentHandle {
-                path,
-                input: input.clone(),
-                view: view.clone(),
-            });
-            CanonicalArgument::Symbol(input, view)
-        }
-        MemoValue::List(values) => CanonicalArgument::List(
-            values
-                .into_iter()
-                .enumerate()
-                .map(|(i, value)| {
-                    path.push(ArgumentKey::Index(i + 1));
-                    let value = argument(path.clone(), value, resolve, handles);
-                    path.pop();
-                    value
-                })
-                .collect::<Result<Vec<_>>>()?,
-        ),
+        MemoValue::Symbolic { input, view, .. } => CanonicalArgument::Symbol(resolve(input)?, view),
         MemoValue::Namespace(view) => CanonicalArgument::Namespace(view),
-        MemoValue::Map(values) => CanonicalArgument::Map(
-            values
-                .into_iter()
-                .map(|(key, value)| {
-                    path.push(ArgumentKey::Field(key.clone()));
-                    let value = argument(path.clone(), value, resolve, handles);
-                    path.pop();
-                    Ok((key, value?))
-                })
-                .collect::<Result<BTreeMap<_, _>>>()?,
-        ),
+        // A structural key cannot replay mutation or return the original table.
+        MemoValue::List(_) | MemoValue::Map(_) => {
+            return Err(unavailable("mutable Lua table argument"));
+        }
         _ => return Err("invalid memo argument value".into()),
     })
 }
@@ -74,7 +43,7 @@ pub(super) fn signature(
     key: &CallableKey,
     arguments: Vec<MemoValue<DimensionInput>>,
     mut resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
-) -> Result<(String, Vec<ArgumentHandle>)> {
+) -> Result<String> {
     let code = db
         .module_callable(key)?
         .ok_or_else(|| unavailable("exported function is unavailable"))?;
@@ -83,18 +52,9 @@ pub(super) fn signature(
     }
     let version = db.callable_version(&key.module)?
         .ok_or_else(|| unavailable("semantic source hash unavailable"))?;
-    let mut handles = Vec::new();
     let arguments = arguments
         .into_iter()
-        .enumerate()
-        .map(|(i, value)| {
-            argument(
-                vec![ArgumentKey::Index(i + 1)],
-                value,
-                &mut resolve,
-                &mut handles,
-            )
-        })
+        .map(|value| argument(value, &mut resolve))
         .collect::<Result<Vec<_>>>()?;
     let sdk = db
         .project
@@ -104,6 +64,7 @@ pub(super) fn signature(
         .unwrap_or_default();
     let bytes = canonical_key(&(
         SEMANTICS_VERSION,
+        "exact-argument-slots-v1",
         // The actual declaring module is an implicit canonical argument.
         // Its identity, not its code version, separates nominal construction.
         db.saved_name_context().map(|v| v.0),
@@ -112,12 +73,32 @@ pub(super) fn signature(
         version,
         arguments,
     ))?;
-    Ok((format!("{:x}", Sha256::digest(bytes)), handles))
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structural_table_arguments_bypass_before_resolving_children() {
+        let nested = || MemoValue::Symbolic {
+            input: DimensionInput::Name {
+                key: CellNameKey::object("core", "a"),
+            },
+            shape: crate::lua_boundary::LogicalShape::Dimension,
+            view: None,
+            construction: None,
+        };
+        for value in [
+            MemoValue::List(vec![nested()]),
+            MemoValue::Map(BTreeMap::from([("child".into(), nested())])),
+        ] {
+            let result = argument(value, &mut |_| unreachable!());
+            assert!(matches!(result, Err(CoreError::Invalid(_))));
+        }
+    }
+
     #[test]
     fn named_argument_keeps_its_exact_name_across_rebind_without_merging_aliases() {
         let db = Store::memory().unwrap();
@@ -174,17 +155,14 @@ mod tests {
                 view: None,
                 construction: None,
             };
-            let mut handles = Vec::new();
             serde_json::to_value(
                 argument(
-                    Vec::new(),
                     value,
                     &mut |input| match input {
                         DimensionInput::Name { key } => Ok(CellInput::Name(key)),
                         DimensionInput::Cell { cell } => Ok(CellInput::Cell(cell)),
                         _ => unreachable!(),
                     },
-                    &mut handles,
                 )
                 .unwrap(),
             )
@@ -234,7 +212,7 @@ mod tests {
             .unwrap()
         };
         save_code(false);
-        let signature = || signature(&db, &key, vec![], |_| unreachable!()).map(|(key, _)| key);
+        let signature = || signature(&db, &key, vec![], |_| unreachable!());
         let before = signature().unwrap();
         std::fs::write(root.join("witness"), "xxx").unwrap();
         assert_eq!(before, signature().unwrap());

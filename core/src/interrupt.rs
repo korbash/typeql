@@ -90,6 +90,7 @@ pub enum WorkKind {
     MatchingTests,
     EngineSteps,
     ModuleSchedule,
+    FactorySourceTransfers,
     CellWaveVisits,
     NameCycleVisits,
     TypeIdentities,

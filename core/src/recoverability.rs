@@ -83,6 +83,25 @@ pub(crate) enum Term {
     },
 }
 
+pub(crate) type TermBucket = (std::mem::Discriminant<Term>, Option<CellId>);
+
+impl Term {
+    /// A candidate index only. The same metric can have different receivers.
+    /// Always compare the full terms within the bucket.
+    pub(crate) fn bucket(&self) -> TermBucket {
+        let address = match self {
+            Self::Leaf(cell)
+            | Self::Inverted { cell, .. }
+            | Self::Case { cell, .. }
+            | Self::Other { cell, .. }
+            | Self::Apply { selected: cell, .. }
+            | Self::Member { set: cell, .. } => Some(*cell),
+            _ => None,
+        };
+        (std::mem::discriminant(self), address)
+    }
+}
+
 impl PartialEq for Term {
     fn eq(&self, other: &Self) -> bool {
         let mut pending = vec![(self, other)];
@@ -283,10 +302,7 @@ pub(crate) fn prepare(
     entry: &crate::storage::GraphCell,
     fetch: &mut Fetch,
 ) -> Result<()> {
-    crate::interrupt::count_work(crate::interrupt::WorkKind::RecoveryTerms);
-    let term = term_node(cell, entry, fetch, 0)?;
-    let _ = entry.recovery_term.set(Arc::new(term));
-    Ok(())
+    term_for(cell, entry, fetch, 0).map(drop)
 }
 
 fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Arc<Term>> {
@@ -297,7 +313,16 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Arc<Term>> 
         return Ok(Arc::new(Term::Leaf(*cell)));
     }
     let entry = fetch.cell(cell)?;
-    let complete = depth + entry.result.depth as usize <= limit;
+    term_for(cell, &entry, fetch, depth)
+}
+
+fn term_for(
+    cell: &CellId,
+    entry: &crate::storage::GraphCell,
+    fetch: &mut Fetch,
+    depth: usize,
+) -> Result<Arc<Term>> {
+    let complete = depth + entry.result.depth as usize <= crate::semantic_plan::depth::MAX_FORMULA_DEPTH;
     if complete {
         if let Some(term) = entry.recovery_term.get() {
             return Ok(Arc::clone(term));
@@ -305,7 +330,7 @@ fn term_at(cell: &CellId, fetch: &mut Fetch, depth: usize) -> Result<Arc<Term>> 
     }
     crate::interrupt::check()?;
     crate::interrupt::count_work(crate::interrupt::WorkKind::RecoveryTerms);
-    let term = Arc::new(term_node(cell, &entry, fetch, depth)?);
+    let term = Arc::new(term_node(cell, entry, fetch, depth)?);
     if complete {
         let _ = entry.recovery_term.set(Arc::clone(&term));
     }
@@ -362,7 +387,18 @@ fn recovery_term_shares_each_immutable_graph_input() {
         root = save(pair);
         cells.push(root);
     }
+    let entry = store.require_cell(&root).unwrap();
+    crate::interrupt::with_test_plan_budget(0, || {
+        assert!(prepare(&root, &entry, &mut store.fetch()).is_err());
+        assert!(entry.recovery_term.get().is_none());
+        assert!(crate::invertibility::prepare(&root, &entry, &mut store.fetch()).is_err());
+        assert!(entry.inverse.get().is_none());
+    });
     let output = term(&root, &mut store.fetch()).unwrap();
+    let saved = Arc::clone(entry.recovery_term.get().unwrap());
+    prepare(&root, &entry, &mut store.fetch()).unwrap();
+    assert!(Arc::ptr_eq(&saved, entry.recovery_term.get().unwrap()));
+    assert_eq!(output, *saved);
     let Term::Tuple(parts) = output else {
         panic!("expected a tuple");
     };
@@ -403,19 +439,20 @@ fn term_node(
         }
         // A filter keeps the facts of its input: a role of a fact of a
         // filtered product is that role of the same pair of the product.
-        Operation::Member(member) if member.projection && inputs.len() == 1
-            && member.name.is_some() && unfiltered_product(&inputs[0], fetch)?.is_some() =>
-        {
-            let base = unfiltered_product(&inputs[0], fetch)?.expect("checked");
-            Term::Leaf(CellFormula {
-                operation: Operation::PreparedProjection(vec![member.name.clone().expect("checked")]),
-                inputs: vec![CellInput::Cell(base)],
-            }.id()?)
+        Operation::Member(member) if member.projection && !inputs.is_empty() => {
+            if let ([input], Some(role)) = (inputs.as_slice(), &member.name) {
+                if let Some(base) = unfiltered_product(input, fetch)? {
+                    return Ok(Term::Leaf(CellFormula {
+                        operation: Operation::PreparedProjection(vec![role.clone()]),
+                        inputs: vec![CellInput::Cell(base)],
+                    }.id()?));
+                }
+            }
+            Term::Project {
+                parent: nested(&inputs[0], fetch)?,
+                role: member.name.clone().unwrap_or_default(),
+            }
         }
-        Operation::Member(member) if member.projection && !inputs.is_empty() => Term::Project {
-            parent: nested(&inputs[0], fetch)?,
-            role: member.name.clone().unwrap_or_default(),
-        },
         Operation::Member(member) if !member.projection => {
             let Some((receiver_cell, selected)) =
                 crate::invertibility::member_inputs(&formula, fetch)?
@@ -1059,16 +1096,6 @@ struct Unfolded {
 
 pub(crate) struct DeterminedValues(Vec<Unfolded>);
 
-fn term_bucket(term: &Term) -> (std::mem::Discriminant<Term>, Option<CellId>) {
-    let address = match term {
-        Term::Leaf(cell) | Term::Other { cell, .. } | Term::Case { cell, .. }
-        | Term::Inverted { cell, .. } => Some(*cell),
-        Term::Apply { selected, .. } => Some(*selected),
-        _ => None,
-    };
-    (std::mem::discriminant(term), address)
-}
-
 /// The bound on values unfolded from the stored columns of one table.
 const UNFOLD_LIMIT: usize = 256;
 
@@ -1190,24 +1217,12 @@ pub(crate) fn discriminated(term: &Term, fetch: &mut Fetch) -> Result<Vec<(Term,
 
 /// Literals compare by value (rules 6 and 7): `1` and `1.0` are equal.
 pub(crate) fn same_literal(a: &Datum, b: &Datum) -> bool {
-    fn integer(value: &Datum) -> Option<i128> {
-        match value {
-            Datum::Integer(value) => Some(*value as i128),
-            Datum::Unsigned(value) => Some(*value as i128),
-            Datum::Number(value)
-                if value.fract() == 0.0 && value.abs() < 1.7e38 && value.is_finite() =>
-            {
-                Some(*value as i128)
-            }
-            _ => None,
-        }
-    }
     match (a, b) {
         (Datum::Number(a), Datum::Number(b)) => a == b,
         (
             Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_),
             Datum::Integer(_) | Datum::Unsigned(_) | Datum::Number(_),
-        ) => integer(a).is_some() && integer(a) == integer(b),
+        ) => a.numeric_order(b).is_some_and(|order| order.is_eq()),
         _ => a == b,
     }
 }
@@ -1282,14 +1297,14 @@ impl Deriver<'_, '_> {
             .collect::<Vec<_>>();
         let mut known = HashMap::<_, Vec<usize>>::new();
         for (index, value) in out.iter().enumerate() {
-            known.entry(term_bucket(&value.term)).or_default().push(index);
+            known.entry(value.term.bucket()).or_default().push(index);
         }
         let mut next = 0;
         while next < out.len() && out.len() < UNFOLD_LIMIT {
             let item = out[next].clone();
             next += 1;
             for (term, recipe, premise) in self.steps(&item)? {
-                let bucket = known.entry(term_bucket(&term)).or_default();
+                let bucket = known.entry(term.bucket()).or_default();
                 if bucket.iter().any(|&index| out[index].term == term) {
                     continue;
                 }

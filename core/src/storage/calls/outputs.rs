@@ -49,6 +49,7 @@ pub(super) fn capture(
     db: &Store,
     key: &str,
     caller: &NameOwner,
+    arity: usize,
     results: Vec<MemoValue<DimensionInput>>,
     mut resolve: impl FnMut(DimensionInput) -> Result<CellInput>,
 ) -> Result<Vec<Output>> {
@@ -67,7 +68,7 @@ pub(super) fn capture(
                 value,
                 &mut vec![Key::Return(index)],
                 &mut |input, path, construction| capture.leaf(resolve(input)?, path, construction),
-                false,
+                Some(arity),
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -117,6 +118,23 @@ mod tests {
     use super::*;
     use crate::lua_boundary::LogicalShape;
     use serde_json::json;
+
+    #[test]
+    fn argument_slots_are_checked_and_replayed_without_resolving_a_name() {
+        let db = Store::memory().unwrap();
+        let caller = NameOwner::from_module("caller");
+        let save = |i| {
+            capture(&db, "key", &caller, 2, vec![MemoValue::Argument([i])], |_| unreachable!())
+        };
+        assert!(save(0).is_err());
+        assert!(save(3).is_err());
+        let saved = save(2).unwrap();
+        assert!(cache_names(&saved).is_empty());
+        let replay = project(&db, &saved[0]).unwrap();
+        assert!(matches!(replay, MemoValue::Argument([2])));
+        assert_eq!(serde_json::to_value(replay).unwrap(), json!({"kind":"Argument","value":[2]}));
+    }
+
     fn module(db: &Store, name: &str) {
         db.save_module(&crate::storage::modules::ModuleRecord {
             name: name.into(),
@@ -187,6 +205,7 @@ mod tests {
             &db,
             "key",
             &NameOwner::from_module("caller"),
+            0,
             vec![table, MemoValue::Alias(vec![Key::Return(0)])],
             |_| unreachable!(),
         )
@@ -253,7 +272,6 @@ mod tests {
         let signature = || {
             super::super::code::signature(&db, &function, vec![], |_| unreachable!())
                 .unwrap()
-                .0
         };
         let cell = expression(&db);
         let resolve = |input| match input {
@@ -286,6 +304,7 @@ mod tests {
             &db,
             &first_key,
             &db.name_owner(None).unwrap(),
+            0,
             values(),
             resolve,
         )
@@ -305,6 +324,7 @@ mod tests {
             &db,
             &second_key,
             &db.name_owner(None).unwrap(),
+            0,
             values(),
             resolve,
         )
@@ -352,7 +372,6 @@ mod tests {
 pub(super) fn project(
     db: &Store,
     output: &Output,
-    handles: &[crate::lua_boundary::ArgumentHandle],
 ) -> Result<MemoValue<CellInput>> {
     fn reference(db: &Store, key: &CellNameKey) -> Result<CellInput> {
         if key.call_output() {
@@ -370,21 +389,13 @@ pub(super) fn project(
             shape,
             view,
             ..
-        } => {
-            let input = reference(db, key)?;
-            match handles
-                .iter()
-                .find(|handle| handle.input == input && handle.view == *view)
-            {
-                Some(handle) => MemoValue::Argument(handle.path.clone()),
-                None => MemoValue::Symbolic {
-                    input,
-                    shape: *shape,
-                    view: view.clone(),
-                    construction: None,
-                },
-            }
-        }
+        } => MemoValue::Symbolic {
+            input: reference(db, key)?,
+            shape: *shape,
+            view: view.clone(),
+            construction: None,
+        },
+        Output::Argument(slot) => MemoValue::Argument(*slot),
         Output::Namespace(view) => MemoValue::Namespace(view.clone()),
         Output::Fact {
             dtype,
@@ -401,7 +412,7 @@ pub(super) fn project(
             path: path.clone(),
             entries: entries
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), project(db, value, handles)?)))
+                .map(|(key, value)| Ok((key.clone(), project(db, value)?)))
                 .collect::<Result<Vec<_>>>()?,
         },
         Output::Literal(value) => MemoValue::Literal(value.clone()),

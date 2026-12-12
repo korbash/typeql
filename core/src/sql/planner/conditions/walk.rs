@@ -9,7 +9,7 @@
 //!
 //! A position the walk does not recognise reads the stage whole. A read the
 //! walk does not see at all is caught by the planner's check (`covers`).
-use super::{Conjunction, Result};
+use super::Conjunction;
 use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions};
 use crate::semantic_plan::values::{Completed, Source, Value as Plan};
@@ -28,6 +28,36 @@ macro_rules! fetch {
 
 /// More disjuncts than this leave the stage whole.
 const MOST_DISJUNCTS: usize = 16;
+const MAX_WALK_STEPS: usize = 1 << 16;
+
+#[derive(Debug)]
+enum Stop {
+    Whole,
+    Error(crate::CoreError),
+}
+
+impl From<crate::CoreError> for Stop {
+    fn from(error: crate::CoreError) -> Self {
+        Self::Error(error)
+    }
+}
+
+type Result<T> = std::result::Result<T, Stop>;
+
+fn step(left: &mut usize) -> Result<()> {
+    crate::interrupt::planning_charge(1)?;
+    *left = left.checked_sub(1).ok_or(Stop::Whole)?;
+    Ok(())
+}
+
+// An unfinished pass has no safe partial answer.
+fn optional<T>(pass: impl FnOnce() -> Result<Vec<T>>) -> super::Result<Vec<T>> {
+    match pass() {
+        Ok(value) => Ok(value),
+        Err(Stop::Whole) => Ok(Vec::new()),
+        Err(Stop::Error(error)) => Err(error),
+    }
+}
 
 /// The rows a stage input must keep: all, or the facts satisfying one of
 /// the conjunctions.
@@ -50,9 +80,10 @@ impl Restriction {
                 if conjunctions.contains(&conjunction) {
                     return false;
                 }
-                conjunctions.push(conjunction);
-                if conjunctions.len() > MOST_DISJUNCTS {
+                if conjunctions.len() == MOST_DISJUNCTS {
                     *self = Self::Whole;
+                } else {
+                    conjunctions.push(conjunction);
                 }
                 true
             }
@@ -116,6 +147,7 @@ struct Above {
 }
 
 struct Walk<'a> {
+    left: usize,
     store: &'a Store,
     /// Cells of the query, extended by the identity roles of reference keys.
     cells: &'a mut BTreeMap<CellId, Arc<GraphCell>>,
@@ -142,9 +174,10 @@ pub(in crate::sql::planner) fn collect(
     root: &CellId,
     columns: &[(String, Option<(CellFormula, Completed)>)],
     display: &DisplayFormulas,
-) -> Result<HashMap<StageInput, super::Restricted>> {
-    let restrictions = {
+) -> super::Result<HashMap<StageInput, super::Restricted>> {
+    let restrictions = optional(|| {
         let mut walk = Walk {
+            left: MAX_WALK_STEPS,
             store,
             cells: &mut *cells,
             evaluator: &mut *evaluator,
@@ -162,13 +195,13 @@ pub(in crate::sql::planner) fn collect(
         while let Some(stage) = walk.pending.pop() {
             walk.walk_stage(&stage)?;
         }
-        walk.stages.into_iter()
+        Ok(walk.stages.into_iter()
             .filter_map(|(stage, entry)| match entry.restriction {
                 Some(Restriction::Some(conjunctions)) => Some((stage, conjunctions)),
                 _ => None,
             })
-            .collect::<Vec<_>>()
-    };
+            .collect::<Vec<_>>())
+    })?;
     super::synthesize(store, cells, evaluator, restrictions)
 }
 
@@ -203,7 +236,7 @@ impl Walk<'_> {
         Ok(())
     }
 
-    fn key(&mut self, source: &Source, formula: &CellFormula) -> Result<String> {
+    fn key(&mut self, source: &Source, formula: &CellFormula) -> super::Result<String> {
         crate::semantic_plan::values::population_key(source, formula, fetch!(self) as &mut dyn ReadCells)
     }
 
@@ -277,7 +310,7 @@ impl Walk<'_> {
     /// groups they admit. The predicate of a filter is read on the rows of
     /// its input. One walk per population and readers above.
     fn population(&mut self, formula: &CellFormula, source: &Source, above: &Above) -> Result<usize> {
-        crate::interrupt::planning_charge(1)?;
+        step(&mut self.left)?;
         let key = self.key(source, formula)?;
         let walked = (key.clone(), above.chain);
         if let Some(&known) = self.populations.get(&walked) {
@@ -370,6 +403,7 @@ impl Walk<'_> {
         if self.stages.contains_key(stage) {
             return Ok(());
         }
+        step(&mut self.left)?;
         let components = match key {
             Some(key) => {
                 super::prepare_identity_roles(self.store, self.cells, self.evaluator, key)?;
@@ -391,7 +425,7 @@ impl Walk<'_> {
     }
 
     /// The reader's conjunction on the key components of `stage`.
-    fn conjunction(&mut self, stage: &StageInput, roles: Vec<(String, super::Known)>) -> Result<Option<Conjunction>> {
+    fn conjunction(&mut self, stage: &StageInput, roles: Vec<(String, super::Known)>) -> super::Result<Option<Conjunction>> {
         let components = self.stages.get(stage).map(|entry| entry.components.clone()).unwrap_or_default();
         super::conjunction(fetch!(self), &components, roles)
     }
@@ -463,10 +497,10 @@ impl Walk<'_> {
     /// A cell read on the current fact of `context` (`None`: on facts the
     /// walk does not know).
     fn visit(&mut self, cell: &CellId, context: Option<usize>) -> Result<()> {
+        step(&mut self.left)?;
         if !self.visited.insert((*cell, context)) {
             return Ok(());
         }
-        crate::interrupt::planning_charge(1)?;
         let (formula, value) = fetch!(self).read(cell)?;
         match &value.value {
             Plan::Metric(plan) => match &plan.source {
@@ -705,4 +739,25 @@ impl Walk<'_> {
         let base = self.key(&base, formula)?;
         Ok(self.contexts[context].keys.contains(&base))
     }
+}
+
+#[test]
+fn only_a_local_walk_limit_discards_the_restrictions() {
+    let mut left = 1;
+    let result = optional(|| {
+        step(&mut left)?;
+        let partial = vec![1];
+        step(&mut left)?;
+        Ok(partial)
+    }).unwrap();
+    assert!(result.is_empty());
+    crate::interrupt::with_test_plan_budget(0, || {
+        let error = optional::<usize>(|| {
+            step(&mut left)?;
+            Ok(Vec::new())
+        }).unwrap_err();
+        assert!(crate::interrupt::exhausted(&error));
+    });
+    let error = optional::<usize>(|| Err(crate::CoreError::Internal("defect".into()).into()));
+    assert!(matches!(error, Err(crate::CoreError::Internal(_))));
 }

@@ -13,6 +13,84 @@ use std::sync::Arc;
 /// The index of interned rows (`Planner::rows`).
 pub(super) type RowsId = usize;
 
+/// One operation is both the interning key and the complete row update.
+/// The parent RowsId supplies every field which the operation leaves alone.
+#[derive(PartialEq)]
+pub(super) enum RowChange {
+    Bind(String, Binding),
+    Whole(Option<String>),
+    Part(Option<Arc<Part>>),
+    Stage(usize),
+    BeforeWindow,
+    PendingGuard,
+    ClearSubject,
+    Domain(Option<crate::semantic_plan::identity::BaseIdentity>),
+    Symbolic(String),
+    RestrictedLookup,
+    Scan(RelationRef),
+    Assume { predicate: CellId, accepted: bool, premises: Premises },
+}
+
+impl RowChange {
+    pub fn apply(&self, rows: &mut Rows) {
+        match self {
+            Self::Bind(key, binding) => rows.bindings.push((key.clone(), binding.clone())),
+            Self::Whole(key) => rows.whole = key.clone(),
+            Self::Part(part) => rows.part = part.clone(),
+            Self::Stage(stage) => rows.stage = Some(*stage),
+            Self::BeforeWindow => rows.before_window = true,
+            Self::PendingGuard => rows.pending_population_guard = true,
+            Self::ClearSubject => {
+                rows.premises.clear();
+                rows.clear_branch();
+            }
+            Self::Domain(domain) => rows.domain = domain.clone(),
+            Self::Symbolic(key) => rows.symbolic_population = Some(key.clone()),
+            Self::RestrictedLookup => rows.lookup_filter = true,
+            Self::Scan(relation) => rows.relation = relation.clone(),
+            Self::Assume { premises, .. } => rows.premises = premises.clone(),
+        }
+    }
+}
+
+impl Eq for RowChange {}
+
+/// Avoid traversing saved recipes and shared term DAGs for a hash. Collisions
+/// are checked against the full binding, premises and terms by PartialEq.
+impl std::hash::Hash for RowChange {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::Hash;
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Bind(key, binding) => {
+                key.hash(state);
+                std::mem::discriminant(binding).hash(state);
+                match binding {
+                    Binding::Read { binding } => binding.hash(state),
+                    Binding::Recovered { fields, joins } => (fields.len(), joins.len()).hash(state),
+                    Binding::Value { physical, group } => (physical, group).hash(state),
+                    Binding::Product { fact } => fact.hash(state),
+                }
+            }
+            Self::Whole(key) => key.hash(state),
+            Self::Part(Some(part)) => {
+                part.population.hash(state);
+                for (term, dtype) in &part.facts {
+                    term.bucket().hash(state);
+                    Hash::hash(dtype, state);
+                }
+            }
+            Self::Stage(stage) => stage.hash(state),
+            Self::Domain(domain) => domain.hash(state),
+            Self::Symbolic(key) => key.hash(state),
+            Self::Scan(relation) => relation.hash(state),
+            Self::Assume { predicate, accepted, .. } => (predicate, accepted).hash(state),
+            Self::Part(None) | Self::BeforeWindow | Self::PendingGuard
+            | Self::ClearSubject | Self::RestrictedLookup => {}
+        }
+    }
+}
+
 /// A use of a population in the relational plan. The population key includes
 /// its filters and grouping keys. The access path distinguishes the two
 /// current facts even when a product uses the same population on both sides.
@@ -137,7 +215,7 @@ pub(super) enum TranslationRows {
 
 /// The rows of one population: how a column of them is read, and how a
 /// field of each population bound to them is read.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Rows {
     pub origin: Option<RowsId>,
     pub relation: RelationRef,
@@ -186,7 +264,7 @@ pub(super) struct Rows {
 
 /// How a column of the rows is read: a column of the relation under its
 /// alias in the select, or a column of the row a lookup finds.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Access {
     Alias(String),
     Found(Arc<Lookup>),
@@ -247,7 +325,7 @@ pub(super) struct Union {
 }
 
 /// Persistent filter assumptions carried by a row context.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Premises {
     facts: Arc<crate::semantic_plan::evaluation::FilterAssumptions>,
     decisions: im::HashSet<(CellId, bool)>,
@@ -280,7 +358,7 @@ impl Premises {
 /// What is known about the facts of rows read from parts: the values of
 /// terms on them and, for the facts of one population, the part it is in.
 /// The pairs of a product carry the facts of the parts of all their roles.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Part {
     pub facts: Vec<(crate::recoverability::Term, crate::semantic_plan::Type)>,
     pub population: Option<crate::semantic_plan::evaluation::PartPopulation>,
@@ -433,7 +511,7 @@ impl Scope {
 /// Ordered bindings of derived rows share their unchanged prefixes. A filter
 /// adds one population; cloning the whole Vec at every derived Rows made a
 /// chain quadratic even when no SQL expression was duplicated.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Bindings {
     by_name: im::OrdMap<String, Binding>,
     order: im::Vector<String>,

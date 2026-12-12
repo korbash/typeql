@@ -457,6 +457,7 @@ impl Engine {
 
     pub fn runtime_source(&self, path: String, source: String) -> Result<(), CoreError> {
         self.attempt("storage:runtime_source", || {
+            interrupt::count_work(interrupt::WorkKind::FactorySourceTransfers);
             self.0.store.runtime_source(path, source);
             Ok(())
         })

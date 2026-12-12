@@ -15,6 +15,7 @@ enum Reader {
 
 pub(super) struct Simplifier {
     memo: HashMap<(SqlId, Reader, bool), Sql>,
+    literal_cases: HashMap<SqlId, CaseIndex>,
     /// Whether a column typed without NULL holds no NULL. A filter or join
     /// over a physical table is where that type is established, for
     /// example by dropping rows whose declared key is NULL.
@@ -25,6 +26,7 @@ impl Default for Simplifier {
     fn default() -> Self {
         Self {
             memo: HashMap::new(),
+            literal_cases: HashMap::new(),
             trust: true,
         }
     }
@@ -35,7 +37,201 @@ fn nonnull(value: &Sql, trust: bool) -> bool {
     trust && !value.nullable()
 }
 
+#[derive(Default)]
+struct CaseIndex {
+    inverse: std::cell::OnceCell<Option<LiteralCase>>,
+    tail: std::cell::OnceCell<Option<CaseTail>>,
+}
+
+// A multi-arm comparison can collapse if all later outcomes coincide.
+// Keep the first arm separate: it may be the only exception.
+#[derive(Default)]
+struct CaseTail {
+    values: BTreeSet<Literal>,
+    has_null: bool,
+    nullable_test: bool,
+    any_test: std::cell::OnceCell<Sql>,
+}
+
+impl CaseTail {
+    fn index(parts: &[Sql]) -> Option<Self> {
+        let mut tail = Self::default();
+        for (i, pair) in parts.chunks_exact(2).enumerate() {
+            tail.nullable_test |= pair[0].nullable();
+            if i == 0 {
+                continue;
+            }
+            if pair[1].is_literal_null() {
+                tail.has_null = true;
+            } else {
+                tail.values.insert(pair[1].constant()?.clone());
+            }
+        }
+        Some(tail)
+    }
+
+    fn uniform(&self, op: Operator, key: &Literal, reader: Reader, cmp: impl Fn(&Sql) -> Sql) -> Option<Sql> {
+        let Some(lo) = self.values.first() else { return Some(cmp(&Sql::null())) };
+        let hi = self.values.last()?;
+        let yes = cmp(&Sql::literal(lo.clone())).constant_bool()?;
+        if cmp(&Sql::literal(hi.clone())).constant_bool()? != yes
+            || self.has_null && (reader == Reader::Value || yes)
+            || matches!(op, Operator::Equal | Operator::NotEqual) && lo != hi && self.values.contains(key)
+        {
+            return None;
+        }
+        Some(Sql::bool(yes))
+    }
+}
+
+enum LiteralCase {
+    // All tests are mutually exclusive equalities on the same input.
+    Direct(PhysicalType, HashMap<Literal, Vec<usize>>),
+    // Each result stores its first arm, last arm and frequency.
+    Ordered(PhysicalType, HashMap<Literal, (usize, usize, usize)>),
+    // All selected arms evaluate one shared expression.
+    Shared(Sql),
+}
+
+fn equality_key(test: &Sql) -> Option<(&Sql, &Sql)> {
+    let Expression::Native(NativeOp::Binary {
+        op: Binary::Operator(Operator::Equal), ..
+    }, args) = test.0.as_ref() else { return None };
+    let (value, key) = match (args[0].constant(), args[1].constant()) {
+        (None, Some(_)) => (&args[0], &args[1]),
+        (Some(_), None) => (&args[1], &args[0]),
+        _ => return None,
+    };
+    let literal = key.constant()?;
+    (literal.exact() && value.physical() == literal.physical()).then_some((value, key))
+}
+
+// Never flatten a child's OR into each new reader.
+fn any_arm(parts: &[Sql], start: usize, end: usize) -> Sql {
+    if end == start + 1 {
+        return parts[2 * start].clone();
+    }
+    Sql::native(NativeOp::Predicates { and: false, wrapped: true },
+        (start..end).map(|i| grouped(parts[2 * i].clone())))
+}
+
+impl LiteralCase {
+    fn index(parts: &[Sql]) -> Option<Self> {
+        let n = parts.len() / 2;
+        let first = parts.get(1)?;
+        if first.constant().is_none() {
+            return parts.chunks_exact(2).all(|p| &p[1] == first)
+                .then(|| Self::Shared(any_arm(parts, 0, n)));
+        }
+        let kind = first.constant()?.physical();
+        let mut positions = HashMap::new();
+        let mut subject = None;
+        let mut keys = HashSet::new();
+        let mut direct = true;
+        for (i, pair) in parts.chunks_exact(2).enumerate() {
+            if pair[1].is_literal_null() {
+                direct = false;
+                continue;
+            }
+            let result = pair[1].constant()?;
+            if !result.exact() || result.physical() != kind { return None; }
+            positions.entry(result.clone()).or_insert_with(Vec::new).push(i);
+            if direct {
+                if let Some((value, key)) = equality_key(&pair[0]) {
+                    direct = *subject.get_or_insert(value.1) == value.1;
+                    if direct && !keys.insert(key.constant()?) { return None; }
+                } else {
+                    direct = false;
+                }
+            }
+        }
+        if direct {
+            Some(Self::Direct(kind, positions))
+        } else {
+            let runs = positions.into_iter().map(|(key, arms)| {
+                (key, (arms[0], arms[arms.len() - 1], arms.len()))
+            }).collect();
+            Some(Self::Ordered(kind, runs))
+        }
+    }
+}
+
 impl Simplifier {
+    fn literal_test(&mut self, value: &Sql, literal: &Sql) -> Result<Option<Sql>> {
+        self.literal_membership(value, std::slice::from_ref(literal))
+    }
+
+    fn literal_membership(&mut self, value: &Sql, literals: &[Sql]) -> Result<Option<Sql>> {
+        let Expression::Native(NativeOp::Case { simple: false, fallback }, parts) = value.0.as_ref()
+            else { return Ok(None) };
+        if value.may_raise() || literals.is_empty() { return Ok(None); }
+        crate::interrupt::planning_charge(literals.len())?;
+        let Some(keys) = literals.iter().map(Sql::constant).collect::<Option<Vec<_>>>() else {
+            return Ok(None);
+        };
+        let kind = keys[0].physical();
+        if keys.iter().any(|k| !k.exact() || k.physical() != kind) { return Ok(None); }
+        if *fallback {
+            let other = parts.last().expect("CASE fallback");
+            if !other.is_literal_null() {
+                let Some(literal) = other.constant() else { return Ok(None) };
+                if keys.iter().any(|k| k.sql_equal(literal) != Some(false)) { return Ok(None); }
+            }
+        }
+        let inverse = &self.literal_cases.entry(value.1).or_default().inverse;
+        if inverse.get().is_none() {
+            crate::interrupt::planning_charge(1 + parts.len())?;
+        }
+        let Some(index) = inverse.get_or_init(|| LiteralCase::index(parts)) else { return Ok(None) };
+        let mut seen = HashSet::new();
+        let wanted = keys.into_iter().filter(|k| seen.insert(*k));
+        match index {
+            LiteralCase::Direct(carrier, tests) if kind == *carrier => {
+                let mut positions = Vec::new();
+                for group in wanted.filter_map(|k| tests.get(k)) {
+                    crate::interrupt::planning_charge(group.len())?;
+                    positions.extend_from_slice(group);
+                }
+                let mut hits = positions.into_iter();
+                let Some(first) = hits.next() else { return Ok(Some(Sql::bool(false))) };
+                let test = &parts[2 * first];
+                let Some(second) = hits.next() else { return Ok(Some(test.clone())) };
+                let (subject, key) = equality_key(test).expect("indexed equality");
+                let rest = std::iter::once(second).chain(hits)
+                    .map(|i| equality_key(&parts[2 * i]).expect("indexed equality").1.clone());
+                Ok(Some(Sql::in_list(grouped(subject.clone()), std::iter::once(key.clone()).chain(rest), true)))
+            }
+            LiteralCase::Ordered(carrier, positions) if kind == *carrier => {
+                let (mut lo, mut hi, mut count) = (usize::MAX, 0, 0);
+                for (first, last, n) in wanted.filter_map(|k| positions.get(k).copied()) {
+                    lo = lo.min(first);
+                    hi = hi.max(last);
+                    count += n;
+                }
+                if count == 0 { return Ok(Some(Sql::bool(false))); }
+                // A single contiguous run needs one prefix exclusion.
+                // Disconnected runs can repeat the entire prefix.
+                if count != hi + 1 - lo { return Ok(None); }
+                crate::interrupt::planning_charge(hi + 1)?;
+                let hit = any_arm(parts, lo, hi + 1);
+                if lo == 0 { return Ok(Some(hit)); }
+                let earlier = Sql::native(NativeOp::Coalesce, [any_arm(parts, 0, lo), Sql::bool(false)]);
+                Ok(Some(Sql::native(NativeOp::Predicates { and: true, wrapped: true },
+                    [negate(earlier, true), grouped(hit)])))
+            }
+            LiteralCase::Shared(test) if parts[1].physical() == kind => {
+                let result = grouped(parts[1].clone());
+                let member = match literals {
+                    [literal] => compare(Operator::Equal, result, literal.clone(), true),
+                    _ => Sql::in_list(result, literals.iter().cloned(), true),
+                };
+                Ok(Some(Sql::native(NativeOp::Predicates { and: true, wrapped: true },
+                    [grouped(test.clone()), member])))
+            }
+            _ => Ok(None),
+        }
+    }
+
     pub(super) fn query(&mut self, query: &Query) -> Result<Query> {
         query.try_rewrite_selects(&mut |mut select| {
             // Relations whose missing row a WHERE conjunct rejects.
@@ -242,30 +438,36 @@ impl Simplifier {
                         _ => (&left, &left),
                     };
                     if value != literal {
-                        if let Some(preimage) = membership(value, std::slice::from_ref(literal)) {
-                            // The comparison distributed into the arms is the
-                            // other reduction of the same comparison: the
-                            // smaller of the two is kept.
-                            let other = distribute(operator, &left, &right, reader, self.trust)
-                                .unwrap_or_else(|| compare(operator, left.clone(), right.clone(), wrapped));
-                            return Ok(smaller(preimage, other));
+                        if let Some(preimage) = self.literal_test(value, literal)? {
+                            if preimage.constant_bool().is_some() {
+                                return Ok(preimage);
+                            }
+                            if let Some(other) = distribute(self, operator, &left, &right, reader)? {
+                                if other != preimage {
+                                    return smaller(preimage, other);
+                                }
+                            }
+                            return Ok(preimage);
+                        }
+                        if let Some(decided) = membership(value, std::slice::from_ref(literal))? {
+                            return Ok(decided);
                         }
                     }
                 }
-                if let Some(distributed) = distribute(operator, &left, &right, reader, self.trust) {
+                if let Some(distributed) = distribute(self, operator, &left, &right, reader)? {
                     return Ok(distributed);
                 }
                 Ok(compare(operator, left, right, wrapped))
             }
             NativeOp::In { wrapped } if reader == Reader::Truth => {
                 let parts = parts.iter().map(|part| self.value(part)).collect::<Result<Vec<_>>>()?;
-                let original = Sql::native(NativeOp::In { wrapped }, parts.clone());
-                if parts[1..].iter().all(|part| part.constant().is_some()) {
-                    if let Some(preimage) = membership(&parts[0], &parts[1..]) {
-                        return Ok(smaller(preimage, original));
-                    }
+                if let Some(test) = self.literal_membership(&parts[0], &parts[1..])? {
+                    return Ok(test);
                 }
-                Ok(original)
+                if let Some(decided) = membership(&parts[0], &parts[1..])? {
+                    return Ok(decided);
+                }
+                Ok(Sql::native(NativeOp::In { wrapped }, parts))
             }
             NativeOp::Call(call @ (Call::Upper | Call::Lower | Call::Contains)) => {
                 let args = parts
@@ -404,15 +606,9 @@ fn junction_terms(and: bool, terms: Vec<Sql>) -> Vec<Sql> {
 /// not the conjunction is not TRUE either way (FALSE or NULL alike). Only for
 /// exactly compared literals of one kind (`Literal::exact`).
 fn without_excluded_literals(terms: Vec<Sql>) -> Vec<Sql> {
-    let equal = |term: &Sql| match term.0.as_ref() {
-        Expression::Native(NativeOp::Binary { op: Binary::Operator(Operator::Equal), .. }, parts) => {
-            match (parts[0].constant(), parts[1].constant()) {
-                (None, Some(literal)) => Some((plain(&parts[0]), literal.clone())),
-                (Some(literal), None) => Some((plain(&parts[1]), literal.clone())),
-                _ => None,
-            }
-        }
-        _ => None,
+    let equal = |term: &Sql| {
+        let (subject, key) = equality_key(term)?;
+        Some((plain(subject), key.constant()?.clone()))
     };
     let known = terms.iter().filter(|term| !term.may_raise()).filter_map(equal).collect::<Vec<_>>();
     if known.is_empty() {
@@ -669,30 +865,35 @@ fn compare(operator: Operator, left: Sql, right: Sql, wrapped: bool) -> Sql {
 /// Where only truth is read, `v IN S` (`v = k` is `S = {k}`) for literals `S`
 /// of exactly compared kinds, when it reduces: a literal `v` is decided, a
 /// NULL `v` is FALSE, the text of an integer is no text that does not parse
-/// as a number, and a searched CASE is the `OR` over its arms of "this arm
-/// is taken" and "its result is in `S`" (the preimage). An arm is taken when
-/// its test is TRUE and no earlier test is (`NOT COALESCE(c, FALSE)`, left
-/// out where this arm's test already excludes the earlier one: equalities
-/// of one value to different literals). Every test is then evaluated on
-/// every row, so no test or result may fail. `None`: no reduction.
-fn membership(value: &Sql, literals: &[Sql]) -> Option<Sql> {
-    let set = literals.iter().map(Sql::constant).collect::<Option<Vec<_>>>()?;
+/// as a number.
+/// CASE inverses are handled once by the simplification pass.
+fn membership(value: &Sql, literals: &[Sql]) -> Result<Option<Sql>> {
+    let Some(set) = literals.iter().map(Sql::constant).collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
     if set.iter().any(|literal| !literal.exact()) {
-        return None;
+        return Ok(None);
     }
+    // The remaining rules decide scalar inputs only.
+    crate::interrupt::planning_charge(1)?;
     if value.is_literal_null() {
-        return Some(Sql::bool(false));
+        return Ok(Some(Sql::bool(false)));
     }
     if let Some(literal) = value.constant() {
         if !literal.exact() {
-            return None;
+            return Ok(None);
         }
-        return Some(Sql::bool(set.iter().any(|member| *member == literal)));
+        crate::interrupt::planning_charge(set.len())?;
+        if set.iter().any(|key| key.physical() != literal.physical()) {
+            return Ok(None);
+        }
+        return Ok(Some(Sql::bool(set.contains(&literal))));
     }
-    match value.0.as_ref() {
+    let result = match value.0.as_ref() {
         Expression::Native(NativeOp::Cast(cast), parts)
-            if cast.target() == PhysicalType::Text && parts[0].physical() == PhysicalType::Int =>
+            if cast.target() == PhysicalType::Text && parts[0].physical() == PhysicalType::Int && !value.may_raise() =>
         {
+            crate::interrupt::planning_charge(set.len())?;
             let numeric = |literal: &&Literal| match literal {
                 Literal::Text(text) => crate::sets::accepts(
                     crate::sets::Predicate::Text(crate::sets::TextParser::Number), None, Some(text),
@@ -701,91 +902,36 @@ fn membership(value: &Sql, literals: &[Sql]) -> Option<Sql> {
             };
             (!set.iter().any(numeric)).then(|| Sql::bool(false))
         }
-        Expression::Native(NativeOp::Case { simple: false, fallback }, parts) => {
-            if value.may_raise() {
-                return None;
-            }
-            let end = parts.len() - usize::from(*fallback);
-            let mut arms = parts[..end].chunks_exact(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect::<Vec<_>>();
-            arms.push((Sql::bool(true), parts.get(end).cloned().unwrap_or_else(Sql::null)));
-            let mut taken = Vec::new();
-            let mut earlier: Vec<Sql> = Vec::new();
-            for (test, result) in arms {
-                let member = membership(&result, literals).unwrap_or_else(|| match literals {
-                    [literal] => compare(Operator::Equal, result.clone(), literal.clone(), true),
-                    _ => Sql::native(NativeOp::In { wrapped: true }, std::iter::once(result.clone()).chain(literals.iter().cloned())),
-                });
-                if member.constant_bool() != Some(false) && test.constant_bool() != Some(false) {
-                    let mut conjuncts = earlier.iter()
-                        .filter(|before| !excludes(&test, before))
-                        .map(|before| negate(Sql::native(NativeOp::Coalesce, [(*before).clone(), Sql::bool(false)]), true))
-                        .collect::<Vec<_>>();
-                    if test.constant_bool() != Some(true) {
-                        conjuncts.push(test.clone());
-                    }
-                    if member.constant_bool() != Some(true) {
-                        conjuncts.push(member);
-                    }
-                    taken.push(match conjuncts.len() {
-                        0 => Sql::bool(true),
-                        _ => Sql::predicates(true, true, conjuncts),
-                    });
-                }
-                if test.constant_bool() == Some(true) {
-                    break;
-                }
-                earlier.push(test);
-            }
-            Some(match taken.len() {
-                0 => Sql::bool(false),
-                1 => taken.pop().expect("one arm"),
-                _ => Sql::predicates(false, true, taken),
-            })
-        }
         _ => None,
-    }
-}
-
-/// Whether `test` TRUE makes `before` not TRUE: a conjunct of each tests one
-/// value against disjoint sets of exactly compared literals.
-fn excludes(test: &Sql, before: &Sql) -> bool {
-    let conjuncts = |value: &Sql| Sql::predicate_terms(true, vec![value.clone()]);
-    conjuncts(test).iter().any(|test| conjuncts(before).iter().any(|before| excludes_one(test, before)))
-}
-
-fn excludes_one(test: &Sql, before: &Sql) -> bool {
-    fn tested(value: &Sql) -> Option<(SqlId, Vec<Literal>)> {
-        match value.0.as_ref() {
-            Expression::Native(NativeOp::Binary { op: Binary::Operator(Operator::Equal), .. }, parts) => {
-                match (parts[0].constant(), parts[1].constant()) {
-                    (None, Some(literal)) => Some((plain(&parts[0]), vec![literal.clone()])),
-                    (Some(literal), None) => Some((plain(&parts[1]), vec![literal.clone()])),
-                    _ => None,
-                }
-            }
-            Expression::Native(NativeOp::In { .. }, parts) => Some((
-                plain(&parts[0]),
-                parts[1..].iter().map(|part| part.constant().cloned()).collect::<Option<Vec<_>>>()?,
-            )),
-            _ => None,
-        }
-    }
-    let (Some((a, left)), Some((b, right))) = (tested(test), tested(before)) else { return false };
-    a == b
-        && left.iter().chain(&right).all(Literal::exact)
-        && left.iter().all(|x| right.iter().all(|y| x.physical() == y.physical() && x != y))
+    };
+    Ok(result)
 }
 
 /// The reduction when it is no larger than what it replaces.
-fn smaller(reduced: Sql, original: Sql) -> Sql {
-    fn weight(value: &Sql) -> usize {
-        match value.0.as_ref() {
-            Expression::Native(_, parts) | Expression::Value(_, parts) => 1 + parts.iter().map(weight).sum::<usize>(),
-            Expression::Alias { value, .. } | Expression::GroupAggregate(value) => weight(value),
-            _ => 1,
+fn smaller(reduced: Sql, original: Sql) -> Result<Sql> {
+    fn weight(value: &Sql, sizes: &mut HashMap<SqlId, usize>) -> Result<usize> {
+        if let Some(&size) = sizes.get(&value.1) {
+            return Ok(size);
         }
+        let parts = share::inputs(value);
+        crate::interrupt::planning_charge(1 + parts.len())?;
+        let mut size = usize::from(!matches!(
+            value.0.as_ref(),
+            Expression::Alias { .. } | Expression::GroupAggregate(_)
+        ));
+        for part in parts {
+            size = size.saturating_add(weight(part, sizes)?);
+        }
+        sizes.insert(value.1, size);
+        Ok(size)
     }
-    if weight(&reduced) <= weight(&original) { reduced } else { original }
+    let mut sizes = HashMap::new();
+    let cost = weight(&reduced, &mut sizes)?;
+    if cost != usize::MAX && cost <= weight(&original, &mut sizes)? {
+        Ok(reduced)
+    } else {
+        Ok(original)
+    }
 }
 
 /// `CASE WHEN c1 THEN 'a' WHEN c2 THEN 'b' ELSE e END = k` compares in each
@@ -793,43 +939,67 @@ fn smaller(reduced: Sql, original: Sql) -> Sql {
 /// same value in three-valued logic with the same tests in the same order.
 /// Literal arms are then decided; at most one arm stays a comparison, so the
 /// text does not grow.
-fn distribute(operator: Operator, left: &Sql, right: &Sql, reader: Reader, trust: bool) -> Option<Sql> {
+fn distribute(pass: &mut Simplifier, operator: Operator, left: &Sql, right: &Sql, reader: Reader) -> Result<Option<Sql>> {
     if !matches!(
         operator,
         Operator::Equal | Operator::NotEqual | Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual
     ) {
-        return None;
+        return Ok(None);
     }
     let (value, literal, flipped) = match (left.constant(), right.constant()) {
         (None, Some(_)) => (left, right, false),
         (Some(_), None) => (right, left, true),
-        _ => return None,
+        _ => return Ok(None),
     };
     let Expression::Native(NativeOp::Case { simple: false, fallback }, parts) = value.0.as_ref() else {
-        return None;
+        return Ok(None);
     };
-    let end = parts.len() - usize::from(*fallback);
-    let results = parts[..end].iter().skip(1).step_by(2).chain(parts.get(end));
-    if results.filter(|result| result.constant().is_none() && !result.is_literal_null()).count() > 1 {
-        return None;
+    if value.may_raise() || value.physical() != literal.physical() {
+        return Ok(None);
     }
+    let end = parts.len() - usize::from(*fallback);
     let compared = |result: &Sql| {
         if result.is_literal_null() {
-            return Sql::null();
+            return if reader == Reader::Truth { Sql::bool(false) } else { Sql::null() };
         }
-        let (a, b) = if flipped { (literal.clone(), result.clone()) } else { (result.clone(), literal.clone()) };
+        let result = grouped(result.clone());
+        let (a, b) = if flipped { (literal.clone(), result) } else { (result, literal.clone()) };
         compare(operator, a, b, true)
     };
-    let arms = parts[..end]
-        .chunks_exact(2)
-        .map(|pair| (pair[0].clone(), compared(&pair[1])))
-        .collect();
+    let trust = pass.trust;
+    let first = compared(&parts[1]);
     let otherwise = parts.get(end).map(compared);
-    let result = case(None, arms, otherwise, reader, trust);
-    // Keep the comparison unless the arms reduce it to a predicate: a CASE
-    // of the decided arms would repeat the tests of a value that the
-    // original computes once and may share.
-    (!matches!(result.0.as_ref(), Expression::Native(NativeOp::Case { .. }, _))).then_some(result)
+    if end > 2 {
+        let index = &pass.literal_cases.entry(value.1).or_default().tail;
+        if index.get().is_none() {
+            crate::interrupt::planning_charge(1 + parts.len())?;
+        }
+        let Some(tail) = index.get_or_init(|| CaseTail::index(parts)) else { return Ok(None) };
+        let Some(later) = tail.uniform(operator, literal.constant().unwrap(), reader, compared) else {
+            return Ok(None);
+        };
+        let default = otherwise.clone().unwrap_or_else(|| compared(&Sql::null()));
+        if later != default {
+            if first.constant_bool() != Some(true) || later.constant_bool() != Some(true)
+                || default.constant_bool() != Some(false)
+                || reader == Reader::Value && (!trust || tail.nullable_test)
+            {
+                return Ok(None);
+            }
+            if tail.any_test.get().is_none() {
+                crate::interrupt::planning_charge(end / 2)?;
+            }
+            return Ok(Some(tail.any_test.get_or_init(|| {
+                Sql::predicates(false, true, parts[..end].chunks_exact(2).map(|p| grouped(p[0].clone())))
+            }).clone()));
+        }
+    } else if parts[1].constant().is_none() && !parts[1].is_literal_null()
+        && parts.get(end).is_some_and(|v| v.constant().is_none() && !v.is_literal_null())
+    {
+        return Ok(None);
+    }
+    let result = case(None, vec![(parts[0].clone(), first)], otherwise, reader, trust);
+    Ok((!matches!(result.0.as_ref(), Expression::Native(NativeOp::Case { .. }, _))).then_some(result))
 }
 
 /// A boolean CASE that is an ordinary predicate. `a AND b` and `a OR b`
@@ -1038,6 +1208,140 @@ mod tests {
         }
     }
 
+    #[test]
+    fn case_operands_keep_their_precedence_when_printed() {
+        let flag = Sql::column("t", "flag", PhysicalType::Bool, true);
+        let either = Sql::predicates(false, false,
+            ["p", "q"].map(|name| Sql::column("t", name, PhysicalType::Bool, true)));
+        let value = Sql::native_case(None, [(flag, either.clone())], None);
+        let mut pass = Simplifier::default();
+        let eq = Sql::binary(Operator::Equal, value.clone(), Sql::bool(false), false);
+        let sql = pass.simplify(&eq, Reader::Truth).unwrap().to_string();
+        assert!(sql.contains(r#"("t"."p" OR "t"."q") = FALSE"#), "{sql}");
+        let sql = distribute(&mut pass, Operator::Equal, &Sql::bool(false), &value, Reader::Truth)
+            .unwrap().unwrap().to_string();
+        assert!(sql.contains(r#"FALSE = ("t"."p" OR "t"."q")"#), "{sql}");
+        let keys = [Sql::bool(true), Sql::bool(false)];
+        let sql = pass.literal_membership(&value, &keys).unwrap().unwrap().to_string();
+        assert!(sql.contains(r#"("t"."p" OR "t"."q") IN ("#), "{sql}");
+        let arms = keys.map(|key| (Sql::binary(Operator::Equal, either.clone(), key, false), Sql::int(1)));
+        let direct = Sql::native_case(None, arms, None);
+        let sql = pass.literal_test(&direct, &Sql::int(1)).unwrap().unwrap().to_string();
+        assert!(sql.contains(r#"("t"."p" OR "t"."q") IN ("#), "{sql}");
+    }
+
+    #[test]
+    fn wide_order_comparisons_share_the_tail_and_preserve_nulls() {
+        let arms = (0..200).map(|i| {
+            (Sql::column("t", &format!("p{i}"), PhysicalType::Bool, true), Sql::int(i))
+        });
+        let value = Sql::native_case(None, arms, None);
+        let mut pass = Simplifier::default();
+        crate::interrupt::with_test_plan_budget(1024, || {
+            for i in 200..400 {
+                let folded = distribute(&mut pass, Operator::Less, &value, &Sql::int(i), Reader::Truth).unwrap();
+                assert!(matches!(folded.as_ref().map(|s| s.0.as_ref()), Some(Expression::Native(NativeOp::Predicates { and: false, .. }, _))));
+            }
+            assert!(distribute(&mut pass, Operator::Less, &value, &Sql::int(300), Reader::Value).unwrap().is_none());
+            assert!(distribute(&mut pass, Operator::Equal, &value, &Sql::int(100), Reader::Truth).unwrap().is_none());
+            assert!(distribute(&mut pass, Operator::Greater, &Sql::int(100), &value, Reader::Truth).unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn wide_literal_case_answers_all_equality_readers_in_one_pass() {
+        let code = Sql::column("t", "code", PhysicalType::Int, true);
+        let test = |i: i32| Sql::binary(Operator::Equal, code.clone(), Sql::int(i), false);
+        let arms = (0..200).map(|i| (test(i), Sql::int(i + 10))).collect::<Vec<_>>();
+        let value = Sql::native_case(None, arms.clone(), None);
+        let mut pass = Simplifier::default();
+        crate::interrupt::with_test_plan_budget(1024, || {
+            for i in 0..200 {
+                let found = pass.literal_test(&value, &Sql::int(i + 10)).unwrap().unwrap();
+                assert_eq!(found, arms[i as usize].0);
+            }
+            assert_eq!(pass.literal_test(&value, &Sql::int(0)).unwrap(), Some(Sql::bool(false)));
+            assert!(pass.literal_test(&value, &Sql::text("10")).unwrap().is_none());
+        });
+        let default = Sql::native_case(None, arms.clone(), Some(Sql::int(99)));
+        assert!(pass.literal_test(&default, &Sql::int(99)).unwrap().is_none());
+        let mut repeated = arms;
+        repeated[1].0 = repeated[0].0.clone();
+        let repeated = Sql::native_case(None, repeated, None);
+        assert!(pass.literal_test(&repeated, &Sql::int(11)).unwrap().is_none());
+        assert!(membership(&repeated, &[Sql::int(11)]).unwrap().is_none());
+    }
+
+    #[test]
+    fn repeated_outputs_keep_one_inverse_instead_of_distributed_equalities() {
+        let code = Sql::column("t", "code", PhysicalType::Int, true);
+        let arms = (0..100).map(|i| (
+            Sql::binary(Operator::Equal, code.clone(), Sql::int(i), false),
+            Sql::text("hit"),
+        ));
+        let value = Sql::native_case(None, arms, None);
+        let probe = Sql::binary(Operator::Equal, value, Sql::text("hit"), false);
+        let hit = Simplifier::default().simplify(&probe, Reader::Truth).unwrap();
+        assert_eq!(hit, Sql::in_list(code, (0..100).map(Sql::int), true));
+    }
+
+    #[test]
+    fn ordered_case_uses_one_nullable_prefix_for_a_matching_run() {
+        let arms = (0..100).map(|i| (
+            Sql::column("t", &format!("c{i}"), PhysicalType::Bool, true),
+            Sql::int(i),
+        )).collect::<Vec<_>>();
+        let value = Sql::native_case(None, arms.clone(), None);
+        let mut pass = Simplifier::default();
+        let found = pass.literal_membership(&value, &[Sql::int(80), Sql::int(81), Sql::int(80)])
+            .unwrap().unwrap();
+        assert!(found.contains(|node| matches!(node, Expression::Native(NativeOp::Coalesce, _))));
+        assert!(pass.literal_membership(&value, &[Sql::int(2), Sql::int(80)]).unwrap().is_none());
+        assert_eq!(pass.literal_test(&value, &Sql::int(0)).unwrap(), Some(arms[0].0.clone()));
+    }
+
+    #[test]
+    fn wide_case_inverse_is_only_a_truth_proof() {
+        let code = Sql::column("t", "code", PhysicalType::Int, true);
+        let mut arms = (0..=32i32)
+            .map(|i| (Sql::binary(Operator::Equal, code.clone(), Sql::int(i), false), Sql::int(i)))
+            .collect::<Vec<_>>();
+        let value = Sql::native_case(None, arms.clone(), None);
+        let miss = Sql::binary(Operator::Equal, value, Sql::int(-1), false);
+        let mut pass = Simplifier::default();
+        assert_eq!(pass.simplify(&miss, Reader::Truth).unwrap(), Sql::bool(false));
+        assert_eq!(pass.value(&miss).unwrap(), miss);
+
+        arms[1].1 = arms[0].1.clone();
+        let ambiguous = Sql::native_case(None, arms, None);
+        let probe = Sql::binary(Operator::Equal, Sql::int(0), ambiguous, false);
+        let hit = pass.simplify(&probe, Reader::Truth).unwrap();
+        assert_eq!(hit, Sql::in_list(code.clone(), [Sql::int(0), Sql::int(1)], true));
+        assert_eq!(pass.value(&probe).unwrap(), probe);
+    }
+
+    #[test]
+    fn shared_case_membership_and_comparison_cost_follow_the_graph() {
+        let a = Sql::column("t", "a", PhysicalType::Bool, true);
+        let b = Sql::column("t", "b", PhysicalType::Bool, true);
+        let mut shared = Sql::text("yes");
+        for _ in 0..40 {
+            shared = Sql::native_case(
+                None,
+                [(a.clone(), shared.clone()), (b.clone(), shared)],
+                Some(Sql::text("no")),
+            );
+        }
+        let mut wide = Sql::column("t", "x", PhysicalType::Int, false);
+        for _ in 0..80 {
+            wide = Sql::binary(Operator::Add, wide.clone(), wide, false);
+        }
+        crate::interrupt::with_test_plan_budget(4096, || {
+            assert!(Simplifier::default().literal_test(&shared, &Sql::text("yes")).unwrap().is_some());
+            assert_eq!(smaller(wide, Sql::int(1)).unwrap(), Sql::int(1));
+        });
+    }
+
     fn is_case(value: &Sql) -> bool {
         matches!(
             value.0.as_ref(),
@@ -1104,6 +1408,27 @@ mod tests {
         assert_eq!(grouped(vec![Sql::bool(true), key]), 1);
         // Alone it keeps an empty input without rows.
         assert_eq!(grouped(vec![Sql::bool(true)]), 1);
+    }
+
+    #[test]
+    fn a_missed_case_comparison_keeps_a_fallible_test() {
+        let z = Sql::column("t", "z", PhysicalType::Int, false);
+        let ratio = Sql::binary(Operator::Divide, Sql::int(1), z, true);
+        let guard = Sql::binary(Operator::Greater, ratio, Sql::int(0), true);
+        let value = Sql::native_case(None, [(guard, Sql::int(1))], Some(Sql::int(2)));
+        let miss = Sql::binary(Operator::Equal, value, Sql::int(9), false);
+        assert!(simplified(miss, true).may_raise());
+    }
+
+    #[test]
+    fn mixed_carriers_do_not_prove_exclusion() {
+        let x = Sql::column("t", "x", PhysicalType::Int, true);
+        let eq = |v: &str| Sql::binary(Operator::Equal, x.clone(), Sql::text(v), true);
+        let terms = vec![eq("1"), negate(eq("01"), true)];
+        assert_eq!(without_excluded_literals(terms.clone()), terms);
+        let p = Sql::column("t", "p", PhysicalType::Bool, true);
+        let v = Sql::native_case(None, [(p, Sql::text("bad"))], Some(Sql::int(0)));
+        assert!(distribute(&mut Simplifier::default(), Operator::Equal, &v, &Sql::int(9), Reader::Truth).unwrap().is_none());
     }
 
     #[test]

@@ -259,35 +259,27 @@ impl Evaluator {
                 return Ok(result);
             }
         }
-        // The ordinary method adapter anchors a unit receiver on its first
-        // non-unit argument before performing source compatibility checks.
-        for argument in &arguments {
-            if let Some(index) = argument.input() {
-                let peer =
-                    self.basic_input(inputs.get(index).ok_or("call lost a metric input")?, fetch)?;
-                if receiver.value.source_key == Source::Unit.comparison_key()?
-                    && peer.value.source_key != Source::Unit.comparison_key()?
-                {
-                    receiver.value.source = peer.value.source;
-                    receiver.value.source_key = peer.value.source_key;
-                    break;
-                }
-            }
-        }
         let mut operands: Vec<kernel::Input> = Vec::new();
         for (position, argument) in arguments.iter().enumerate() {
-            let expected = kernel::argument_type(
-                &operation,
-                &receiver.value.dtype,
-                position,
-                operands.first().map(|p| &p.value.dtype),
-                &self.builtins,
-            )?;
             operands.push(if let Some(index) = argument.input() {
                 self.basic_input(inputs.get(index).ok_or("call lost a metric input")?, fetch)?
             } else {
+                let expected = kernel::argument_type(
+                    &operation,
+                    &receiver.value.dtype,
+                    position,
+                    operands.first().map(|p| &p.value.dtype),
+                    &self.builtins,
+                )?;
                 self.basic_literal(argument, expected.as_ref())?
             });
+        }
+        // Literal adaptation depends only on types. Anchor once before checking sources.
+        if receiver.value.source_key.is_unit() {
+            if let Some(peer) = operands.iter().find(|peer| !peer.value.source_key.is_unit()) {
+                receiver.value.source = peer.value.source.clone();
+                receiver.value.source_key = peer.value.source_key.clone();
+            }
         }
         let choice = if matches!(
             operation,

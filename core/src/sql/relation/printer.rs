@@ -43,6 +43,11 @@ pub(in crate::sql) fn indent(sql: &str) -> String {
     result
 }
 
+fn implicit_alias(name: &str, value: &Sql) -> bool {
+    matches!(value.0.as_ref(), Expression::Column(column)
+        if !column.relation.is_empty() && column.name == name)
+}
+
 impl fmt::Display for Sql {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Charge node visits, including repeated expansion of a DAG during
@@ -55,8 +60,7 @@ impl fmt::Display for Sql {
             Expression::Native(op, parts) => op.print(parts, out),
             // A column under its own name needs no alias.
             Expression::Alias { name, value }
-                if matches!(value.0.as_ref(), Expression::Column(column)
-                    if !column.relation.is_empty() && column.name == *name) =>
+                if implicit_alias(name, value) =>
             {
                 value.fmt(out)
             }
@@ -568,7 +572,9 @@ fn expanded_query(
         // Quoting can add bytes, and render_query checks the exact length.
         let minimum_bytes = match value.0.as_ref() {
             Expression::GroupAggregate(_) | Expression::Value(ValueOp::Scalar { .. } | ValueOp::WindowResult, _) => 0,
+            Expression::Column(column) if column.relation.is_empty() => column.name.len() + 2,
             Expression::Column(column) => column.relation.len() + column.name.len() + 5,
+            Expression::Alias { name, value } if implicit_alias(name, value) => 0,
             Expression::Alias { name, .. } => name.len() + 6,
             Expression::Literal(Literal::Text(value)) => value.len() + 2,
             Expression::Native(NativeOp::Case { simple, fallback }, parts) => {
@@ -594,19 +600,12 @@ fn expanded_query(
     let mut size = Expanded::default();
     match query.0.as_ref() {
         Node::Select(select) => {
-            for value in select.projection.iter().chain(select.clauses.iter().flat_map(Clause::expressions)) {
+            for value in select.expressions() {
                 size = size.add(expanded(value, nodes)?);
             }
             for source in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
                 if let RelationRef::Flatten(value) = &source.relation {
                     size = size.add(expanded(value, nodes)?);
-                }
-            }
-            for join in &select.joins {
-                if let JoinClause::Equal { keys, .. } = join {
-                    for key in keys {
-                        size = size.add(expanded(&key.probe, nodes)?);
-                    }
                 }
             }
         }
@@ -657,4 +656,28 @@ fn function_name(function: Call) -> &'static str {
         Call::Typeof => "TYPEOF",
         Call::Upper => "UPPER",
     }
+}
+
+#[test]
+fn preflight_counts_on_predicates_and_only_printed_names() {
+    use super::{Operator, Select};
+    let mut left = Sql::column("a", "payload", P::Int, false);
+    let mut select = Select::new(vec![
+        left.clone().aliased("payload"),
+        Sql::column("", "previous", P::Int, false),
+    ]);
+    let query = select.clone().query();
+    let size = expanded_query(&query, &mut HashMap::new(), &mut HashMap::new()).unwrap();
+    assert_eq!(size.minimum_bytes, r#""a"."payload""previous""#.len());
+    for _ in 0..40 {
+        left = Sql::binary(Operator::Add, left.clone(), left, false);
+    }
+    let right = Sql::column("b", "key", P::Int, false);
+    select.from = Some(From::aliased(RelationRef::Table("a".into()), "a"));
+    select.joins.push(JoinClause::On {
+        target: From::aliased(RelationRef::Table("b".into()), "b"),
+        condition: vec![Sql::binary(Operator::Equal, left, right, false)],
+    });
+    let result = expanded_query(&select.query(), &mut HashMap::new(), &mut HashMap::new());
+    assert!(matches!(result, Err(crate::CoreError::Limit(_))));
 }

@@ -3447,6 +3447,8 @@
   "sql_sharing/grow_coalesce_64": ["sql_sharing.lua","support.lua"],
   "sql_sharing/grow_coalesce_8": ["sql_sharing.lua","support.lua"],
   "sql_sharing/grow_membership_16": ["sql_sharing.lua","support.lua"],
+  "sql_sharing/grow_membership_32": ["sql_sharing.lua","support.lua"],
+  "sql_sharing/grow_membership_64": ["sql_sharing.lua","support.lua"],
   "sql_sharing/grow_membership_8": ["sql_sharing.lua","support.lua"],
   "sql_sharing/grow_nullable_16": ["sql_sharing.lua","support.lua"],
   "sql_sharing/grow_nullable_32": ["sql_sharing.lua","support.lua"],

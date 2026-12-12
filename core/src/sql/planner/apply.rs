@@ -135,9 +135,7 @@ impl Planner<'_> {
                 let guarded = if predicates.is_empty() || self.rows(held).pending_population_guard {
                     held
                 } else {
-                    self.derive(held, "pending population guard".into(), |rows| {
-                        rows.pending_population_guard = true;
-                    })
+                    self.derive(held, super::RowChange::PendingGuard)
                 };
                 let result = match self.grouped(function)? {
                     true => self.aggregate(function, Some((formula, value)), guarded)?,
@@ -475,27 +473,19 @@ impl Planner<'_> {
             let rows = if self.rows(rows).premises.is_empty() && self.rows(rows).branch_start.is_none() {
                 rows
             } else {
-                self.derive(rows, "symbolic premises".into(), |other| {
-                    other.premises.clear();
-                    other.clear_branch();
-                })
+                self.derive(rows, super::RowChange::ClearSubject)
             };
             let domain = match &fact.shape {
                 Access::Fact { base, .. } => base.clone(),
                 _ => None,
             };
-            self.derive(rows, format!("symbolic-domain:{domain:?}"), |rows| {
-                rows.domain = domain
-            })
+            self.derive(rows, super::RowChange::Domain(domain))
         };
         let rows = self.bind(rows, key, Binding::Product { fact });
         if self.rows(rows).symbolic_population.as_deref() == Some(key) {
             return rows;
         }
-        let key = key.to_owned();
-        self.derive(rows, format!("symbolic:{key}"), |rows| {
-            rows.symbolic_population = Some(key)
-        })
+        self.derive(rows, super::RowChange::Symbolic(key.to_owned()))
     }
 
     /// Read a metric on the rows of each reachable part of its declaration
@@ -803,11 +793,12 @@ impl Planner<'_> {
 
     /// The population key of the facts a metric cell is evaluated on.
     pub(super) fn cell_population(&mut self, cell: &CellId) -> Result<Option<String>> {
-        let (formula, value) = self.fetch().read(cell)?;
-        Ok(match &value.value {
-            Plan::Metric(plan) => Some(self.population_key(&plan.source, &formula)?),
-            _ => None,
-        })
+        let cell = self.fetch().cell(cell)?;
+        if !matches!(cell.result.value, Plan::Metric(_)) {
+            return Ok(None);
+        }
+        Ok(crate::semantic_plan::source::cell_source(&cell, self.fetch())?
+            .map(|source| source.address().to_owned()))
     }
 
     /// The population key of the read of a recovery.
@@ -828,23 +819,12 @@ impl Planner<'_> {
         recovery: &crate::storage::bindings::Recovery,
     ) -> Result<Option<String>> {
         let read = recovery.population.cell(self.store)?;
-        let (formula, value) = self.fetch().read(&read)?;
-        let Plan::Set {
-            source: Some(source),
-            ..
-        } = &value.value
-        else {
+        let cell = self.fetch().cell(&read)?;
+        if !matches!(cell.result.value, Plan::Set { source: Some(_), .. }) {
             return Ok(None);
-        };
-        let mut source =
-            crate::semantic_plan::values::resolve_source(source, &formula, self.fetch())?;
-        while let Source::Filter { input, .. } = source {
-            source = *input;
         }
-        Ok(match source {
-            Source::Read { binding } => Some(binding),
-            _ => None,
-        })
+        Ok(crate::semantic_plan::source::cell_source(&cell, self.fetch())?
+            .and_then(|source| source.read_binding().map(str::to_owned)))
     }
 
     /// The rows of another table of the set of `rows`, joined by identity:

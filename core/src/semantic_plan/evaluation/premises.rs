@@ -7,7 +7,7 @@
 use super::case::{FilterAssumptions, Fetch};
 use super::*;
 use crate::datum::Datum;
-use crate::recoverability::{term, Term};
+use crate::recoverability::Term;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -28,29 +28,20 @@ pub(crate) struct Interval {
 /// The order of two literals of one ordered carrier: numbers, and
 /// instants or days written as text. Other values have no order here.
 pub(crate) fn literal_order(left: &Type, right: &Type) -> Option<Ordering> {
-    let (left, right) = match (left.finite_literals()?.as_slice(), right.finite_literals()?.as_slice()) {
-        ([left], [right]) => (left.clone(), right.clone()),
-        _ => return None,
-    };
-    let string = Type::builtin(crate::semantic_plan::identity::BuiltinKind::String);
-    let number = |value: &Datum| match value {
-        Datum::Integer(value) => Some(*value as f64),
-        Datum::Unsigned(value) => Some(*value as f64),
-        Datum::Number(value) => Some(*value),
-        _ => None,
-    };
-    match (&left.1, &right.1) {
-        (Datum::Integer(a), Datum::Integer(b)) => Some(a.cmp(b)),
+    let (left_type, left) = left.single_literal()?;
+    let (right_type, right) = right.single_literal()?;
+    match (left, right) {
         (Datum::String(a), Datum::String(b)) => {
             // Plain text has a collation of its database; only typed
             // instants and days are ordered by the value they denote.
-            if left.0 != right.0 || left.0 == string {
+            let string = Type::builtin(crate::semantic_plan::identity::BuiltinKind::String);
+            if left_type != right_type || left_type == &string {
                 return None;
             }
             let (a, b) = (crate::temporal::utc_instant(a)?, crate::temporal::utc_instant(b)?);
             Some(a.cmp(&b))
         }
-        (a, b) => number(a)?.partial_cmp(&number(b)?),
+        (a, b) => a.numeric_order(b),
     }
 }
 
@@ -203,23 +194,18 @@ impl Evaluator {
     /// The premise of one accepted filter conjunct: the exact bound of its
     /// static test, or the range of a comparison of a value with a literal.
     pub(crate) fn filter_premise(&mut self, predicate: CellId, fetch: &mut Fetch<'_>) -> Result<Premise> {
-        let mut premise = Premise::default();
-        if let Some(test) = self.static_test(predicate, fetch)? {
-            if test.bound != test.entire {
-                premise.exact = Some((term(&test.subject, fetch)?, test.bound));
-            }
-        }
+        let proof = self.predicate_proof(predicate, fetch)?;
+        let exact = proof.restriction(true)?;
+        let mut premise = Premise { exact, range: None };
         if premise.exact.is_none() {
-            if let Some(bound) = Self::filter_bound(&Expr::Input(predicate), fetch)? {
-                if let Some((subject, literal, below, inclusive)) = bound.literal_comparison() {
-                    if literal_order(literal, literal).is_some() {
-                        let end = Some(End { literal: literal.clone(), inclusive });
-                        let range = match below {
-                            true => Interval { lower: None, upper: end },
-                            false => Interval { lower: end, upper: None },
-                        };
-                        premise.range = Some((subject.clone(), range));
-                    }
+            if let Some((subject, literal, below, inclusive)) = proof.filter.literal_comparison() {
+                if literal_order(literal, literal).is_some() {
+                    let end = Some(End { literal: literal.clone(), inclusive });
+                    let range = match below {
+                        true => Interval { lower: None, upper: end },
+                        false => Interval { lower: end, upper: None },
+                    };
+                    premise.range = Some((subject.clone(), range));
                 }
             }
         }

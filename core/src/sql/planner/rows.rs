@@ -1189,9 +1189,7 @@ impl Planner<'_> {
         };
         scope.conditions.append(&mut pushed);
         if let Some(relation) = relation {
-            scope.rows = self.derive(scope.rows, format!("scan:{relation:?}"), |rows| {
-                rows.relation = relation
-            });
+            scope.rows = self.derive(scope.rows, super::RowChange::Scan(relation));
         }
         Ok(())
     }

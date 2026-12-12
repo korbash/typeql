@@ -29,26 +29,7 @@ impl Graph {
         domain: &CellId,
         scope: &DisplayScope,
     ) -> Result<(CellId, crate::scope::FileScope)> {
-        let (scope_cell, context) = self.file_scope_value_for(scope, None)?;
-        let file_scope = Self::selection_scope_key_for(scope, None);
-        let formula = CellFormula {
-            operation: Operation::Interface(cell_operation::Interface::new(
-                cell_operation::AccessScope {
-                    key: file_scope.clone(),
-                    qualified: scope.namespace.is_some(),
-                },
-            )),
-            inputs: vec![
-                CellInput::Cell(domain.clone()),
-                CellInput::Cell(scope_cell),
-                CellInput::Name(file_scope.clone()),
-            ],
-        };
-        let selected = cell_evaluator()?.select_decision(
-            &formula,
-            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            crate::storage::CURRENT_CELLS,
-        )?;
+        let (selected, context) = self.lookup_decision_for(None, scope, None, domain, true)?;
         // A name with several best candidates (the bases of a union each
         // declare their own `id`) is a metric of no single domain covering
         // the target: `view_columns` leaves it out. The selection itself is

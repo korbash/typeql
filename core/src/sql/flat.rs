@@ -242,6 +242,7 @@ struct SlotProof {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LabelLayout {
     Witnesses(Arc<[(Slot, Arc<Literal>)]>),
+    /// Strictly sorted by Literal::Ord (from BTreeSet in typed_slot_proofs).
     Codes(Arc<[Arc<Literal>]>),
 }
 
@@ -910,10 +911,28 @@ fn typed_slot_proofs(slots: &mut BTreeMap<Slot, SlotLayout>, inputs: &[BTreeMap<
     }
 }
 
-/// The code column of text literals holds the literals themselves: the
-/// code of a text literal is its text (`literal_label`).
-fn text_codes(labels: &[Arc<Literal>]) -> bool {
-    labels.iter().all(|literal| matches!(literal.as_ref(), Literal::Text(_)))
+/// Derived Ord groups each literal variant contiguously in Codes.
+fn code_kind(labels: &[Arc<Literal>]) -> Option<PhysicalType> {
+    let first = labels.first()?.as_ref();
+    let last = labels.last()?.as_ref();
+    (std::mem::discriminant(first) == std::mem::discriminant(last))
+        .then(|| first.physical())
+}
+
+/// Avoid building the full encoding CASE for each literal arm. Lookup
+/// uses the stored order, while equality follows the SQL carrier.
+fn exact_code(value: &Sql, labels: &[Arc<Literal>]) -> Option<Sql> {
+    let kind = code_kind(labels)?;
+    if kind == PhysicalType::Text {
+        return Some(value.clone());
+    }
+    let literal = value.constant()?;
+    if !literal.exact() || literal.physical() != kind || value.physical() != kind {
+        return None;
+    }
+    let index = labels.binary_search_by(|label| label.as_ref().cmp(literal)).ok()?;
+    let stored = labels[index].as_ref();
+    literal.sql_equal(stored)?.then(|| Sql::text(literal_label(stored)))
 }
 
 fn literal_label(literal: &Literal) -> String {
@@ -1171,7 +1190,7 @@ impl Layout {
                                 }),
                                 Sql::null(),
                             ),
-                            LabelLayout::Codes(labels) if text_codes(labels) => {
+                            LabelLayout::Codes(labels) if code_kind(labels) == Some(PhysicalType::Text) => {
                                 values[&Slot::label_code(&slot.path)].clone()
                             }
                             LabelLayout::Codes(labels) => {
@@ -1400,16 +1419,13 @@ impl Value {
                         Some((leaf, labels))
                     });
                     if let Some((leaf, labels)) = label {
-                        if let Some(value) = values.get(leaf).filter(|_| text_codes(labels)) {
-                            // A text literal is its own code.
-                            value.clone()
-                        } else if let Some(value) = values.get(leaf) {
-                            scalar_case(labels.iter().map(|literal| {
+                        if let Some(value) = values.get(leaf) {
+                            exact_code(value, labels).unwrap_or_else(|| scalar_case(labels.iter().map(|literal| {
                                 let test = Sql::binary(
                                     Operator::Equal, value.clone(), Sql::literal(literal.as_ref().clone()), false,
                                 );
                                 (test, Sql::text(literal_label(literal)))
-                            }), Sql::null())
+                            }), Sql::null()))
                         } else {
                             Sql::null()
                         }
@@ -2602,7 +2618,14 @@ fn scope<'a>(
     }
 }
 
-fn select_values(select: Select, scopes: &Scope<'_>) -> Result<Vec<(String, Value)>> {
+fn context(error: CoreError, scope: &str, name: &str) -> CoreError {
+    match error {
+        CoreError::Internal(message) => invalid(format!("{scope} {name}: {message}")),
+        other => other,
+    }
+}
+
+fn select_values(select: &Select, scopes: &Scope<'_>) -> Result<Vec<(String, Value)>> {
     let mut result = Vec::new();
     for (index, part) in select.projection.iter().enumerate() {
         match part.0.as_ref() {
@@ -2624,7 +2647,7 @@ fn select_values(select: Select, scopes: &Scope<'_>) -> Result<Vec<(String, Valu
                     .map(str::to_owned)
                     .unwrap_or_else(|| numbered_name("__column_", index));
                 let value = expression(part, scopes)
-                    .map_err(|error| invalid(format!("SQL projection {name}: {error}")))?;
+                    .map_err(|error| context(error, "SQL projection", &name))?;
                 result.push((name, value));
             }
         }
@@ -2968,9 +2991,7 @@ fn lower(
                 layouts,
             );
             let mut output = select.clone();
-            let mut expressions = Vec::new();
-            output.expressions_mut(|value| expressions.push(value.clone()));
-            for value in &expressions {
+            for value in select.expressions() {
                 record_reads(value, &mut scopes.reads)?;
             }
             output.joins.clear();
@@ -2984,7 +3005,7 @@ fn lower(
                 };
                 output.joins.push(join);
             }
-            let mut values = select_values(select.clone(), &scopes)?;
+            let mut values = select_values(select, &scopes)?;
             for clause in &mut output.clauses {
                 let (values, split) = match clause {
                     Clause::Group(values) => (values, true),
@@ -3068,7 +3089,7 @@ pub(super) fn normalize(
     };
     for (name, input) in ctes {
         let (tree, layout) = lower(input, &schemas, &mut stages, roles, &layouts)
-            .map_err(|error| invalid(format!("relation {name}: {error}")))?;
+            .map_err(|error| context(error, "relation", name))?;
         stages.ctes.push((name.clone(), tree.emit(&layout)?));
         schemas.insert(name.clone(), layout);
     }
@@ -3102,6 +3123,18 @@ pub(super) fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cte_and_projection_context_preserve_budget_errors() {
+        let query = Select::new(vec![Sql::int(1)]).query();
+        let ctes = [("one".to_owned(), query.clone())];
+        for budget in [0, 1] {
+            let result = crate::interrupt::with_test_plan_budget(budget, || {
+                normalize(&ctes, &query, &Roles::default(), &[])
+            });
+            assert!(matches!(result, Err(error) if crate::interrupt::exhausted(&error)));
+        }
+    }
 
     fn label_case(right_type: PhysicalType) -> BTreeMap<Slot, SlotLayout> {
         let product = |tag: &str, carrier| TypeLayout::Product {
@@ -3169,6 +3202,25 @@ mod tests {
         }));
         assert_eq!(emitted.len(), 2);
         assert!(emitted.iter().all(|slot| matches!(slot.kind, Part::Leaf(_))));
+    }
+
+    #[test]
+    fn code_lookup_preserves_labels_and_falls_back_when_uncertain() {
+        let nums = [-8, 0, 7].map(|n| Arc::new(Literal::Integer(n)));
+        assert_eq!(exact_code(&Sql::int(-8), &nums), Some(Sql::text("-8")));
+        assert_eq!(exact_code(&Sql::int(7), &nums), Some(Sql::text("7")));
+        assert!(exact_code(&Sql::int(1), &nums).is_none());
+        assert!(exact_code(&Sql::int(7).typed(PhysicalType::Decimal), &nums).is_none());
+        assert!(exact_code(&Sql::column("t", "n", PhysicalType::Int, true), &nums).is_none());
+        let flags = [false, true].map(|v| Arc::new(Literal::Boolean(v)));
+        assert_eq!(exact_code(&Sql::bool(false), &flags), Some(Sql::text("false")));
+        let words = ["a", "z"].map(|v| Arc::new(Literal::Text(v.into())));
+        let text = Sql::column("t", "word", PhysicalType::Text, true);
+        assert_eq!(exact_code(&text, &words), Some(text.clone()));
+        let decimals = [Arc::new(Literal::Decimal(7.0_f64.to_bits()))];
+        assert!(exact_code(&Sql::decimal(7.0), &decimals).is_none());
+        let mixed = [nums[2].clone(), decimals[0].clone()];
+        assert!(exact_code(&Sql::int(7), &mixed).is_none());
     }
 
     #[test]

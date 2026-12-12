@@ -349,6 +349,13 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
+#[cfg(feature = "sql-check")]
+pub struct ProjectProbe {
+    pub diagnostics: Value,
+    pub compiled: Option<typeql_core::read_model::CompiledQuery>,
+    pub parse_work: typeql_protocol::lua::ParseWork,
+}
+
 /// Check a synthetic project with the normal saved builder and query planner,
 /// without starting a separate workspace owner or shelling out to the CLI.
 #[cfg(feature = "sql-check")]
@@ -358,7 +365,7 @@ pub fn probe_project(
     check_all_views: bool,
     rebuild: &mut std::time::Duration,
     plan: &mut std::time::Duration,
-) -> Result<(Value, Option<typeql_core::read_model::CompiledQuery>)> {
+) -> Result<ProjectProbe> {
     let request = DisplayRequest {
         selector: DisplayTarget::File {
             path: crate::platform::normalized(&path),
@@ -367,6 +374,11 @@ pub fn probe_project(
     };
     let start = std::time::Instant::now();
     let model = crate::model_builder::ModelBuilder::owned_with_watcher(w, false)?;
+    let observed = |diagnostics, compiled| ProjectProbe {
+        diagnostics,
+        compiled,
+        parse_work: model.host.parse_work().clone(),
+    };
     let check = || -> Result<Value> {
         let SavedReply::Checked(errors) = model.execute_saved(SavedRequest::Check, || false)? else {
             return Err("Unexpected check response".into());
@@ -383,14 +395,14 @@ pub fn probe_project(
     *rebuild = start.elapsed();
     let start = std::time::Instant::now();
     if !errors.as_array().is_some_and(Vec::is_empty) {
-        return Ok((if check_all_views { errors } else { check()? }, None));
+        return Ok(observed(if check_all_views { errors } else { check()? }, None));
     }
     let compiled = compile_saved(&model, request);
     *plan = start.elapsed();
     match compiled {
-        Ok(compiled) => Ok((errors, Some(compiled.query))),
+        Ok(compiled) => Ok(observed(errors, Some(compiled.query))),
         Err(error) if matches!(error.data, Some(typeql_core::ReadFailure::NoReturnedDimension)) => {
-            Ok((errors, None))
+            Ok(observed(errors, None))
         }
         Err(error) => {
             let mut errors = check()?;
@@ -406,7 +418,7 @@ pub fn probe_project(
                         diagnostic["code"] = saved::wire(data)?["kind"].clone();
                     }
                 }
-                Ok((errors, None))
+                Ok(observed(errors, None))
             }
         }
     }

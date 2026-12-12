@@ -469,11 +469,18 @@ fn one_literal_type_through_case_choose_coalesce_and_filter() {
         ),
         &cells,
     );
-    let actual_filter = e
-        .static_test(is_one, &mut |id: &CellId| Ok(cells[id].clone()))
-        .unwrap()
-        .unwrap()
-        .bound;
+    let mut fetch = |id: &CellId| Ok(cells[id].clone());
+    let proof = e.predicate_proof(is_one, &mut fetch).unwrap();
+    let (subject, actual_filter) = e.filter_premise(is_one, &mut fetch).unwrap().exact.unwrap();
+    let yes = proof.branch_bound(true, &mut fetch).unwrap().unwrap();
+    assert_eq!(yes.term, subject);
+    assert_eq!(yes.bound, actual_filter);
+    let no = proof.branch_bound(false, &mut fetch).unwrap().unwrap();
+    assert_eq!(no.term, subject);
+    assert_eq!(no.excluded, vec![actual_filter.clone()]);
+    let (_, remainder) = proof.restriction(false).unwrap().unwrap();
+    assert!(remainder.disjoint(&actual_filter).unwrap());
+    assert_eq!(no.bound.restrict(&actual_filter.negate()).unwrap(), remainder);
     let expected = types["Number"].literal(&Datum::Integer(1)).unwrap();
     for (path, actual) in [
         ("case", result_type(&actual_case)),
