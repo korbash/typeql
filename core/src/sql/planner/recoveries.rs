@@ -104,17 +104,16 @@ impl Attempt<'_> {
             .borrow_mut()
             .choose(self, population, eligible)
     }
-
-    pub(super) fn rebuild(&self) {
-        let mut query = self.recoveries.borrow_mut();
-        query.selected.clear();
-        query.records.clear();
-        query.probe = Probe::default();
-        query.failed_recipe = None;
-    }
 }
 
 impl QueryRecoveries {
+    pub(super) fn rebuild(&mut self) {
+        self.selected.clear();
+        self.records.clear();
+        self.probe = Probe::default();
+        self.failed_recipe = None;
+    }
+
     fn selected(&self, population: &str) -> Option<Option<(String, Recovery)>> {
         Some(
             self.selected

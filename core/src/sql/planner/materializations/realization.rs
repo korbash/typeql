@@ -306,19 +306,29 @@ mod tests {
                 measures: BTreeMap::from([(sum, want.clone())]),
             },
         );
-        let mut decisions = Decisions::default();
-        decisions.stages.insert(group.clone(), "totals".into());
-        decisions.records.insert("totals".into(), d);
-        assert!(matches!(decisions.served_measure(&stage,&sum),Ok(Some((_,field))) if field==want));
-        assert!(
-            matches!(decisions.served_measure(&stage,&count),Err(Failure::LateMeasure(key)) if key==count)
+        let store = crate::storage::Store::memory().unwrap();
+        let attempt = Attempt::new(
+            crate::sql::planner::Request::direct(&store),
+            Some(Default::default()),
         );
-        decisions.stages.remove(&group);
-        for measure in [sum, count] {
-            assert!(matches!(
-                decisions.served_measure(&stage, &measure),
-                Ok(None)
-            ));
-        }
+        let mut passes = 0;
+        let result = attempt.with_readers(|_, late| {
+            passes += 1;
+            // Each pass decides from all requested measures. Only the
+            // original single-measure demand fits this stored group.
+            let mut decisions = Decisions::default();
+            if late.iter().all(|cell| d.stages[&group].measures.contains_key(cell))
+                && attempt.stage_stored(&group, "totals", "buyers")?
+            {
+                decisions.stages.insert(group.clone(), "totals".into());
+                decisions.records.insert("totals".into(), d.clone());
+                assert!(matches!(decisions.served_measure(&stage,&sum),Ok(Some((_,field))) if field==want));
+            } else {
+                assert_eq!(late.iter().copied().collect::<Vec<_>>(), [count]);
+            }
+            Ok([decisions.served_measure(&stage, &sum)?, decisions.served_measure(&stage, &count)?])
+        });
+        assert!(matches!(result, Ok([None, None])));
+        assert_eq!(passes, 2);
     }
 }

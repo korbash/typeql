@@ -19,6 +19,37 @@ pub(crate) struct Comparison {
     pub summary: String,
     /// As written by the physical planner, before quoting by the printer.
     pub scans: BTreeSet<String>,
+    pub direct: bool,
+}
+
+// One scan followed only by projections and filters. A set of addresses
+// alone would miss a self-join or lookup through another alias of the CTE.
+fn direct_reference(stages: &[(String, Query)], output: &Query) -> bool {
+    let mut scans = 0;
+    for query in stages.iter().map(|(_, body)| body).chain([output]) {
+        let mut selects = 0;
+        let mut direct = true;
+        query.visit_selects(&mut |select| {
+            selects += 1;
+            match select.from.as_ref().map(|from| &from.relation) {
+                Some(RelationRef::Table(_)) => scans += 1,
+                Some(RelationRef::Cte(_)) => {}
+                _ => direct = false,
+            }
+            direct &= select.joins.is_empty()
+                && !select.distinct
+                && select.clauses.iter().all(|c| matches!(c, Clause::Where(_)));
+            direct &= select.expressions().all(|value| {
+                !value.reads_lookup()
+                    && !value.contains_group_aggregate()
+                    && !value.contains_window()
+            });
+        });
+        if !direct || selects != 1 {
+            return false;
+        }
+    }
+    scans == 1
 }
 
 /// Check the complete lowered reference before it shares CTEs with the
@@ -112,6 +143,7 @@ pub(crate) fn compile(
             let (stages, query, shown) =
                 QueryRecoveries::reference(store, &cells.local, &root, &columns, inputs)?;
             let tables = reference_scans(&stages, &query, reference)?;
+            let direct = slot.is_none() && tables.len() == 1 && direct_reference(&stages, &query);
             let mut ctes = Vec::new();
             let mut names = BTreeMap::new();
             for (name, body) in stages {
@@ -159,6 +191,7 @@ pub(crate) fn compile(
                 violations,
                 summary,
                 scans: tables,
+                direct,
             })
         })
     })
@@ -168,6 +201,26 @@ pub(crate) fn compile(
 mod tests {
     use super::*;
     use crate::sql::relation::{JoinClause, Lookup};
+
+    #[test]
+    fn one_address_does_not_prove_a_direct_read() {
+        relation::with_interning(|| {
+            let table = RelationRef::Table("db.deals".into());
+            let mut rows = Select::new(vec![Sql::int(1)]);
+            rows.from = Some(From::plain(table.clone()));
+            let stages = [("rows".into(), rows.query())];
+            let mut filtered = Select::new(vec![Sql::int(1)]);
+            let source = RelationRef::Cte("rows".into());
+            filtered.from = Some(From::plain(source.clone()));
+            assert!(direct_reference(&stages, &filtered.clone().query()));
+            let mut joined = filtered.clone();
+            joined.joins.push(JoinClause::Cross(From::plain(source)));
+            assert!(!direct_reference(&stages, &joined.query()));
+            let lookup = Lookup::equal(table, Sql::int(1), "id", false, "same");
+            filtered.projection = vec![Sql::found(&lookup, "status", PhysicalType::Text)];
+            assert!(!direct_reference(&stages, &filtered.query()));
+        });
+    }
 
     #[test]
     fn input_certificate_covers_joins_and_all_branches() {

@@ -157,6 +157,7 @@ mod tests {
             checks: vec![],
             jobs: vec![],
             subsets: vec![],
+            coverage: vec![],
         };
         let mut completed = CompletedRun {
             version: manifest.version,

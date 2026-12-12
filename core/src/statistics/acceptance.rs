@@ -117,7 +117,7 @@ impl StatisticsManifest {
                 && item.prerequisites.iter().all(|id| passed.contains(id))
         });
         // New inclusions may expose contradictions even with identical jobs.
-        self.reconcile(&mut report.observations)
+        self.reconcile(&mut report.observations, |id| passed.contains(id))
     }
 
     fn validate(
@@ -247,7 +247,9 @@ impl StatisticsManifest {
                 item.rejection = blocked(&report.checks, &item.prerequisites);
             }
         }
-        report.snapshot = self.reconcile(&mut report.observations);
+        report.snapshot = self.reconcile(&mut report.observations, |id| {
+            matches!(report.checks.get(id), Some(CheckResult::Pass { .. }))
+        });
         Ok(report)
     }
 
@@ -317,6 +319,20 @@ impl StatisticsManifest {
                     return Err(invalid("empty violations SQL"))
                 }
                 _ => {}
+            }
+        }
+        for claim in &self.coverage {
+            if claim.database.trim().is_empty()
+                || claim.table.trim().is_empty()
+                || claim.population.trim().is_empty()
+                || claim.prerequisites.is_empty()
+                || claim.prerequisites.iter().any(|id| {
+                    !checks
+                        .get(id)
+                        .is_some_and(|check| check.checks_population())
+                })
+            {
+                return Err(invalid("invalid population coverage prerequisite"));
             }
         }
         let mut bound = BTreeSet::new();
@@ -424,7 +440,11 @@ impl StatisticsManifest {
         Ok(order)
     }
 
-    fn reconcile(&self, measurements: &mut [Measurement]) -> StatisticsSnapshot {
+    fn reconcile(
+        &self,
+        measurements: &mut [Measurement],
+        passed: impl Fn(&String) -> bool,
+    ) -> StatisticsSnapshot {
         let mut accepted = BTreeMap::new();
         let mut conflicts = BTreeSet::new();
         for item in measurements.iter().filter(|item| item.rejection.is_none()) {
@@ -435,6 +455,7 @@ impl StatisticsManifest {
                 value,
                 estimated: item.estimated,
                 conditions: Sha256::digest(bytes).into(),
+                uncovered: Default::default(),
             };
             if let Some(first) = accepted.insert(item.key.clone(), observation.clone()) {
                 if first != observation {
@@ -474,11 +495,36 @@ impl StatisticsManifest {
             }
         }
         accepted.retain(|key, _| !conflicts.contains(key));
+        // Use the current proof obligations even when only a compatible full
+        // count survived from an older run. A table may cover several domains.
+        for claim in &self.coverage {
+            if !claim.prerequisites.iter().all(&passed) {
+                let key = ObservationKey::Physical {
+                    database: claim.database.clone(),
+                    table: claim.table.clone(),
+                };
+                if let Some(rows) = accepted.get_mut(&key) {
+                    rows.uncovered.insert(claim.population.clone());
+                }
+            }
+        }
         StatisticsSnapshot(Arc::new(accepted))
     }
 }
 
 impl Check {
+    pub(crate) fn checks_population(&self) -> bool {
+        self.unit == Unit::Keys
+            && matches!(
+                self.evidence,
+                Evidence::Sql { .. } | Evidence::NoEvidence { .. }
+            )
+            && matches!(
+                self.kind,
+                CheckKind::Coverage | CheckKind::Subset | CheckKind::Image
+            )
+    }
+
     /// Declaration locations support navigation and may move independently.
     fn same_claim(&self, other: &Self) -> bool {
         self.kind == other.kind

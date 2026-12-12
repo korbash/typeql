@@ -41,12 +41,19 @@ struct Step {
     key: Rc<ChoiceKey>,
     variants: Rc<Alternatives>,
     selected: usize,
+    // Position in the branch prefix, independent of this pass's visit order.
+    fixed_at: Option<usize>,
 }
 
 #[derive(Default)]
 pub(super) struct Trial {
+    // A branch constrains an exact ordered list of alternatives. Its
+    // decisions need not be visited in a provisional demand pass.
+    replay: BTreeMap<Rc<ChoiceKey>, Step>,
+    // A changed prerequisite invalidates its suffix for this reader pass.
+    replay_end: usize,
+    // Only choices actually requested in the current pass enter this path.
     path: Vec<Step>,
-    fixed: usize,
     by_key: BTreeMap<Rc<ChoiceKey>, usize>,
     bytes: usize,
     misses: u64,
@@ -56,16 +63,29 @@ pub(super) struct Trial {
 impl Trial {
     fn new(path: Vec<Step>) -> Self {
         Self {
-            fixed: path.len(),
             bytes: path_bytes(&path),
-            by_key: path
-                .iter()
+            replay_end: path.len(),
+            replay: path
+                .into_iter()
                 .enumerate()
-                .map(|(i, step)| (step.key.clone(), i))
+                .map(|(index, mut step)| {
+                    step.fixed_at = Some(index);
+                    (step.key.clone(), step)
+                })
                 .collect(),
-            path,
             ..Self::default()
         }
+    }
+
+    pub(super) fn rebuild(&mut self) {
+        self.replay_end = self.replay.len();
+        self.restart();
+    }
+
+    pub(super) fn restart(&mut self) {
+        self.path = Vec::new();
+        self.by_key.clear();
+        self.bytes = self.replay.values().map(Step::bytes).sum();
     }
 
     pub(super) fn choose(
@@ -84,29 +104,66 @@ impl Trial {
             }
             // A previous decision may already have contributed dependencies.
             // Restart from its prerequisites, never reinterpret its ordinal.
-            for step in self.path.drain(i..) {
-                self.by_key.remove(&step.key);
+            if let Some(position) = previous.fixed_at {
+                self.replay_end = self.replay_end.min(position);
             }
-            self.fixed = self.fixed.min(i);
-            self.bytes = path_bytes(&self.path);
+            self.path.truncate(i);
+            self.by_key.retain(|_, index| *index < i);
             return Err(CoreError::Limit(REBUILD.into()));
         }
-        self.bytes = self
-            .bytes
-            .saturating_add(step_bytes(&key))
-            .saturating_add(variants.bytes());
-        if self.bytes > MAX_QUEUE_BYTES {
-            return Err(CoreError::Limit(MEMORY.into()));
-        }
-        let key = Rc::new(key);
-        self.by_key.insert(key.clone(), self.path.len());
-        self.path.push(Step {
-            key,
-            variants: Rc::new(variants),
-            selected: 0,
-        });
-        Ok(0)
+        // A provisional pass can ask for [a,b] while the eventual demand
+        // needs [b,a]. Keep the branch digit for the latter, but never
+        // apply it to a different ordering or open siblings for the draft.
+        let step = match self.confirmed(&key, &variants)? {
+            Some(step) => step,
+            None => {
+                let step = Step {
+                    key: Rc::new(key),
+                    variants: Rc::new(variants),
+                    selected: 0,
+                    fixed_at: None,
+                };
+                self.bytes = self.bytes.saturating_add(step.bytes());
+                if self.bytes > MAX_QUEUE_BYTES {
+                    return Err(CoreError::Limit(MEMORY.into()));
+                }
+                step
+            }
+        };
+        let selected = step.selected;
+        self.by_key.insert(step.key.clone(), self.path.len());
+        self.path.push(step);
+        Ok(selected)
     }
+
+    fn confirmed(
+        &mut self,
+        key: &ChoiceKey,
+        variants: &Alternatives,
+    ) -> std::result::Result<Option<Step>, CoreError> {
+        let Some(step) = self.replay.get(key) else {
+            return Ok(None);
+        };
+        let position = step.fixed_at.expect("a replay step has a prefix position");
+        if position >= self.replay_end {
+            return Ok(None);
+        }
+        if *step.variants == *variants {
+            return Ok(Some(step.clone()));
+        }
+        self.replay_end = position;
+        // A later digit may have been used first. Rebuild under
+        // the shorter prefix before consuming its dependencies.
+        if self
+            .path
+            .iter()
+            .any(|entry| entry.fixed_at.is_some_and(|i| i >= position))
+        {
+            return Err(CoreError::Limit(REBUILD.into()));
+        }
+        Ok(None)
+    }
+
     pub(super) fn misses(&mut self, count: u64) {
         self.misses = self.misses.saturating_add(count);
     }
@@ -115,15 +172,23 @@ impl Trial {
     }
 }
 
-const REBUILD: &str = "physical alternatives changed";
+pub(super) const REBUILD: &str = "physical alternatives changed";
 fn step_bytes(key: &ChoiceKey) -> usize {
     key.bytes() + size_of::<Step>() * 2 + size_of::<usize>() * 10
 }
 
+impl Step {
+    fn bytes(&self) -> usize {
+        step_bytes(&self.key) + self.variants.bytes()
+    }
+
+    fn branches(&self) -> bool {
+        self.fixed_at.is_none() && self.variants.len() > 1
+    }
+}
+
 fn path_bytes(path: &[Step]) -> usize {
-    path.iter()
-        .map(|step| step_bytes(&step.key) + step.variants.bytes())
-        .sum()
+    path.iter().map(Step::bytes).sum()
 }
 
 /// Each unseen completion first differs at exactly one new decision.
@@ -137,16 +202,20 @@ struct Branches {
 }
 
 impl Branches {
-    fn new(trial: Trial) -> Self {
-        let mut pivots = (trial.fixed..trial.path.len())
-            .filter(|&i| trial.path[i].variants.len() > 1)
+    fn new(mut path: Vec<Step>) -> Self {
+        // A newly discovered supplier can precede a replayed choice.
+        // Keep every confirmed prerequisite in each child, preserving
+        // encounter order among the new choices for the usual FIFO ties.
+        path.sort_by_key(|step| step.fixed_at.unwrap_or(usize::MAX));
+        let mut pivots = (0..path.len())
+            .filter(|&i| path[i].branches())
             .collect::<Vec<_>>();
-        pivots.sort_unstable_by_key(|&i| std::cmp::Reverse((trial.path[i].variants.len(), i)));
+        pivots.sort_unstable_by_key(|&i| std::cmp::Reverse((path[i].variants.len(), i)));
         Self {
-            path: trial.path,
+            bytes: path_bytes(&path) + 2 * size_of::<Self>(),
+            path,
             pivots,
             next: 1,
-            bytes: trial.bytes + 2 * size_of::<Self>(),
         }
     }
 
@@ -174,18 +243,16 @@ struct Frontier {
 
 impl Frontier {
     fn expand(&mut self, trial: Trial) -> bool {
-        let new = trial.path[trial.fixed..]
-            .iter()
-            .filter(|s| s.variants.len() > 1)
-            .count();
+        let mut new = 0;
+        for choice in trial.path.iter().filter(|step| step.branches()) {
+            self.pending = self.pending.saturating_add(choice.variants.len() - 1);
+            new += 1;
+        }
         if new == 0 {
             return true;
         }
         self.expanded += new;
-        for choice in &trial.path[trial.fixed..] {
-            self.pending = self.pending.saturating_add(choice.variants.len() - 1);
-        }
-        let branches = Branches::new(trial);
+        let branches = Branches::new(trial.path);
         if self.bytes + branches.bytes > MAX_QUEUE_BYTES {
             return false;
         }
@@ -410,6 +477,7 @@ pub(super) fn plan(
         match outcome {
             Err(Failure::Error(CoreError::Limit(message))) if message == REBUILD => {
                 observed.misses = 0;
+                observed.restart();
                 trial = observed;
                 continue;
             }
@@ -575,6 +643,7 @@ mod tests {
             first.choose(key("dependent"), variants(2)).unwrap();
             first.path[1].selected = 1;
             let mut replay = Trial::new(first.path);
+            replay.choose(key("fixed"), variants(2)).unwrap();
             assert_eq!(
                 replay
                     .choose(key("supplier"), Alternatives::Reads(vec![1, 3]))
@@ -595,6 +664,63 @@ mod tests {
     }
 
     #[test]
+    fn replay_mismatch_withdraws_only_the_dependent_suffix_of_this_pass() {
+        let mut first = Trial::default();
+        for name in ["before", "a", "b"] {
+            first.choose(key(name), variants(2)).unwrap();
+            first.path.last_mut().unwrap().selected = 1;
+        }
+        let mut trial = Trial::new(first.path);
+        assert_eq!(
+            trial
+                .choose(key("a"), Alternatives::Reads(vec![1, 0]))
+                .unwrap(),
+            0
+        );
+        // Even when encountered out of order, previously confirmed
+        // prerequisites still apply, and inserted inputs do not move them.
+        assert_eq!(trial.choose(key("new"), variants(2)).unwrap(), 0);
+        assert_eq!(trial.choose(key("before"), variants(2)).unwrap(), 1);
+        assert_eq!(trial.choose(key("b"), variants(2)).unwrap(), 0);
+        trial.rebuild();
+        for name in ["b", "before", "a"] {
+            assert_eq!(trial.choose(key(name), variants(2)).unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn a_dependent_digit_read_first_is_retracted_without_forgetting_readers() {
+        use super::super::scope::StageInput;
+        let store = Store::memory().unwrap();
+        let stage = StageInput::Group("stage".into());
+        let measure = crate::storage::CellId::fixture("late");
+        let mut first = Trial::default();
+        first.choose(key("a"), variants(2)).unwrap();
+        first.choose(key("b"), variants(2)).unwrap();
+        first.path[1].selected = 1;
+        let attempt = Attempt::new(request(&store, 5000), Some(Trial::new(first.path)));
+        let mut passes = 0;
+        let mut seen = Vec::new();
+        let result = attempt.with_readers(|whole, late| {
+            passes += 1;
+            assert!(passes <= 4);
+            if !whole.contains(&stage) {
+                return Err(Failure::Uncovered(stage.clone()));
+            }
+            if !late.contains(&measure) {
+                return Err(Failure::LateMeasure(measure));
+            }
+            let b = attempt.choose(key("b"), variants(2))?;
+            seen.push(b);
+            let a = attempt.choose_read(key("a"), &[1, 0])?;
+            Ok((a, b))
+        });
+        assert!(matches!(result, Ok((0, 0))));
+        assert_eq!(seen, [1, 0]);
+        assert_eq!(passes, 4);
+    }
+
+    #[test]
     fn changed_prerequisite_rebuilds_the_dependent_suffix_before_pricing() {
         let store = Store::memory().unwrap();
         let mut stale = true;
@@ -608,10 +734,179 @@ mod tests {
             let supplier = attempt.choose_read(key("r"), &options)?;
             priced.push(options[supplier]);
             executable()
-        }).map_err(Failure::into_error).unwrap();
+        })
+        .map_err(Failure::into_error)
+        .unwrap();
         assert_eq!(priced, [2, 1]);
         let report = plan.search.unwrap();
-        assert_eq!((report.attempts, report.feasible, report.expanded), (3, 2, 1));
+        assert_eq!(
+            (report.attempts, report.feasible, report.expanded),
+            (3, 2, 1)
+        );
+    }
+
+    #[test]
+    fn withdrawing_a_stored_stage_retires_its_suppliers_before_ranking() {
+        let store = Store::memory().unwrap();
+        let mut builds = 0;
+        let result = plan(request(&store, 5000), |attempt| {
+            assert!(attempt.stage_stored("group", "totals", "buyers")?);
+            attempt.choose_read(key("totals"), &[4, 5])?;
+            attempt.rebuild();
+            builds += 1;
+            executable()
+        })
+        .map_err(Failure::into_error)
+        .unwrap();
+        assert_eq!(builds, 1);
+        let report = result.search.unwrap();
+        assert_eq!(report.status, SearchStatus::Optimal);
+        assert_eq!(
+            (
+                report.attempts,
+                report.feasible,
+                report.expanded,
+                report.pending
+            ),
+            (1, 1, 0, 0)
+        );
+        assert!(report.runner_up.is_none());
+    }
+
+    #[test]
+    fn a_replayed_choice_requires_confirmation_after_every_rebuild() {
+        let store = Store::memory().unwrap();
+        let mut first = Trial::default();
+        first.choose(key("withdrawn"), variants(2)).unwrap();
+        first.path[0].selected = 1;
+        let attempt = Attempt::new(request(&store, 5000), Some(Trial::new(first.path)));
+        assert_eq!(attempt.choose(key("withdrawn"), variants(2)).unwrap(), 1);
+        attempt.rebuild();
+        attempt.choose(key("active"), variants(2)).unwrap();
+        let trial = attempt.into_trial();
+        assert_eq!(trial.path.len(), 1);
+        assert_eq!(*trial.path[0].key, key("active"));
+        let mut frontier = Frontier::default();
+        assert!(frontier.expand(trial));
+        let mut next = frontier.next().unwrap();
+        assert_eq!(next.choose(key("active"), variants(2)).unwrap(), 1);
+        assert_eq!(next.choose(key("withdrawn"), variants(2)).unwrap(), 0);
+    }
+
+    #[test]
+    fn cancellation_between_reader_passes_stops_before_another_choice() {
+        let store = Store::memory().unwrap();
+        let attempt = Attempt::new(request(&store, 5000), Some(Trial::default()));
+        let mut passes = 0;
+        let result = interrupt::cancel_after(0, || {
+            attempt.with_readers::<()>(|_, _| {
+                passes += 1;
+                Err(Failure::LateMeasure(crate::storage::CellId::fixture(
+                    "late",
+                )))
+            })
+        });
+        assert_eq!(passes, 1);
+        assert!(
+            matches!(result,Err(Failure::Error(CoreError::Limit(message))) if message==interrupt::CANCELLED)
+        );
+    }
+
+    #[test]
+    fn reordered_suppliers_replay_only_after_the_reader_is_covered() {
+        use super::super::scope::StageInput;
+        let store = Store::memory().unwrap();
+        let stage = StageInput::Group("by buyer".into());
+        let mut priced = Vec::new();
+        let mut builds = 0;
+        let result = plan(request(&store, 5000), |attempt| {
+            attempt.with_readers(|whole, _| {
+                builds += 1;
+                assert!(builds <= 4, "a provisional ordering caused another restart");
+                if !whole.contains(&stage) {
+                    assert_eq!(attempt.choose_read(key("r"), &[1, 2])?, 0);
+                    return Err(Failure::Uncovered(stage.clone()));
+                }
+                let options = [2, 1];
+                let digit = attempt.choose_read(key("r"), &options)?;
+                priced.push(options[digit]);
+                executable()
+            })
+        })
+        .map_err(Failure::into_error)
+        .unwrap();
+        assert_eq!(builds, 4);
+        assert_eq!(priced, [2, 1]);
+        let report = result.search.unwrap();
+        assert_eq!(report.status, SearchStatus::Optimal);
+        assert_eq!(
+            (
+                report.attempts,
+                report.feasible,
+                report.expanded,
+                report.pending
+            ),
+            (2, 2, 1, 0)
+        );
+        assert!(report.runner_up.is_some());
+    }
+
+    #[test]
+    fn reversed_provisional_visits_do_not_reopen_the_same_branch() {
+        use super::super::scope::StageInput;
+        let store = Store::memory().unwrap();
+        let stage = StageInput::Group("by buyer".into());
+        let mut priced = BTreeSet::new();
+        let result = plan(request(&store, 5000), |attempt| {
+            attempt.with_readers(|whole, _| {
+                if !whole.contains(&stage) {
+                    let b = attempt.choose_read(key("b"), &[3, 4])?;
+                    attempt.choose_read(key("a"), &[1, 2])?;
+                    // Any incompatible consumed digit must have been retried.
+                    assert_eq!(b, 0);
+                    return Err(Failure::Uncovered(stage.clone()));
+                }
+                let a = attempt.choose_read(key("a"), &[2, 1])?;
+                let b = attempt.choose_read(key("b"), &[3, 4])?;
+                assert!(priced.insert((a, b)));
+                executable()
+            })
+        })
+        .map_err(Failure::into_error)
+        .unwrap();
+        assert_eq!(priced, BTreeSet::from([(0, 0), (0, 1), (1, 0), (1, 1)]));
+        let report = result.search.unwrap();
+        assert_eq!(
+            (
+                report.attempts,
+                report.feasible,
+                report.expanded,
+                report.pending
+            ),
+            (4, 4, 3, 0)
+        );
+    }
+
+    #[test]
+    fn newly_opened_inputs_keep_the_confirmed_branch_digit() {
+        let store = Store::memory().unwrap();
+        let mut priced = Vec::new();
+        plan(request(&store, 5000), |attempt| {
+            let digit = attempt.choose_read(key("r"), &[1, 2])?;
+            attempt.rebuild();
+            if digit == 1 {
+                let input = attempt.choose_read(key("input"), &[3, 4])?;
+                assert_eq!(attempt.choose_read(key("r"), &[1, 2])?, 1);
+                priced.push((digit, Some(input)));
+            } else {
+                assert_eq!(attempt.choose_read(key("r"), &[1, 2])?, 0);
+                priced.push((digit, None));
+            }
+            executable()
+        })
+        .map_err(Failure::into_error)
+        .unwrap();
+        assert_eq!(priced, [(0, None), (1, Some(0)), (1, Some(1))]);
     }
 
     #[test]

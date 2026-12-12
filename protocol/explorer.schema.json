@@ -3706,6 +3706,33 @@
       ],
       "additionalProperties": false
     },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "database": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "population": {
+          "type": "string"
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "database",
+        "table",
+        "population",
+        "prerequisites"
+      ],
+      "additionalProperties": false
+    },
     "StatisticsManifest": {
       "type": "object",
       "properties": {
@@ -3763,6 +3790,12 @@
               "parent"
             ],
             "additionalProperties": false
+          }
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Coverage"
           }
         }
       },

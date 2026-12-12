@@ -667,3 +667,5 @@ return Item
     assert!(measured("archive.json", "v1"));
     assert!(!measured("archive.json", "v2"));
 }
+
+mod paid_coverage;

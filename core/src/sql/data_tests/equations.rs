@@ -8,8 +8,8 @@ use super::{
 use crate::{
     data_tests::{batch::Batch, equations::AllowedInputs},
     recoverability::{self, Build, Recipe},
-    semantic_plan::subject::{term, Term},
     semantic_plan::domains::Domain,
+    semantic_plan::subject::{term, Term},
     statistics::{CheckKind, CounterSource, Evidence, ObservationKey, Origin, Subset},
     storage::bindings::equations::Equation,
     storage::ReadCells,
@@ -30,10 +30,16 @@ pub(super) fn independent(
     store: &Store,
     relation: &TestRelation<'_>,
     rows: &mut TestRows<'_, '_>,
-    metric: CellId,
-) -> Result<Option<CellId>> {
+    metrics: &[CellId],
+) -> Result<Option<Vec<CellId>>> {
     let slots = scalar_inputs(relation)?;
-    reconstruct(store, rows, &slots, AllowedInputs::IndependentTable, metric)
+    reconstruct(
+        store,
+        rows,
+        &slots,
+        AllowedInputs::IndependentTable,
+        metrics,
+    )
 }
 
 fn reconstruct(
@@ -41,25 +47,37 @@ fn reconstruct(
     rows: &mut TestRows<'_, '_>,
     slots: &[&Equation],
     allowed: AllowedInputs<'_>,
-    metric: CellId,
-) -> Result<Option<CellId>> {
-    let target = term(&metric, &mut store.fetch())?;
+    metrics: &[CellId],
+) -> Result<Option<Vec<CellId>>> {
     // A selected member can wrap a published scalar formula. Only unwrap
     // when the term preserved the direct application (no membership guard).
-    let body = match target {
-        Term::Other { cell, .. } => cell,
-        _ => metric,
-    };
+    let bodies = metrics
+        .iter()
+        .map(|metric| {
+            Ok(match term(metric, &mut store.fetch())? {
+                Term::Other { cell, .. } => cell,
+                _ => *metric,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
     let candidates = slots.iter().copied().filter(|slot| allowed.allows(slot));
-    let Some(value) = rows.rewrite(candidates, &[body])?.pop().flatten() else {
+    let Some(values) = rows
+        .rewrite(candidates, &bodies)?
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+    else {
         return Ok(None);
     };
     // Check the final implementation as well. A nested inverse, arithmetic
     // step or discriminator must not read any of the excluded columns.
-    if !allowed.disjoint(&inputs(rows, &[value])) {
+    if !allowed.disjoint(&inputs(rows, &values)) {
         return Ok(None);
     }
-    on_read(rows, value).map(Some)
+    values
+        .into_iter()
+        .map(|value| on_read(rows, value))
+        .collect::<Result<_>>()
+        .map(Some)
 }
 
 // A full binding may store a constant. It still compares once per fact.
@@ -386,7 +404,9 @@ pub(super) fn append(
     let mut observations = Vec::new();
     for equation in &relation.equations {
         let inverse = recoverability::explicit(&equation.term, &mut store.fetch())?;
-        let forward = inverse.as_ref().map_or(equation.target, |rule| rule.forward);
+        let forward = inverse
+            .as_ref()
+            .map_or(equation.target, |rule| rule.forward);
         let mut check = equation.check(
             store,
             relation,
@@ -405,18 +425,24 @@ pub(super) fn append(
             .and_then(|value| on_read(rows, value))
         {
             Ok(value) => value,
-            Err(error) if !error.invalidates_command() => {
+            Err(error) => {
                 check.evidence = Evidence::NoEvidence {
-                    reason: error.to_string(),
+                    reason: error.data_test_reason()?,
                 };
                 batch.add_check(check);
                 continue;
             }
-            Err(error) => return Err(error),
         };
         result_checks(store, relation, rows, summary, equation, actual)?;
         let independent = |rows: &mut TestRows<'_, '_>, metric| {
-            reconstruct(store, rows, &slots, AllowedInputs::Except(equation), metric)
+            reconstruct(
+                store,
+                rows,
+                &slots,
+                AllowedInputs::Except(equation),
+                &[metric],
+            )
+            .map(|values| values.and_then(|mut values| values.pop()))
         };
         let compare = |rows: &mut TestRows<'_, '_>,
                        left,
@@ -451,13 +477,12 @@ pub(super) fn append(
                 }
             }
             Ok(None) => batch.add_check(check),
-            Err(error) if !error.invalidates_command() => {
+            Err(error) => {
                 check.evidence = Evidence::NoEvidence {
-                    reason: error.to_string(),
+                    reason: error.data_test_reason()?,
                 };
                 batch.add_check(check);
             }
-            Err(error) => return Err(error),
         }
         if let Some(inverse) = inverse {
             let mut check = equation.check(
@@ -487,13 +512,12 @@ pub(super) fn append(
                     vec![("actual".into(), decoded), ("expected".into(), expected)],
                 ),
                 Ok(None) => batch.add_check(check),
-                Err(error) if !error.invalidates_command() => {
+                Err(error) => {
                     check.evidence = Evidence::NoEvidence {
-                        reason: error.to_string(),
+                        reason: error.data_test_reason()?,
                     };
                     batch.add_check(check);
                 }
-                Err(error) => return Err(error),
             }
         }
     }

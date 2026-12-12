@@ -189,9 +189,7 @@ fn compile_attempt(
     // served: the query is planned again with that stage whole. Each retry
     // makes one more stage whole or adds a previously unseen measure.
     let View { root, columns, .. } = *view;
-    let mut whole = HashSet::new();
-    let mut late = std::collections::BTreeSet::new();
-    loop {
+    attempt.with_readers(|whole, late| {
         // Share the projection's immutable cells. Synthetic reader conditions
         // belong to this attempt, including when a stage becomes whole.
         let temporary = &mut projection.clone();
@@ -202,7 +200,7 @@ fn compile_attempt(
         // An unsupported optional proof can fall back to the full input. Keep
         // resource, cancellation and engine failures visible to the request.
         let (reader_conditions, demand) = match conditions::collect(
-            attempt, temporary, &mut evaluator, root, columns, formulas, &whole, &late,
+            attempt, temporary, &mut evaluator, root, columns, formulas, whole, late,
         ) {
             Ok(collected) => collected,
             Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
@@ -219,18 +217,8 @@ fn compile_attempt(
             attempt.recoveries.borrow_mut().probe(&decisions);
         }
         drop(choice_phase);
-        match plan(attempt, temporary, formulas, &reader_conditions, &decisions, view, display_error.clone()) {
-            Err(Failure::LateMeasure(cell)) if late.insert(cell) => {
-                attempt.rebuild();
-                crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
-            }
-            Err(Failure::Uncovered(stage)) if whole.insert(stage.clone()) => {
-                attempt.rebuild();
-                crate::interrupt::count_work(crate::interrupt::WorkKind::ReaderConditionMisses);
-            }
-            result => return result,
-        }
-    }
+        plan(attempt, temporary, formulas, &reader_conditions, &decisions, view, display_error.clone())
+    })
 }
 
 /// The request a view is planned for.

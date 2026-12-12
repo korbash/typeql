@@ -14,7 +14,10 @@ use std::collections::BTreeMap;
 pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<(), CoreError> {
     for (binding, record, cause) in store.bindings_with_causes(BindingKind::Table)? {
         // The ordinary registry already reports rejected declarations.
-        if cause.is_some() {
+        if let Some(cause) = cause {
+            if cause.invalidates_data_test() {
+                return Err(cause);
+            }
             continue;
         }
         let Contract::Representation(table) = record.contract else {
@@ -50,6 +53,7 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<(), CoreError> 
             } else {
                 match PhysicalType::logical(&dtype) {
                     Ok(ty) => ty.projection(),
+                    Err(cause) if cause.invalidates_data_test() => return Err(cause),
                     Err(_) if dtype.storage_kind()? == crate::storage_kind::StorageKind::Record => {
                         "unknown"
                     }

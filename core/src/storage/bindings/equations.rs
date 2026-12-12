@@ -29,16 +29,16 @@ impl Equation {
     /// A similarly named metric on another receiver is not interchangeable.
     pub(crate) fn reference_key(&self, store: &Store) -> Result<Option<Reference<'_>>> {
         let Term::Apply {
-            function,
             selected,
             domain: Some(domain),
             receiver,
+            ..
         } = &self.term
         else {
             return Ok(None);
         };
         Ok(store.invertibility(selected)?.map(|_| Reference {
-            key: function,
+            key: *selected,
             domain: *domain,
             receiver,
         }))
@@ -46,16 +46,16 @@ impl Equation {
 }
 
 pub(crate) struct Reference<'a> {
-    pub key: &'a Term,
+    pub key: CellId,
     pub domain: CellId,
     receiver: &'a Term,
 }
 
 impl Reference<'_> {
     /// The value a lookup by this exact key can supply.
-    pub(crate) fn projected<'a>(&self, wanted: &'a Term) -> Option<&'a Term> {
+    pub(crate) fn projected(&self, wanted: &Term) -> Option<(CellId, CellId)> {
         let Term::Apply {
-            function,
+            selected,
             domain: Some(domain),
             receiver,
             ..
@@ -63,7 +63,8 @@ impl Reference<'_> {
         else {
             return None;
         };
-        (*domain == self.domain && receiver.as_ref() == self.receiver).then_some(function.as_ref())
+        (*domain == self.domain && receiver.as_ref() == self.receiver)
+            .then_some((self.key, *selected))
     }
 }
 
@@ -209,11 +210,11 @@ fn shared_expression_inputs_do_not_provide_independent_evidence() {
 fn projected_value_requires_the_same_receiver_and_declaration_domain() {
     use std::sync::Arc;
     let receiver = Term::Leaf(CellId::fixture("buyer"));
-    let key = Term::Leaf(CellId::fixture("id"));
+    let key = CellId::fixture("id");
     let domain = CellId::fixture("User");
     let reference = Reference {
         receiver: &receiver,
-        key: &key,
+        key,
         domain,
     };
     let projection = |receiver, domain| Term::Apply {
@@ -222,9 +223,10 @@ fn projected_value_requires_the_same_receiver_and_declaration_domain() {
         domain: Some(domain),
         receiver: Arc::new(receiver),
     };
-    assert!(reference
-        .projected(&projection(receiver.clone(), domain))
-        .is_some());
+    assert_eq!(
+        reference.projected(&projection(receiver.clone(), domain)),
+        Some((key, CellId::fixture("country")))
+    );
     assert!(reference
         .projected(&projection(Term::Leaf(CellId::fixture("seller")), domain))
         .is_none());

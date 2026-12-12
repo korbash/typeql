@@ -23,7 +23,7 @@ pub(in crate::storage) struct Reads {
 }
 
 impl Store {
-    fn read_observation(&self, key: &ObservationKey) -> Option<&Observation> {
+    pub(crate) fn read_observation(&self, key: &ObservationKey) -> Option<&Observation> {
         let value = self.query_cost.as_ref()?.observation(key);
         if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
             if !reads.observations.contains_key(key) {

@@ -110,31 +110,34 @@ fn record(
     let id = fingerprint(&("derived", kind, table.binding, slot, &inputs))?;
     let evidence = match comparison {
         Ok(query) => {
-            batch.add_job(Job {
-                id: format!("derived-{id}"),
-                sql: query.summary,
-                parameters: vec![],
-                inputs,
-                columns: vec![Counter {
-                    column: "C0".into(),
-                    source: CounterSource::Violations {
-                        checks: vec![id.clone()],
-                    },
-                }],
-            });
-            Evidence::Sql {
-                sql: query.violations,
-                parameters: vec![],
-            }
+            let shared = if slot.is_none() && kind == CheckKind::Subset && query.direct {
+                batch.share_subset(&inputs, &id)
+            } else {
+                None
+            };
+            shared.unwrap_or_else(|| add_comparison(batch, &id, inputs, query))
         }
-        Err(error @ CoreError::Read(crate::ReadFailure::SqlPlannerDefect { .. })) => {
-            return Err(error)
-        }
-        Err(error) if error.invalidates_command() => return Err(error),
         Err(error) => Evidence::NoEvidence {
-            reason: format!("Не удалось независимо пересчитать данные ({error})"),
+            reason: format!(
+                "Не удалось независимо пересчитать данные ({})",
+                error.data_test_reason()?
+            ),
         },
     };
+    // A nominal source can itself store measures, which also trigger
+    // this pass. It does not need a second nominal source to enumerate it.
+    if slot.is_none()
+        && (kind != CheckKind::Coverage
+            || matches!(evidence, Evidence::Sql { .. })
+            || source::for_cell(
+                &table.representation.domain.cell(store)?,
+                &mut store.fetch(),
+            )?
+            .nominal_domain()
+            .is_none())
+    {
+        batch.coverage(store, table, &id, &evidence)?;
+    }
     let guarantee = match slot {
         Some((name, _)) => format!("{}.{name} совпадает с пересчётом по исходным фактам на однозначно сопоставленных ключах", table.representation.name),
         None if table.representation.optional => format!("{} содержит только факты исходного множества, без повторов", table.representation.name),
@@ -154,6 +157,30 @@ fn record(
         evidence,
     });
     Ok(())
+}
+
+fn add_comparison(
+    batch: &mut Batch,
+    id: &str,
+    inputs: BTreeMap<String, String>,
+    query: sql::Comparison,
+) -> Evidence {
+    batch.add_job(Job {
+        id: format!("derived-{id}"),
+        sql: query.summary,
+        parameters: vec![],
+        inputs,
+        columns: vec![Counter {
+            column: "C0".into(),
+            source: CounterSource::Violations {
+                checks: vec![id.into()],
+            },
+        }],
+    });
+    Evidence::Sql {
+        sql: query.violations,
+        parameters: vec![],
+    }
 }
 
 pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
@@ -245,4 +272,19 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn derived_data_test_failures() -> Result<()> {
+    super::failures::check_record(|store, rows, batch, error| {
+        record(
+            store,
+            batch,
+            &rows,
+            &BTreeMap::new(),
+            None,
+            CheckKind::Image,
+            Err(error),
+        )
+    })
 }

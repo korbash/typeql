@@ -117,6 +117,7 @@ fn fixture() -> (StatisticsManifest, CompletedRun, AcceptanceContext) {
             ),
             job("keys", vec![violations("duplicates")]),
         ],
+        coverage: vec![],
         subsets: vec![Subset {
             child: logical("paid"),
             parent: logical("all"),
@@ -565,6 +566,119 @@ fn planning_rechecks_new_subset_constraints_and_preserves_old_rejections() {
         assert_eq!(snapshot.get(&logical("paid")), None);
         assert_eq!(snapshot.get(&logical("all")), None);
         assert_eq!(snapshot.get(&physical()), Some(5));
+    }
+}
+
+fn coverage(check: &str) -> Coverage {
+    Coverage {
+        database: "fixture".into(),
+        table: "deals".into(),
+        population: "paid".into(),
+        prerequisites: vec![check.into()],
+    }
+}
+
+#[test]
+fn failed_coverage_keeps_scan_cost_and_independent_logical_measurements() {
+    let (mut manifest, mut run, context) = fixture();
+    manifest.checks[1].kind = CheckKind::Subset;
+    manifest.checks[1].unit = Unit::Keys;
+    manifest.coverage.push(coverage("status"));
+    // A passing comparison on the same address cannot override a failure.
+    manifest.checks[0].kind = CheckKind::Coverage;
+    manifest.checks[0].unit = Unit::Keys;
+    manifest.coverage.push(coverage("missing"));
+    // The failed summary reports one row. An independent source counts two facts.
+    let other = ObservationKey::Physical {
+        database: "fixture".into(),
+        table: "other".into(),
+    };
+    let mut independent = job(
+        "other",
+        vec![
+            violations("independent"),
+            observation("paid", logical("paid"), &["independent"]),
+            observation("rows", other.clone(), &[]),
+        ],
+    );
+    independent.inputs = BTreeMap::from([("fixture.other".into(), "reference".into())]);
+    run.results[0] = answer(&manifest.jobs[0], &[1, 0, 1, 0, 2, 1]);
+    run.results.push(answer(&independent, &[0, 2, 3]));
+    manifest.checks.push(check("independent"));
+    manifest.jobs.push(independent);
+    manifest.jobs.reverse();
+    let report = manifest.accept(&run, &context);
+    assert!(report.rejection.is_none());
+    assert!(report.observations.iter().any(|item| {
+        item.key == logical("paid")
+            && item.rejection
+                == Some(Rejection::Prerequisite {
+                    check: "status".into(),
+                })
+    }));
+    for snapshot in [
+        report.snapshot,
+        manifest.planning_snapshot(&manifest, &run, &context),
+    ] {
+        assert_eq!(snapshot.get(&logical("paid")), Some(2));
+        let rows = snapshot.observation(&physical()).unwrap();
+        assert_eq!(rows.value, 1);
+        assert!(!rows.bounds("paid"));
+        assert!(rows.bounds("all"));
+        assert!(snapshot.observation(&other).unwrap().bounds("paid"));
+    }
+}
+
+#[test]
+fn archived_rows_need_current_coverage_even_without_logical_counters() {
+    let (mut original, mut run, context) = fixture();
+    let rows = &mut original.jobs[0];
+    rows.columns.truncate(4);
+    let CounterSource::Observation { origin, .. } = &mut rows.columns[0].source else {
+        unreachable!()
+    };
+    *origin = Origin::FullCount;
+    run.results[0] = answer(rows, &[1, 0, 0, 0]);
+    original.checks[3].kind = CheckKind::Image;
+    original.checks[3].unit = Unit::Keys;
+    // A previous envelope may have no coverage field at all.
+    let original: StatisticsManifest =
+        rmp_serde::from_slice(&rmp_serde::to_vec_named(&original).unwrap()).unwrap();
+    let mut current = original.clone();
+    current.coverage.push(coverage("duplicates"));
+    let usable = |snapshot: StatisticsSnapshot| {
+        assert_eq!(snapshot.get(&physical()), Some(1));
+        snapshot.observation(&physical()).unwrap().bounds("paid")
+    };
+    let reused = |manifest: &StatisticsManifest| {
+        usable(manifest.planning_snapshot(&original, &run, &context))
+    };
+    assert!(reused(&current));
+    current.jobs[1].sql.push_str(" changed");
+    assert!(!reused(&current));
+    current.jobs[0].sql.push_str(" new summary");
+    assert!(!reused(&current));
+    current.jobs.pop();
+    current.checks[3].evidence = Evidence::NoEvidence {
+        reason: "missing reference".into(),
+    };
+    assert!(!reused(&current));
+    let mut raw = run.clone();
+    raw.results = vec![answer(&current.jobs[0], &[1, 0, 0, 0])];
+    assert!(!usable(current.accept(&raw, &context).snapshot));
+    current.coverage.clear();
+    assert!(reused(&current));
+}
+
+#[test]
+fn coverage_requires_existing_population_checks() {
+    let (mut manifest, run, context) = fixture();
+    for name in ["unknown", "status", "duplicates"] {
+        manifest.coverage = vec![coverage(name)];
+        assert!(matches!(
+            manifest.accept(&run, &context).rejection,
+            Some(Rejection::InvalidManifest { .. })
+        ));
     }
 }
 

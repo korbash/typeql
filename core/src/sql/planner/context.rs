@@ -2,11 +2,17 @@
 //! Only the trial's replay prefix crosses a physical branch boundary.
 use super::{
     materializations::{Mode, Want},
+    scope::StageInput,
     search::{self, Trial},
-    QueryRecoveries, Store,
+    Failure, QueryRecoveries, Store,
 };
 use crate::{storage::CellId, CoreError};
-use std::{cell::RefCell, cmp::Ordering, time::Instant};
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::{BTreeSet, HashSet},
+    time::Instant,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Request<'a> {
@@ -61,6 +67,53 @@ impl<'a> Attempt<'a> {
     pub fn into_trial(self) -> Trial {
         self.trial.unwrap().into_inner()
     }
+    pub(super) fn rebuild(&self) {
+        self.recoveries.borrow_mut().rebuild();
+        if let Some(trial) = &self.trial {
+            trial.borrow_mut().rebuild();
+        }
+    }
+
+    /// The branch keeps newly discovered readers across passes. Each
+    /// translation starts from fresh demand and must confirm its choices.
+    pub(super) fn with_readers<T>(
+        &self,
+        mut build: impl FnMut(&HashSet<StageInput>, &BTreeSet<CellId>) -> super::Result<T>,
+    ) -> super::Result<T> {
+        use crate::interrupt::{self, WorkKind};
+
+        let mut whole = HashSet::new();
+        let mut late = BTreeSet::new();
+        loop {
+            let miss = match build(&whole, &late) {
+                // A replayed prerequisite changed after a dependent choice
+                // was consumed. Retain the reader facts and shortened prefix.
+                Err(Failure::Error(CoreError::Limit(message)))
+                    if message == search::REBUILD && self.trial.is_some() =>
+                {
+                    interrupt::check()?;
+                    self.recoveries.borrow_mut().rebuild();
+                    self.trial
+                        .as_ref()
+                        .expect("costed replay")
+                        .borrow_mut()
+                        .restart();
+                    continue;
+                }
+                Err(Failure::LateMeasure(cell)) if late.insert(cell) => {
+                    WorkKind::MaterializationMisses
+                }
+                Err(Failure::Uncovered(stage)) if whole.insert(stage.clone()) => {
+                    WorkKind::ReaderConditionMisses
+                }
+                result => return result,
+            };
+            interrupt::count_work(miss);
+            interrupt::check()?;
+            self.rebuild();
+        }
+    }
+
     pub fn misses(&self, count: u64) {
         if let Some(trial) = &self.trial {
             trial.borrow_mut().misses(count);

@@ -18,6 +18,8 @@ mod crosschecks;
 mod derived;
 pub(crate) mod equations;
 mod evidence;
+#[cfg(test)]
+pub(crate) mod failures;
 
 type Result<T> = std::result::Result<T, CoreError>;
 
@@ -110,7 +112,7 @@ pub(crate) fn data_tests(store: &Store) -> Result<Vec<DataTest>> {
             None => table_tests(store, &key, &representation, &mut tests, None)?,
             // An invalid table is listed with its cause, as `typeql schema`
             // lists it: its tests have no query.
-            Some(cause) if cause.invalidates_command() => return Err(cause),
+            Some(cause) if cause.invalidates_data_test() => return Err(cause),
             Some(cause) => tests.push(invalid_table(store, &key, &representation, cause)?),
         }
     }
@@ -470,7 +472,7 @@ fn table_tests(
                     subject: Option<String>,
                     mut premises: Vec<String>,
                     description: String,
-                    query: std::result::Result<TestQuery, String>| {
+                    query: std::result::Result<TestQuery, String>| -> Result<()> {
         premises.extend(row_premises.iter().cloned());
         let id = match column {
             Some(column) => format!("{check}:{name}:{column}"),
@@ -519,8 +521,7 @@ fn table_tests(
                     test.outcome = NO_EVIDENCE.into();
                     test.reason = Some(reason);
                 }
-                Err(error) if error.invalidates_command() => return Err(error),
-                Err(error) => test.error = Some(error.to_string()),
+                Err(error) => test.error = Some(error.data_test_reason()?),
             },
         }
         if let Some(batch) = batch.as_deref_mut() {

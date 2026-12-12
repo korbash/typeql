@@ -14,6 +14,7 @@ use typeql_core::{interrupt, CoreError, PublishedModel};
 
 #[path = "cost_profile.rs"]
 mod cost_profile;
+mod country_checks;
 mod type_inference;
 mod without_users;
 

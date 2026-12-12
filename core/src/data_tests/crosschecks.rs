@@ -7,6 +7,7 @@ use super::{
 };
 use crate::semantic_plan::subject::Term;
 use crate::sql::data_tests::crosschecks::{self as sql, Comparison};
+use crate::sql::planner::QueryRecoveries;
 use crate::statistics::{Check, CheckKind, Counter, CounterSource, Evidence, Job, Unit};
 use crate::storage::bindings::{
     constraints::ReadConstraint,
@@ -62,10 +63,6 @@ impl<'a> Table<'a> {
         &self.rows.representation.name
     }
 
-    fn slot(&self, wanted: &Term) -> Option<&Equation> {
-        self.rows.equations.iter().find(|s| &s.term == wanted)
-    }
-
     fn is_key(&self, slot: &Equation) -> bool {
         self.key
             .as_ref()
@@ -78,6 +75,31 @@ impl<'a> Table<'a> {
             && self.key.is_some()
             && self.key == other.key
             && (self.domain == other.domain || self.base == other.domain)
+    }
+
+    // A single unguarded column for each primitive property leaves only
+    // one way to read a predicate and its key. A stored predicate, a
+    // second implementation of a property or an inverse may disagree on
+    // bad data, in which case retain both independent computations.
+    fn direct_properties(&self, store: &Store) -> bool {
+        if !self.rows.conditions.is_empty() || !self.filters.is_empty() {
+            return false;
+        }
+        let mut properties = std::collections::BTreeSet::new();
+        for equation in &self.rows.equations {
+            let Term::Leaf(cell) = &equation.term else {
+                return false;
+            };
+            if equation.column.is_none()
+                || !properties.insert(*cell)
+                || !store.cell(cell).is_some_and(|field| {
+                    matches!(field.formula.operation, Operation::SourceField { .. })
+                })
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -125,6 +147,19 @@ impl Claim<'_> {
         );
         let evidence = match query {
             Ok((sql, summary)) => {
+                // can_compare established identity of the complete key
+                // (including role paths) and of the filter's input domain.
+                if let [other] = partners {
+                    if self.slot.is_none()
+                        && self.kind == CheckKind::Subset
+                        && !self.actual.rows.representation.optional
+                        && self.actual.domain != other.domain
+                        && !self.actual.filters.is_empty()
+                        && other.direct_properties(store)
+                    {
+                        batch.direct_subset(&inputs);
+                    }
+                }
                 batch.add_job(Job {
                     id: format!("cross-{id}"),
                     sql: summary,
@@ -142,10 +177,8 @@ impl Claim<'_> {
                     parameters: vec![],
                 }
             }
-            Err(error) if error.invalidates_command() => return Err(error),
-            Err(CoreError::UnavailableReference(reason)) => Evidence::NoEvidence { reason },
             Err(error) => Evidence::NoEvidence {
-                reason: error.to_string(),
+                reason: error.data_test_reason()?,
             },
         };
         let unit = match self.kind {
@@ -153,6 +186,16 @@ impl Claim<'_> {
             CheckKind::StoredFormula => Unit::Facts,
             _ => Unit::Keys,
         };
+        if self.slot.is_none() && !self.actual.rows.representation.optional {
+            if let [other] = partners {
+                batch.coverage(store, &self.actual.rows, &id, &evidence)?;
+                // Equal, complete populations are checked once for both
+                // publications. A strict subset cannot disprove its base.
+                if self.actual.domain == other.domain {
+                    batch.coverage(store, &other.rows, &id, &evidence)?;
+                }
+            }
+        }
         batch.add_check(Check {
             id,
             kind: self.kind,
@@ -192,6 +235,7 @@ fn references(
             purpose: "непустая ссылка принадлежит образу выбранного ключа",
         };
         let mut found = false;
+        let mut unavailable = None;
         for target in tables {
             if target.domain != reference.domain
                 || target.rows.representation.optional
@@ -199,9 +243,7 @@ fn references(
             {
                 continue;
             }
-            let Some(key) = target.slot(reference.key) else {
-                continue;
-            };
+
             let query = sql::compile(
                 store,
                 &actual.rows,
@@ -209,17 +251,28 @@ fn references(
                 &[],
                 Comparison::Reference {
                     probe: &slot.label,
-                    target_key: &key.label,
+                    target_key: reference.key,
                 },
             );
-            check.record(store, batch, &[target], query)?;
-            found = true;
+            match query {
+                Ok(plan) => {
+                    check.record(store, batch, &[target], Ok(plan))?;
+                    found = true;
+                }
+                Err(error) if error.invalidates_data_test() => return Err(error),
+                Err(error) => unavailable = Some(error),
+            }
         }
         if !found {
-            check.missing(
+            check.record(
                 store,
                 batch,
-                "нет независимого полного перечисления образа выбранного ключа",
+                &[],
+                Err(unavailable.unwrap_or_else(|| {
+                    CoreError::UnavailableReference(
+                        "нет независимого полного перечисления образа выбранного ключа".into(),
+                    )
+                })),
             )?;
         }
     }
@@ -249,6 +302,7 @@ fn compare(
     };
     let mut matched = false;
     let mut checked = std::collections::BTreeSet::new();
+    let mut unavailable = BTreeMap::new();
     for other in tables.iter().filter(|other| actual.can_compare(other)) {
         matched = true;
         let same = actual.domain == other.domain;
@@ -280,64 +334,48 @@ fn compare(
                 kind: CheckKind::StoredFormula,
                 purpose: "значение совпадает с независимым вычислением",
             };
-            if let Some(expected) = other.slot(&slot.term) {
+            if symmetric && other.rows.equations.iter().any(|eq| eq.term == slot.term) {
                 checked.insert(&slot.label);
-                if !symmetric {
-                    let query = sql::compile(
+                continue;
+            }
+            let allowed = tables
+                .iter()
+                .filter(|target| {
+                    !target.rows.representation.optional
+                        && actual.independent(target)
+                        && other.independent(target)
+                })
+                .map(|target| (target.domain, target));
+            let plans = QueryRecoveries::reference_value(
+                store,
+                &other.rows.equations,
+                slot,
+                allowed,
+                |probe, link| {
+                    sql::compile(
                         store,
                         &actual.rows,
                         &other.rows,
                         filters,
                         Comparison::Stored {
-                            slot: &slot.label,
-                            expected_slot: &expected.label,
-                            lookup: None,
+                            slot,
+                            expected_slot: probe.map(|eq| eq.label.as_str()),
+                            lookup: link.map(|(target, key, value)| (&target.rows, key, value)),
                         },
-                    );
-                    claim.record(store, batch, &[other], query)?;
-                }
-                continue;
-            }
-            if !matches!(&slot.term, Term::Apply { .. }) {
-                continue;
-            }
-            for probe in &other.rows.equations {
-                let Some(reference) = probe.reference_key(store)? else {
-                    continue;
-                };
-                let Some(function) = reference.projected(&slot.term) else {
-                    continue;
-                };
-                for target in tables {
-                    if target.domain != reference.domain
-                        || target.rows.representation.optional
-                        || !actual.independent(target)
-                        || !other.independent(target)
-                    {
-                        continue;
+                    )
+                },
+            );
+            match plans {
+                Ok(plans) => {
+                    for (target, plan) in plans {
+                        let partners = std::iter::once(other).chain(target).collect::<Vec<_>>();
+                        claim.record(store, batch, &partners, Ok(plan))?;
+                        checked.insert(&slot.label);
                     }
-                    let (Some(id), Some(value)) =
-                        (target.slot(reference.key), target.slot(function))
-                    else {
-                        continue;
-                    };
-                    let query = sql::compile(
-                        store,
-                        &actual.rows,
-                        &other.rows,
-                        filters,
-                        Comparison::Stored {
-                            slot: &slot.label,
-                            expected_slot: &probe.label,
-                            lookup: Some((&target.rows, &id.label, &value.label)),
-                        },
-                    );
-                    claim.record(store, batch, &[other, target], query)?;
-                    checked.insert(&slot.label);
-                    break;
                 }
-                if checked.contains(&slot.label) {
-                    break;
+                Err(error) if error.invalidates_data_test() => return Err(error),
+                Err(error) => {
+                    unavailable.insert(&slot.label, error);
                 }
             }
         }
@@ -353,17 +391,26 @@ fn compare(
         if checked.contains(&slot.label) || actual.is_key(slot) {
             continue;
         }
-        if matches!(&slot.term, Term::Apply { .. }) && slot.reference_key(store)?.is_none() {
+        if unavailable.contains_key(&slot.label)
+            || (!matched
+                && matches!(&slot.term, Term::Apply { .. })
+                && slot.reference_key(store)?.is_none())
+        {
             Claim {
                 actual,
                 slot: Some(slot),
                 kind: CheckKind::StoredFormula,
-                purpose: "композиция совпадает с независимым вычислением",
+                purpose: "значение совпадает с независимым вычислением",
             }
-            .missing(
+            .record(
                 store,
                 batch,
-                "нет независимой ссылки и полного источника выбранного значения",
+                &[],
+                Err(unavailable.remove(&slot.label).unwrap_or_else(|| {
+                    CoreError::UnavailableReference(
+                        "нет независимого перечисления для пересчёта выбранной формулы".into(),
+                    )
+                })),
             )?;
         }
     }
@@ -385,4 +432,27 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         compare(store, batch, table, &tables)?;
     }
     Ok(())
+}
+
+#[test]
+fn crosscheck_data_test_failures() -> Result<()> {
+    super::failures::check_record(|store, rows, batch, error| {
+        let domain = rows.representation.domain.cell(store)?;
+        let table = Table {
+            reference: ReadConstraint::excluding(rows.representation)?,
+            rows,
+            domain,
+            base: domain,
+            filters: vec![],
+            key: None,
+            inputs: BTreeMap::new(),
+        };
+        Claim {
+            kind: CheckKind::Coverage,
+            actual: &table,
+            slot: None,
+            purpose: "coverage",
+        }
+        .record(store, batch, &[], Err(error))
+    })
 }

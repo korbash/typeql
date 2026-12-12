@@ -37,6 +37,14 @@ struct Limit {
 }
 
 impl Limit {
+    fn observed(value: Option<&super::Observation>) -> Self {
+        Self {
+            upper: value.map(|v| v.value),
+            estimated: value.is_some_and(|v| v.estimated),
+            overflow: false,
+        }
+    }
+
     fn known(value: u64) -> Self {
         Self {
             upper: Some(value),
@@ -205,19 +213,15 @@ impl<'a> Bounds<'a> {
         }
     }
 
-    fn observation(&self, key: &ObservationKey) -> Limit {
-        let upper = self.store.observation(key);
-        Limit {
-            upper,
-            estimated: upper.is_some() && self.store.observation_estimated(key),
-            overflow: false,
-        }
+    fn logical(&self, population: &str) -> Limit {
+        Limit::observed(self.store.read_observation(&ObservationKey::Logical {
+            population: population.to_owned(),
+        }))
     }
 
-    fn logical(&self, population: &str) -> Limit {
-        self.observation(&ObservationKey::Logical {
-            population: population.to_owned(),
-        })
+    fn physical(&self, key: &ObservationKey, population: CellId) -> Limit {
+        let rows = self.store.read_observation(key);
+        Limit::observed(rows.filter(|r| r.bounds(population)))
     }
 
     pub(crate) fn estimate_key(&self, population: &str) -> Estimate {
@@ -485,7 +489,7 @@ impl<'a> Bounds<'a> {
                 Storage::Finite { rows } => Limit::known(rows.len() as u64),
                 Storage::Table {
                     database, table, ..
-                } => self.observation(&ObservationKey::Physical { database, table }),
+                } => self.physical(&ObservationKey::Physical { database, table }, id),
             };
             self.facts.tighten(id, rows);
             catalog.tables.insert(binding, id);
@@ -532,6 +536,52 @@ impl<'a> Bounds<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn physical_upper_bound_and_reuse_depend_on_coverage() -> Result<()> {
+        use crate::statistics::{PlanningOptions, StatisticsSnapshot};
+        use crate::storage::Manifest;
+        use std::sync::Arc;
+
+        let owner = Store::memory()?;
+        owner.commit()?;
+        let model = owner.published()?;
+        let paid = CellId::fixture("paid");
+        let key = ObservationKey::Physical {
+            database: "db".into(),
+            table: "paid".into(),
+        };
+        let reader = |covered: bool| {
+            let mut snapshot = StatisticsSnapshot::fixture([(key.clone(), 1)]);
+            if !covered {
+                Arc::make_mut(&mut snapshot.0)
+                    .get_mut(&key)
+                    .unwrap()
+                    .uncovered
+                    .insert(paid.to_string());
+            }
+            Store::reader_with_cost(
+                &model,
+                None,
+                Some(PlanningOptions {
+                    snapshot,
+                    budget_ms: 100,
+                }),
+            )
+        };
+        let gap = reader(false)?;
+        let complete = reader(true)?;
+        let (bound, inputs) = Manifest::capture(&gap, || -> Result<_> {
+            Ok(Bounds::new(&gap).physical(&key, paid))
+        })?;
+        assert_eq!(bound.upper, None);
+        assert_eq!(gap.observation(&key), Some(1));
+        assert_eq!(Bounds::new(&complete).physical(&key, paid).upper, Some(1));
+        let inputs = inputs.unwrap();
+        assert!(!inputs.valid(&complete)?);
+        assert!(inputs.valid(&gap)?);
+        Ok(())
+    }
 
     #[test]
     fn small_sets_and_overlapping_parts() -> Result<()> {

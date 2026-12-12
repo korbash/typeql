@@ -250,13 +250,13 @@ pub(in crate::sql) fn render(ctes: &mut Ctes, violations: Query) -> Result<(Stri
 pub(crate) enum Comparison<'a> {
     Reference {
         probe: &'a str,
-        target_key: &'a str,
+        target_key: CellId,
     },
     Coverage,
     Stored {
-        slot: &'a str,
-        expected_slot: &'a str,
-        lookup: Option<(&'a TestRelation<'a>, &'a str, &'a str)>,
+        slot: &'a crate::storage::bindings::equations::Equation,
+        expected_slot: Option<&'a str>,
+        lookup: Option<(&'a TestRelation<'a>, CellId, CellId)>,
     },
 }
 
@@ -288,33 +288,39 @@ fn reference(actual: &Rows, image: &Rows) -> Result<Query> {
 /// A missing reference contributes NULL to the composition. An invalid or
 /// ambiguous non-null reference is reported separately, never as a value.
 fn lookup(ctes: &mut Ctes, facts: &Rows, target: &Rows) -> Result<Rows> {
-    let probe = facts.value_at("d")?;
+    let probe = stored(facts, "d")?;
     if target.keys.len() != 1 || target.keys[0].1 != probe.physical() {
         return Err(absent(
             "нет совместимого скалярного ключа для обратного поиска",
         ));
     }
+    // Count before rejecting dangling links. A duplicate with one invalid
+    // probe must not turn its surviving sibling into a unique fact.
+    let left = grouped_values(ctes, facts)?;
     let right = grouped_values(ctes, target)?;
     let value = stored(target, "t")?;
-    let mut cols = labeled(&facts.keys_at("d"));
+    let keys = facts
+        .keys
+        .iter()
+        .enumerate()
+        .map(|(i, (_, kind))| (key_name(i), *kind))
+        .collect::<Vec<_>>();
+    let mut cols = keys
+        .iter()
+        .map(|(name, kind)| Sql::column("d", name, *kind, true).aliased(name))
+        .collect::<Vec<_>>();
     cols.push(value.clone().aliased("resolved"));
-    let mut query = select(&facts.source, "d", cols);
+    let mut query = select(&left, "d", cols);
     query
         .joins
         .push(JoinClause::equal(right, "t", probe.clone(), &key_name(0)));
-    query.clauses.push(Clause::Where(vec![Sql::predicates(
-        false,
-        true,
-        [probe.is_null(false), one("t")],
-    )]));
+    query.clauses.push(Clause::Where(vec![
+        one("d"),
+        Sql::predicates(false, true, [probe.is_null(false), one("t")]),
+    ]));
     Ok(Rows {
         source: cte(ctes, query.query()),
-        keys: facts
-            .keys
-            .iter()
-            .enumerate()
-            .map(|(i, (_, kind))| (key_name(i), *kind))
-            .collect(),
+        keys,
         value: Some(("resolved".into(), value.physical())),
     })
 }
@@ -380,11 +386,18 @@ fn absent_value(ctes: &Ctes, query: &Query) -> Result<Sql> {
         .ok_or_else(|| absent("нет значения отсутствующей строки"))
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::sql) enum Projection {
+    Local(CellId),
+    Image(CellId),
+    Lookup(CellId, CellId),
+}
+
 pub(in crate::sql) fn read(
     store: &Store,
     ctes: &mut Ctes,
     table: &TestRelation<'_>,
-    key_slot: Option<&str>,
+    projection: Option<Projection>,
     slot: Option<&str>,
     filters: &[CellId],
 ) -> Result<(Rows, Option<Sql>)> {
@@ -393,9 +406,23 @@ pub(in crate::sql) fn read(
     let (mut rows, mut untrusted) = super::test_rows(&mut cells, table)?;
     untrusted.null_keys = false;
     let mut population = rows.population(table)?;
-    for predicate in filters {
-        let test = super::equations::independent(store, table, &mut rows, *predicate)?
-            .ok_or_else(|| absent("нет независимого условия принадлежности подмножеству"))?;
+    // Unfold all requested metrics on one occurrence of the untrusted row.
+    // The local formula keeps the table's own key, a lookup asks for the
+    // selected logical key alongside its value.
+    let mut metrics = filters.to_vec();
+    match projection {
+        Some(Projection::Lookup(key, value)) => metrics.extend([key, value]),
+        Some(Projection::Image(value) | Projection::Local(value)) => metrics.push(value),
+        None => (),
+    }
+    let mut fields = if metrics.is_empty() {
+        Vec::new()
+    } else {
+        super::equations::independent(store, table, &mut rows, &metrics)?.ok_or_else(|| {
+            absent("условие, ключ или значение не выводится из независимых скалярных входов")
+        })?
+    };
+    for test in fields.drain(..filters.len()) {
         population = rows.cells.put(CellFormula {
             operation: Operation::Call {
                 method: Method::Filter,
@@ -405,7 +432,7 @@ pub(in crate::sql) fn read(
         })?;
     }
     // Never compare display encodings of facts, tuples, Unit or variants.
-    for name in [key_slot, slot].into_iter().flatten() {
+    if let Some(name) = slot {
         let equation = table
             .equations
             .iter()
@@ -417,29 +444,41 @@ pub(in crate::sql) fn read(
             ));
         }
     }
-    let mut fields = Vec::new();
-    if let Some(key) = key_slot {
-        fields.push((key_name(0), rows.column(key)?));
-    } else {
+    let mut projected = Vec::new();
+    if matches!(projection, None | Some(Projection::Local(_))) {
         for (i, key) in table.key.iter().enumerate() {
             if untrusted_type(&table.columns[key])?.1 != crate::data_tests::ReadAs::Carrier {
                 return Err(absent(
                     "ключ не имеет независимого скалярного представления",
                 ));
             }
-            fields.push((key_name(i), rows.column_value(key)?));
+            projected.push((key_name(i), rows.column_value(key)?));
         }
     }
     if let Some(name) = slot {
-        fields.push(("payload".into(), rows.column(name)?));
+        projected.push(("payload".into(), rows.column(name)?));
+    }
+    if let Some(payload) = fields.pop() {
+        projected.extend(
+            fields
+                .into_iter()
+                .enumerate()
+                .map(|(i, key)| (key_name(i), key)),
+        );
+        projected.push(("payload".into(), payload));
     }
     let mut columns = Vec::new();
-    for (name, metric) in fields {
+    for (name, metric) in projected {
         let member = super::member(rows.cells, population, &name, metric)?;
         columns.push((name, Some(member)));
     }
-    let (stages, query, shown) =
-        untrusted.plan_input(store, &cells.local, &population, &columns)?;
+    let (stages, query, shown) = super::super::planner::QueryRecoveries::pinned(
+        store,
+        &cells.local,
+        &population,
+        &columns,
+        &untrusted,
+    )?;
     let missing = if table.representation.optional && slot.is_some() {
         Some(absent_value(&stages, &query)?)
     } else {
@@ -456,7 +495,11 @@ pub(in crate::sql) fn read(
         .take(columns.len())
         .map(|c| (c.name, physical(c.kind)))
         .collect::<Vec<_>>();
-    let value = if slot.is_some() { keys.pop() } else { None };
+    let value = if slot.is_some() || projection.is_some() {
+        keys.pop()
+    } else {
+        None
+    };
     Ok((
         Rows {
             source,
@@ -478,15 +521,16 @@ pub(crate) fn compile(
         Type::with_proof_memo(|| {
             let mut ctes = Vec::new();
             let mut input = |table: &TestRelation<'_>,
-                             key: Option<&str>,
+                             projection: Option<Projection>,
                              slot: Option<&str>,
                              filters: &[CellId]| {
-                read(store, &mut ctes, table, key, slot, filters)
+                read(store, &mut ctes, table, projection, slot, filters)
             };
             let violations = match comparison {
                 Comparison::Reference { probe, target_key } => {
                     let (actual, _) = input(actual, None, Some(probe), &[])?;
-                    let (image, _) = input(expected, None, Some(target_key), &[])?;
+                    let (image, _) =
+                        input(expected, Some(Projection::Image(target_key)), None, &[])?;
                     reference(&actual, &image)?
                 }
                 Comparison::Coverage => {
@@ -500,10 +544,14 @@ pub(crate) fn compile(
                     expected_slot,
                     lookup: link,
                 } => {
-                    let (actual, missing) = input(actual, None, Some(slot), &[])?;
-                    let (mut expected, _) = input(expected, None, Some(expected_slot), filters)?;
+                    let (actual, missing) = input(actual, None, Some(&slot.label), &[])?;
+                    let local = expected_slot
+                        .is_none()
+                        .then_some(Projection::Local(slot.target));
+                    let (mut expected, _) = input(expected, local, expected_slot, filters)?;
                     if let Some((table, key, value)) = link {
-                        let (target, _) = input(table, Some(key), Some(value), &[])?;
+                        let (target, _) =
+                            input(table, Some(Projection::Lookup(key, value)), None, &[])?;
                         expected = lookup(&mut ctes, &expected, &target)?;
                     }
                     values(&mut ctes, &actual, &expected, missing)?

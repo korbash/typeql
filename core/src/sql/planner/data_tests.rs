@@ -20,20 +20,22 @@ pub(crate) struct Untrusted {
 impl Untrusted {
     /// A binding check in Planner::read guards the choice. Validate the
     /// resulting physical plan as well, including postponed dependencies.
-    fn verify(
+    pub(super) fn verify(
         &self,
         ctes: &[(String, Query)],
         output: &Query,
-    ) -> std::result::Result<(), crate::CoreError> {
+    ) -> std::result::Result<bool, crate::CoreError> {
         let mut result = Ok(());
+        let mut found = false;
         for body in ctes.iter().map(|(_, query)| query).chain([output]) {
             body.visit_tables(&mut |name| {
+                found = true;
                 if result.is_ok() {
                     result = self.scan.verify_scan(name);
                 }
             });
         }
-        result
+        result.map(|()| found)
     }
 
     pub(super) fn column(&self, binding: &str, name: &str) -> Option<crate::semantic_plan::Type> {
@@ -85,8 +87,15 @@ pub(crate) fn compile_test(
             // query cache or assumptions from the displayed model.
             let decisions = materializations::Decisions::default();
             let context = super::Attempt::direct(store);
-            let mut planner = planner(&context, temporary, &formulas, &conditions, &decisions, None)
-                .map_err(Failure::into_error)?;
+            let mut planner = planner(
+                &context,
+                temporary,
+                &formulas,
+                &conditions,
+                &decisions,
+                None,
+            )
+            .map_err(Failure::into_error)?;
             planner.untrusted = Some(untrusted);
             let (mut query, shown) = planner
                 .display(root, columns, &[], None, None)
@@ -114,42 +123,6 @@ pub(crate) fn compile_test(
     })
 }
 
-impl Untrusted {
-    /// Lower an independently pinned test input into the caller's relational
-    /// DAG. Layout numbers are private to each planner, so eliminate them
-    /// before combining the inputs. All inputs share one SQL interner.
-    pub(in crate::sql) fn plan_input(
-        &self,
-        store: &Store,
-        temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
-        root: &CellId,
-        columns: &[(String, Option<CellId>)],
-    ) -> std::result::Result<(Vec<(String, Query)>, Query, Vec<ResultColumn>), crate::CoreError>
-    {
-        let formulas = DisplayFormulas::default();
-        let conditions = HashMap::new();
-        let decisions = materializations::Decisions::default();
-        let context = super::Attempt::direct(store);
-        let mut planner = planner(&context, temporary, &formulas, &conditions, &decisions, None)
-            .map_err(Failure::into_error)?;
-        planner.untrusted = Some(self);
-        let (mut query, shown) = planner
-            .display(root, columns, &[], None, None)
-            .map_err(Failure::into_error)?;
-        let ctes = planner.finish(&mut query).map_err(Failure::into_error)?;
-        if !planner.parameters.is_empty() {
-            return Err(crate::CoreError::UnavailableReference(
-                "для межтабличной сверки нужны значения параметров".into(),
-            ));
-        }
-        let roles = output_roles(&mut planner);
-        let (ctes, query) =
-            super::super::relation::flat::normalize(&ctes, &query, &roles, &planner.layouts)?;
-        self.verify(&ctes, &query)?;
-        Ok((ctes, query, shown))
-    }
-}
-
 #[test]
 fn pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte() {
     use crate::sql::relation::{with_interning, From, RelationRef, Select};
@@ -167,7 +140,9 @@ fn pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte() {
             select.query()
         };
         let own = scan("dwh.entries");
-        assert!(test.verify(&[], &own).is_ok());
+        assert!(test.verify(&[], &own).unwrap());
+        let constant = Select::new(vec![crate::sql::Sql::int(1)]).query();
+        assert!(!test.verify(&[], &constant).unwrap());
         let ctes = [("later".into(), scan("dwh.copy"))];
         assert!(matches!(
             test.verify(&ctes, &own),

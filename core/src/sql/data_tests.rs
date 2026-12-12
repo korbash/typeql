@@ -737,6 +737,23 @@ impl Predicate {
     }
 }
 
+fn counterexample_evidence(result: Result<CompiledQuery>) -> Result<Evidence> {
+    match result {
+        Ok(compiled) => Ok(Evidence::Sql {
+            sql: compiled.sql,
+            parameters: compiled.parameters,
+        }),
+        Err(error) => Ok(Evidence::NoEvidence {
+            reason: error.data_test_reason()?,
+        }),
+    }
+}
+
+#[test]
+fn summary_data_test_failures() -> Result<()> {
+    crate::data_tests::failures::check(|error| counterexample_evidence(Err(error)))
+}
+
 pub(crate) fn summaries(
     store: &Store,
     relation: &TestRelation<'_>,
@@ -804,26 +821,16 @@ pub(crate) fn summaries(
         equations::population_prerequisites(relation, batch, &rows, population, &summary)?;
     let mut unavailable = std::collections::BTreeSet::new();
     for (mut check, predicate, output) in summary.checks {
-        match counterexamples(
+        check.evidence = counterexample_evidence(counterexamples(
             &mut rows, population, relation, &untrusted, predicate, output,
-        ) {
-            Ok(compiled) => {
-                check.evidence = Evidence::Sql {
-                    sql: compiled.sql,
-                    parameters: compiled.parameters,
-                };
-                violation(
-                    check.id.clone(),
-                    Predicate::Flag(values.add(rows.cells, population, CHECK, predicate)?),
-                );
-            }
-            Err(error) if error.invalidates_command() => return Err(error),
-            Err(error) => {
-                unavailable.insert(check.id.clone());
-                check.evidence = Evidence::NoEvidence {
-                    reason: error.to_string(),
-                }
-            }
+        ))?;
+        if matches!(&check.evidence, Evidence::Sql { .. }) {
+            violation(
+                check.id.clone(),
+                Predicate::Flag(values.add(rows.cells, population, CHECK, predicate)?),
+            );
+        } else {
+            unavailable.insert(check.id.clone());
         }
         batch.add_check(check);
     }
@@ -898,6 +905,6 @@ pub(crate) fn summaries(
             Ok((select.query(), columns))
         },
     )?;
-    batch.add_job(job(store, relation, compiled, sources)?);
+    batch.add_summary(relation.binding, job(store, relation, compiled, sources)?);
     Ok(())
 }

@@ -65,6 +65,18 @@ pub struct StatisticsManifest {
     pub jobs: Vec<Job>,
     /// Proven inclusions, independent of check outcomes.
     pub subsets: Vec<Subset>,
+    /// Proofs required to use physical row counts as logical upper bounds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<Coverage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    pub database: String,
+    pub table: String,
+    pub population: String,
+    pub prerequisites: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -372,11 +384,20 @@ pub struct Observation {
     pub value: u64,
     pub estimated: bool,
     conditions: [u8; 32],
+    // A counterexample can disprove R(table) >= N(population) without
+    // invalidating R itself. Include this input in the plan manifest's Eq.
+    uncovered: std::collections::BTreeSet<String>,
 }
 
 impl Observation {
+    fn bounds(&self, population: impl ToString) -> bool {
+        self.uncovered.is_empty() || !self.uncovered.contains(&population.to_string())
+    }
+
     pub(crate) fn weight(&self) -> usize {
         std::mem::size_of::<Self>()
+            + self.uncovered.len() * 2 * std::mem::size_of::<String>()
+            + self.uncovered.iter().map(String::capacity).sum::<usize>()
     }
 }
 
@@ -415,6 +436,7 @@ impl StatisticsSnapshot {
                             value,
                             estimated: false,
                             conditions: [0; 32],
+                            uncovered: Default::default(),
                         },
                     )
                 })

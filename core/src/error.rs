@@ -77,6 +77,20 @@ impl CoreError {
             Self::Invalid(_) | Self::UnavailableReference(_) | Self::Semantic(_) | Self::Read(_)
         )
     }
+
+    /// A returned view can report a located planner defect as a read
+    /// diagnostic. A data test must never present it as missing evidence.
+    pub(crate) fn invalidates_data_test(&self) -> bool {
+        self.invalidates_command()
+            || matches!(self, Self::Read(ReadFailure::SqlPlannerDefect { .. }))
+    }
+
+    pub(crate) fn data_test_reason(self) -> Result<String, Self> {
+        if self.invalidates_data_test() {
+            return Err(self);
+        }
+        Ok(self.to_string())
+    }
 }
 impl From<String> for CoreError {
     fn from(message: String) -> Self {

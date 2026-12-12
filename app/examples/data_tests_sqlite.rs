@@ -313,6 +313,7 @@ mod tests {
                 }],
                 jobs: vec![job],
                 subsets: vec![],
+                coverage: vec![],
             };
             let run = execute(manifest.clone()).unwrap();
             let report = manifest.accept(
