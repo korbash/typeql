@@ -10,7 +10,7 @@ local t = ns.Event:materialized_as{database = "fixture", table = "UNION_TUPLE_KI
 t.ID = E.id
 t.NK = E.nk
 ns.Events = t
-ns.Event:from{ns.Events}
+ns.Event:require_storage{from = {ns.Events}}
 local out = ns.Event:with_namespace(tq.file_namespace("output"))
 out.id = E.id
 out.is_bool = E.nk[1][2]:is(tq.Bool)

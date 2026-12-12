@@ -73,8 +73,8 @@ tables.PEOPLE = people
 local bots = tq.catalog{schema=p.Bot, rows={{id=2}}}
 bots.id = Bot.id
 tables.BOTS = bots
-User:from{tables.PEOPLE}
-Bot:from{tables.BOTS}
+User:require_storage{from={tables.PEOPLE}}
+Bot:require_storage{from={tables.BOTS}}
 p.Actor=User|Bot
 local Actor=p.Actor:with_namespace(tq.namespace('report'))
 Actor.complete=Actor:case{{Actor:is(User), User.id}, {Actor:is(Bot), Bot.id}}
@@ -125,13 +125,13 @@ local tables = tq.namespace('case_tables')
 local people = p.User:materialized_as{database='fixture', table='case_users'}
 people.id = User.id; people.name = User.name; people.manager = User.manager.id; people.active = User.active
 tables.PEOPLE = people
-User:from{tables.PEOPLE}
+User:require_storage{from={tables.PEOPLE}}
 local admin = Admin:with_namespace(flags)
 admin:declare('id', tq.Integer, {inverse=true})
 local admins = tq.catalog{schema=p.Admin, rows={{id=3}}}
 admins.id = admin.id
 tables.ADMINS = admins
-admin:from{tables.ADMINS}
+admin:require_storage{from={tables.ADMINS}}
 local out=User:with_namespace(tq.namespace('report'))
 out.id=User.id
 out.label=User:case{{User.manager:is(Admin), User.manager.name}, {User.active, User.name}, default='none'}
@@ -199,7 +199,7 @@ local stored = ns.Row:materialized_as{database='fixture', table='case_rows'}
 stored.id = Row.id; stored.code = Row.code; stored.parent = Row.parent:with_namespace(ns).id
 local tables = tq.namespace('case_tables')
 tables.ROWS = stored
-Row:from{tables.ROWS}
+Row:require_storage{from={tables.ROWS}}
 local out = Row:with_namespace(tq.namespace('report'))
 out.id = Row.id
 BODY
@@ -314,7 +314,7 @@ fn case_checks_unreachable_branches_and_defaults_without_typing_them() {
 
 /// Two parts of one base keyed by a tuple whose native component is an
 /// Integer in the archive and a String in the current table. The parts are a
-/// literal partition of `id.source` (rule 7), so `from` assembles them.
+/// literal partition of `id.source` (rule 7), so the planner assembles them.
 const MIXED_DECODER: &str = r#"
 
 local probe = tq.namespace("probe")
@@ -331,7 +331,7 @@ local function part(source)
 end
 tables.ARCHIVE = part("archive")
 tables.CURRENT = part("current")
-Event:from{tables.ARCHIVE, tables.CURRENT}
+Event:require_storage{from={tables.ARCHIVE, tables.CURRENT}}
 return Event
 "#;
 

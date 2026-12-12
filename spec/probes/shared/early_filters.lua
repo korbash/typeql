@@ -20,7 +20,7 @@ function probes.tagged(ns, dwh)
   end
   dwh.LINES = part("line", "EF_LINES")
   dwh.ORDERS = part("order", "EF_ORDERS")
-  e:from{dwh.LINES, dwh.ORDERS}
+  e:require_storage{from = {dwh.LINES, dwh.ORDERS}}
   e.source = e.id.source
   e.native_id = e.id.native_id
   return Event, e

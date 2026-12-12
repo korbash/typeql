@@ -437,7 +437,7 @@ t15.C159 = S.p159
 t15.C175 = S.p175
 t15.C191 = S.p191
 w.T16 = t15
-S:from{w.T01, w.T02, w.T03, w.T04, w.T05, w.T06, w.T07, w.T08, w.T09, w.T10, w.T11, w.T12, w.T13, w.T14, w.T15, w.T16}
+S:require_storage{from = {w.T01, w.T02, w.T03, w.T04, w.T05, w.T06, w.T07, w.T08, w.T09, w.T10, w.T11, w.T12, w.T13, w.T14, w.T15, w.T16}}
 -- 16 tables, property k only in table k mod 16: all 16 are read; the exact search runs to its budget.
 local o = n.S:with_namespace(O)
 o.id = S.id

@@ -26,6 +26,15 @@ pub(super) struct NameIndex {
 }
 
 impl NameIndex {
+    // Declarations are searched by target, including declarations whose
+    // proofs failed. Keep the durable address independent of this index.
+    fn index_prefix(key: &NameKey) -> Vec<u8> {
+        match key {
+            NameKey::Project(ProjectName::Recovery { .. }) => vec![7],
+            _ => key.ordered_prefix(),
+        }
+    }
+
     pub(super) fn get(&self, key: &NameKey) -> Option<&Option<Name>> {
         self.rows.get(key).map(|row| &row.0)
     }
@@ -52,7 +61,7 @@ impl NameIndex {
                 .or_default()
                 .insert(key.clone());
         }
-        let buckets = self.prefixes.entry(key.ordered_prefix()).or_default();
+        let buckets = self.prefixes.entry(Self::index_prefix(&key)).or_default();
         if let Some((_, previous, _, _)) = previous {
             Self::remove_from(buckets, previous, &key);
         }
@@ -98,7 +107,7 @@ impl NameIndex {
             if let Some(selector) = recovery {
                 self.remove_recovery(selector, key);
             }
-            let prefix = key.ordered_prefix();
+            let prefix = Self::index_prefix(key);
             let buckets = self.prefixes.get_mut(&prefix).expect("indexed name prefix");
             Self::remove_from(buckets, root, key);
             if buckets.is_empty() {
@@ -147,12 +156,6 @@ impl NameIndex {
                 _ => None,
             })
             .filter_map(|(slot, name)| Some((slot, name?.cell)))
-    }
-
-    pub(super) fn failed_recovery(&self, key: &NameKey) -> bool {
-        self.rows
-            .get(key)
-            .is_some_and(|row| matches!(&row.3, Some((_, true))))
     }
 
     pub(super) fn buckets(&self, prefix: &[u8]) -> Option<&Buckets> {

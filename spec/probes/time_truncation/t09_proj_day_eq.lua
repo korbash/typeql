@@ -15,7 +15,7 @@ m.TS = e.ts
 m.D = e.d
 m.ZONE = e.zone
 dwh.RQ2_T = m
-e:from{dwh.RQ2_T}
+e:require_storage{from = {dwh.RQ2_T}}
 local function day(x) return tq.value(tq.Day, x) end
 local function time(x) return tq.value(tq.Time, x) end
 s.F = s.E

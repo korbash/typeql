@@ -13,7 +13,7 @@ local t = s.Day:materialized_as{database = "fixture", table = "LW_D", key = {"DA
 t.DAY = d.day
 t.V = d.v
 dwh.LW_D = t
-d:from{dwh.LW_D}
+d:require_storage{from = {dwh.LW_D}}
 local out = s.Day:with_namespace(O)
 out.day = d.day
 out.top = d.v:max{by = d.day}:at(d.day)

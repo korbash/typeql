@@ -11,7 +11,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local ka, kb = tq.value(tq.String, "a"), tq.value(tq.String, "b")
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
@@ -35,7 +35,7 @@ d.KIND = Deal.kind
 w.Z_DEALS = d
 -- A whole table and two parts: amount and note only in the parts. Each part
 -- is a left join; outside a part amount does not follow from its filter.
-Deal:from{w.KA, w.KB, w.Z_DEALS}
+Deal:require_storage{from = {w.KA, w.KB, w.Z_DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.kind = Deal.kind

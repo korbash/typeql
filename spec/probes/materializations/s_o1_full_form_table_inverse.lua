@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MS_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -34,7 +34,7 @@ f.COUNTRY = Deal.buyer.country
 f[row.T10 / 10] = Deal.amount * Deal.qty
 f:with_inverse(function(r) return r:filter(r.LIVE:eq(1)) end)
 w.FORMS = f
-Deal:from{w.DEALS, w.FORMS}
+Deal:require_storage{from = {w.DEALS, w.FORMS}}
 -- total is stored by a full-form binding: its value is the row expression
 -- T10 / 10. The table has a row that is no fact (LIVE = 0), dropped by the
 -- table's inverse. FORMS alone: the country forces it, total is read there.

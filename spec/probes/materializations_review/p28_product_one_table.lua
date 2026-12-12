@@ -18,14 +18,14 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 d.NOTE = Deal.note
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local pr = tq.product{d = n.Deal:filter(Deal.amount:gt(35)), u = n.User:filter(User.country:is_not(nil))}
 local pd = pr.d:with_namespace(n)
 local pu = pr.u:with_namespace(n)

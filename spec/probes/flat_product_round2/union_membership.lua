@@ -6,7 +6,7 @@ local function base(name, rows)
   local table = tq.catalog{schema = ns[name], rows = rows}
   table.ID = dim.id
   ns[name .. "s"] = table
-  ns[name]:from{ns[name .. "s"]}
+  ns[name]:require_storage{from = {ns[name .. "s"]}}
   return dim
 end
 local A = base("A", {{ID = 1}, {ID = 2}})

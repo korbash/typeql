@@ -17,5 +17,5 @@ local p = tq.catalog{schema = Price, rows = seed.PRICES}; p.V = p.value; p.LABEL
 local t = tq.catalog{schema = Tag, rows = seed.TAGS}; t.CODE = t.code; t.TITLE = t.title; dwh.TAGS = t
 local d = tq.catalog{schema = DayD, rows = seed.DAYS}; d.D = d.d; d.HOL = d.holiday; dwh.DAYS = d
 local x = tq.catalog{schema = Sale, rows = seed.SALES}; x.ID = x.id; x.PRICE = x.price.value; x.TAG = x.tag.code; x.DAY = x.day.d; x.Q = x.q; dwh.SALES = x
-Price:from{dwh.PRICES}; Tag:from{dwh.TAGS}; DayD:from{dwh.DAYS}; Sale:from{dwh.SALES}
+Price:require_storage{from = {dwh.PRICES}}; Tag:require_storage{from = {dwh.TAGS}}; DayD:require_storage{from = {dwh.DAYS}}; Sale:require_storage{from = {dwh.SALES}}
 return Sale:filter(Sale.day.holiday)

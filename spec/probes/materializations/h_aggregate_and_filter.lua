@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -27,7 +27,7 @@ x.ID = Deal.id
 x.AMOUNT = Deal.amount
 x.NOTE = Deal.note
 w.DEALS_WIDE = x
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 -- An aggregate over a filter of a set stored in two tables reads its input
 -- once: amount and buyer are both in DEALS.
 local big = n.Deal:filter(Deal.amount:gt(15)):with_namespace(n)

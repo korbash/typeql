@@ -18,11 +18,11 @@ local function part(route, rows)
   dwh["EV_" .. route] = t
   return dwh["EV_" .. route]
 end
-event:from{
+event:require_storage{from = {
   part("a", {{ID = 1, AMOUNT = 10, CODE = "x"}, {ID = 2, AMOUNT = 20, CODE = "y"}}),
   part("b", {{ID = 1, AMOUNT = 30, CODE = "z"}, {ID = 3, AMOUNT = 5}}),
   part("c", {{ID = 1, AMOUNT = 99, CODE = "w"}}),
-}
+}}
 local R, r = base("R", tq.Integer, {route = tq.String | nil, native = tq.Integer | nil, code = tq.String | nil}, {
   {ID = 1, ROUTE = "a", NATIVE = 1, CODE = "x"}, {ID = 2, ROUTE = "b", NATIVE = 1, CODE = "z"}, {ID = 3, ROUTE = "a", NATIVE = 2, CODE = "y"},
   {ID = 4, ROUTE = "b", NATIVE = 3}, {ID = 5, ROUTE = "c", NATIVE = 1, CODE = "w"}, {ID = 6, ROUTE = "a", NATIVE = 9}, {ID = 7}})

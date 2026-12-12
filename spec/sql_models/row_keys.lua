@@ -1,7 +1,7 @@
 -- Row keys inferred from stored expressions (semantics §5.4), in the table
 -- form of docs/reverse-sources.md: DEALS is keyed by DEAL_ID, the stored
 -- injective Deal.id; BUYER_ID stores User.id(Deal.buyer) and is decoded
--- through User.id⁻¹ from the from of User (USERS); DAILY over the published
+-- through User.id⁻¹ using the published table of User (USERS); DAILY over the published
 -- (day, country) image is keyed by its stored projections. ENTRIES has an
 -- explicit composite key with a null component. SQL identifies a read row only
 -- by its key columns: no ROW_NUMBER() over all columns, unused columns unread.
@@ -41,8 +41,8 @@ t.CREATED_AT = t.created_at
 t.RAW_FLAG = tq.unused
 dwh.DEALS = t
 
-schema.User:from{dwh.USERS}
-schema.Deal:from{dwh.DEALS}
+schema.User:require_storage{from = {dwh.USERS}}
+schema.Deal:require_storage{from = {dwh.DEALS}}
 
 -- Daily revenue by (day, country): the key is the stored projections of the
 -- grouping key, without an artificial id.
@@ -57,7 +57,7 @@ d.DAY = d.day
 d.COUNTRY = d.country
 d.REVENUE = d.revenue
 dwh.DAILY = d
-reports.DailyRevenue:from{dwh.DAILY}
+reports.DailyRevenue:require_storage{from = {dwh.DAILY}}
 
 -- Entries: the trusted explicit key is the tuple (SOURCE, NATIVE_ID) whose
 -- NATIVE_ID may be null.
@@ -68,7 +68,7 @@ e.SOURCE = e.id.source
 e.NATIVE_ID = e.id.native_id
 e.UNITS = e.units
 dwh.ENTRIES = e
-schema.Entry:from{dwh.ENTRIES}
+schema.Entry:require_storage{from = {dwh.ENTRIES}}
 
 local queries = tq.namespace('sql.row_keys.queries')
 queries.deals = schema.Deal

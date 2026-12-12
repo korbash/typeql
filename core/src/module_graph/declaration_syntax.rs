@@ -1,6 +1,6 @@
 //! Validate Lua packet contents before lowering logical or physical declarations.
 use super::*;
-use crate::lua_boundary::{LuaArgument, TableBinding};
+use crate::lua_boundary::{DimensionInput, LuaArgument, TableBinding};
 use crate::storage::cell_operation::{Datum, TableKey};
 
 pub(super) fn record_field<'a>(key: &'a TableKey, constructor: &str) -> Result<&'a str> {
@@ -34,10 +34,78 @@ pub(super) fn dense_list<'a>(entries: &'a Entries, message: &str) -> Result<Vec<
         .collect()
 }
 
-pub(super) fn table_binding(storage: &LuaArgument) -> Result<TableBinding> {
+pub(super) fn storage_tables(argument: &LuaArgument) -> Result<Vec<Option<DimensionInput>>> {
+    let message = "require_storage from expects a non-empty list of published tables";
+    let entries = options(argument, message)?;
+    if entries.is_empty() {
+        return Err(message.into());
+    }
+    dense_list(entries, message)?
+        .into_iter()
+        .map(|table| {
+            let reference = table.reference().ok_or(message)?;
+            Ok(Some(reference.clone()))
+        })
+        .collect()
+}
+
+/// Read only the SDK duration constructor. The evaluated temporal value is
+/// floating point, so use the original count to preserve large integers.
+pub(super) fn max_lag(graph: &Graph, entries: &Entries) -> Result<Option<u64>> {
+    use crate::semantic_plan::values::StaticType;
+    use crate::storage::CellInput;
+
+    let Some(argument) = option(entries, "max_lag") else {
+        return Ok(None);
+    };
+    let message = "max_lag expects a non-negative integer duration in minutes or hours";
+    let cell = graph.syntax_cell(argument.reference().ok_or(message)?.clone())?;
+    let store = &crate::context::current().store;
+    let lifted = store.formula(&cell)?.ok_or(message)?;
+    let (Operation::LiftLiteral, [_, CellInput::Cell(literal)]) =
+        (lifted.operation, lifted.inputs.as_slice())
+    else {
+        return Err(message.into());
+    };
+    let literal = store.formula(literal)?.ok_or(message)?;
+    let (
+        Operation::TypedLiteral {
+            value,
+            duration: true,
+            ..
+        },
+        [CellInput::Cell(unit)],
+    ) = (literal.operation, literal.inputs.as_slice())
+    else {
+        return Err(message.into());
+    };
+    let StaticType::Set(unit) = store.require_result(unit)?.r#type else {
+        return Err(message.into());
+    };
+    let step = if unit == graph.builtin_type("Minutes")? {
+        60
+    } else if unit == graph.builtin_type("Hours")? {
+        3600
+    } else {
+        return Err(message.into());
+    };
+    let count = if value.as_f64() == Some(0.) {
+        0
+    } else {
+        value.positive_integer().ok_or(message)?
+    };
+    let seconds = count.checked_mul(step).ok_or("max_lag overflows seconds")?;
+    Ok(Some(seconds))
+}
+
+pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<TableBinding> {
     let message = "materialized_as expects database and table";
     let storage = options(storage, message)?;
-    option_names(storage, &["database", "table", "key", "optional"], "materialized_as")?;
+    option_names(
+        storage,
+        &["database", "table", "key", "optional", "max_lag"],
+        "materialized_as",
+    )?;
     let string = |name| {
         option(storage, name)
             .and_then(LuaArgument::string)
@@ -81,6 +149,7 @@ pub(super) fn table_binding(storage: &LuaArgument) -> Result<TableBinding> {
         table: string("table")?,
         key,
         optional,
+        max_lag: max_lag(graph, storage)?,
     })
 }
 

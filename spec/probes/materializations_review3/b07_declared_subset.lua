@@ -28,7 +28,7 @@ u.COUNTRY = User.country
 u.BOT = User.bot
 u.MANAGER_ID = User.manager.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R3_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -37,14 +37,14 @@ d.QTY = Deal.qty
 d.PAID = Deal.paid
 d.BONUS = Deal.bonus
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 n.Vip = tq.dimension(n.User)
 local Vip = n.Vip:with_namespace(n)
 local v = n.Vip:materialized_as{database = "fixture", table = "R3_VIPS"}
 v.ID = User.id
 v.LIFETIME = User.lifetime
 w.VIPS = v
-n.Vip:with_namespace(n:only{"id"}):from{w.VIPS}
+n.Vip:with_namespace(n:only{"id"}):require_storage{from = {w.VIPS}}
 local o = n.Vip:with_namespace(O)
 o.id = User.id
 o.lifetime = User.lifetime

@@ -326,6 +326,14 @@ impl Type {
         }
     }
 
+    /// A finite number of rejected literals cannot exhaust this type.
+    /// The converse need not hold for types we cannot prove infinite.
+    pub(super) fn contains_infinite_scalar(&self) -> bool {
+        self.infinite_scalar() || self.exclusions().is_some()
+            || matches!(self.plain_node(), Some(Node::Union { parts })
+                if parts.iter().any(|part| part.infinite_scalar() || part.exclusions().is_some()))
+    }
+
     fn literal_exclusions(parts: &[Self]) -> Option<(Self, Literals)> {
         let mut base = None;
         let mut negative = Vec::new();
@@ -999,7 +1007,23 @@ impl Type {
         Node::Product { fields }.into()
     }
 
+    fn optional_arm(&self, null: &Self) -> Option<&Self> {
+        let Node::Union { parts } = self.plain_node()? else { return None };
+        match parts.as_slice() {
+            [a, b] if a == null => Some(b),
+            [a, b] if b == null => Some(a),
+            _ => None,
+        }
+    }
+
     pub(crate) fn without_null(&self, null: &Self) -> Result<Self> {
+        // For T | Null only T can survive. Keep its exact refinements
+        // and exclusions, including the usual normalization of empty T.
+        if let Some(present) = self.optional_arm(null) {
+            if present.disjoint(null)? {
+                return Ok(if present.subtype(null)? { Self::empty() } else { present.clone() });
+            }
+        }
         if self.disjoint(null)? {
             return Ok(self.clone());
         }
@@ -1402,17 +1426,10 @@ impl Type {
     fn prove_subtype(&self, other: &Self) -> Result<bool> {
         // A non-null value can only match the present arm of an optional
         // type. Keep a narrowed scalar on that arm in its compact form.
-        if let Some(Node::Union { parts }) = other.plain_node() {
-            let null = Self::builtin(BuiltinKind::Null);
-            let present = match parts.as_slice() {
-                [a, b] if a == &null => Some(b),
-                [a, b] if b == &null => Some(a),
-                _ => None,
-            };
-            if let Some(present) = present {
-                if self.disjoint(&null)? {
-                    return self.subtype(present);
-                }
+        let null = Self::builtin(BuiltinKind::Null);
+        if let Some(present) = other.optional_arm(&null) {
+            if self.disjoint(&null)? {
+                return self.subtype(present);
             }
         }
         if let Some((base, excluded)) = self.exclusions() {

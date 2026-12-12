@@ -12,7 +12,7 @@ local stored = fields.Active:materialized_as{
 stored.UID = user.uid
 stored:with_inverse(function(rows) return rows:filter(rows.UID:lte(12)) end)
 storage.Active = stored
-active:from{stored}
+active:require_storage{from = {stored}}
 local visit, out = probes.report(fields, storage, output, "uid", fields.Active)
 out.subset = visit.active
 local filtered = fields.User:filter(user.uid:lte(12))

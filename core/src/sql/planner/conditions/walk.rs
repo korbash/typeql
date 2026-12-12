@@ -409,6 +409,13 @@ impl Walk<'_> {
         let (mut keys, image) = match source {
             // A population with a selected implementation is read from it.
             _ if !matches!(source, Source::Read { .. }) && self.record(&key)?.is_some() => {
+                // Enumeration alone (e.g. a fact count) also needs a group
+                // choice in the row-independence check.
+                if crate::interrupt::choice_mode().1 {
+                    if let Some(record) = self.record(&key)? {
+                        self.demand.entry(record.binding.clone()).or_default();
+                    }
+                }
                 (im::HashSet::new(), None)
             }
             Source::Input(cell) => {
@@ -876,8 +883,8 @@ impl Walk<'_> {
                 self.expression(formula, candidate, None)
             }
             _ => {
-                if let ExpressionKind::Field { plan, name } = &node.kind {
-                    self.demand_field(formula, plan, name, context)?;
+                if let ExpressionKind::Field { plan, .. } = &node.kind {
+                    self.demand_field(formula, plan, context)?;
                 }
                 let mut expressions = Vec::new();
                 let mut sources = Vec::new();
@@ -947,14 +954,14 @@ impl Walk<'_> {
         Ok(holds)
     }
 
-    /// A property `name` of the population `plan` read on the facts of
+    /// A declared property of the population `plan` read on the facts of
     /// `context`: the record of the population when the rows hold it (or the
     /// facts are not known), else the record of the rows' stored subset
     /// whose view promises the same property (`Planner::field`).
-    fn demand_field(&mut self, formula: &CellFormula, plan: &Source, name: &str, context: Option<usize>) -> Result<()> {
+    fn demand_field(&mut self, formula: &CellFormula, plan: &Source, context: Option<usize>) -> Result<()> {
         let key = self.key(plan, formula)?;
+        let field = formula.id()?;
         if let Some(id) = context.filter(|id| !self.contexts[*id].keys.contains(&key)) {
-            let field = formula.id()?;
             let mut found = false;
             for record in self.held_records(id)?.iter() {
                 if let Some(column) = record.index.declared(&field) {
@@ -967,12 +974,14 @@ impl Walk<'_> {
             }
         }
         if let Some(record) = self.record(&key)? {
-            self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Field(name.to_owned()));
+            if let Some(column) = record.index.declared(&field) {
+                self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Field(column.to_owned()));
+            }
         }
         self.promised_subset(formula)
     }
 
-    /// A property of a base without a `from` read on a fact of a stored
+    /// A property of a base without its own recovery read on a fact of a stored
     /// subset the receiver's value is (`Planner::apply_on_typed_fact`):
     /// demanded of the subset's record that promises it.
     fn demand_on_subset(&mut self, receiver: &CellId, function: &CellId) -> Result<()> {

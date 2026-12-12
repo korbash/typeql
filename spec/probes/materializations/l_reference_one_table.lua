@@ -11,21 +11,17 @@ local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
 Deal:declare("buyer", n.User | nil)
 Deal:declare("amount", tq.Number)
-local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
-u.ID = User.id
-u.COUNTRY = tq.unused
-w.USERS = u
-local m = n.User:materialized_as{database = "fixture", table = "MZ_USER_NAMES"}
+local m = n.User:materialized_as{database = "fixture", table = "MZ_USER_NAMES", max_lag = tq.minutes(15)}
 m.ID = User.id
 m.NAME = User.name
 w.USER_NAMES = m
-User:from{w.USER_NAMES}
-local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
+local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS", max_lag = tq.hours(1)}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 w.DEALS = d
-Deal:from{w.DEALS}
+-- The buyer is recovered through the published User table without a separate requirement.
+Deal:require_storage{max_lag = tq.minutes(60)}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.name = Deal.buyer.name

@@ -25,7 +25,7 @@ local function part(label, name)
   dwh[name] = stored
   return dwh[name]
 end
-ev:from{part("a", "LW_EA"), part("b", "LW_EB")}
+ev:require_storage{from = {part("a", "LW_EA"), part("b", "LW_EB")}}
 local start = tq.value(tq.Time, "2024-01-02T00:00:00+00:00")
 O.Recent = s.Ev:filter(ev.moment:gte(start))
 local out = O.Recent:with_namespace(O)

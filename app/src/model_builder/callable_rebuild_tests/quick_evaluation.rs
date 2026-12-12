@@ -75,7 +75,6 @@ b.ID = b.id
 b.AMOUNT = b.amount
 {}
 db.B = b
-sales.Deal:from{{db.A,db.B}}
 "#,
         if shift { "" } else { "a.FEE = a.fee" },
         if shift { "b.FEE = b.fee" } else { "" },
@@ -125,6 +124,7 @@ fn measure(n: usize) {
     let mut peak = None;
     let mut phase = |name: &str, edit: Option<(&str, &str)>, physical: &str| {
         let request = SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(DisplayRequest {
+            max_lag: None,
             selector: DisplayTarget::File { path: path.clone() },
             scope: None,
         })));

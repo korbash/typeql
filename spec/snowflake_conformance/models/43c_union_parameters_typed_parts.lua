@@ -17,7 +17,7 @@ local numbers = tq.catalog{schema = model.Row:filter(row.ref:is(number_key)), ro
 text.ID, text.LABEL = text.ref.native, row.label
 numbers.ID, numbers.LABEL = numbers.ref.native, row.label
 tables.TEXT_IDS, tables.NUMBER_IDS = text, numbers
-row:from{tables.TEXT_IDS, tables.NUMBER_IDS}
+row:require_storage{from = {tables.TEXT_IDS, tables.NUMBER_IDS}}
 
 local key = tq.String:parameter("only_text", "Text key")
 local output = tq.file_namespace("output")

@@ -15,7 +15,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.AMOUNT = Deal.amount
@@ -26,7 +26,7 @@ s.NOTE = Deal.note
 w.OPT = s
 -- note only in the optional table, which has no row for deals 2 and 4:
 -- DEALS enumerates, OPT is joined on the left and the deals without a row stay.
-Deal:from{w.DEALS, w.OPT}
+Deal:require_storage{from = {w.DEALS, w.OPT}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.note = Deal.note

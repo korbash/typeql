@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MT_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -38,7 +38,7 @@ r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 -- The daily image: groups of deals by (day, country); a tuple with a null
 -- country is a fact.
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -67,8 +67,8 @@ local at = tq.tuple{day = Report.day, country = Report.country}
 local revenue = Deal.amount:sum{by = key}
 w.DAILY = daily("MT_DAILY", {REVENUE = "revenue", DEALS = "deals"})
 w.STATS = daily("MT_DAILY_STATS", {N_AMOUNT = "n_amount", AVG_AMOUNT = "avg_amount", MIN_AMOUNT = "min_amount", BUYERS = "buyers"})
-n.Daily:from{w.DAILY, w.STATS}
-Deal:from{w.DEALS}
+n.Daily:require_storage{from = {w.DAILY, w.STATS}}
+Deal:require_storage{from = {w.DEALS}}
 -- The sum is in DAILY, the count of amounts in STATS: both tables of the
 -- image, joined by its identity (a null country included).
 local o = n.Report:with_namespace(O)

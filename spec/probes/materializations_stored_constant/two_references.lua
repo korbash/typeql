@@ -13,7 +13,7 @@ local u = n.User:materialized_as{database = "fixture", table = "R3_GD"}
 u.ID = U.id
 u.R01 = k
 w.users = u
-U:from{w.users}
+U:require_storage{from = {w.users}}
 
 n.Probe = tq.dimension()
 local P = n.Probe:with_namespace(n)
@@ -21,7 +21,7 @@ P:declare("id", tq.Integer, {inverse = true})
 local p = n.Probe:materialized_as{database = "fixture", table = "R3_G"}
 p.ID = P.id
 w.probes = p
-P:from{w.probes}
+P:require_storage{from = {w.probes}}
 
 local out = n.Probe:with_namespace(o)
 out.id = P.id

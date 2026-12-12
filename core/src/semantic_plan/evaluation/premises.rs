@@ -581,13 +581,29 @@ impl FilterAssumptions {
             self.insert(subject.clone(), bound.clone())?;
         }
         let entry = self.entry(&proof.term);
-        if proof.excluded.is_empty() {
-            entry.include(Some(&proof.bound))?;
+        // A decision supplies a subset of the entire type, or a finite
+        // exclusion kept separately. A preceding exclusion alone has not
+        // changed the positive bound.
+        let positive = if proof.excluded.is_empty() { &proof.bound } else { entire };
+        if entry.bound.as_ref() == Some(entire) {
+            entry.bound = Some(positive.clone());
         } else {
-            entry.include(Some(entire))?;
-            entry.excluded.extend(proof.excluded.iter().cloned());
+            entry.include(Some(positive))?;
         }
-        Ok(self.narrow(&proof.term, entire.clone(), may_keep_open)?.is_empty()?)
+        entry.excluded.extend(proof.excluded.iter().cloned());
+
+        // With only this subject in its bucket there can be no other
+        // projection or ancestor to intersect. Test the accumulated bound
+        // directly, retaining all exclusions for later, narrower reads.
+        let mut candidates = self.candidates(&proof.term);
+        if let (Some(only), None) = (candidates.next(), candidates.next()) {
+            let bound = only.bound.as_ref().expect("decision sets a positive bound");
+            if bound.contains_infinite_scalar() {
+                return Ok(false);
+            }
+            return only.remove_excluded(bound.clone(), may_keep_open)?.is_empty();
+        }
+        self.narrow(&proof.term, entire.clone(), may_keep_open)?.is_empty()
     }
 }
 
@@ -638,6 +654,9 @@ impl SubjectBounds {
     fn remove_excluded(&self, dtype: Type, may_keep_open: &impl Fn(&Type) -> bool) -> Result<Type> {
         if self.excluded.is_empty() {
             return Ok(dtype);
+        }
+        if matches!(dtype.logical_node(), Some(Node::Literal { .. })) {
+            return Ok(if self.excluded.contains(&dtype) { Type::empty() } else { dtype });
         }
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
         let clean = dtype.without_null(&null)?;

@@ -15,7 +15,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local a = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 a.ID = Deal.id
 a.AMOUNT = Deal.amount
@@ -30,7 +30,7 @@ c.NOTE = Deal.note
 w.C_NOTES = c
 -- B_NOTES and C_NOTES each cover the query alone: the tie goes to the
 -- first by name, B_NOTES.
-Deal:from{w.A_DEALS, w.B_NOTES, w.C_NOTES}
+Deal:require_storage{from = {w.A_DEALS, w.B_NOTES, w.C_NOTES}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.note = Deal.note

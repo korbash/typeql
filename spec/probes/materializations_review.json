@@ -195,11 +195,6 @@
     "line": 33,
     "message": "Deal.tag: таблица w.A_BIG хранит только факты Deal, где gt(amount); для остальных фактов значение не следует из фильтра",
     "path": "project.lua"
-   },
-   {
-    "line": 36,
-    "message": "no storage is selected for set Deal (project.lua:9)",
-    "path": "project.lua"
    }
   ],
   "reason": "tag only in A_BIG over amount > 25: its value outside the part does not follow from the filter: the error stays."
@@ -1008,7 +1003,7 @@
   "status": "diagnostic",
   "oracle": "manual",
   "tables": "materializations_review",
-  "reason": "An optional table beside a proven partition KA/KB: semantics §5.4.2 item 2 makes it a check error (a record assembled from parts holds no other table until stage M5), reported at Deal:from; the view of Deal then has no storage.",
+  "reason": "Deal:require_storage checks an optional table beside a proven partition KA/KB. Recovery cannot yet combine those sources.",
   "diagnostics": [
    {
     "path": "project.lua",
@@ -1169,7 +1164,7 @@
    "aggregations": 0,
    "windows": 0
   },
-  "reason": "Big = amount > 25 without its own from: the facts come from Deal's from, note from the second table: deals 3, 4, 5."
+  "reason": "Big = amount > 25 without its own table. The facts come from Deal, note from the second table: deals 3, 4, 5."
  },
  "p26b_image_two_tables_no_detail": {
   "status": "ok",
@@ -1215,7 +1210,7 @@
    "aggregations": 0,
    "windows": 0
   },
-  "reason": "Kinds:from promises its stored fields; total is in A_TOTALS, cnt only in B_COUNTS: B is joined by the image identity. Deal has no from, so cnt can only be read (as p26d does with one table)."
+  "reason": "The storage requirement checks the stored fields of Kinds; total is in A_TOTALS, cnt only in B_COUNTS: B is joined by the image identity. Deal has no table, so cnt can only be read (as p26d does with one table)."
  },
  "p21_partition": {
   "status": "ok",
@@ -1296,11 +1291,6 @@
    {
     "line": 38,
     "message": "Deal.amount: таблица w.KA хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра\nDeal.amount: таблица w.KB хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра\nDeal.note: таблица w.KA хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра\nDeal.note: таблица w.KB хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра",
-    "path": "project.lua"
-   },
-   {
-    "line": 42,
-    "message": "no storage is selected for set Deal (project.lua:16)",
     "path": "project.lua"
    }
   ],
@@ -1644,7 +1634,7 @@
    "aggregations": 0,
    "windows": 0
   },
-  "reason": "The image of kind with total in A_TOTALS and cnt in B_COUNTS; Deal has a from: a 90 (3), b 60 (2). A3/M1: cnt is stored in B_COUNTS, a table of the record of Kinds: it is read from there (joined by the image key) instead of grouping Deal again. cnt is the stored column of B_COUNTS, non-null for each fact of the image, as in p26b."
+  "reason": "The image of kind with total in A_TOTALS and cnt in B_COUNTS; Deal has a published table: a 90 (3), b 60 (2). A3/M1: cnt is stored in B_COUNTS, a table of the record of Kinds: it is read from there (joined by the image key) instead of grouping Deal again. cnt is the stored column of B_COUNTS, non-null for each fact of the image, as in p26b."
  },
  "p19r_subset_reference_table_first": {
   "status": "ok",
@@ -1756,7 +1746,7 @@
    "aggregations": 0,
    "windows": 0
   },
-  "reason": "Big has its own from of three tables of one physical table: amount and note in different tables; deals 3, 4, 5."
+  "reason": "Big has three declarations over one physical table: amount and note in different tables; deals 3, 4, 5."
  },
  "p31_target_dirty_second": {
   "status": "ok",
@@ -1863,7 +1853,7 @@
    "aggregations": 0,
    "windows": 0
   },
-  "reason": "Control: both measures in one table and Deal without from: read from the table."
+  "reason": "Control: both measures in one table and Deal without storage: read from the table."
  },
  "p27_catalog_and_table": {
   "status": "ok",

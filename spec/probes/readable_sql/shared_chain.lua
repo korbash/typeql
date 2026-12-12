@@ -8,7 +8,7 @@ local t = tq.catalog{schema = ns.Point, rows = {{ID = 1, X = 1}, {ID = 2, X = -2
 t.ID = p.id
 t.X = p.x
 ns.POINTS = t
-p:from{ns.POINTS}
+p:require_storage{from = {ns.POINTS}}
 local a = p.x * 2 + 1
 local b = a * a + a
 local output = tq.file_namespace("output")

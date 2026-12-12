@@ -35,7 +35,7 @@ current.ENABLED=current.enabled
 dwh.CURRENT=current
 -- The parts are disjoint and cover Event: the source literal is given by the
 -- filter of each part, the native id by its key column.
-Event:from{dwh.OLD,dwh.CURRENT}
+Event:require_storage{from={dwh.OLD,dwh.CURRENT}}
 
 local output=tq.namespace('reverse_sources.output')
 local query=Event:with_namespace(output)

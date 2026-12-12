@@ -579,7 +579,7 @@
   "status": "diagnostic",
   "oracle": "manual",
   "tables": "materializations_review4",
-  "reason": "An optional table of Unit lists no facts: from needs a table storing all of Unit (the general optional rule).",
+  "reason": "An optional table of Unit lists no facts: require_storage needs a table storing all of Unit (the general optional rule).",
   "diagnostics": [
    {
     "path": "project.lua",
@@ -588,20 +588,49 @@
   ]
  },
  "r14_unit_from_two_files": {
-  "status": "diagnostic",
+  "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review4",
-  "reason": "Two files each declare tq.Unit:from: a set has one from.",
-  "diagnostics": [
+  "reason": "Each file checks a different Unit table. Only R_TOTAL supplies the requested total.",
+  "columns": [
    {
-    "path": "second.lua",
-    "line": 10
+    "name": "all",
+    "type": "Number",
+    "nullable": true
    },
    {
-    "path": "project.lua",
-    "line": 69
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
    }
-  ]
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": 220
+   },
+   {
+    "id": 2,
+    "all": 220
+   },
+   {
+    "id": 3,
+    "all": 220
+   },
+   {
+    "id": 4,
+    "all": 220
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_TOTAL\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
  },
  "r15_buyer_ref_lie": {
   "status": "ok",
@@ -1295,7 +1324,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review4",
-  "reason": "B stores both measures: one read of B.",
+  "reason": "The requirement checks A alone. B stores both measures and serves the query in one read.",
   "columns": [
    {
     "name": "deals",
@@ -1489,7 +1518,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review4",
-  "reason": "from declared through a published alias of the image: served.",
+  "reason": "The image alias can require storage. Its published table supplies the requested measure.",
   "columns": [
    {
     "name": "id",
@@ -1540,20 +1569,57 @@
   "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
  },
  "r32_two_namespaces_two_froms": {
-  "status": "diagnostic",
+  "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review4",
-  "reason": "The same image published in two namespaces with a from each: a set has one from.",
-  "diagnostics": [
+  "reason": "Two namespaces independently check the same image. Only A supplies revenue.",
+  "columns": [
    {
-    "path": "project.lua",
-    "line": 67
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
    },
    {
-    "path": "project.lua",
-    "line": 68
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
    }
-  ]
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30
+   },
+   {
+    "id": 2,
+    "revenue": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   },
+   {
+    "id": 6,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY_A\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
  },
  "r33_literal_at": {
   "status": "ok",

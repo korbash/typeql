@@ -15,5 +15,5 @@ local t = s.E:materialized_as{database = "db", table = "E"}
 t.ID = e.id; t.AMOUNT = e.amount; t.LABEL = e.label; t.FLAG = e.flag
 t:with_inverse(function(rows) return rows:filter(rows.AMOUNT:gt(0)) end)
 dwh.E = t
-e:from{dwh.E}
+e:require_storage{from = {dwh.E}}
 return s.E

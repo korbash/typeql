@@ -402,6 +402,14 @@ local function charge(state,bytes)
   if state.bytes>frame_bytes then exceeded() end
 end
 argument=function(value,state,depth)
+  -- A local table becomes addressable by its object key on publication.
+  if state and state.table_references then
+    local physical=state.table_references(value)
+    if physical then
+      if not physical.published then return {kind='unsupported'} end
+      return {reference={['$typeql_name']={kind='object',value=physical.published}}}
+    end
+  end
   local D=require('typeql.dimensions.core')
   value=D.qualified_receiver(value) or value
   if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type')} end
@@ -540,35 +548,16 @@ end
 function M.catalog(options)
   return require('typeql.table').catalog(options,location())
 end
--- D:from{tables}: the list of published tables is the whole argument.
-function M.from(target,site,tables,...)
-  local T=require('typeql.table')
-  local fail=function(message) M.invalid(message,site.location);return target end
-  local builder='from принимает только список опубликованных таблиц; builder и опции не поддерживаются'
-  if select('#',...)>0 or type(tables)=='function' then return fail(builder) end
-  if not require('typeql.util').is_plain(tables) or T.state(tables) then
-    return fail('from ожидает непустой список опубликованных таблиц')
-  end
-  if #tables==0 then return fail('from ожидает непустой список опубликованных таблиц') end
-  local count=0
-  for _ in pairs(tables) do count=count+1 end
-  -- Keys besides the list positions are options.
-  if count~=#tables then return fail(builder) end
-  local references=J.array()
-  for i=1,#tables do
-    local value=tables[i]
-    local state=T.state(value)
-    if state and not state.published then
-      return fail('from принимает только опубликованные таблицы; опубликуйте таблицу присваиванием в namespace')
-    end
-    if state then
-      value=M.returned_dimension({Name={kind='object',value=state.published}})
-    end
-    if type(value)=='function' then value=nil end
-    references[i]=require('typeql.dimensions.core').is(value) and M.reference(value) or J.null
-  end
-  append{kind='sdk',name='binding_from',ref=token(),target=M.reference(target),
-    target_scope=qualified_scope(target,site.scope.path),tables=references,location=site.location}
+-- D:require_storage() or D:require_storage{from={...}, max_lag=...}.
+function M.require_storage(target,site,...)
+  local count=select('#',...)
+  local options=...
+  if count==0 then options={} end
+  local inputs=snapshot()
+  inputs.table_references=require('typeql.table').state
+  append{kind='sdk',name='require_storage',ref=token(),target=M.reference(target),
+    target_scope=qualified_scope(target,site.scope.path),location=site.location,
+    options=count>1 and {kind='unsupported'} or argument(options,inputs)}
   return target
 end
 -- expr:with_inverse(f): f receives the symbolic result and returns the

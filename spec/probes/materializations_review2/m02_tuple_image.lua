@@ -16,7 +16,7 @@ local u1 = n.User:materialized_as{database = "fixture", table = "RV2_USERS_B"}
 u1.ID = User.id
 u1.COUNTRY = User.country
 w.U_B = u1
-User:from{w.U_A, w.U_B}
+User:require_storage{from = {w.U_A, w.U_B}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -29,7 +29,7 @@ d0.BUYER_ID = Deal.buyer.id
 d0.AMOUNT = Deal.amount
 d0.KIND = Deal.kind
 w.DEALS = d0
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local key = tq.tuple(Deal.kind, Deal.buyer.country)
 local K = key:image{"kind", "country"}
 K.total = Deal.amount:sum{by = key}

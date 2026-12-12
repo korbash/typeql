@@ -11,7 +11,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -29,7 +29,7 @@ b.ID = tq.unused
 b.NOTE = Deal.note
 w.B_CODES = b
 -- A stores both identities, B stores only code: B is joined by code.
-Deal:from{w.A_DEALS, w.B_CODES}
+Deal:require_storage{from = {w.A_DEALS, w.B_CODES}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

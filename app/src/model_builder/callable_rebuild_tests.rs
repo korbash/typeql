@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, fs};
 use typeql_core::interrupt::{WorkCounters, WorkKind};
 use typeql_core::read_model::{DisplayRequest, DisplayTarget, ExplorerRequest};
 
+mod automatic_storage;
 mod projections;
 mod quick_evaluation;
 
@@ -67,6 +68,7 @@ impl Project {
             .collect::<Vec<_>>();
         errors.sort();
         let request = DisplayRequest {
+            max_lag: None,
             selector: target,
             scope: None,
         };
@@ -912,7 +914,7 @@ local catalog = tq.catalog{schema=row, rows={{ID=1, VALUE='one'}}}
 catalog.ID = row.id
 catalog.VALUE = row.value
 ns.Rows = catalog
-row:from{ns.Rows}
+row:require_storage{from={ns.Rows}}
 "#;
     for (provider_path, consumer_path) in [("a.lua", "b.lua"), ("b.lua", "a.lua")] {
         let mut project = Project::new();
@@ -962,7 +964,7 @@ local rows = row:materialized_as{{database='fixture', table='rows{i}', key={{'ID
 rows.ID = fields.id{i}
 rows.VALUE = fields.value{i}
 ns.Rows{i} = rows
-row:from{{ns.Rows{i}}}
+row:require_storage{{from={{ns.Rows{i}}}}}
 "#
                     )
                 } else {

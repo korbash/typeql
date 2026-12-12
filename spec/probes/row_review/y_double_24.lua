@@ -12,14 +12,14 @@ Deal:declare("buyer", n.User)
 local u = n.User:materialized_as{database = "fixture", table = "XT_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 Deal:declare("e", tq.Number)
 local t = n.Deal:materialized_as{database = "fixture", table = "XT_DEALS"}
 t.ID = Deal.id
 t.BUYER = Deal.buyer.id
 t.E = Deal.e
 w.DEALS = t
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local v = Deal.e
 for i = 1, 24 do v = v + v end
 Deal.x = v

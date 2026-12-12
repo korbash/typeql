@@ -11,7 +11,7 @@ local td = s.Day:materialized_as{database = "fixture", table = "RP_D", key = {"D
 td.DAY = d.day
 td.V = d.v
 dwh.RP_D = td
-d:from{dwh.RP_D}
+d:require_storage{from = {dwh.RP_D}}
 s.P = tq.dimension()
 local p = s.P:with_namespace(s)
 p:declare("seq", tq.Integer, {inverse = true})
@@ -24,7 +24,7 @@ tp.P1 = p.p1
 tp.P2 = p.p2
 tp.K = p.k
 dwh.RP_P = tp
-p:from{dwh.RP_P}
+p:require_storage{from = {dwh.RP_P}}
 local rate = d.v:max{by = d.day}
 -- different fallbacks: separate timelines.
 local out = s.P:with_namespace(O)

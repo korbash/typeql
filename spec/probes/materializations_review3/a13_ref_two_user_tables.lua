@@ -32,7 +32,7 @@ local ub = n.User:materialized_as{database = "fixture", table = "R3_USERS_B"}
 ub.ID = User.id
 ub.LIFETIME = User.lifetime
 w.USERS_B = ub
-User:from{w.USERS, w.USERS_B}
+User:require_storage{from = {w.USERS, w.USERS_B}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R3_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -41,7 +41,7 @@ d.QTY = Deal.qty
 d.PAID = Deal.paid
 d.BONUS = Deal.bonus
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.lifetime = Deal.buyer.lifetime

@@ -25,7 +25,7 @@ tq.namespace("probe_k17").build = function(parts, probe_spec)
     physical[name] = t
     tables[#tables + 1] = physical[name]
   end
-  target:from(tables)
+  target:require_storage{from = tables}
   n.Probe = tq.dimension()
   local probe = n.Probe:with_namespace(n)
   probe:declare("seq", tq.Integer, {inverse = true})
@@ -37,7 +37,7 @@ tq.namespace("probe_k17").build = function(parts, probe_spec)
   input.SEQ = probe.seq
   for _, name in ipairs(names) do input[name:upper()] = probe[name] end
   physical.PROBE = input
-  probe:from{physical.PROBE}
+  probe:require_storage{from = {physical.PROBE}}
   local f = {n = n, probe = probe, Probe = n.Probe, target = target, Target = n.Target}
   function f.fact(tag, native)
     return target.id:inverse(tq.tuple{source = tag, native = native}):with_namespace(n)

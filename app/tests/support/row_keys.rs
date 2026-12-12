@@ -180,16 +180,16 @@ local dwh=tq.namespace('dwh')
 local deals=ns.Deal:materialized_as{database='main',table='DEALS'}
 deals.DEAL_ID=deal.id;deals.AMOUNT=deal.amount
 dwh.DEALS=deals
-deal:from{dwh.DEALS}
+deal:require_storage{from={dwh.DEALS}}
 -- An explicit tuple key: the stored components of the key are its columns.
 local items=ns.Item:materialized_as{database='main',table='ITEMS',key={'SOURCE','NATIVE'}}
 items.SOURCE=item.key.source;items.NATIVE=item.key.native
 dwh.ITEMS=items
-item:from{dwh.ITEMS}
+item:require_storage{from={dwh.ITEMS}}
 local copies=ns.Copy:materialized_as{database='main',table='COPIES'}
 copies.LOAD_ID=copy.load_id;copies.NATIVE_ID=copy.native_id
 dwh.COPIES=copies
-copy:from{dwh.COPIES}
+copy:require_storage{from={dwh.COPIES}}
 return ns
 "#;
 

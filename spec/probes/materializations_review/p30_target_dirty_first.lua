@@ -18,7 +18,7 @@ d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local a = n.User:materialized_as{database = "fixture", table = "MR_USERS_DIRTY"}
 a.LIVE = User.live
 a.ID = User.id
@@ -29,7 +29,7 @@ local m = n.User:materialized_as{database = "fixture", table = "MR_USER_NAMES"}
 m.ID = User.id
 m.NAME = User.name
 w.USER_NAMES = m
-User:from{w.A_UDIRTY, w.USER_NAMES}
+User:require_storage{from = {w.A_UDIRTY, w.USER_NAMES}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.country = Deal.buyer.country

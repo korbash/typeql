@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MS_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -34,7 +34,7 @@ f.COUNTRY = Deal.buyer.country
 f[row.A20 / 10] = (Deal.amount * 2):with_inverse(function(v) return v / 2 end)
 f:with_inverse(function(r) return r:filter(r.LIVE:eq(1)) end)
 w.FORMS = f
-Deal:from{w.DEALS, w.FORMS}
+Deal:require_storage{from = {w.DEALS, w.FORMS}}
 -- A full form with an attached inverse: the row expression A20 / 10 is the
 -- value of amount * 2 and is read; the ghost row is no fact.
 local o = n.Deal:with_namespace(O)

@@ -19,7 +19,7 @@ dwh.NUMBERS = a
 local b = tq.catalog{schema = Entry:filter(Entry.id.source:eq('text')), rows = seed.TEXT_ENTRIES}
 b.ID = b.id.native_id; b.VAL = b.val; b.LABEL = b.label
 dwh.STRINGS = b
-Entry:from{dwh.NUMBERS, dwh.STRINGS}
+Entry:require_storage{from = {dwh.NUMBERS, dwh.STRINGS}}
 local v = Entry:with_namespace(tq.file_namespace('o'))
 v.peer = Entry.id:inverse(tq.tuple{source='text', native_id=Entry.label:lower()}).val
 v.peer2 = Entry:case{{Entry.id.source:eq('number'), Entry.id:inverse(tq.tuple{source='number', native_id=Entry.id.native_id + 0}).label}}

@@ -5,7 +5,7 @@ U:declare('id',tq.Integer,{inverse=true})
 local t=tq.catalog{schema=ns.User,rows={{ID=1},{ID=2}}}
 t.ID=U.id
 ns.Users=t
-ns.User:from{ns.Users}
+ns.User:require_storage{from = {ns.Users}}
 local P=ns.User*tq.Unit
 for _=3,16 do P=P*tq.Unit end
 ns.Product=P

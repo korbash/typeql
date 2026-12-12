@@ -12,7 +12,7 @@ tq.namespace("probe_support").build = function(s, dwh)
     table.sort(names)
     for _, f in ipairs(names) do v:declare(f, props[f]); t[f:upper()] = v[f] end
     dwh[name:upper()] = t
-    v:from{dwh[name:upper()]}
+    v:require_storage{from = {dwh[name:upper()]}}
     return D, v
   end
   return base

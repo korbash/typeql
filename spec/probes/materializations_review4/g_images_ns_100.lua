@@ -11,7 +11,7 @@ local g = n.G:materialized_as{database = "fixture", table = "R_G"}
 g.ID = G.id
 g.A = G.a
 w.G = g
-n.G:from{w.G}
+n.G:require_storage{from = {w.G}}
 local size = 100
 for i = 1, size do
   local k = G.a + i
@@ -24,7 +24,7 @@ for i = 1, size do
   t["V" .. suffix] = view["v" .. suffix]
   t["C" .. suffix] = view["c" .. suffix]
   w["T" .. suffix] = t
-  view:from{w["T" .. suffix]}
+  view:require_storage{from = {w["T" .. suffix]}}
 end
 local o = n.G:with_namespace(O)
 o.id = G.id

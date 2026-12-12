@@ -232,6 +232,7 @@ pub(crate) fn check_returned(
         }
     }
     let request = DisplayRequest {
+        max_lag: None,
         selector: DisplayTarget::File { path: path.into() },
         scope: None,
     };

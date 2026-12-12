@@ -40,7 +40,7 @@ function M.recovery_terms(n, storage, fields)
     table.FORMULA = value
     table.ALIAS = out.value
     storage.ROWS = table
-    row:from{storage.ROWS}
+    row:require_storage{from = {storage.ROWS}}
     return out
 end
 

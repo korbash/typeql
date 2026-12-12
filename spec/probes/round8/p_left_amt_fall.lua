@@ -23,7 +23,7 @@ local nt = paid:materialized_as{database = "fixture", table = "notes"}
 nt.ID = nt.id
 nt.NOTE = nt.note
 s.NOTES = nt
-E:from{s.EV, s.NOTES}
+E:require_storage{from = {s.EV, s.NOTES}}
 s.V = E:filter(E.amt:gt(4):and_(E.note:is()))
 s.V2 = s.V:filter(E.status:is("paid"))
 s.V3 = s.V2:filter(E.text:to_date():gt(tq.value(tq.Day, "2000-01-01")))

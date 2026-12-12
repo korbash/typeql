@@ -163,6 +163,12 @@ impl Domain {
     }
 
     pub(crate) fn covers(&self, receiver: &Self) -> Result<bool> {
+        // The same population at the same bound covers itself, including
+        // the empty case. A narrowing can retain the source address while
+        // changing the upper bound (see nonnull), so check both.
+        if self.source.id() == receiver.source.id() && self.upper == receiver.upper {
+            return Ok(true);
+        }
         if receiver.is_empty()? {
             return Ok(true);
         }
@@ -645,6 +651,23 @@ impl PopulationKeys<'_> {
 mod tests {
     use super::*;
     use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind, NominalDeclKey};
+
+    #[test]
+    fn coverage_respects_narrowing_with_the_same_source() -> Result<()> {
+        let number = Type::builtin(BuiltinKind::Number);
+        let text = Type::builtin(BuiltinKind::String);
+        let both = Domain {
+            source: ResolvedSource::new(Kind::Read("values".into()))?,
+            upper: number.union(&text)?,
+        };
+        let numbers = both.clone().nonnull(number);
+        let strings = both.nonnull(text);
+        assert_eq!(numbers.key()?, strings.key()?);
+        assert!(numbers.covers(&numbers)?);
+        assert!(!numbers.covers(&strings)?);
+        assert!(!strings.covers(&numbers)?);
+        Ok(())
+    }
 
     #[test]
     fn tuple_roles_distinguish_same_name_metric_domains() -> Result<()> {

@@ -13,7 +13,7 @@ local data = tq.catalog{schema = model.Row, rows = {
 }}
 data.BRANCH, data.ID, data.LABEL = row.ref.branch, row.ref.native, row.label
 tables.ROWS = data
-row:from{tables.ROWS}
+row:require_storage{from = {tables.ROWS}}
 
 model.Game = tq.dimension()
 local game = model.Game:with_namespace(model)
@@ -21,7 +21,7 @@ game:declare("id", tq.Integer, {inverse = true})
 local games = tq.catalog{schema = model.Game, rows = {{ID = 7}}}
 games.ID = game.id
 tables.GAMES = games
-game:from{tables.GAMES}
+game:require_storage{from = {tables.GAMES}}
 
 local key = tq.tuple{code = row.label, game = row.ref.native}
 model:with_fields_in(model).Observed = key:image()

@@ -29,7 +29,7 @@ u.BOT = User.bot
 u.MANAGER_ID = User.manager.id
 u.LIFETIME = User.lifetime
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R3_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -38,7 +38,7 @@ d.QTY = Deal.qty
 d.PAID = Deal.paid
 d.BONUS = Deal.bonus
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 n.User._value = User.id
 local K = Deal.buyer:image{"buyer"}
 K.cnt = n.Deal:count{by = Deal.buyer}

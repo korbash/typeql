@@ -16,7 +16,7 @@ t1.ID = e.id; t1.AMOUNT = e.amount
 local t2 = s.E:materialized_as{database = "db", table = "E2"}
 t2.ID = e.id; t2.LABEL = e.label; t2.FLAG = e.flag
 dwh.E1 = t1; dwh.E2 = t2
-e:from{dwh.E1, dwh.E2}
+e:require_storage{from = {dwh.E1, dwh.E2}}
 local out = s.E:with_namespace(O)
 out.id = e.id
 out.t = tq.tuple(e.amount, e.label, e.flag)

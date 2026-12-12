@@ -17,7 +17,7 @@ ev.STATUS = ev.status
 ev.TEXT = ev.text
 ev.AMT = ev.amt
 s.EV = ev
-E:from{s.EV}
+E:require_storage{from = {s.EV}}
 s.P1 = E:filter(E.status:eq("paid"):and_(E.amt:gt(5)))
 s.P2 = E:filter(E.status:eq("new"))
 s.U = s.P1 | s.P2

@@ -25,7 +25,7 @@ u.BOT = User.bot
 -- The column stores the publication on Bot, null for users 1 and 3.
 u.BOT_TOTAL = User.total
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -33,7 +33,7 @@ d.AMOUNT = Deal.amount
 d.QTY = Deal.qty
 d.PAID = Deal.paid
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 -- lifetime is not that cell: it is grouped; total reads BOT_TOTAL.
 local o = n.User:with_namespace(O)
 o.id = User.id

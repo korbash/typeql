@@ -19,7 +19,7 @@ local function item(equal)
         return rows:filter(rows.FLAG:is_not())
     end)
     p.OBS = t
-    i:from{p.OBS}
+    i:require_storage{from = {p.OBS}}
     return i
 end
 
@@ -36,7 +36,7 @@ function factory.lookup(equal)
     b.FLAG = tq.unused
     b.SCORE = tq.unused
     p.IDS = b
-    q:from{p.IDS}
+    q:require_storage{from = {p.IDS}}
     local found = i.id:inverse(q.id)
     local out = n.Query:with_namespace(tq.namespace("out"))
     out.id = q.id

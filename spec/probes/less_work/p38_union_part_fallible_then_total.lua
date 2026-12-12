@@ -34,8 +34,8 @@ local function p(label, filter)
   dwh["P" .. label] = st
   return dwh["P" .. label]
 end
-item:from{p("a", function(r) return r:filter((r.X / r.Z):gt(4)):filter(r.G:eq(1)) end),
-          p("b", function(r) return r:filter(r.Z:eq(0)):filter(r.X:lt(30)) end)}
+item:require_storage{from = {p("a", function(r) return r:filter((r.X / r.Z):gt(4)):filter(r.G:eq(1)) end),
+          p("b", function(r) return r:filter(r.Z:eq(0)):filter(r.X:lt(30)) end)}}
 local out = s.Item:with_namespace(O)
 out.source = item.id.source
 out.native = item.id.native

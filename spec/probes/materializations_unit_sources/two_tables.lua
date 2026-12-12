@@ -9,7 +9,7 @@ User:declare("id", tq.Integer, {inverse = true})
 local u = n.User:materialized_as{database = "fixture", table = "R_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
@@ -21,7 +21,7 @@ d.ID = Deal.id
 d.AMOUNT = Deal.amount
 d.PAID = Deal.paid
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 
 n.Paid = n.Deal:filter(Deal.paid)
 local Paid = n.Paid:with_namespace(n)
@@ -31,7 +31,7 @@ w.TOTAL = t
 local p = tq.Unit:materialized_as{database = "fixture", table = "R_TOTAL_P"}
 p.PAID_TOTAL = Paid.amount:sum{}
 w.PAID = p
-tq.Unit:from{w.TOTAL, w.PAID}
+tq.Unit:require_storage{from = {w.TOTAL, w.PAID}}
 
 local o = n.User:with_namespace(tq.file_namespace("output"))
 o.id = User.id

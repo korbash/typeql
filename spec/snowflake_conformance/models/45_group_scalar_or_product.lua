@@ -17,7 +17,7 @@ local pl = s.E:filter(E.native:is(Linear))
 local tl = tq.catalog{schema = pl, rows = {{ID = 3, O = "o1", I = "i1"}, {ID = 4, O = "o1", I = "i2"}}}
 tl.ID = pl:with_namespace(s).id; tl.O = pl:with_namespace(s).native.order_id; tl.I = pl:with_namespace(s).native.item_id
 dwh.EL = tl
-E:from{dwh.EI, dwh.EL}
+E:require_storage{from = {dwh.EI, dwh.EL}}
 local ord = s.E:case{{E.native:is(Linear), E.native.order_id}}
 local img = ord:image{"ord"}
 img.n = s.E:count{by = ord}

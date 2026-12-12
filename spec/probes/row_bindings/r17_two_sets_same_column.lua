@@ -14,7 +14,7 @@ Deal:declare("channel", tq.String | nil)
 local u = n.User:materialized_as{database = "fixture", table = "RB_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local t = n.Deal:materialized_as{database = "fixture", table = "RB_DEALS"}
 local row = t:row{AMOUNT = tq.Number | nil, CHANNEL = tq.String | nil, IS_WAP = tq.Bool, Q = tq.Number | nil}
 t.ID = Deal.id
@@ -24,7 +24,7 @@ t[n.Deal:case{{row.IS_WAP, "wap"}, {row.CHANNEL:is(""), nil}, default = row.CHAN
 w.DEALS = t
 -- Two sets with a column AMOUNT of one name and type in their tables: the
 -- expressions are the same, each reads its own table.
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 n.Tag = tq.dimension()
 local Tag = n.Tag:with_namespace(n)
 Tag:declare("id", tq.Integer, {inverse = true})
@@ -34,7 +34,7 @@ local grow = g:row{AMOUNT = tq.Number | nil}
 g.ID = Tag.id
 g[grow.AMOUNT:coalesce(0)] = Tag.amount
 w.TAGS = g
-Tag:from{w.TAGS}
+Tag:require_storage{from = {w.TAGS}}
 local o = n.Tag:with_namespace(O)
 o.id = Tag.id
 o.amount = Tag.amount

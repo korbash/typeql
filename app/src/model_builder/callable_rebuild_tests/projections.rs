@@ -23,7 +23,6 @@ local w = tq.namespace('warehouse')
 local u = n.User:materialized_as{database='fixture', table='PEOPLE'}
 u.ID = u.id
 w.Users = u
-n.User:from{w.Users}
 local a = n.Deal:materialized_as{database='fixture', table='PRICES'}
 a.ID = a.id
 a.AMOUNT = a.amount
@@ -34,19 +33,18 @@ local b = n.Deal:materialized_as{database='fixture', table='CHARGES'}
 b.ID = b.id
 b.FEE = b.fee
 w.Charges = b
+n.Deal:require_storage{from={w.Prices, w.Charges}}
+"#;
+
+const COMBINED: &str = r#"
+local n = tq.use('sales')
+local w = tq.namespace('warehouse')
 local c = n.Deal:materialized_as{database='fixture', table='COMBINED'}
 c.ID = c.id
 c.AMOUNT = c.amount
 c.FEE = c.fee
 c.BUYER = c.buyer.id
 c.SELLER = c.seller.id
-w.Combined = c
-"#;
-
-const SPLIT: &str = r#"
-local n = tq.use('sales')
-local w = tq.namespace('warehouse')
-n.Deal:from{w.Prices, w.Charges}
 "#;
 
 fn view(name: &str, factor: i64, filter: &str) -> String {
@@ -66,7 +64,7 @@ fn fixture(depth: i64) -> Project {
     let p = Project::new();
     p.write("schema.lua", Some(SCHEMA));
     p.write("storage.lua", Some(STORAGE));
-    p.write("from.lua", Some(SPLIT));
+    p.write("combined.lua", Some(COMBINED));
     p.write(
         "prefix.lua",
         Some(&format!(
@@ -103,8 +101,17 @@ impl Snapshot {
     }
 
     fn compile(&self, file: &str) -> Result<Box<CompiledProjection>, CoreError> {
+        self.compile_with_lag(file, None)
+    }
+
+    fn compile_with_lag(
+        &self,
+        file: &str,
+        max_lag: Option<u64>,
+    ) -> Result<Box<CompiledProjection>, CoreError> {
         let path = crate::platform::normalized(&self.root.join(file));
         let request = ExplorerRequest::Compile(DisplayRequest {
+            max_lag,
             selector: DisplayTarget::File { path },
             scope: None,
         });
@@ -233,7 +240,7 @@ impl Snapshot {
         for file in [
             "schema.lua",
             "storage.lua",
-            "from.lua",
+            "combined.lua",
             "prefix.lua",
             "a.lua",
             "b.lua",
@@ -284,6 +291,152 @@ fn is_combined(result: &Value) -> bool {
     assert_eq!(sql.contains("CHARGES"), !combined, "{sql}");
     assert_eq!(sql.contains("PRICES"), !combined, "{sql}");
     combined
+}
+
+#[test]
+fn single_identity_group_translates_only_the_requested_choice() {
+    let mut project = Project::new();
+    project.write(
+        "choices.lua",
+        Some(
+            r#"
+local n = tq.namespace("items")
+tq.set_default_namespace(n)
+tq.use(n)
+n.Item = tq.dimension()
+local d = n.Item
+d:declare("id", tq.Integer, {inverse=true})
+d:declare("x", tq.Integer)
+local w = tq.namespace("warehouse")
+for i = 1, 8 do
+    local name = "ITEMS_" .. i
+    local t = d:materialized_as{database="fixture", table=name}
+    t.ID = t.id
+    t.X = t.x
+    w[name] = t
+end
+return d:with_namespace(n:only{"x"})
+"#,
+        ),
+    );
+    let snapshot = Snapshot::new(&mut project);
+    let compile = |work: WorkCounters| {
+        let _scope = work.enter();
+        let query = snapshot.compile("choices.lua").unwrap().query;
+        let translations = work.count(WorkKind::SqlTranslations);
+        assert!(translations > 0);
+        (query, translations)
+    };
+    let (ordinary, once) = compile(WorkCounters::default());
+    let (listing, translations) = compile(WorkCounters::listing_choices());
+    assert_eq!(listing.sql, ordinary.sql);
+    assert_eq!(translations, once);
+    assert_eq!(listing.materializations[0].alternatives, 8);
+    for index in [0, 3, 7] {
+        let (choice, translations) = compile(WorkCounters::forcing_choice(index));
+        assert_eq!(translations, once);
+        assert_eq!(choice.materializations[0].alternatives, 8);
+        assert!(
+            choice.sql.contains(&format!("ITEMS_{}", index + 1)),
+            "{}",
+            choice.sql
+        );
+    }
+}
+
+#[test]
+fn forced_choices_span_only_usable_identity_groups() {
+    let mut project = Project::new();
+    project.write(
+        "choices.lua",
+        Some(
+            r#"
+local n = tq.namespace("items")
+tq.set_default_namespace(n)
+tq.use(n)
+n.Item = tq.dimension()
+local d = n.Item
+d:declare("a", tq.Integer, {inverse=true})
+d:declare("b", tq.Integer, {inverse=true})
+d:declare("c", tq.Integer, {inverse=true})
+d:declare("x", tq.Integer)
+local w = tq.namespace("warehouse")
+local a = d:materialized_as{database="fixture", table="FIRST_KEY", max_lag=tq.minutes(1)}
+a.ID = a.a
+a.X = a.x
+w.A = a
+local duplicate = d:materialized_as{database="fixture", table="SAME_KEY"}
+duplicate.ID = duplicate.a
+duplicate.X = duplicate.x
+w.A2 = duplicate
+local b = d:materialized_as{database="fixture", table="SECOND_KEY", max_lag=tq.minutes(2)}
+b.ID = b.b
+b.X = b.x
+w.B = b
+local c = d:materialized_as{database="fixture", table="NO_VALUE", max_lag=tq.minutes(1)}
+c.ID = c.c
+w.C = c
+return d:with_namespace(n:only{"x"})
+"#,
+        ),
+    );
+    let snapshot = Snapshot::new(&mut project);
+    let compile = |limit, work: WorkCounters| {
+        let _scope = work.enter();
+        snapshot
+            .compile_with_lag("choices.lua", limit)
+            .unwrap()
+            .query
+    };
+    for (limit, expected) in [
+        (Some(120), vec!["FIRST_KEY", "SECOND_KEY"]),
+        (None, vec!["FIRST_KEY", "SECOND_KEY", "SAME_KEY"]),
+        (Some(60), vec!["FIRST_KEY"]),
+    ] {
+        let ordinary = compile(limit, WorkCounters::default());
+        let listed = compile(limit, WorkCounters::listing_choices());
+        assert_eq!(ordinary.sql, listed.sql);
+        let count = listed
+            .materializations
+            .iter()
+            .map(|m| m.alternatives)
+            .product::<usize>();
+        assert_eq!(count, expected.len(), "{:?}", listed.materializations);
+        let mut selected = BTreeSet::new();
+        for index in 0..count {
+            let forced = compile(limit, WorkCounters::forcing_choice(index));
+            assert!(!forced.sql.contains("NO_VALUE"), "{}", forced.sql);
+            assert!(forced.materializations.iter().all(|m| m.forced));
+            let reads = expected
+                .iter()
+                .copied()
+                .filter(|name| forced.sql.contains(*name))
+                .collect::<Vec<_>>();
+            assert_eq!(reads.len(), 1, "{}", forced.sql);
+            selected.insert(reads[0]);
+            // Only the selected table exists. Different key values must
+            // produce the same bag of x, including its duplicate.
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            let table = reads[0];
+            let base = if table == "SECOND_KEY" { 100 } else { 1 };
+            db.execute_batch(&format!(
+                "ATTACH ':memory:' AS fixture;
+                 CREATE TABLE fixture.{table}(ID INTEGER, X INTEGER);
+                 INSERT INTO fixture.{table} VALUES ({base},7),({base}+1,7),({base}+2,9);"
+            ))
+            .unwrap();
+            let mut statement = db.prepare(&forced.sql).unwrap();
+            let mut values = statement
+                .query_map([], |row| row.get::<_, i64>("x"))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            values.sort_unstable();
+            assert_eq!(values, [7, 7, 9]);
+        }
+        assert_eq!(selected, expected.into_iter().collect());
+        assert_eq!(compile(limit, WorkCounters::default()).sql, ordinary.sql);
+    }
 }
 
 #[test]
@@ -343,7 +496,7 @@ fn shared_prefix() {
 }
 
 #[test]
-fn readers_recheck_roles_and_newly_permitted_sources() {
+fn readers_recheck_roles_and_newly_published_sources() {
     let mut project = fixture(8);
     let initial = Snapshot::new(&mut project);
     let a = initial.read("a.lua");
@@ -372,12 +525,9 @@ fn readers_recheck_roles_and_newly_permitted_sources() {
     assert_eq!(by_seller["rows"], json!([[20, 141], [30, null]]));
     changed.assert_cold_and_repeat(&a, &by_seller);
 
-    // Combined was already published. Changing only permission makes a
-    // previously unseen competitor better than both selected tables.
-    project.write(
-        "from.lua",
-        Some(&SPLIT.replace("w.Charges}", "w.Charges, w.Combined}")),
-    );
+    // The local table becomes a candidate solely through publication.
+    // The static requirement over Prices and Charges remains unchanged.
+    project.write("combined.lua", Some(&format!("{COMBINED}w.Combined = c\n")));
     let admitted = Snapshot::new(&mut project);
     let cancel = Arc::new(AtomicBool::new(true));
     interrupt::install(cancel.clone());
@@ -398,7 +548,7 @@ fn readers_recheck_roles_and_newly_permitted_sources() {
     }
     admitted.assert_cold_and_repeat(&wide_a, &wide_b);
 
-    project.write("from.lua", Some(SPLIT));
+    project.write("combined.lua", Some(COMBINED));
     let revoked = Snapshot::new(&mut project);
     for (file, split) in [("a.lua", &a), ("b.lua", &by_seller)] {
         let (current, work) = revoked.measure(file, "revoke");

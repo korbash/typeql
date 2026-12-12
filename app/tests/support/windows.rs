@@ -16,7 +16,7 @@ for _,field in ipairs{'key','id','sensor','site','day','value','optional_value'}
 end
 local tables=tq.namespace('reading_tables')
 tables.READINGS=source
-Reading:from{tables.READINGS}
+Reading:require_storage{from={tables.READINGS}}
 tq.namespace('readings_fixture').schema=function() return schema end
 return Reading
 "#;

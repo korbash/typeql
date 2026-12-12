@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -35,7 +35,7 @@ p.NOTE = Deal.note
 w.DEALS_X = p
 -- Three tables of the whole set: amount in DEALS and DEALS_WIDE, note in
 -- DEALS_WIDE and DEALS_X, paid only in DEALS_X.
-Deal:from{w.DEALS_X, w.DEALS_WIDE, w.DEALS}
+Deal:require_storage{from = {w.DEALS_X, w.DEALS_WIDE, w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

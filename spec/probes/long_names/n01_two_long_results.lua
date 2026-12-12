@@ -17,7 +17,7 @@ mu.COUNTRY = u.country_id
 mu.SCORE = u.score
 mu.TXT = u.utxt
 dwh.Q3U = mu
-u:from{dwh.Q3U}
+u:require_storage{from = {dwh.Q3U}}
 s.C = tq.dimension()
 local c = s.C:with_namespace(s)
 c:declare("cid", tq.Integer, {inverse = true})
@@ -26,7 +26,7 @@ local mc = s.C:materialized_as{database = "fixture", table = "Q3C", key = {"ID"}
 mc.ID = c.cid
 mc.NAME = c.cname
 dwh.Q3C = mc
-c:from{dwh.Q3C}
+c:require_storage{from = {dwh.Q3C}}
 s.D = tq.dimension()
 local d = s.D:with_namespace(s)
 d:declare("did", tq.Integer, {inverse = true})
@@ -43,7 +43,7 @@ md.AMT = d.amt
 md.KIND = d.kind
 md.TXT = d.txt
 dwh.Q3D = md
-d:from{dwh.Q3D}
+d:require_storage{from = {dwh.Q3D}}
 local buyer = u.id:inverse(d.buyer_id):with_namespace(s)
 local seller = u.id:inverse(d.seller_id):with_namespace(s)
 local ucountry = c.cid:inverse(u.country_id):with_namespace(s)

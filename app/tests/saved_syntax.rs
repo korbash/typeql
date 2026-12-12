@@ -10,7 +10,7 @@ Item:declare('id',tq.Number,{inverse=true})\n\
 Item:declare('field',tq.String)\n\
 local view=ns:only{'id','field'};local target=Item:with_namespace(view)\n\
 local source=ns.Item:materialized_as{database='main',table='items'};source.id=source.id;source.field=source.field\n\
-tq.namespace('dwh').ITEMS=source;target:from{tq.namespace('dwh').ITEMS}\n";
+tq.namespace('dwh').ITEMS=source;target:require_storage{from={tq.namespace('dwh').ITEMS}}\n";
 const READER: &str = "\n\
 local ns=tq.use('bad');tq.set_default_namespace(ns)\n\
 local Item=ns.Item;local i=Item\n\
@@ -21,7 +21,7 @@ const GOOD: &str = "\n\
 local ns=tq.namespace('good');tq.use(ns);tq.set_default_namespace(ns)\n\
 ns.Safe=tq.dimension();ns.Safe:declare('safe',tq.Number,{inverse=true})\n\
 local source=tq.catalog{schema=ns.Safe,rows={{SAFE=1}}};source.SAFE=ns.Safe.safe\n\
-tq.namespace('dwh').SAFE=source;ns.Safe:from{tq.namespace('dwh').SAFE}\n\
+tq.namespace('dwh').SAFE=source;ns.Safe:require_storage{from={tq.namespace('dwh').SAFE}}\n\
 local safe=ns.Safe.safe\nreturn ns.Safe\n";
 const ENTRY: &str = "local bad=tq.use('bad');return bad.Item\n";
 const VIEW: &str = "\ntq.use('bad');local ns=tq.namespace('bad')\nlocal field=ns.Item.field\n";

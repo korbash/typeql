@@ -15,7 +15,7 @@ ud:declare("id", tq.product{u = User, d = tq.Integer}, {inverse = true})
 ud:declare("w", tq.String)
 local tt = tq.catalog{schema = s.UD, rows = {{U = 42, D = 1, W = "p"}, {U = 42, D = 2, W = "q"}, {U = 7, D = 2, W = "r"}, {U = 1, D = 9, W = "s"}}}
 tt.U = ud.id.u.id; tt.D = ud.id.d; tt.W = ud.w
-dwh.UD = tt; ud:from{dwh.UD}
+dwh.UD = tt; ud:require_storage{from = {dwh.UD}}
 local f = ud.id:inverse(tq.tuple{u = user.id:inverse(deal.aid), d = deal.day})
 local out = Deal:with_namespace(O)
 out.id = deal.id

@@ -18,7 +18,7 @@ local u1 = n.User:materialized_as{database = "fixture", table = "RV2_USERS_B"}
 u1.UID = User.uid
 u1.NAME = User.name
 w.U_B = u1
-User:from{w.U_A, w.U_B}
+User:require_storage{from = {w.U_A, w.U_B}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -29,7 +29,7 @@ d0.ID = Deal.id
 d0.BUYER_ID = Deal.buyer.id
 d0.AMOUNT = Deal.amount
 w.DEALS = d0
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 -- Only the name is shown: U_B stores it but not id, by which the deals store the buyer.
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id

@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MT_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -38,7 +38,7 @@ r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 -- The daily image: groups of deals by (day, country); a tuple with a null
 -- country is a fact.
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -65,7 +65,7 @@ end
 -- The group of a report row.
 local at = tq.tuple{day = Report.day, country = Report.country}
 local revenue = Deal.amount:sum{by = key}
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 -- The image of days declares no measure; its table binds a column straight
 -- to the sum by day (a stored formula of the image, not a prepared field).
 local Day = Deal.day:image{"day"}
@@ -75,7 +75,7 @@ local t = n.Days:materialized_as{database = "fixture", table = "MT_BY_DAY"}
 t.DAY = Days.day
 t.REVENUE = Deal.amount:sum{by = Deal.day}
 w.BY_DAY = t
-n.Days:from{w.BY_DAY}
+n.Days:require_storage{from = {w.BY_DAY}}
 local o = n.Report:with_namespace(O)
 o.id = Report.id
 o.by_day = Deal.amount:sum{by = Deal.day}:at(Report.day)

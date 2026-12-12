@@ -11,7 +11,7 @@ Bot:declare('id', tq.String, {inverse=true}); Bot:declare('name', tq.String); Bo
 Deal:declare('id', tq.Integer, {inverse=true}); Deal:declare('buyer', User | Bot | nil); Deal:declare('amount', tq.Number); Deal:declare('at', tq.Time)
 local u = tq.catalog{schema = User, rows = seed.USERS_AND_BOTS}; u.ID = u.id; u.NAME = u.name; u.COUNTRY = u.country; dwh.USERS = u
 local b = tq.catalog{schema = Bot, rows = seed.BOTS}; b.ID = b.id; b.NAME = b.name; b.POWER = b.power; dwh.BOTS = b
-User:from{dwh.USERS}; Bot:from{dwh.BOTS}
+User:require_storage{from = {dwh.USERS}}; Bot:require_storage{from = {dwh.BOTS}}
 s.Buyer = tq.one_of{User, Bot}
 local Buyer = s.Buyer
 local t = tq.catalog{schema = Deal, rows = seed.DEALS_BY_ACTOR}
@@ -21,7 +21,7 @@ t.BUYER_ID = t.buyer.key
 t.KIND = Deal:case{{t.buyer:is(User), 'u'}, {t.buyer:is(Bot), 'b'}}
 t.AMOUNT = t.amount; t.AT = t.at
 dwh.DEALS = t
-Deal:from{dwh.DEALS}
+Deal:require_storage{from = {dwh.DEALS}}
 local v = Deal:with_namespace(tq.file_namespace('o'))
 v.who = Deal:case{{Deal.buyer:is(User), Deal.buyer.name}, {Deal.buyer:is(Bot), Deal.buyer.name:upper()}}
 v.p = Deal:case{{Deal.buyer:is(Bot), Deal.buyer.power * Deal.amount}, default = 0}

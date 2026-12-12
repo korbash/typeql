@@ -1020,7 +1020,7 @@ impl Planner<'_> {
                     .unwrap_or_default();
                 let population = format!("{}{place}", shown.name);
                 return Err(super::Failure::NoStorage {
-                    message: format!("no storage is selected for set {population}"),
+                    message: super::recoveries::storage_message(self.store, &format!("set {population}")),
                     population: shown.name,
                     definition,
                 });
@@ -1328,11 +1328,23 @@ impl Planner<'_> {
         }
         let store = self.store;
         let checked = store.checked_physical_binding(binding)?.ok_or_else(|| {
-            crate::CoreError::Internal("selected physical source no longer exists".into())
+            super::Failure::NoStorage {
+                message: format!("selected physical source {binding} no longer exists"),
+                population: binding.into(),
+                definition: None,
+            }
         })?;
         let Contract::Representation(source) = checked.contract else {
             return defect("implementation read is not a representation");
         };
+        // Also guard terminal reads discovered outside the demand pass.
+        if !source.meets_lag(store.query_max_lag) {
+            return Err(super::Failure::NoStorage {
+                message: super::recoveries::storage_message(store, &format!("table {}", source.name)),
+                population: source.name,
+                definition: None,
+            });
+        }
         // The physical columns: those bound directly and those of `t:row`
         // (with their declared types); a full binding is no column, its
         // expression is read over them (derivation).

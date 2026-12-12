@@ -126,7 +126,7 @@ fn deep_formula_check(depth: usize) -> (std::path::PathBuf, serde_json::Value) {
     fs::write(
         dir.join("model.lua"),
         format!(
-            "\nlocal ns=tq.namespace('deep')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number);Item:declare('id',tq.Integer,{{inverse=true}});local t=Item:materialized_as{{database='fixture',table='ITEMS'}};t.ID=Item.id;t.AMOUNT=Item.amount;ns.ITEMS=t;Item:from{{ns.ITEMS}}\nlocal e=Item.amount for i=1,{depth} do e=e+1 end Item.big=e\nreturn Item\n"
+            "\nlocal ns=tq.namespace('deep')\ntq.set_default_namespace(ns)\ntq.use(ns)\nns.Item=tq.dimension()\nlocal Item=ns.Item\nItem:declare('amount',tq.Number);Item:declare('id',tq.Integer,{{inverse=true}});local t=Item:materialized_as{{database='fixture',table='ITEMS'}};t.ID=Item.id;t.AMOUNT=Item.amount;ns.ITEMS=t\nlocal e=Item.amount for i=1,{depth} do e=e+1 end Item.big=e\nreturn Item\n"
         ),
     )
     .unwrap();

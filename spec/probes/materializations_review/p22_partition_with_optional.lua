@@ -11,7 +11,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local ka, kb = tq.value(tq.String, "a"), tq.value(tq.String, "b")
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
@@ -36,7 +36,7 @@ s.NOTE = tq.unused
 s.BONUS = Deal.bonus
 w.OPT = s
 -- The partition enumerates Deal; the optional table adds bonus.
-Deal:from{w.KA, w.KB, w.OPT}
+Deal:require_storage{from = {w.KA, w.KB, w.OPT}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

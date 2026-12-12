@@ -180,7 +180,7 @@ local dwh=tq.namespace('dwh')
 local t=ns.Item:materialized_as{database='main',table='items'}
 t.id=t.id;t.field=t.field
 dwh.ITEMS=t
-ns.Item:from{dwh.ITEMS}
+ns.Item:require_storage()
 local observed=ns.Item.field
 return ns.Item
 "#,

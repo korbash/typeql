@@ -15,7 +15,7 @@ local stored=tq.catalog{schema=raw.Row,rows={{id=1,flag=false,country='DE'},{id=
 stored.id=Row.id;stored.flag=Row.flag;stored.country=Row.country
 local tables=tq.namespace('witness_tables')
 tables.ROWS=stored
-Row:from{tables.ROWS}
+Row:require_storage{from={tables.ROWS}}
 local output=tq.file_namespace('witness_output')
 local shown=Row:with_namespace(output)
 shown.key=Row.id
@@ -84,7 +84,7 @@ local stored=Row:materialized_as{database='fixture',table='optional_rows'}
 stored.id=declared.id;stored.optional=declared.optional;stored.parent=declared.parent.id
 local tables=tq.namespace('optional_tables')
 tables.ROWS=stored
-declared:from{tables.ROWS}
+declared:require_storage{from={tables.ROWS}}
 return Row.optional:defined():with_namespace(ns:only{'id','optional'})
 "#;
     let model = Model::new(&[("demo/model.lua", source)]);
@@ -137,7 +137,7 @@ local stored=tq.catalog{schema=ns.Item,rows={{id=1}}}
 stored.id=Item.id
 local tables=tq.namespace('inverse_tables')
 tables.ITEMS=stored
-Item:with_namespace(ns:only{'id'}):from{tables.ITEMS}
+Item:with_namespace(ns:only{'id'}):require_storage{from={tables.ITEMS}}
 local key=Item.id:inverse(Item.id)
 return key:image{'key'}
 "#;
@@ -179,7 +179,7 @@ return key:image{'key'}
     assert_errors(
         &model.save("demo/model.lua", &broken),
         &[
-            "Item: from не восстанавливает идентичность: среди обещанных свойств нет тотальной инъективной метрики; объявите её с inverse = true",
+            "Item: require_storage не восстанавливает идентичность: среди обещанных свойств нет тотальной инъективной метрики; объявите её с inverse = true",
             "metric is not invertible",
         ],
     );
@@ -267,7 +267,7 @@ local source=tq.catalog{schema=ns.Item,rows={{id=1,amount=data.amount}}}
 source.id=Item.id;source.amount=Item.amount
 local tables=tq.namespace('shared_tables')
 tables.ITEMS=source
-Item:from{tables.ITEMS}
+Item:require_storage{from={tables.ITEMS}}
 if data.marker then ns.Marker=tq.String end
 ns.query=function() return tq.namespace('shared_model').Item:with_namespace(tq.namespace('shared_model'):only{'amount'}) end
 return ns

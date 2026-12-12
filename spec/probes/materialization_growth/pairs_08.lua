@@ -55,7 +55,7 @@ t8.C1 = S.p1
 w.T08 = t8
 -- Table i stores p_i and p_(i+1): every property has two recipes and no table
 -- is mandatory; the least cover is every other table (4 reads).
-S:from{w.T01, w.T02, w.T03, w.T04, w.T05, w.T06, w.T07, w.T08}
+S:require_storage{from = {w.T01, w.T02, w.T03, w.T04, w.T05, w.T06, w.T07, w.T08}}
 local o = n.S:with_namespace(O)
 o.id = S.id
 o.p1 = S.p1

@@ -11,7 +11,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -31,7 +31,7 @@ b.CODE = Deal.code
 b[br.AMOUNT:coalesce(0)] = Deal.amount
 b[br.NOTE] = Deal.note
 w.B_DEALS = b
-Deal:from{w.A_RAW, w.B_DEALS}
+Deal:require_storage{from = {w.A_RAW, w.B_DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.code = Deal.code

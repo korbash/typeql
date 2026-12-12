@@ -51,7 +51,7 @@ local function parts(label,mode)
   end
   dwh.OLD=old
   dwh.CURRENT=current
-  event:from{dwh.OLD,dwh.CURRENT}
+  event:require_storage{from = {dwh.OLD,dwh.CURRENT}}
   return Event,event
 end
 
@@ -81,8 +81,8 @@ local function rows(label,mode,with_copies)
   local current=schema.CurrentRow:materialized_as{database='DEFAULT',table='CurrentEvents'}
   for _,name in ipairs{'event_uuid','created_at','units','note','enabled'} do current[name]=current_row[name] end
   dwh.CURRENT=current
-  row:from{dwh.OLD}
-  current_row:from{dwh.CURRENT}
+  row:require_storage{from = {dwh.OLD}}
+  current_row:require_storage{from = {dwh.CURRENT}}
 
   local old_rows,current_rows=schema.OldRow,schema.CurrentRow
   if mode=='filtered' then

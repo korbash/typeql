@@ -674,6 +674,8 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
         let repeated = compile(&cells, &cell);
         assert_eq!(sql, repeated);
     }
+    // Filtering changes the population, but the fields still refer to the
+    // original metric cells registered in the recovery's target selection.
     let filtered = {
         let (mut formula, mut completed) = cells[&amount].clone();
         formula.operation = Operation::fixture(
@@ -683,6 +685,8 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
         let Value::Metric(plan) = &mut completed.value else {
             panic!("metric")
         };
+        formula.inputs.push(CellInput::Cell(amount));
+        plan.expression = Expr::Input(amount);
         plan.source = Source::Filter {
             proof: None,
             input: Box::new(plan.source.clone()),
@@ -697,7 +701,7 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
     };
     let filtered_key = {
         let (mut formula, mut completed) = cells[&key].clone();
-        formula.inputs.push(CellInput::Cell(filtered.clone()));
+        formula.inputs = vec![CellInput::Cell(filtered), CellInput::Cell(key)];
         formula.operation = Operation::fixture(
             "aggregate test".into(),
             Datum::from(json!({"filtered":"buyer"})),
@@ -705,7 +709,8 @@ fn aggregate_presentation_preserves_pre_group_filters_and_fact_counts() {
         let Value::Metric(plan) = &mut completed.value else {
             panic!("metric")
         };
-        plan.source = Source::Input(filtered.clone());
+        plan.expression = Expr::Input(key);
+        plan.source = Source::Input(filtered);
         insert(&mut cells, formula, completed)
     };
     let formula = CellFormula {

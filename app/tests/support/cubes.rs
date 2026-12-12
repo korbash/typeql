@@ -21,7 +21,7 @@ local function bind(target, table_name, fields, references)
   count=count+1
   local published='T'..count
   tables[published]=stored
-  view:from{tables[published]}
+  view:require_storage{from={tables[published]}}
 end
 bind(schema.User,'users',{'id','label'})
 bind(schema.Deal,'deals',{'id','amount'},{'buyer','seller'})

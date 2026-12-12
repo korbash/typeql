@@ -492,3 +492,54 @@ fn explorer_hover_accepts_a_large_saved_snippet_and_rejects_a_stale_one() {
         "Фрагмент отличается от файла. Откройте полный файл для актуальных подсказок."
     );
 }
+
+#[test]
+fn sql_max_lag_applies_to_one_compile_on_an_active_owner() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("report.lua");
+    fs::write(
+        &path,
+        r#"
+local ns = tq.namespace("shop")
+tq.use(ns)
+ns.Item = tq.dimension()
+local Item = ns.Item:with_namespace(ns)
+Item:declare("id", tq.Integer, {inverse = true})
+local t = ns.Item:materialized_as {
+    database = "main", table = "items", max_lag = tq.minutes(15),
+}
+t.ID = t.id
+tq.namespace("dwh").ITEMS = t
+Item:require_storage()
+return Item
+"#,
+    )
+    .unwrap();
+    fixture.success(&["rebuild"]);
+    let pid = fixture.info()["pid"].clone();
+    let schema: Value = serde_json::from_slice(&fixture.success(&["schema"]).stdout).unwrap();
+    let items = schema
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["table"] == "items")
+        .unwrap();
+    assert_eq!(items["max_lag"], 900);
+    assert_eq!(items["recoveries"].as_array().unwrap().len(), 1);
+    let result = fixture.success(&["sql", "report.lua", "--max-lag", "15m", "--json"]);
+    let query: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(query["sql"].as_str().unwrap().contains("\"items\""));
+
+    let stale = fixture.run(&["sql", "report.lua", "--max-lag", "14m"]);
+    assert!(!stale.status.success(), "{stale:?}");
+    let error = String::from_utf8_lossy(&stale.stderr);
+    assert!(error.contains("max_lag") && error.contains("840"), "{error}");
+    let packet =
+        json!({"selector": {"path": typeql_lsp::platform::normalized(&path)}, "max_lag": 840});
+    let preview = fixture.run(&["preview", "--compile", &packet.to_string()]);
+    assert!(!preview.status.success(), "{preview:?}");
+    assert_eq!(preview.stderr, stale.stderr);
+    fixture.success(&["sql", "report.lua"]);
+    fixture.success(&["sql", "report.lua", "--explain", "--max-lag", "2h"]);
+    assert_eq!(fixture.info()["pid"], pid);
+}

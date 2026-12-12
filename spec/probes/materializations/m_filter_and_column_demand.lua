@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local a = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 a.ID = Deal.id
 a.AMOUNT = Deal.amount
@@ -33,7 +33,7 @@ c.NOTE = Deal.note
 w.C_BOTH = c
 -- paid is read in the filter predicate, note in a column: C_BOTH stores
 -- both and enumerates, one read; A_PAID and B_NOTES together cost two.
-Deal:from{w.A_PAID, w.B_NOTES, w.C_BOTH}
+Deal:require_storage{from = {w.A_PAID, w.B_NOTES, w.C_BOTH}}
 n.Paid = n.Deal:filter(Deal.paid:eq(true))
 local o = n.Paid:with_namespace(O)
 o.id = Deal.id

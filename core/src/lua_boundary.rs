@@ -399,12 +399,11 @@ pub(crate) enum SdkOperator {
         #[serde(default)]
         optional: bool,
     },
-    /// `D:from { tables }`: the published tables, `None` for an entry that
-    /// is not a symbolic reference.
-    BindingFrom {
+    /// An independent storage check in the receiver's view.
+    RequireStorage {
         target: DimensionInput,
         target_scope: DisplayScope,
-        tables: Vec<Option<DimensionInput>>,
+        options: LuaArgument,
     },
 }
 
@@ -431,7 +430,7 @@ impl SdkOperator {
             Self::Invalid { .. } => "declaration",
             Self::Witness { .. } => "witness",
             Self::RowColumn { .. } => "row",
-            Self::BindingFrom { .. } => "binding_from",
+            Self::RequireStorage { .. } => "require_storage",
         }
     }
 }
@@ -469,6 +468,9 @@ pub(crate) struct TableBinding {
     /// `optional = true`: a fact of the set may have no row.
     #[serde(default)]
     pub(crate) optional: bool,
+    /// Maximum end-to-end delay, in seconds. None means unknown.
+    #[serde(default)]
+    pub(crate) max_lag: Option<u64>,
 }
 
 /// A local table published by `ns.NAME = t` (reverse-sources.md «Таблица»):
@@ -477,7 +479,7 @@ pub(crate) struct TableBinding {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableDeclaration {
     pub(crate) domain: Option<DimensionInput>,
-    /// `materialized_as { database, table [, key] }`.
+    /// `materialized_as { database, table [, key, optional, max_lag] }`.
     pub(crate) storage: Option<LuaArgument>,
     /// `tq.catalog { schema, rows }`.
     pub(crate) catalog: Option<LuaArgument>,

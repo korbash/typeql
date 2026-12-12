@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -29,7 +29,7 @@ s.NOTE = Deal.note
 w.NOTES = s
 -- note is stored in the table of the whole set and in the table of the part
 -- where it is not null: the read that enumerates the deals stores it.
-Deal:from{w.DEALS, w.NOTES}
+Deal:require_storage{from = {w.DEALS, w.NOTES}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.note = Deal.note

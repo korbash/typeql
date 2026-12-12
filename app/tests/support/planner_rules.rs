@@ -116,7 +116,7 @@ local function base(name, id, props, rows)
   table.sort(names)
   for _,f in ipairs(names) do v:declare(f,props[f]); t[f:upper()]=v[f] end
   dwh[name:upper()]=t
-  v:from{dwh[name:upper()]}
+  v:require_storage{from={dwh[name:upper()]}}
   return D,v
 end
 local User,user=base('User',tq.Integer,{name=tq.String},{{ID=42,NAME='u'},{ID=7,NAME='v'}})
@@ -721,7 +721,7 @@ deal:declare('day',tq.String)
 local d=tq.catalog{schema=deals.Deal,rows={{ID=1,AMOUNT=10,COUNTRY='RU',DAY='d1'},{ID=2,AMOUNT=5,COUNTRY='RU',DAY='d1'},{ID=3,AMOUNT=7,COUNTRY='US',DAY='d1'}}}
 d.ID=deal.id;d.AMOUNT=deal.amount;d.COUNTRY=deal.country;d.DAY=deal.day
 dwh.DEALS=d
-deal:from{dwh.DEALS}
+deal:require_storage{from={dwh.DEALS}}
 local key=tq.tuple{day=deal.day,country=deal.country}
 local Days=key:image()
 Days.revenue=deal.amount:sum{by=key}
@@ -731,7 +731,7 @@ local daily=Daily:with_namespace(reports)
 local t=tq.catalog{schema=Daily,rows={{DAY='d1',COUNTRY='RU',REVENUE=15},{DAY='d1',COUNTRY='US',REVENUE=7},{DAY='d2',COUNTRY='DE',REVENUE=1}}}
 t.DAY=daily.day;t.COUNTRY=daily.country;t.REVENUE=daily.revenue
 dwh.DAILY=t
-daily:from{dwh.DAILY}
+daily:require_storage{from={dwh.DAILY}}
 local shown=tq.file_namespace('shown')
 local view=Daily:with_namespace(shown)
 view.day=daily.day;view.country=daily.country;view.revenue=daily.revenue
@@ -805,7 +805,7 @@ s.Vip=tq.dimension(User)
 local V=s.Vip:with_namespace(s)
 local vt=tq.catalog{schema=s.Vip,rows={{ID=7,NAME='v'}}}
 vt.ID=V.id;vt.NAME=V.name;dwh.VIPS=vt
-V:from{dwh.VIPS}
+V:require_storage{from={dwh.VIPS}}
 local out=tq.Unit:with_namespace(O)
 out.n=(User:filter(user.id:gt(10))|s.Vip):count()
 out.reverse=(s.Vip|User:filter(user.id:gt(10))):count()
@@ -874,7 +874,7 @@ local function subset(name, rows)
   local v=s[name]:with_namespace(s)
   local t=tq.catalog{schema=s[name],rows=rows}
   t.ID=v.id;t.NAME=v.name;dwh[name:upper()]=t
-  v:from{dwh[name:upper()]}
+  v:require_storage{from={dwh[name:upper()]}}
 end
 subset('Vip',{{ID=42,NAME='u'},{ID=9,NAME='vip'}})
 subset('Gold',{{ID=42,NAME='u'},{ID=7,NAME='v'}})
@@ -1122,7 +1122,7 @@ for i,route in ipairs{'p1','p2'} do
  t.ID=e.id.b;t.A=e.id.a;t.DAY=e.day
  dwh['E'..i]=t;sources[#sources+1]=dwh['E'..i]
 end
-e:from(sources)
+e:require_storage{from=sources}
 s.Event.key=e.id
 local out=Deal:with_namespace(O)
 out.id=deal.id
@@ -1151,7 +1151,7 @@ for i,route in ipairs{'p1','p2'} do
  t.ID=e.id.b;t.A=e.id.a;t.DAY=e.day
  dwh['E'..i]=t;sources[#sources+1]=dwh['E'..i]
 end
-e:from(sources)
+e:require_storage{from=sources}
 s.Event.key=e.id
 s.Event._value=e.day
 local found=s.Event.id:inverse(tq.tuple{a=tq.value(tq.String|nil,nil),b=deal.id})
@@ -1249,7 +1249,7 @@ for i,r in ipairs{'p1','p2'} do
  t.ID=I.native
  dwh['P'..i]=t;sources[#sources+1]=dwh['P'..i]
 end
-I:from(sources)
+I:require_storage{from=sources}
 return I
 "#,
         json!([{"native":1,"route":"p1","value":11},{"native":2,"route":"p2","value":12}]),
@@ -1284,7 +1284,7 @@ s.Promised=tq.dimension();local R=s.Promised:with_namespace(s)
 R:declare('id',tq.Integer,{inverse=true});R:declare('vip',V|nil)
 local t=tq.catalog{schema=s.Promised,rows={
  {ID=1,VIP=42},{ID=2,VIP=7},{ID=3,VIP=999},{ID=4}}}
-t.ID=R.id;t.VIP=R.vip.id;dwh.PROMISED=t;s.Promised:from{dwh.PROMISED}
+t.ID=R.id;t.VIP=R.vip.id;dwh.PROMISED=t;s.Promised:require_storage{from={dwh.PROMISED}}
 local out=s.Promised:with_namespace(O)
 out.id=R.id;out.vip=R.vip.id;out.name=R.vip.name;out.marker=R.vip.marker
 return out
@@ -1371,7 +1371,7 @@ local P=s.Person
 P:declare('id',tq.Integer,{inverse=true});P:declare('name',tq.String)
 local t=tq.catalog{schema=P,rows={{ENC=101,NAME='one'},{ENC=102,NAME='two'}}}
 t.ENC=P.id+100;t.NAME=P.name;dwh.PERSONS=t
-P:from{dwh.PERSONS}
+P:require_storage{from={dwh.PERSONS}}
 local I=tq.tuple{person=P.id:inverse(deal.id),serial=deal.id}:image()
 I.label=I.person.name
 return I
@@ -1400,7 +1400,7 @@ local t=tq.catalog{schema=P,rows={{ID=1,NAME='one'},{ID=2,NAME='two'}}}
 t.ID=P.id;t.NAME=P.name;dwh.NAMES=t
 local u=tq.catalog{schema=P,rows={{ENC=101,SCORE=10},{ENC=102,SCORE=20}}}
 u.ENC=P.id+100;u.SCORE=P.score;dwh.SCORES=u
-P:from{dwh.NAMES,dwh.SCORES}
+P:require_storage{from={dwh.NAMES,dwh.SCORES}}
 return P
 "#,
         json!([{"id":1,"name":"one","score":10},{"id":2,"name":"two","score":20}]),
@@ -1420,7 +1420,7 @@ P:declare('value',tq.product{a=tq.Integer,b=tq.Integer}|tq.product{x=tq.Integer,
 P.flag=P.value:is(tq.product{a=tq.Integer,b=tq.Integer})
 local t=P:materialized_as{database='snowflake',table='MIXED'}
 t.ID=P.id;t.VALUE=P.value;dwh.MIXED=t
-P:from{dwh.MIXED}
+P:require_storage{from={dwh.MIXED}}
 local out=P:with_namespace(tq.file_namespace('output'))
 out.flag=P.flag
 return out
@@ -1467,7 +1467,7 @@ P:declare('id',tq.Integer,{inverse=true})
 P:declare('value',tq.product{a=tq.Integer,b=tq.Integer}|tq.Integer)
 local t=tq.catalog{schema=P,rows={{ID=1,VALUE=10},{ID=2,VALUE=20}}}
 t.ID=P.id;t.VALUE=P.value;dwh.MIXED=t
-P:from{dwh.MIXED}
+P:require_storage{from={dwh.MIXED}}
 local out=P:with_namespace(O)
 out.id=P.id
 return out
@@ -1488,7 +1488,7 @@ P:declare('id',tq.Integer,{inverse=true})
 P:declare('value',Pair|tq.Integer)
 local t=P:materialized_as{database='fixture',table='MIXED'}
 t.ID=P.id;t.VALUE=P.value;dwh.MIXED=t
-P:from{dwh.MIXED}
+P:require_storage{from={dwh.MIXED}}
 local out=P:with_namespace(O)
 out.id=P.id;out.is_int=P.value:is(tq.Integer)
 out.a=P:case{{P.value:is(Pair),P.value.a}}
@@ -1882,7 +1882,7 @@ local k=K:with_namespace(s)
 k:declare('id',tq.product{a=tq.Integer,b=tq.String},{inverse=true})
 local t=tq.catalog{schema=K,rows={{A=42,B='x'}}}
 t.A=k.id.a; t.B=k.id.b
-dwh.K=t; k:from{dwh.K}
+dwh.K=t; k:require_storage{from={dwh.K}}
 K._value=k.id.a*2
 local out=Deal:with_namespace(O)
 out.m=deal.isu:choose(k.id:inverse(tq.tuple{a=deal.aid,b=deal.id:literal('x',tq.String)}),deal.amt)
@@ -1938,7 +1938,7 @@ local k=K:with_namespace(s)
 k:declare('id',tq.product{a=tq.Integer,b=tq.String},{inverse=true})
 local t=tq.catalog{schema=K,rows={{A=42,B='x'}}}
 t.A=k.id.a; t.B=k.id.b
-dwh.K=t; k:from{dwh.K}
+dwh.K=t; k:require_storage{from={dwh.K}}
 local out=Deal:with_namespace(O)
 out.bad=deal.isu:choose(k.id:inverse(tq.tuple{a=deal.aid,b=deal.id:literal('x',tq.String)}),deal.amt)
 return out
@@ -2133,7 +2133,7 @@ return O.Groups:with_namespace(O)
 #[test]
 fn returned_view_check_recomputes_after_another_modules_storage_changes() {
     let schema = "\nlocal s=tq.namespace('s'); s.D=tq.dimension()\ns.D:with_namespace(s):declare('id',tq.Integer,{inverse=true})\nreturn true\n";
-    let storage = "\nlocal s=tq.use('s');local d=tq.namespace('dwh')\nlocal D=s.D:with_namespace(s)\nlocal t=tq.catalog{schema=s.D,rows={{ID=1}}};t.ID=D.id\nd.D=t;D:from{d.D}\nreturn true\n";
+    let storage = "\nlocal s=tq.use('s');local d=tq.namespace('dwh')\nlocal D=s.D:with_namespace(s)\nlocal t=tq.catalog{schema=s.D,rows={{ID=1}}};t.ID=D.id\nd.D=t;D:require_storage{from={d.D}}\nreturn true\n";
     let view = "\n\nlocal s=tq.use('s')\nreturn s.D\n";
     let model = Model::new(&[
         ("demo/schema.lua", schema),
@@ -2169,7 +2169,7 @@ local k=K:with_namespace(s)
 k:declare('id',tq.product{{actor=User,n=tq.Integer}},{{inverse=true}})
 local t=tq.catalog{{schema=K,rows={{{{A=42,N=1}}}}}}
 t.A=k.id.actor.id;t.N=k.id.n
-dwh.K=t;k:from{{dwh.K}}
+dwh.K=t;k:require_storage{{from={{dwh.K}}}}
 local out=K:with_namespace(O)
 out.identity=k.id
 out.nested=tq.tuple{{ok=true,ref=k.id:inverse(k.id)}}
@@ -2250,7 +2250,7 @@ fn a_missing_ancestor_property_is_diagnosed_on_the_returned_view() {
 s.Small=tq.dimension(User)
 local R=s.Small:with_namespace(s)
 local t=tq.catalog{schema=s.Small,rows={{ID=42}}};t.ID=R.id;dwh.Small=t
-R:with_namespace(s:only{'id'}):from{dwh.Small}
+R:with_namespace(s:only{'id'}):require_storage{from={dwh.Small}}
 local out=s.Small:with_namespace(O)
 out.name=R.name
 return out
@@ -2289,7 +2289,7 @@ User.bump=user.id+1
 s.Small=tq.dimension(User)
 local R=s.Small:with_namespace(s)
 local t=tq.catalog{schema=s.Small,rows={{ID=42}}};t.ID=R.id;dwh.Small=t
-R:with_namespace(s:only{'id'}):from{dwh.Small}
+R:with_namespace(s:only{'id'}):require_storage{from={dwh.Small}}
 local out=s.Small:with_namespace(O)
 out.bump=R.bump
 return out
@@ -2464,7 +2464,7 @@ s.N=tq.dimension(tq.Integer)
 local N=s.N:with_namespace(s)
 N:declare('native',tq.Integer,{inverse=true})
 local t=tq.catalog{schema=s.N,rows={{ID=42},{ID=7}}};t.ID=N.native;dwh.N=t
-N:with_namespace(s:only{'native'}):from{dwh.N}
+N:with_namespace(s:only{'native'}):require_storage{from={dwh.N}}
 local out=s.N:with_namespace(O)
 out.result=N.double
 return out
@@ -2511,7 +2511,7 @@ for i,route in ipairs{'p1','p2'} do
  t.ID=e.id.b;t.A=e.id.a;t.DAY=e.day
  dwh['E'..i]=t;sources[#sources+1]=dwh['E'..i]
 end
-e:from(sources)
+e:require_storage{from=sources}
 s.Event._value=e.day
 local F=s.Event:filter(e.day:gt(15))
 local f=F:with_namespace(s)
@@ -2545,7 +2545,7 @@ for i,route in ipairs{'a','b','c'} do
  dwh['Event'..i]=t
  sources[i]=dwh['Event'..i]
 end
-e:from(sources)
+e:require_storage{from=sources}
 s.Big=s.Event:filter(e.amount:gt(15))
 local big=s.Big:with_namespace(s)
 local key=tq.tuple{route=deal.id:literal('a',a),native=deal.id}
@@ -2649,7 +2649,7 @@ s.K=tq.dimension()
 local k=s.K:with_namespace(s)
 k:declare('id',tq.product{a=tq.Integer|nil,b=tq.String|nil},{inverse=true})
 local t=tq.catalog{schema=s.K,rows={{A=1,B='x'}}}
-t.A=k.id.a;t.B=k.id.b;dwh.K=t;k:from{dwh.K}
+t.A=k.id.a;t.B=k.id.b;dwh.K=t;k:require_storage{from={dwh.K}}
 local D,d=base('Probe',tq.Integer,{a=tq.Integer|nil,b=tq.String|nil},{
  {ID=1,A=1,B='x'},{ID=2,A=2,B='x'},{ID=3,A=3},{ID=4}})
 local ref=k.id:inverse(tq.tuple{a=d.a,b=d.b})
@@ -2857,7 +2857,7 @@ s.K=tq.dimension()
 local k=s.K:with_namespace(s)
 k:declare('id',tq.product{a=tq.Integer|nil,b=tq.String|nil},{inverse=true})
 local t=tq.catalog{schema=s.K,rows={{A=1,B='x'}}}
-t.A=k.id.a;t.B=k.id.b;dwh.K=t;k:from{dwh.K}
+t.A=k.id.a;t.B=k.id.b;dwh.K=t;k:require_storage{from={dwh.K}}
 local D,d=base('Probes',tq.Integer,{a=tq.Integer|nil,b=tq.String|nil},{
  {ID=1,A=1,B='x'},{ID=2,A=2,B='x'},{ID=3,A=3},{ID=4}})
 local ref=k.id:inverse(tq.tuple{a=d.a,b=d.b})
@@ -3922,7 +3922,7 @@ local nk=s.NK:with_namespace(s)
 nk:declare('id',tq.product{a=tq.Integer,b=tq.String|nil},{inverse=true})
 nk:declare('v',tq.Integer)
 local table=tq.catalog{schema=s.NK,rows={{A=1,B='x',V=10},{A=2,V=20},{A=3,B='',V=30}}}
-table.A=nk.id.a;table.B=nk.id.b;table.V=nk.v;dwh.NK=table;nk:from{dwh.NK}
+table.A=nk.id.a;table.B=nk.id.b;table.V=nk.v;dwh.NK=table;nk:require_storage{from={dwh.NK}}
 local D,d=base('Inputs',tq.Integer,{r=tq.Integer|nil,kb=tq.String|nil},{
  {ID=1,R=1,KB='x'},{ID=2,R=2},{ID=3,R=3,KB=''},{ID=4,R=3},{ID=5,R=2,KB='x'},{ID=6}})
 local f=nk.id:inverse(tq.tuple{a=d.r*1+0,b=d.kb})
@@ -4109,7 +4109,7 @@ if EXTRA then
   source.EVENT_X = stored
   tables[#tables+1] = source.EVENT_X
 end
-Event:from(tables)
+Event:require_storage{from=tables}
 -- Arm value that type-checks only if Event.id is narrowed to parts of one native type.
 local function val(i) if HOMO or i % 2 == 1 then return Event.id.native + i else return Event.id.native .. ('s'..i) end end
 local function cond(i) return Event.id.origin:eq('k'..i) end
@@ -4174,7 +4174,7 @@ E:declare('status',tq.String)
 E:declare('text',tq.String)
 local t=E:materialized_as{{database='fixture',table='events'}}
 t.ID=t.id;t.MOMENT=t.moment;t.STATUS=t.status;t.TEXT=t.text
-s.EventsTable=t;E:from{{s.EventsTable}}
+s.EventsTable=t;E:require_storage{{from={{s.EventsTable}}}}
 local start=tq.value(tq.Time,'2026-01-01T00:00:00Z')
 local cutoff=tq.value(tq.Time,'2026-01-02T00:00:00Z')
 s.Win=E:filter({first})
@@ -4323,7 +4323,7 @@ E:declare('at',tq.Time)
 E:declare('amount',tq.Integer)
 local t=E:materialized_as{database='fixture',table='grouped_events'}
 t.ID=t.id;t.ACTIVE=t.active;t.MOMENT=t.at;t.AMOUNT=t.amount
-s.Events=t;E:from{s.Events}
+s.Events=t;E:require_storage{from={s.Events}}
 s.Observed=E:filter(E.active:is_not())
 local e=s.Observed:with_namespace(s)
 local key=tq.tuple{day=e.at:to_day(),active=e.active}
@@ -4360,7 +4360,7 @@ local Big=E:filter(E.amount:gt(15))
 local t=Big:materialized_as{database='fixture',table='scoped_events',key={'ID'}}
 t.ID=t.id;t.AMOUNT=t.amount;t.TAG=t.tag
  t:with_inverse(function(rows) return rows:filter(rows.AMOUNT:gt(15)) end)
-s.ScopedEvents=t;Big:from{s.ScopedEvents}
+s.ScopedEvents=t;Big:require_storage{from={s.ScopedEvents}}
 O.Big=Big:filter(E.tag:eq('paid'))
 local out=O.Big:with_namespace(O)
 out.id=E.id

@@ -1009,11 +1009,6 @@
     "line": 31,
     "message": "колонка B имеет тип Null | Number (в таблице optional строки может не быть: колонка бывает NULL), а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула",
     "path": "project.lua"
-   },
-   {
-    "line": 33,
-    "message": "колонка B имеет тип Null | Number (в таблице optional строки может не быть: колонка бывает NULL), а формула имеет тип Number: значение колонки в тип формулы не укладывается; запишите t[выражение] = формула for displayed set Deal (project.lua:33)",
-    "path": "project.lua"
    }
   ]
  },
@@ -1021,16 +1016,11 @@
   "status": "diagnostic",
   "oracle": "manual",
   "tables": "rb",
-  "reason": "An optional table does not list facts: from with only an optional table is a check error.",
+  "reason": "An optional table does not list facts: require_storage with only an optional table is a check error.",
   "diagnostics": [
    {
     "line": 32,
-    "message": "Deal: таблица optional (w.OPT) не перечисляет факты Deal; from нужна таблица, хранящая всё Deal",
-    "path": "project.lua"
-   },
-   {
-    "line": 33,
-    "message": "no storage is selected for set Deal (project.lua:8)",
+    "message": "Deal: таблица optional (w.OPT) не перечисляет факты Deal; нужна таблица, хранящая всё Deal",
     "path": "project.lua"
    }
   ]
@@ -1044,11 +1034,6 @@
    {
     "line": 32,
     "message": "w.OPT: optional = true — таблица всего Deal, в которой у факта может не быть строки; у таблицы над подмножеством вне него свойства нет, это противоречит optional",
-    "path": "project.lua"
-   },
-   {
-    "line": 33,
-    "message": "no storage is selected for set Deal (project.lua:8)",
     "path": "project.lua"
    }
   ]

@@ -16,7 +16,7 @@ t.KIND = ev.kind
 t.V = ev.v
 t.MOMENT = tq.unused
 dwh.LW_EA = t
-ev:from{dwh.LW_EA}
+ev:require_storage{from = {dwh.LW_EA}}
 O.Rows = s.Ev:filter(ev.kind:is("k", "m")):filter(ev.kind:eq("k"))
 local out = O.Rows:with_namespace(O)
 out.id = ev.id

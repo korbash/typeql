@@ -18,7 +18,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 Deal:declare("kind", tq.String)
 local d = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 d.ID = Deal.id
@@ -27,7 +27,7 @@ d.AMOUNT = Deal.amount
 d.NOTE = Deal.note
 d.KIND = Deal.kind
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local K = Deal.kind:image{"kind"}
 K.total = Deal.amount:sum{by = Deal.kind}
 K.cnt = n.Deal:count{by = Deal.kind}
@@ -41,5 +41,5 @@ local b = n.Kinds:materialized_as{database = "fixture", table = "MR_KIND_COUNTS"
 b.KIND = Kinds.kind
 b.CNT = Kinds.cnt
 w.B_COUNTS = b
-n.Kinds:from{w.A_TOTALS, w.B_COUNTS}
+n.Kinds:require_storage{from = {w.A_TOTALS, w.B_COUNTS}}
 return n.Kinds:with_namespace(n)

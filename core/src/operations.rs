@@ -187,7 +187,7 @@ impl Methods<'_> {
         let methods: &[Method] = if self.dimension {
             &[
                 WithNamespace,
-                From,
+                RequireStorage,
                 MaterializedAs,
                 Defined,
                 Is,
@@ -564,7 +564,7 @@ builtins! {
         Image => "image", Evaluation::Construction, Some(("dimension", 1, 2)), Construction::adapter(ResultKind::Dimension);
         Declare => "declare", Evaluation::Construction, Some(("metric", 3, 4)), Construction::adapter(ResultKind::Expression);
         WithNamespace => "with_namespace", Evaluation::Construction, Some(("receiver", 2, 2)), Construction::adapter(ResultKind::Receiver);
-        From => "from", Evaluation::Construction, Some(("receiver", 4, 4)), Construction::adapter(ResultKind::Receiver);
+        RequireStorage => "require_storage", Evaluation::Construction, Some(("receiver", 1, 2)), Construction::adapter(ResultKind::Receiver);
         MaterializedAs => "materialized_as", Evaluation::Construction, Some(("source", 2, 2)), Construction::adapter(ResultKind::Expression);
         Contains => "contains", Basic(BasicMethod::Contains), Some(ScalarCall::Contains.arity());
         Coalesce => "coalesce", Basic(Direct(Operation::Coalesce)), None;
@@ -682,6 +682,12 @@ fn dimension_completions_offer_defined_and_exclude_removed_methods() {
         .map(|method| method.name.as_str())
         .collect();
     assert!(names.contains(&"defined"), "missing defined in {names:?}");
+    assert!(
+        names.contains(&"require_storage"),
+        "missing require_storage in {names:?}"
+    );
+    assert!(!names.contains(&"from"), "unexpected from in {names:?}");
+    assert!(Method::from_name("from").is_none());
     assert!(!names.contains(&"doc"), "unexpected doc in {names:?}");
     assert!(!names.contains(&"rename"), "unexpected rename in {names:?}");
 }

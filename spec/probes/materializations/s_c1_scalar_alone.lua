@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MS_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -31,7 +31,7 @@ x.AMOUNT = Deal.amount
 x.COUNTRY = Deal.buyer.country
 x.TOTAL = Deal.amount * Deal.qty
 w.DEALS_WIDE = x
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 -- total = amount * qty is a pure scalar formula: DEALS_WIDE stores it,
 -- DEALS stores its inputs. Both cost one read; DEALS is first by name, so
 -- total is computed there.

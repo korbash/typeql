@@ -1,7 +1,5 @@
-//! `from` of a set (reverse-sources.md «Восстановление», «Несколько таблиц
-//! одного множества»): a reference is recovered through the `from` of the
-//! referenced set, `from` lists only tables of its own set or its parts,
-//! a set has one `from`, and several tables of one set join by identity.
+//! Storage requirements and automatic source discovery. References use the
+//! target's published tables. Multiple requirements on one set are independent.
 use super::*;
 
 #[test]
@@ -116,7 +114,7 @@ local refs = table_for(schema.Ref, "REF", {
 })
 refs.ID, refs.NATIVE = ref.id, ref.native
 tables.REF = refs
-ref:from{tables.REF}
+ref:require_storage{from={tables.REF}}
 local key = tq.tuple{route = ref.id:literal("d", tq.String), native = ref.native}
 local view = schema.Ref:with_namespace(tq.file_namespace("output"))
 view.input = ref.id
@@ -175,7 +173,7 @@ local table = Event:materialized_as{database = 'fixture', table = 'events'}
 table.ID = table.id
 table.AMOUNT = table.amount
 data.Events = table
-Event:from{data.Events}
+Event:require_storage{from={data.Events}}
 local metric = Event.amount
 for level = 1, 10 do
   local name = 'phase_' .. level
@@ -413,7 +411,7 @@ fn compile(model: &Model) -> String {
     query["sql"].as_str().expect("SQL document").to_owned()
 }
 
-/// Deals and users in one file; `FROM` is replaced by the `from` calls.
+/// Deals and users in one file; `FROM` holds optional storage requirements.
 const DEALS: &str = r#"
 
 local s=tq.namespace('s')
@@ -453,8 +451,8 @@ fn deals(from: &str) -> Model {
 }
 
 #[test]
-fn a_reference_is_recovered_through_the_from_of_its_set() {
-    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}");
+fn a_reference_uses_its_targets_table_without_a_storage_requirement() {
+    let model = deals("");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
     let fixture = json!({"tables":[
@@ -470,24 +468,38 @@ fn a_reference_is_recovered_through_the_from_of_its_set() {
 }
 
 #[test]
-fn a_reference_to_a_set_without_from_is_an_error() {
-    let model = deals("Deal:from{dwh.DEALS}");
-    assert_errors(&model.rebuild(), &["Deal.buyer: у User нет from"]);
+fn a_reference_to_a_set_without_a_published_table_is_an_error() {
+    let source = DEALS
+        .replace("dwh.USERS=u", "")
+        .replace("FROM", "Deal:require_storage{from={dwh.DEALS}}");
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(
+        &model.rebuild(),
+        &["Deal.buyer: у User нет физической реализации"],
+    );
 }
 
 #[test]
-fn the_from_of_the_referenced_set_must_recover_the_stored_key() {
-    let model =
-        deals("User:with_namespace(s:only{'uid','country'}):from{dwh.USERS}\nDeal:from{dwh.DEALS}");
+fn a_narrower_requirement_neither_hides_nor_supplies_the_stored_key() {
+    let source = DEALS.replace(
+        "FROM",
+        "User:with_namespace(s:only{'uid','country'}):require_storage{from={dwh.USERS}}\nDeal:require_storage{from={dwh.DEALS}}",
+    );
+    let model = Model::new(&[("demo/model.lua", &source)]);
+    assert_errors(&model.rebuild(), &[]);
+    assert!(compile(&model).contains("USER_ID"));
+    let model = Model::new(&[("demo/model.lua", &source.replace("u.USER_ID=u.id", ""))]);
     assert_errors(
         &model.rebuild(),
-        &["Deal.buyer: from у User не восстанавливает User.id"],
+        &["Deal.buyer: физическая реализация User не восстанавливает User.id"],
     );
 }
 
 #[test]
 fn a_table_of_another_set_in_from_is_an_error() {
-    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS, dwh.USERS}");
+    let model = deals(
+        "User:require_storage{from={dwh.USERS}}\nDeal:require_storage{from={dwh.DEALS, dwh.USERS}}",
+    );
     assert_errors(
         &model.rebuild(),
         &["Deal: from перечисляет только таблицы Deal и его частей; dwh.USERS хранит User"],
@@ -495,27 +507,23 @@ fn a_table_of_another_set_in_from_is_an_error() {
 }
 
 #[test]
-fn a_set_has_one_from() {
-    let model = deals(
-        "User:from{dwh.USERS}\nDeal:from{dwh.DEALS}\nDeal:with_namespace(s:only{'id','amount'}):from{dwh.DEALS}",
-    );
-    assert_errors(
-        &model.rebuild(),
-        &[
-            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
-            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
-        ],
-    );
-    // The same `from` twice in one file.
-    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}\nDeal:from{dwh.DEALS}");
-    assert_errors(
-        &model.rebuild(),
-        &["Deal: у множества несколько from; перечислите все его таблицы в одном from"],
-    );
+fn a_set_accepts_repeated_and_overlapping_requirements() {
+    let original = deals("");
+    let sql = compile(&original);
+    for extra in [
+        "Deal:with_namespace(s:only{'id','amount'}):require_storage{from={dwh.DEALS}}",
+        "Deal:require_storage{from={dwh.DEALS}}",
+    ] {
+        let model = deals(&format!(
+            "Deal:require_storage{{from={{dwh.DEALS}}}}\n{extra}"
+        ));
+        assert_errors(&model.rebuild(), &[]);
+        assert_eq!(compile(&model), sql);
+    }
 }
 
 /// `Deal.buyer` and `User.last_deal` refer to each other; both keys are
-/// stored directly, so the `from` of each set needs only the other's key.
+/// stored directly, so each set needs only the other's key.
 #[test]
 fn mutual_references_with_directly_stored_keys_build() {
     let model = Model::new(&[(
@@ -540,8 +548,8 @@ local t=Deal:materialized_as{database='dwh',table='DEALS'}
 t.DEAL_ID=t.id
 t.BUYER_ID=t.buyer.id
 dwh.DEALS=t
-User:from{dwh.USERS}
-Deal:from{dwh.DEALS}
+User:require_storage{from={dwh.USERS}}
+Deal:require_storage{from={dwh.DEALS}}
 local shown=tq.file_namespace('shown')
 local view=User:with_namespace(shown)
 view.id=User.id
@@ -564,7 +572,7 @@ return User:with_namespace(shown)
 }
 
 /// The key of `A` is its reference to `B` and the key of `B` is its
-/// reference to `A`: each `from` needs the other's key through itself. The
+/// reference to `A`: each lookup needs the other's key through itself. The
 /// check terminates and lists the links.
 #[test]
 fn a_cycle_of_keys_through_references_is_an_error_listing_its_links() {
@@ -586,8 +594,8 @@ dwh.TA=ta
 local tb=B:materialized_as{database='dwh',table='TB'}
 tb.AB=tb.a.b
 dwh.TB=tb
-A:from{dwh.TA}
-B:from{dwh.TB}
+A:require_storage{from={dwh.TA}}
+B:require_storage{from={dwh.TB}}
 return true
 "#,
     )]);
@@ -601,9 +609,9 @@ return true
 }
 
 /// Purchases are assembled from two parts; a refund refers to a purchase
-/// through the `from` of `Purchase`.
+/// through the published parts of `Purchase`.
 #[test]
-fn a_reference_to_a_set_assembled_from_parts_uses_its_from() {
+fn a_reference_to_a_set_assembled_from_parts_reads_its_tables() {
     let model = Model::new(&[(
         "demo/model.lua",
         r#"
@@ -629,8 +637,8 @@ local r=Refund:materialized_as{database='dwh',table='REFUNDS'}
 r.ID=r.id
 r.PURCHASE_ID=r.purchase.id
 dwh.REFUNDS=r
-Purchase:from{dwh.CARD, dwh.CASH}
-Refund:from{dwh.REFUNDS}
+Purchase:require_storage{from={dwh.CARD, dwh.CASH}}
+Refund:require_storage{from={dwh.REFUNDS}}
 local shown=tq.file_namespace('shown')
 local view=Refund:with_namespace(shown)
 view.id=Refund.id
@@ -723,7 +731,7 @@ fn several_tables_of_one_set_join_by_identity() {
     let model = users(
         "",
         "",
-        "User:from{dwh.USERS, dwh.PROFILES, dwh.EMAILS, dwh.EXTRA}",
+        "User:require_storage{from={dwh.USERS, dwh.PROFILES, dwh.EMAILS, dwh.EXTRA}}",
     );
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -747,8 +755,9 @@ fn a_property_stored_in_two_tables_of_a_set_has_a_recipe_in_each() {
         "demo/model.lua",
         &USERS
             .replace("@PROFILES@", profiles_country)
+            .replace("dwh.EXTRA=x", "")
             .replace("@EMAILS@", "")
-            .replace("@FROM@", &format!("User:with_namespace({view}):from{{dwh.USERS, dwh.PROFILES}}"))
+            .replace("@FROM@", &format!("User:with_namespace({view}):require_storage{{from={{dwh.USERS, dwh.PROFILES}}}}"))
             .replace("return User:with_namespace(s)", &format!("return User:with_namespace({view})")),
     )]);
     let report = model.rebuild();
@@ -793,7 +802,7 @@ fn a_property_of_a_part_must_follow_from_its_filter_outside_the_part() {
     let model = users(
         "",
         "e.VERIFIED=e.verified",
-        "User:with_namespace(s:only{'id','email','verified'}):from{dwh.USERS, dwh.EMAILS}",
+        "User:with_namespace(s:only{'id','email','verified'}):require_storage{from={dwh.USERS, dwh.EMAILS}}",
     );
     assert_errors(
         &model.rebuild(),
@@ -834,7 +843,7 @@ return SHOWN
         "demo/model.lua",
         &P.replace(
             "TABLE",
-            "s.Pos=P:filter(P.m:eq('a')):filter(P.amount:gt(0))\nlocal a=s.Pos:materialized_as{database='db',table='A'}\na.ID=a.id a.AMOUNT=a.amount a.M=a.m dwh.A=a\ns.Pos:from{dwh.A}",
+            "s.Pos=P:filter(P.m:eq('a')):filter(P.amount:gt(0))\nlocal a=s.Pos:materialized_as{database='db',table='A'}\na.ID=a.id a.AMOUNT=a.amount a.M=a.m dwh.A=a\ns.Pos:require_storage{from={dwh.A}}",
         )
         .replace("SHOWN", "s.Pos"),
     )]);
@@ -848,7 +857,7 @@ return SHOWN
         "demo/model.lua",
         &P.replace(
             "TABLE",
-            "local a=P:materialized_as{database='db',table='A'}\na.ID=a.id a.AMOUNT=a.amount a.M=a.m\na:with_inverse(function(rows) return rows:filter(rows.M:eq('a')):filter(rows.AMOUNT:gt(0)) end)\ndwh.A=a\nP:from{dwh.A}",
+            "local a=P:materialized_as{database='db',table='A'}\na.ID=a.id a.AMOUNT=a.amount a.M=a.m\na:with_inverse(function(rows) return rows:filter(rows.M:eq('a')):filter(rows.AMOUNT:gt(0)) end)\ndwh.A=a\nP:require_storage{from={dwh.A}}",
         )
         .replace("SHOWN", "P"),
     )]);
@@ -879,7 +888,7 @@ w.ID=w.id
 w.M=w.m
 {inverse}
 dwh.W=w
-P:from{{dwh.W}}
+P:require_storage{{from={{dwh.W}}}}
 return true
 "#
             ),
@@ -939,7 +948,7 @@ local b=ev.Event:filter(ev.Event.flag:eq(false)):materialized_as{database='dwh',
 b.ID=b.id
 b.KIND=b.kind
 dwh.B=b
-ev.Event:from{dwh.A, dwh.B}
+ev.Event:require_storage{from={dwh.A, dwh.B}}
 return true
 "#,
     )]);
@@ -964,15 +973,15 @@ local dwh=tq.namespace('dwh')
 local u=d.User:materialized_as{database='dwh',table='USERS'}; u.ID=u.uid; dwh.USERS=u
 local b=d.Bot:materialized_as{database='dwh',table='BOTS'}; b.ID=b.bid; dwh.BOTS=b
 local a=d.Admin:materialized_as{database='dwh',table='ADMINS'}; a.ID=a.aid; dwh.ADMINS=a
-d.User:from{dwh.USERS}
-d.Bot:from{dwh.BOTS}
-d.Admin:from{dwh.ADMINS}
+d.User:require_storage{from={dwh.USERS}}
+d.Bot:require_storage{from={dwh.BOTS}}
+d.Admin:require_storage{from={dwh.ADMINS}}
 local t=d.Deal:materialized_as{database='dwh',table='DEALS'}
 local buyer=d.Deal.buyer
 t.DEAL_ID=t.id
 COLUMNS
 dwh.DEALS=t
-d.Deal:from{dwh.DEALS}
+d.Deal:require_storage{from={dwh.DEALS}}
 local shown=tq.file_namespace('shown')
 local view=d.Deal:with_namespace(shown)
 view.id=d.Deal.id
@@ -1046,7 +1055,7 @@ P:with_namespace(s):declare('n',tq.Number)
 local dwh=tq.namespace('dwh')
 local a=P:filter(P.n:eq(1)):materialized_as{database='db',table='A'}; a.ID=a.id; dwh.A=a
 local b=P:filter(P.n:eq(1.0)):materialized_as{database='db',table='B'}; b.ID=b.id; dwh.B=b
-P:from{dwh.A, dwh.B}
+P:require_storage{from={dwh.A, dwh.B}}
 return true
 "#,
     )]);
@@ -1060,11 +1069,15 @@ return true
 /// the reference, whatever their order.
 #[test]
 fn rule_four_does_not_depend_on_the_column_order() {
-    let model = deals("User:from{dwh.USERS}\nDeal:from{dwh.DEALS}");
+    let model =
+        deals("User:require_storage{from={dwh.USERS}}\nDeal:require_storage{from={dwh.DEALS}}");
     let swapped = Model::new(&[(
         "demo/model.lua",
         &DEALS
-            .replace("FROM", "User:from{dwh.USERS}\nDeal:from{dwh.DEALS}")
+            .replace(
+                "FROM",
+                "User:require_storage{from={dwh.USERS}}\nDeal:require_storage{from={dwh.DEALS}}",
+            )
             .replace(
                 "t.BUYER_ID=t.buyer.id",
                 "t.A_COUNTRY=t.buyer.country\nt.BUYER_ID=t.buyer.id",
@@ -1095,7 +1108,7 @@ local dwh=tq.namespace('dwh')
 local t=s.Part:materialized_as{database='db',table='W'}
 t.ID=t.id
 dwh.T=t
-s.Part:from{dwh.T}
+s.Part:require_storage{from={dwh.T}}
 return s.Part
 "#,
     )]);
@@ -1128,7 +1141,7 @@ t.ID=t.id
 t.amount=t.qty
 t.AMT=t.amount
 dwh.DEALS=t
-Deal:from{dwh.DEALS}
+Deal:require_storage{from={dwh.DEALS}}
 return Deal
 "#,
     )]);
@@ -1160,7 +1173,7 @@ local dwh=tq.namespace('dwh')
 local c=tq.catalog{schema=kinds.Kind,rows={{ID='w',TITLE='a'},{ID='w',TITLE='b'}}}
 c.ID=c.id c.TITLE=c.title
 dwh.KINDS=c
-kinds.Kind:from{dwh.KINDS}
+kinds.Kind:require_storage{from={dwh.KINDS}}
 return true
 "#,
     )]);
@@ -1189,7 +1202,7 @@ local u=deals.User:materialized_as{database='dwh',table='USERS'}
 u.A=u.id
 u.B=u.uid
 dwh.USERS=u
-deals.User:from{dwh.USERS}
+deals.User:require_storage{from={dwh.USERS}}
 return true
 "#;
     let uid = "user:declare('uid',tq.String,{inverse=true})";
@@ -1232,7 +1245,7 @@ local t=Deal:materialized_as{{database='dwh',table='DEALS'}}
 t.ID=t.id
 t.X=t.amount{chain}
 dwh.DEALS=t
-Deal:from{{dwh.DEALS}}
+Deal:require_storage{{from={{dwh.DEALS}}}}
 return true
 "#
         ),
@@ -1265,7 +1278,7 @@ local t=Sensor:materialized_as{database='dwh',table='SENSORS'}
 t.ID=t.id
 t.SCORE=t.stored_score+offset
 dwh.SENSORS=t
-Sensor:from{dwh.SENSORS}
+Sensor:require_storage{from={dwh.SENSORS}}
 return true
 "#,
     )]);
@@ -1297,7 +1310,7 @@ local t=Deal:materialized_as{{database='dwh',table='DEALS'}}
 t.ID=t.id
 t.X={column}
 dwh.DEALS=t
-Deal:from{{dwh.DEALS}}
+Deal:require_storage{{from={{dwh.DEALS}}}}
 return true
 "#
             ),
@@ -1361,7 +1374,7 @@ t.ID = t.id
 t.COUNTRY = t.country
 t.AMOUNT = t.amount
 dwh.DEALS = t
-Deal:from{dwh.DEALS}
+Deal:require_storage{from={dwh.DEALS}}
 local report = tq.use('fixture_report').build
 local r = tq.namespace('r')
 tq.set_default_namespace(r)
@@ -1374,7 +1387,7 @@ c.LEVEL = c.level
 c.COUNTRY = c.country
 c.REVENUE = c.revenue
 dwh.CUBE = c
-r.Cube:from{dwh.CUBE}
+r.Cube:require_storage{from={dwh.CUBE}}
 return r.Cube
 "#;
 
@@ -1439,7 +1452,7 @@ end
 /// Review 8, step 2.3: a table of a union of bases with overlapping IDs
 /// recovers its facts through the branch keys `(KIND, ID)` it stores, the
 /// same columns its row key is inferred from; each branch is read through
-/// the `from` of its base.
+/// the published storage of its base.
 #[test]
 fn a_table_of_a_union_of_bases_recovers_its_facts_through_the_branch_keys() {
     let model = Model::new(&[(
@@ -1466,9 +1479,9 @@ local out=Actor:materialized_as{database='dwh',table='ACTORS'}
 out.KIND=Actor:case{{Actor:is(User),'u'},{Actor:is(Bot),'b'}}
 out.ID=Actor:case{{Actor:is(User),User.id},{Actor:is(Bot),Bot.id}}
 dwh.ACTORS=out
-User:from{dwh.USERS}
-Bot:from{dwh.BOTS}
-Actor:from{dwh.ACTORS}
+User:require_storage{from={dwh.USERS}}
+Bot:require_storage{from={dwh.BOTS}}
+Actor:require_storage{from={dwh.ACTORS}}
 local shown=tq.file_namespace('shown')
 local view=Actor:with_namespace(shown)
 view.user=Actor:is(User)
@@ -1516,7 +1529,7 @@ local l = Entry:filter(LINE_FILTER):materialized_as{database='db',table='LINE',k
 l.ORDER_ID = l.id.native_id.order_id
 l.ITEM_ID = l.id.native_id.item_id
 dwh.LINE = l
-Entry:from{dwh.NUM,dwh.LINE}
+Entry:require_storage{from={dwh.NUM,dwh.LINE}}
 local out = Entry:with_namespace(tq.file_namespace('out'))
 out.source = Entry.id.source
 out.order_id = Entry:case{{LINE_FILTER,Entry.id.native_id.order_id}}
@@ -1589,12 +1602,12 @@ local numbers = Entry:filter(Entry.id.source:eq('number')):materialized_as{datab
 numbers.ID = numbers.id.native_id
 n.NUMBERS = numbers
 TEXT_TABLE
-Entry:from{n.NUMBERS,n.STRINGS}
+Entry:require_storage{from={n.NUMBERS,n.STRINGS}}
 local details = Detail:materialized_as{database='db',table='DETAILS'}
 details.ID = details.id
 details.LABEL = details.label
 n.DETAILS = details
-Detail:from{n.DETAILS}
+Detail:require_storage{from={n.DETAILS}}
 local out = Entry:with_namespace(tq.namespace('guarded_out'))
 RESULT
 return out
@@ -1778,12 +1791,12 @@ Detail:with_namespace(n):declare('label',tq.String)
 local numbers = Entry:materialized_as{database='db',table='NUMBERS',key={'ID'}}
 numbers.ID = numbers.id.native_id
 n.NUMBERS = numbers
-Entry:from{n.NUMBERS}
+Entry:require_storage{from={n.NUMBERS}}
 local details = Detail:materialized_as{database='db',table='DETAILS'}
 details.ID = details.id
 details.LABEL = details.label
 n.DETAILS = details
-Detail:from{n.DETAILS}
+Detail:require_storage{from={n.DETAILS}}
 local out = Entry:with_namespace(tq.namespace('integer_out'))
 local value = Entry.id.native_id
 RESULT
@@ -1851,17 +1864,17 @@ local entries = Entry:materialized_as{database='db',table='ENTRIES',key={'ID'}}
 entries.ID = entries.id
 entries.GATE = entries.gate
 n.ENTRIES = entries
-Entry:from{n.ENTRIES}
+Entry:require_storage{from={n.ENTRIES}}
 local gates = Gate:materialized_as{database='db',table='GATES'}
 gates.ID = gates.id
 gates.SKIP = gates.skip
 n.GATES = gates
-Gate:from{n.GATES}
+Gate:require_storage{from={n.GATES}}
 local details = Detail:materialized_as{database='db',table='DETAILS'}
 details.ID = details.id
 details.LABEL = details.label
 n.DETAILS = details
-Detail:from{n.DETAILS}
+Detail:require_storage{from={n.DETAILS}}
 local probe = Detail.id:inverse(Entry.id.native_id).label
 local out = Entry:with_namespace(tq.namespace('late_out'))
 out.label = Entry:case{{Gate.id:inverse(Entry.gate).skip,'skipped'},{Entry.id.source:eq('text'),'text entry'},
@@ -1946,13 +1959,13 @@ dwh.NUMBERS = a
 local b = Entry:filter(Entry.id.source:eq('text')):materialized_as{database='fx', table='STRINGS'}
 b.ID = b.id.native_id; b.LABEL = b.label
 dwh.STRINGS = b
-Entry:from{dwh.NUMBERS, dwh.STRINGS}
+Entry:require_storage{from={dwh.NUMBERS, dwh.STRINGS}}
 Event:declare('id', tq.Integer, {inverse = true})
 Event:declare('entry', Entry)
 local e = Event:materialized_as{database='fx', table='EVENTS'}
 e.ID = e.id; e.SRC = e.entry.id.source; e.EID = e.entry.id
 dwh.EVENTS = e
-Event:from{dwh.EVENTS}
+Event:require_storage{from={dwh.EVENTS}}
 local v = Event:with_namespace(tq.file_namespace('o'))
 v.lbl = Event.entry.label
 v.src = Event.entry.id.source
@@ -2007,13 +2020,13 @@ local entries = tq.catalog{schema=n.Entry, rows={
 }}
 entries.ID=Entry.id; entries.TEXT=Entry.text
 n.ENTRIES=entries
-n.Entry:from{n.ENTRIES}
+n.Entry:require_storage{from={n.ENTRIES}}
 local details = tq.catalog{schema=n.Detail, rows={
   {ID=9007199254740992,LABEL='lower'},{ID=9007199254740993,LABEL='higher'}
 }}
 details.ID=Detail.id; details.LABEL=Detail.label
 n.DETAILS=details
-n.Detail:from{n.DETAILS}
+n.Detail:require_storage{from={n.DETAILS}}
 local out = n.Entry:with_namespace(tq.namespace('exact_text_number.output'))
 out.id=Entry.id
 out.label=Detail.id:inverse(Entry.text:to_number()).label
@@ -2065,7 +2078,7 @@ local entries=tq.catalog{schema=n.Entry,rows={
 }}
 entries.ID=Entry.id; entries.DAY=Entry.day; entries.STAMP=Entry.stamp
 n.ENTRIES=entries
-n.Entry:from{n.ENTRIES}
+n.Entry:require_storage{from={n.ENTRIES}}
 local out = n.Entry:with_namespace(tq.namespace('typed_catalog.output'))
 out.id=Entry.id
 out.day=Entry.day
@@ -2137,7 +2150,7 @@ local u = s.User:materialized_as{database='dwh', table='USERS'}
 u.ID = u.id; u.NAME = u.name; s.USERS = u
 local b = Bot:materialized_as{database='dwh', table='BOTS'}
 b.ID = b.id; b.NAME = b.name; s.BOTS = b
-User:from{s.USERS}; Bot:from{s.BOTS}
+User:require_storage{from={s.USERS}}; Bot:require_storage{from={s.BOTS}}
 s.Buyer = tq.one_of{User, Bot}
 local Buyer = s.Buyer
 Buyer.key = Buyer:case{{Buyer:is(User), User.id}, {Buyer:is(Bot), Bot.id}}
@@ -2146,7 +2159,7 @@ t.ID = t.id
 t.BUYER_ID = t.buyer.key
 t.KIND = Deal:case{{t.buyer:is(User), 'u'}, {t.buyer:is(Bot), 'b'}}
 s.DEALS = t
-Deal:from{s.DEALS}
+Deal:require_storage{from={s.DEALS}}
 local out = Deal:with_namespace(tq.file_namespace('out'))
 out.id = Deal.id
 out.name = Deal:case{{Deal.buyer:is(User), Deal.buyer.name}, {Deal.buyer:is(Bot), Deal.buyer.name}}
@@ -2205,7 +2218,7 @@ local p = s.User:materialized_as{database='dwh', table='PROFILES'}
 p.ID = p.id; p.SCORE = p.score; s.PROFILES = p
 local e = User:filter(User.email:is_not(nil)):materialized_as{database='dwh', table='EMAILS'}
 e.ID = e.id; e.EMAIL = e.email; s.EMAILS = e
-User:from{s.USERS, s.PROFILES, s.EMAILS}
+User:require_storage{from={s.USERS, s.PROFILES, s.EMAILS}}
 return User
 "#,
     )]);
@@ -2253,7 +2266,7 @@ local u = s.User:materialized_as{database='dwh', table='USERS'}
 u.ID = u.id; u.COUNTRY = u.country; s.USERS = u
 local d = s.Deal:materialized_as{database='dwh', table='DEALS'}
 d.ID = d.id; d.BUYER = d.buyer.id; d.AT = d.at; s.DEALS = d
-s.User:from{s.USERS}; s.Deal:from{s.DEALS}
+s.User:require_storage{from={s.USERS}}; s.Deal:require_storage{from={s.DEALS}}
 local sample = s.Deal:filter(Deal.at:gte(tq.value(tq.Time, '2024-05-10T10:00:00Z'))
   :and_(Deal.at:lt(tq.value(tq.Time, '2024-05-10T11:00:00Z'))))
 local country = sample.buyer.country
@@ -2305,7 +2318,7 @@ for _,route in ipairs{'p1','p2','p3'} do
   tables[name]=stored
   sources[#sources+1]=tables[name]
 end
-event:from(sources)
+event:require_storage{from=sources}
 local output=tq.file_namespace('output')
 output.Rows=schema.Event:filter(event.id:eq(tq.tuple{route='p2',native=5}))
 local rows=output.Rows:with_namespace(output)
@@ -2369,7 +2382,7 @@ for _,route in ipairs{{'p1','p2','p3'}} do
   tables[name]=stored
   sources[#sources+1]=tables[name]
 end
-event:from(sources)
+event:require_storage{{from=sources}}
 local output=tq.file_namespace('output')
 {query}
 "#
@@ -2479,7 +2492,7 @@ item:declare('kind',tq.value(tq.String,'a')|tq.value(tq.String,'b'))
 local stored=schema.Item:materialized_as{database='fixture',table='ITEMS',key={'ID'}}
 stored.ID,stored.KIND=item.id,item.kind
 tables.ITEMS=stored
-item:from{tables.ITEMS}
+item:require_storage{from={tables.ITEMS}}
 local output=tq.file_namespace('output')
 local rows=schema.Item:with_namespace(output)
 rows.label=item:case{{item.kind:eq('z'),'never'},{item.kind:eq('z'):not_(),'known'},default='other'}
@@ -2521,7 +2534,7 @@ item:declare('id',tq.String,{inverse=true})
 local stored=tq.catalog{schema=schema.Item,rows={{ID='a'},{ID='b'}}}
 stored.ID=item.id
 tables.ITEMS=stored
-item:from{tables.ITEMS}
+item:require_storage{from={tables.ITEMS}}
 local summary=tq.Unit:with_namespace(tq.namespace('items_summary'))
 summary.summary=tq.tuple{count=schema.Item:count(),label='summary'}
 local output=tq.Unit:with_namespace(tq.file_namespace('output'))
@@ -2570,9 +2583,9 @@ tables.BOTS=bots
 local deals=tq.catalog{schema=schema.Deal,rows={{ID=1,BUYER=42,HUMAN=true},{ID=2,BUYER=42,HUMAN=false}}}
 deals.ID,deals.BUYER,deals.HUMAN=deal.id,deal.buyer,deal.human
 tables.DEALS=deals
-user:from{tables.USERS}
-bot:from{tables.BOTS}
-deal:from{tables.DEALS}
+user:require_storage{from={tables.USERS}}
+bot:require_storage{from={tables.BOTS}}
+deal:require_storage{from={tables.DEALS}}
 local actor=deal.human:choose(user.id:inverse(deal.buyer),bot.id:inverse(deal.buyer))
 deal.actor=actor
 local output=tq.Unit:with_namespace(tq.file_namespace('output'))
@@ -2623,8 +2636,8 @@ deals.ID=deal.id
 deals.BUYER=deal.buyer.id
 deals.AMOUNT=deal.amount
 tables.DEALS=deals
-user:from{tables.USERS}
-deal:from{tables.DEALS}
+user:require_storage{from={tables.USERS}}
+deal:require_storage{from={tables.DEALS}}
 local out=schema.User:with_namespace(tq.file_namespace('out'))
 out.id=user.id
 out.manager_total=user.manager.total
@@ -2717,9 +2730,9 @@ tables.BOTS=bots
 local deals=tq.catalog{{schema=schema.Deal,rows={{{{ID=1,BUYER=42,BOT_KEY='42',HUMAN=true}},{{ID=2,BUYER=42,BOT_KEY='42',HUMAN=false}}}}}}
 deals.ID,deals.BUYER,deals.BOT_KEY,deals.HUMAN=deal.id,deal.buyer,deal.bot_key,deal.human
 tables.DEALS=deals
-user:from{{tables.USERS}}
-bot:from{{tables.BOTS}}
-deal:from{{tables.DEALS}}
+user:require_storage{{from={{tables.USERS}}}}
+bot:require_storage{{from={{tables.BOTS}}}}
+deal:require_storage{{from={{tables.DEALS}}}}
 local actor=deal.human:choose(user.id:inverse(deal.buyer),bot.id:inverse({bot_key}))
 local groups=actor:image{{'actor'}}
 groups.deals=schema.Deal:count{{by=actor}}
@@ -2752,8 +2765,8 @@ tables.USERS=users
 local deals=tq.catalog{schema=schema.Deal,rows={{ID=1,UID=1},{ID=2,UID=1},{ID=3,UID=9}}}
 deals.ID,deals.UID=deal.id,deal.uid
 tables.DEALS=deals
-user:from{tables.USERS}
-deal:from{tables.DEALS}
+user:require_storage{from={tables.USERS}}
+deal:require_storage{from={tables.DEALS}}
 local buyer=user.id:inverse(deal.uid)
 local buyers=buyer:image{'buyer'}
 buyers.deals=schema.Deal:count{by=buyer}

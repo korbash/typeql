@@ -1,5 +1,5 @@
 //! Experimental source selection over *verified* equations (engine-planning §4).
-//! Test-only until the language admits alternatives to the explicit from.
+//! Test-only prototype, independent of the production cost model.
 //! One problem is one exact population and one total injective typed key.
 //! The bit positions below are local indices, never logical identities.
 use crate::formula::Aggregate;

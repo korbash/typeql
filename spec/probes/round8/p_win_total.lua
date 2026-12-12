@@ -17,7 +17,7 @@ ev.STATUS = ev.status
 ev.TEXT = ev.text
 ev.AMT = ev.amt
 s.EV = ev
-E:from{s.EV}
+E:require_storage{from = {s.EV}}
 s.V = E:filter(E.status:eq("paid"))
 s.V2 = s.V:filter(E.amt:lag{order_by = E.id}:is())
 s.V3 = s.V2:filter(E.id:ne(1))

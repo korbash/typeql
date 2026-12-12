@@ -22,7 +22,7 @@ local rk = E:materialized_as{database = "fixture", table = "ranks"}
 rk.ID = rk.id
 rk.RANK = rk.rank
 s.RANKS = rk
-E:from{s.EV, s.RANKS}
+E:require_storage{from = {s.EV, s.RANKS}}
 s.V = E:filter(E.rank:gt(2))
 s.V2 = s.V:filter(E.id:row_number{order_by = E.rank}:eq(1))
 s.V3 = s.V2:filter(E.status:eq("paid"))

@@ -12,7 +12,7 @@ Deal:declare("buyer", n.User)
 local u = n.User:materialized_as{database = "fixture", table = "XT_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 Deal:declare("amount", tq.Number)
 Deal:declare("bonus", tq.Number | nil)
 local t = n.Deal:materialized_as{database = "fixture", table = "XT_DEALS"}
@@ -27,7 +27,7 @@ local brow = b:row{B = tq.Number | nil}
 b.ID = Deal.id
 b[n.Bonused:case{{brow.B:gt(45), 100}, default = 7}] = Deal.bonus
 w.BONUS = b
-Deal:from{w.DEALS, w.BONUS}
+Deal:require_storage{from = {w.DEALS, w.BONUS}}
 --@bonus_ca
 local I = Deal.bonus:image{"bonus"}
 I.n = n.Deal:count{by = Deal.bonus}

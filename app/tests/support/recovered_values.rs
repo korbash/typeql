@@ -39,7 +39,7 @@ local dwh=tq.namespace('dwh')
 local t=deals.Deal:materialized_as{database='dwh',table='DEALS'}
 COLUMNS
 dwh.DEALS=t
-deals.Deal:from{dwh.DEALS}
+deals.Deal:require_storage{from={dwh.DEALS}}
 return deals.Deal
 "#;
 

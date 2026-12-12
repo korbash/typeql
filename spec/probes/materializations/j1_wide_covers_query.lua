@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -29,7 +29,7 @@ x.NOTE = Deal.note
 w.DEALS_WIDE = x
 -- DEALS is first by name; DEALS_WIDE stores every property the query
 -- reads (amount, note): one read of DEALS_WIDE, no join.
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

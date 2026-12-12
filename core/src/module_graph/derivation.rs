@@ -2,15 +2,47 @@
 //! `field_derivations`). Recipes become implementation cells over the read of
 //! the selected source that represents the target; logical cells and types do
 //! not change.
+use super::bindings::{recovery_properties, RecoveryProperties};
 use super::*;
 use crate::lua_boundary::ScalarSyntax;
 use crate::recoverability::{term, Deriver, StoredColumn};
 use crate::semantic_plan::values::StaticType;
-use crate::storage::bindings::{columns, Contract, FieldDerivation, ReadKind, RecoveryDiscriminator};
+use crate::storage::bindings::{
+    columns, Contract, FieldDerivation, ReadKind, RecoveryDiscriminator, RecoveryRole,
+};
 use crate::storage::cell_operation::{Datum, Member};
 use crate::storage::CellInput;
 use crate::storage::ReadCells;
+use std::rc::Rc;
 
+/// Pass-local proof retained until its automatic declaration is refreshed.
+/// Related groups share the parent view, never a mutable catalogue.
+pub(super) struct PreparedRecovery {
+    pub target: CellId,
+    pub visible: CellId,
+    pub properties: Rc<RecoveryProperties>,
+    pub subset: bool,
+    pub derived: Derived,
+}
+
+impl PreparedRecovery {
+    /// An automatic group may be partial. For an explicit check, reuse the
+    /// recipes only when every promised field is present and there is no
+    /// alternative identity to try if an inverse lookup fails.
+    pub fn covers_requirement(&self) -> bool {
+        let properties = &self.properties;
+        properties.identifying.candidates().len() == 1
+            && properties.promised.iter().all(|(name, _)| {
+                properties.identifying.hidden(name) || self.derived.reads.iter().any(|read| {
+                    read.fields.iter().any(|(field, _)| &field.field == name)
+                })
+            })
+    }
+}
+
+type AutomaticGroups = BTreeMap<BTreeMap<String, String>, Option<PreparedRecovery>>;
+
+#[derive(Clone)]
 pub(super) struct Derived {
     /// The identifying fields every read of the record stores.
     pub identity: Vec<String>,
@@ -22,6 +54,7 @@ pub(super) struct Derived {
 }
 
 /// The identifying fields of a recovery (semantics §5.4, §5.4.2).
+#[derive(PartialEq)]
 pub(super) enum Identifying {
     /// Every one of these: the projections of a fact value, a fixed
     /// identity, or none for a single-fact set.
@@ -29,8 +62,14 @@ pub(super) enum Identifying {
     /// The first of these total injective metrics, ranked by cell, that
     /// every table of the record stores: the tables join by it.
     OneOf(Vec<String>),
+    /// A restricted view may need an identifying property outside the view.
+    Available {
+        candidates: Vec<String>,
+        hidden: BTreeSet<String>,
+    },
 }
 
+#[derive(Clone)]
 pub(super) struct DerivedPart {
     pub population: CellId,
     pub binding: String,
@@ -42,6 +81,7 @@ pub(super) struct DerivedPart {
 /// множества»): a table, or the union of the parts of a partition, with
 /// the identity and every promised property it recovers on the whole set,
 /// in view order, with their implementation cells.
+#[derive(Clone)]
 pub(super) struct DerivedRead {
     pub source: String,
     pub binding: String,
@@ -80,6 +120,7 @@ pub(crate) fn metric_name(store: &crate::storage::Store, cell: &CellId) -> Resul
 }
 
 /// One selected table that stores the target or a part of it.
+#[derive(Clone)]
 struct Part {
     name: String,
     binding: String,
@@ -97,27 +138,255 @@ struct PromisedProperty {
     projection: Option<Vec<String>>,
 }
 
+#[derive(Clone)]
 struct PartDerived {
     population: CellId,
     fields: Vec<std::result::Result<(FieldDerivation, CellId), String>>,
 }
 
-impl PartDerived {
-    /// Every property, or all the missing premises together.
-    fn complete(self) -> Result<(CellId, Vec<(FieldDerivation, CellId)>)> {
-        let mut fields = Vec::new();
-        let mut errors = Vec::new();
-        for field in self.fields {
-            match field {
-                Ok(field) => fields.push(field),
-                Err(error) => errors.push(error),
+impl Identifying {
+    fn candidates(&self) -> Vec<Vec<String>> {
+        match self {
+            Self::All(fields) => vec![fields.clone()],
+            Self::OneOf(names)
+            | Self::Available {
+                candidates: names, ..
+            } => names.iter().map(|name| vec![name.clone()]).collect(),
+        }
+    }
+
+    fn hidden(&self, name: &str) -> bool {
+        matches!(self, Self::Available { hidden, .. } if hidden.contains(name))
+    }
+
+    fn required(&self, role: RecoveryRole, name: &str) -> bool {
+        !matches!(role, RecoveryRole::Automatic) && !self.hidden(name)
+    }
+}
+
+/// Each record has one typed identity. The automatic catalogue publishes
+/// distinct compatible groups independently. For a requirement, any proof
+/// is sufficient. Candidate identities are always ranked by CellId.
+#[derive(Default)]
+struct Alternatives {
+    groups: Vec<Derived>,
+    failure: Option<CoreError>,
+}
+
+impl Alternatives {
+    fn consider(&mut self, candidate: Result<Derived>) -> Result<()> {
+        match candidate {
+            Ok(derived) => self.groups.push(derived),
+            Err(error @ CoreError::Invalid(_)) => {
+                self.failure.get_or_insert(error);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    fn finish<T>(
+        mut self,
+        target_name: &str,
+        mut check: impl FnMut(&mut Derived) -> Result<T>,
+    ) -> Result<(Derived, T)> {
+        // Keep the old deterministic preference among proofs. A larger
+        // group only wins after its references have also been proven.
+        self.groups
+            .sort_by_key(|group| std::cmp::Reverse(group.reads.len()));
+        let mut failure = None;
+        for mut group in self.groups {
+            match check(&mut group) {
+                Ok(proof) => return Ok((group, proof)),
+                Err(error) if error.invalidates_command() => return Err(error),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
             }
         }
-        if !errors.is_empty() {
-            return Err(errors.join("\n").into());
-        }
-        Ok((self.population, fields))
+        Err(failure.or(self.failure).unwrap_or_else(|| {
+            format!("{target_name}: ни одна перечисляющая таблица не восстанавливает идентичность {target_name}").into()
+        }))
     }
+}
+
+fn names(parts: &[Part]) -> String {
+    parts
+        .iter()
+        .map(|part| part.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+type PartitionTest = (
+    crate::recoverability::Term,
+    CellId,
+    crate::semantic_plan::Type,
+    crate::semantic_plan::Type,
+);
+
+/// Group candidates by tested expression. Coverage and a common identity
+/// are still proved by derive_partition, including for nominal partitions.
+fn partition_groups(
+    tests: &[Option<PartitionTest>],
+    domains: &[crate::semantic_plan::domains::Domain],
+) -> Result<BTreeSet<Vec<usize>>> {
+    let mut families = Vec::<Vec<usize>>::new();
+    for (index, test) in tests.iter().enumerate() {
+        crate::interrupt::charge(1 + families.len())?;
+        // A provably empty branch contributes no facts and should not
+        // force every candidate to recover its properties there.
+        let empty = match test {
+            Some((_, _, _, bound)) => bound.single_literal().is_none() && bound.is_empty()?,
+            None => domains[index].disjoint(&domains[index])?,
+        };
+        if empty {
+            continue;
+        }
+        if let Some(family) = families.iter_mut().find(|family| {
+            tests[family[0]].as_ref().map(|test| &test.0) == test.as_ref().map(|test| &test.0)
+        }) {
+            family.push(index);
+        } else {
+            families.push(vec![index]);
+        }
+    }
+    let mut groups = BTreeSet::new();
+    for family in families {
+        // Preserve the single pass over a literal partition in rule 7.
+        let mut seen = std::collections::HashSet::new();
+        let mut distinct = true;
+        for &index in &family {
+            let Some(values) = tests[index]
+                .as_ref()
+                .and_then(|test| test.3.finite_literals())
+            else {
+                distinct = false;
+                break;
+            };
+            crate::interrupt::charge(values.len())?;
+            if !values.into_iter().all(|(_, value)| seen.insert(value)) {
+                distinct = false;
+                break;
+            }
+        }
+        if distinct {
+            groups.insert(family);
+            continue;
+        }
+
+        // Edges mean that two branches cannot be used together. Store only
+        // conflicts, in ascending index order, not the disjoint pairs.
+        crate::interrupt::charge(family.len())?;
+        let mut conflicts = vec![Vec::new(); family.len()];
+        for (i, &left) in family.iter().enumerate() {
+            crate::interrupt::charge(i)?;
+            for (j, &right) in family[..i].iter().enumerate() {
+                let apart = match (&tests[left], &tests[right]) {
+                    (Some(a), Some(b)) => a.3.disjoint(&b.3)?,
+                    _ => domains[left].disjoint(&domains[right])?,
+                };
+                if !apart {
+                    crate::interrupt::charge(2)?;
+                    conflicts[i].push(j);
+                    conflicts[j].push(i);
+                }
+            }
+        }
+        maximal_partitions(&family, &conflicts, &mut groups)?;
+    }
+    Ok(groups)
+}
+
+/// Iterative Bron–Kerbosch on the disjointness graph. Every cover of
+/// nonempty parts is maximal: any extra part would overlap the cover.
+/// A maximal extension must take the pivot or one of its conflicts.
+/// Exclude earlier choices in sibling branches so each set is emitted once.
+fn maximal_partitions(
+    family: &[usize],
+    conflicts: &[Vec<usize>],
+    groups: &mut BTreeSet<Vec<usize>>,
+) -> Result<()> {
+    use crate::interrupt::charge;
+    charge(family.len())?;
+    let (fixed, choices): (Vec<_>, Vec<_>) =
+        (0..family.len()).partition(|&i| conflicts[i].is_empty());
+    let mut stack = vec![(fixed, choices, Vec::<usize>::new())];
+    while let Some((selected, mut choices, mut excluded)) = stack.pop() {
+        let Some(&pivot) = choices.first() else {
+            if excluded.is_empty() {
+                charge(selected.len())?;
+                let mut group: Vec<_> = selected.into_iter().map(|i| family[i]).collect();
+                group.sort_unstable();
+                groups.insert(group);
+            }
+            continue;
+        };
+        charge(choices.len())?;
+        let mut cursor = 0;
+        while cursor < choices.len() {
+            let next = choices[cursor];
+            if next != pivot && conflicts[pivot].binary_search(&next).is_err() {
+                cursor += 1;
+                continue;
+            }
+            // Alternative copies on independent branches multiply. Charge
+            // each extension before materializing any of its search state.
+            charge(selected.len() + choices.len() + excluded.len())?;
+            choices.swap_remove(cursor);
+            let compatible = |i: &usize| conflicts[next].binary_search(i).is_err();
+            let mut extended = selected.clone();
+            extended.push(next);
+            stack.push((
+                extended,
+                choices.iter().copied().filter(compatible).collect(),
+                excluded.iter().copied().filter(compatible).collect(),
+            ));
+            excluded.push(next);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn overlapping_partitions_enumerate_all_maximal_groups_within_budget() -> Result<()> {
+    // The middle branch overlaps both outside branches. An independent
+    // pair of copies must combine with either resolution of that overlap.
+    use crate::recoverability::Term;
+    use crate::semantic_plan::{domains::Domain, identity::BuiltinKind, Type};
+    let number = Type::builtin(BuiltinKind::Number);
+    let literal = |i| number.literal(&Datum::Integer(i));
+    let metric = CellId::fixture("partition");
+    let tests = [
+        literal(1)?,
+        literal(1)?.union(&literal(2)?)?,
+        literal(2)?,
+        literal(3)?,
+        literal(3)?,
+        literal(4)?,
+        Type::empty(),
+    ]
+    .map(|bound| Some((Term::Leaf(metric), metric, number.clone(), bound)));
+    let domains = vec![Domain::typed(number); tests.len()];
+    let groups = partition_groups(&tests, &domains)?;
+    assert_eq!(
+        groups,
+        BTreeSet::from([
+            vec![0, 2, 3, 5],
+            vec![0, 2, 4, 5],
+            vec![1, 3, 5],
+            vec![1, 4, 5],
+        ])
+    );
+    let family: Vec<_> = (0..40).collect();
+    let copies: Vec<_> = family.iter().map(|i| vec![i ^ 1]).collect();
+    let error = crate::interrupt::with_test_plan_budget(1024, || {
+        maximal_partitions(&family, &copies, &mut BTreeSet::new())
+    })
+    .unwrap_err();
+    assert!(matches!(error, CoreError::Limit(_)));
+    Ok(())
 }
 
 /// The message of a property no column of a table stores.
@@ -125,32 +394,97 @@ const NO_COLUMN: &str =
     "ни одна колонка выбранных таблиц не хранит это свойство; добавьте колонку с его формулой";
 
 impl Graph {
-    /// Derives every promised property of `target` from the tables of its
-    /// `from` (`sources`: `namespace.name` to binding key). Errors name the
-    /// property and the missing premise; they are reported together.
-    /// `identity` names the identifying fields; the record keeps the ones
-    /// every table of the set stores (semantics §5.4.2).
-    ///
-    /// `from` lists only tables of the target or of its parts. Tables of the
-    /// whole target are joined by identity; a table of a filtered part is
-    /// joined to them on the left. Without a table of the whole target the
-    /// parts assemble it (rule 7): their stored sets must be proven pairwise
-    /// disjoint and covering. The choice is never made by order.
-    pub(super) fn derive_recovery(
+    /// One group per common identity or complete partition. A group can
+    /// admit several identifying metrics. Its record will use the first
+    /// common one by rank, so do not register the same tables twice.
+    pub(super) fn automatic_groups(
+        &self,
+        target: &CellId,
+        visible: &CellId,
+        bindings: &BTreeMap<String, String>,
+    ) -> Result<AutomaticGroups> {
+        let store = &crate::context::current().store;
+        let properties = Rc::new(recovery_properties(store, target, visible, bindings)?);
+        let groups = self.recovery_groups(
+            target,
+            &properties.promised,
+            &properties.identifying,
+            bindings,
+            RecoveryRole::Automatic,
+        )?;
+        let mut sets = AutomaticGroups::new();
+        for derived in groups.groups {
+            let used = derived
+                .reads
+                .iter()
+                .map(|read| &read.binding)
+                .chain(derived.parts.iter().map(|part| &part.binding))
+                .collect::<BTreeSet<_>>();
+            let sources = bindings
+                .iter()
+                .filter(|(_, key)| used.contains(*key))
+                .map(|(name, key)| (name.clone(), key.clone()))
+                .collect::<BTreeMap<_, _>>();
+            if sets.contains_key(&sources) {
+                continue;
+            }
+            let subset = sources.len() != bindings.len();
+            // The first ranked key of a larger joined group can also
+            // identify a smaller one. In isolation the smaller group would
+            // use that earlier key, including its presence guards.
+            let earlier_key = subset
+                && derived.parts.is_empty()
+                && sets
+                    .keys()
+                    .any(|prior| sources.keys().all(|name| prior.contains_key(name)));
+            sets.insert(
+                sources,
+                (!earlier_key).then(|| PreparedRecovery {
+                    target: *target,
+                    visible: *visible,
+                    properties: Rc::clone(&properties),
+                    subset,
+                    derived,
+                }),
+            );
+        }
+        Ok(sets)
+    }
+
+    /// Keep every usable recipe of a compatible set of reads. Only a
+    /// requirement promises a complete view, and only its explicit list
+    /// obliges every supplied table to participate in the proof.
+    pub(super) fn derive_recovery<T>(
         &self,
         target: &CellId,
         target_fields: &[(String, CellId)],
         identity: &Identifying,
         sources: &BTreeMap<String, String>,
-    ) -> Result<Derived> {
+        role: RecoveryRole,
+        check: impl FnMut(&mut Derived) -> Result<T>,
+    ) -> Result<(Derived, T)> {
+        let groups = self.recovery_groups(target, target_fields, identity, sources, role)?;
+        let name = metric_name(&crate::context::current().store, target)?;
+        groups.finish(&name, check)
+    }
+
+    fn recovery_groups(
+        &self,
+        target: &CellId,
+        target_fields: &[(String, CellId)],
+        identity: &Identifying,
+        sources: &BTreeMap<String, String>,
+        role: RecoveryRole,
+    ) -> Result<Alternatives> {
+        let explicit = matches!(role, RecoveryRole::Required { explicit: true, .. });
         let store = &crate::context::current().store;
         let StaticType::Set(target_type) = store.require_result(target)?.r#type else {
-            return Err("from target must be a dimension".into());
+            return Err("recovery target must be a dimension".into());
         };
         let target_name = target_type.presentation()?;
         let target_domain = store
             .cell_dimension_domain(target)?
-            .ok_or("from target must be a dimension")?;
+            .ok_or("recovery target must be a dimension")?;
         let mut whole = Vec::new();
         let mut parts = Vec::new();
         // Tables of the whole set whose row a fact may lack (semantics §5.3).
@@ -173,7 +507,11 @@ impl Graph {
                 domain,
                 source,
             };
-            if part.source.optional && !target_domain.equivalent(&candidate)? {
+            let same_set = target_domain.equivalent(&candidate)?;
+            if part.source.optional && !same_set {
+                if !explicit {
+                    continue;
+                }
                 // A table of the whole set whose row a fact may lack
                 // contradicts a table of a subset: outside it there is no
                 // property (semantics §5.3).
@@ -182,14 +520,14 @@ impl Graph {
                 )
                 .into());
             }
-            if target_domain.equivalent(&candidate)? && part.source.optional {
+            if same_set && part.source.optional {
                 optional.push(part);
-            } else if target_domain.equivalent(&candidate)? {
+            } else if same_set {
                 whole.push(part);
             } else if target_domain.covers(&candidate)? {
                 parts.push(part);
                 domains.push(candidate);
-            } else {
+            } else if explicit {
                 let stored = match store.require_result(&part.domain)?.r#type {
                     StaticType::Set(dtype) => dtype.presentation()?,
                     _ => return Err("stored set must be a dimension".into()),
@@ -200,16 +538,9 @@ impl Graph {
                 .into());
             }
         }
-        let names = |parts: &[Part]| {
-            parts
-                .iter()
-                .map(|part| part.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
         // A record assembled from parts holds no other table yet (semantics
         // §5.4.2, item 2): an optional table beside a partition is an error.
-        if whole.is_empty() && !optional.is_empty() && !parts.is_empty() {
+        if explicit && whole.is_empty() && !optional.is_empty() && !parts.is_empty() {
             return Err(format!(
                 "{target_name}: таблица optional ({}) рядом с разбиением на части ({}); запись из частей других таблиц не содержит, нужна таблица, хранящая всё {target_name}",
                 names(&optional),
@@ -218,9 +549,9 @@ impl Graph {
             .into());
         }
         // An optional table does not list the facts: some table must.
-        if whole.is_empty() && !optional.is_empty() {
+        if whole.is_empty() && parts.is_empty() && !optional.is_empty() {
             return Err(format!(
-                "{target_name}: таблица optional ({}) не перечисляет факты {target_name}; from нужна таблица, хранящая всё {target_name}",
+                "{target_name}: таблица optional ({}) не перечисляет факты {target_name}; нужна таблица, хранящая всё {target_name}",
                 names(&optional)
             )
             .into());
@@ -265,17 +596,27 @@ impl Graph {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut choices = Alternatives::default();
         if !whole.is_empty() {
-            return self.derive_joined(
+            choices = self.derive_joined(
                 &target_name,
                 &target_domain,
                 target_fields,
                 &promised,
                 identity,
                 whole,
-                parts,
+                parts.clone(),
                 optional,
-            );
+                role,
+            )?;
+            // A whole-table group may still fail on a referenced key.
+            // Only a fixed bundle rules out a separate partition proof.
+            if explicit {
+                return Ok(choices);
+            }
+        }
+        if parts.is_empty() {
+            return Ok(choices);
         }
         // Rule 7 only proves a partition from filters of the target itself.
         let mut tests = Vec::new();
@@ -304,6 +645,41 @@ impl Graph {
             }
             tests.push(proof);
         }
+        let groups = if explicit {
+            BTreeSet::from([(0..parts.len()).collect()])
+        } else {
+            partition_groups(&tests, &domains)?
+        };
+        for indices in groups {
+            choices.consider(self.derive_partition(
+                &target_name,
+                &target_type,
+                target_fields,
+                &promised,
+                identity,
+                indices.iter().map(|&i| parts[i].clone()).collect(),
+                indices.iter().map(|&i| domains[i].clone()).collect(),
+                indices.iter().map(|&i| tests[i].clone()).collect(),
+                role,
+            ))?;
+        }
+        Ok(choices)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn derive_partition(
+        &self,
+        target_name: &str,
+        target_type: &crate::semantic_plan::Type,
+        target_fields: &[(String, CellId)],
+        promised: &[PromisedProperty],
+        identifying: &Identifying,
+        parts: Vec<Part>,
+        domains: Vec<crate::semantic_plan::domains::Domain>,
+        tests: Vec<Option<PartitionTest>>,
+        role: RecoveryRole,
+    ) -> Result<Derived> {
+        let store = &crate::context::current().store;
         // Compare finite bounds in one pass over their normalized literals.
         let literals = tests
             .iter()
@@ -425,29 +801,57 @@ impl Graph {
             }
             _ => format!("части {} разбивают {target_name} по типам", names(&parts)),
         };
-        let mut derived = Vec::new();
+        let derived = parts
+            .iter()
+            .map(|part| self.derive_part(target_name, promised, part, None))
+            .collect::<Result<Vec<_>>>()?;
+        // A field of a partition must be recoverable in every branch.
+        // Narrowing may make a different recipe applicable in each one.
+        let covered = (0..target_fields.len())
+            .map(|index| derived.iter().all(|part| part.fields[index].is_ok()))
+            .collect::<Vec<_>>();
         let mut errors = Vec::new();
-        for part in &parts {
-            match self
-                .derive_part(&target_name, &promised, part, None)
-                .and_then(PartDerived::complete)
-            {
-                Ok(part) => derived.push(part),
-                Err(error) => errors.push(error.to_string()),
+        for part in &derived {
+            for ((name, _), field) in target_fields.iter().zip(&part.fields) {
+                if identifying.required(role, name) {
+                    if let Err(cause) = field {
+                        errors.push(cause.clone());
+                    }
+                }
             }
         }
         if !errors.is_empty() {
             return Err(errors.join("\n").into());
         }
+        let identity = identifying
+            .candidates()
+            .into_iter()
+            .find(|fields| {
+                fields.iter().all(|name| {
+                    target_fields
+                        .iter()
+                        .zip(&covered)
+                        .any(|((field, _), ok)| field == name && *ok)
+                })
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{target_name}: части {} не восстанавливают общую идентичность",
+                    names(&parts)
+                )
+            })?;
         let population = complete(CellFormula {
             operation: Operation::OneOf,
             inputs: derived
                 .iter()
-                .map(|(population, _)| CellInput::Cell(*population))
+                .map(|part| CellInput::Cell(part.population))
                 .collect(),
         })?;
         let mut fields = Vec::new();
         for (index, (name, _)) in target_fields.iter().enumerate() {
+            if !covered[index] || (identifying.hidden(name) && !identity.contains(name)) {
+                continue;
+            }
             let mut inputs = vec![CellInput::Cell(population)];
             let mut explanation = FieldDerivation {
                 field: name.clone(),
@@ -459,8 +863,9 @@ impl Graph {
                 keys: vec![],
                 cell: None,
             };
-            for (part_population, part_fields) in &derived {
-                let (field, implementation) = &part_fields[index];
+            for part in &derived {
+                let (field, implementation) =
+                    part.fields[index].as_ref().expect("covered in every part");
                 let condition = complete(CellFormula {
                     operation: Operation::Call {
                         method: crate::storage::cell_operation::Method::Is,
@@ -468,7 +873,7 @@ impl Graph {
                     },
                     inputs: vec![
                         CellInput::Cell(population),
-                        CellInput::Cell(*part_population),
+                        CellInput::Cell(part.population),
                     ],
                 })?;
                 inputs.push(CellInput::Cell(condition));
@@ -511,11 +916,6 @@ impl Graph {
             })?;
             fields.push((explanation, implementation));
         }
-        // Every part recovers every promised property, each candidate too.
-        let identity = match identity {
-            Identifying::All(fields) => fields.clone(),
-            Identifying::OneOf(candidates) => candidates.iter().take(1).cloned().collect(),
-        };
         Ok(Derived {
             identity,
             reads: vec![DerivedRead {
@@ -531,8 +931,8 @@ impl Graph {
                 .zip(derived)
                 .zip(literals)
                 .zip(tests)
-                .map(|(((part, (population, _)), literal), test)| DerivedPart {
-                    population,
+                .map(|(((part, derived), literal), test)| DerivedPart {
+                    population: derived.population,
                     binding: part.binding,
                     literals: literal
                         .into_iter()
@@ -551,7 +951,7 @@ impl Graph {
     /// identity. Each table that recovers a property on the whole target is
     /// a recipe of it (semantics §5.4.2); a table of a part is one only when
     /// the property's value outside the part follows from its filter. A
-    /// property without a recipe is an error.
+    /// required property without a recipe rules out this group.
     #[allow(clippy::too_many_arguments)]
     fn derive_joined(
         &self,
@@ -563,7 +963,8 @@ impl Graph {
         whole: Vec<Part>,
         parts: Vec<Part>,
         optional: Vec<Part>,
-    ) -> Result<Derived> {
+        role: RecoveryRole,
+    ) -> Result<Alternatives> {
         let mut tables = whole
             .into_iter()
             .map(|part| (ReadKind::Whole, part))
@@ -588,79 +989,74 @@ impl Graph {
                 .position(|(field, _)| field == name)
                 .is_some_and(|index| derived.fields[index].is_ok())
         };
-        // The identity: the first candidate every table stores (semantics
-        // §5.4.2); a part is derived with the guard of that identity.
-        let candidates = match identifying {
-            Identifying::All(fields) => vec![fields.clone()],
-            Identifying::OneOf(candidates) => candidates.iter().map(|name| vec![name.clone()]).collect(),
-        };
-        let mut chosen = None;
-        for identity in &candidates {
-            let unguarded = tables.iter().zip(&derived).all(|(_, derived)| {
-                derived
-                    .as_ref()
-                    .is_none_or(|derived| identity.iter().all(|name| stores(derived, name)))
-            });
-            if !unguarded {
+        // Each candidate defines a maximal compatible group. An optional
+        // read or a filtered part may join a group, never enumerate it.
+        let explicit = matches!(role, RecoveryRole::Required { explicit: true, .. });
+        let mut choices = Alternatives::default();
+        for identity in identifying.candidates() {
+            let compatible = |part: &PartDerived| identity.iter().all(|name| stores(part, name));
+            if !explicit
+                && !tables.iter().zip(&derived).any(|((kind, _), part)| {
+                    *kind == ReadKind::Whole && part.as_ref().is_some_and(&compatible)
+                })
+            {
+                // Keep the solver's precise reason for a missing identity
+                // (e.g. where the inverse chain stopped).
+                if choices.failure.is_none() {
+                    let errors = tables
+                        .iter()
+                        .zip(&derived)
+                        .filter(|((kind, _), _)| *kind == ReadKind::Whole)
+                        .filter_map(|(_, part)| part.as_ref())
+                        .flat_map(|part| target_fields.iter().zip(&part.fields))
+                        .filter(|((name, _), _)| identity.contains(name))
+                        .filter_map(|(_, field)| field.as_ref().err().cloned())
+                        .collect::<Vec<_>>();
+                    if !errors.is_empty() {
+                        choices.failure = Some(errors.join("\n").into());
+                    }
+                }
                 continue;
             }
-            let mut guarded = Vec::new();
-            for ((kind, table), derived) in tables.iter().zip(&derived) {
-                guarded.push(match (kind, derived) {
-                    (ReadKind::Part, _) => {
-                        let part = self.derive_part(target_name, promised, table, Some(identity))?;
-                        if !identity.iter().all(|name| stores(&part, name)) {
-                            break;
-                        }
-                        Some(part)
-                    }
-                    _ => None,
-                });
-            }
-            if guarded.len() == tables.len() {
-                chosen = Some((identity.clone(), guarded));
-                break;
-            }
-        }
-        // Without a common identity the derivation below names a table
-        // that does not store the best candidate.
-        let (identity, guarded) = match chosen {
-            Some(chosen) => chosen,
-            None => {
-                let identity = candidates.first().cloned().unwrap_or_default();
-                let mut guarded = Vec::new();
-                for (kind, table) in &tables {
-                    guarded.push(match kind {
-                        ReadKind::Part => {
-                            Some(self.derive_part(target_name, promised, table, Some(&identity))?)
-                        }
-                        _ => None,
-                    });
+            let mut group = Vec::new();
+            for ((kind, table), part) in tables.iter().zip(&derived) {
+                let part = match part {
+                    Some(part) if explicit || compatible(part) => part.clone(),
+                    Some(_) => continue,
+                    None => self.derive_part(target_name, promised, table, Some(&identity))?,
+                };
+                if explicit || compatible(&part) {
+                    group.push(((*kind, table), part));
                 }
-                (identity, guarded)
             }
-        };
-        let mut derived = derived
-            .into_iter()
-            .zip(guarded)
-            .map(|(derived, guarded)| derived.or(guarded).expect("every table derived"))
-            .collect::<Vec<_>>();
-        let identity = identity.as_slice();
-        if let [(kind, table)] = tables.as_slice() {
-            let (population, fields) = derived.pop().expect("one table").complete()?;
-            return Ok(Derived {
-                identity: identity.to_vec(),
-                reads: vec![DerivedRead {
-                    source: table.name.clone(),
-                    binding: table.binding.clone(),
-                    kind: *kind,
-                    population,
-                    fields,
-                }],
-                parts: vec![],
-                discriminator: None,
-            });
+            if group.is_empty() {
+                continue;
+            }
+            choices.consider(self.joined_group(
+                target_name,
+                target_domain,
+                target_fields,
+                identifying,
+                &identity,
+                group,
+                role,
+            ))?;
         }
+        Ok(choices)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn joined_group(
+        &self,
+        target_name: &str,
+        target_domain: &crate::semantic_plan::domains::Domain,
+        target_fields: &[(String, CellId)],
+        identifying: &Identifying,
+        identity: &[String],
+        group: Vec<((ReadKind, &Part), PartDerived)>,
+        role: RecoveryRole,
+    ) -> Result<Derived> {
+        let (tables, derived): (Vec<_>, Vec<_>) = group.into_iter().unzip();
         let mut errors = Vec::new();
         // Whether table `t` is a recipe of property `i`.
         let mut recipe = vec![vec![false; target_fields.len()]; tables.len()];
@@ -668,7 +1064,11 @@ impl Graph {
             let subject = format!("{target_name}.{name}");
             if identity.contains(name) {
                 for (table, ((_, part), derived)) in tables.iter().zip(&derived).enumerate() {
-                    if derived.fields[index].is_err() {
+                    if let Err(cause) = &derived.fields[index] {
+                        if tables.len() == 1 {
+                            errors.push(cause.clone());
+                            continue;
+                        }
                         errors.push(format!(
                             "{subject}: таблица {} не хранит идентичность {target_name}",
                             part.name
@@ -676,6 +1076,9 @@ impl Graph {
                     }
                     recipe[table][index] = true;
                 }
+                continue;
+            }
+            if identifying.hidden(name) {
                 continue;
             }
             let mut uncovered = Vec::new();
@@ -689,7 +1092,7 @@ impl Graph {
                 }
                 recipe[table][index] = true;
             }
-            if recipe.iter().any(|table| table[index]) {
+            if !identifying.required(role, name) || recipe.iter().any(|table| table[index]) {
                 continue;
             }
             if !uncovered.is_empty() {
@@ -719,6 +1122,7 @@ impl Graph {
         if !errors.is_empty() {
             return Err(errors.join("\n").into());
         }
+        let tables_len = tables.len();
         let mut reads = Vec::new();
         for (table, ((kind, part), derived)) in tables.into_iter().zip(derived).enumerate() {
             let mut fields = Vec::new();
@@ -727,7 +1131,7 @@ impl Graph {
                     continue;
                 }
                 let (mut field, implementation) = field.map_err(CoreError::from)?;
-                if !identity.contains(&target_fields[index].0) {
+                if tables_len > 1 && !identity.contains(&target_fields[index].0) {
                     field.premises.push(match kind {
                         ReadKind::Whole => format!(
                             "{}: таблица всего {target_name}; соединение по идентичности, когда факты перечисляет другая таблица",
@@ -746,8 +1150,8 @@ impl Graph {
                 fields.push((field, implementation));
             }
             reads.push(DerivedRead {
-                source: part.name,
-                binding: part.binding,
+                source: part.name.clone(),
+                binding: part.binding.clone(),
                 kind,
                 population: derived.population,
                 fields,
@@ -1003,9 +1407,8 @@ impl Graph {
     /// binding whose formula is computed, read directly (rule 1), and the
     /// computed fact or tuple a slot decodes (rules 4 and 2: `buyer.manager`
     /// from a stored `buyer.manager.id`). One recipe per formula and table,
-    /// the first slot in the order of rule 1. A base property, and the key
-    /// by which a base reference is stored (`buyer.id`), are promised
-    /// properties' business, not stored formulas.
+    /// the first slot in the order of rule 1. Base properties have their
+    /// own recipes.
     pub(super) fn derive_stored(&self, binding: &str) -> Result<Vec<DerivedStored>> {
         let store = &crate::context::current().store;
         let Some(physical) = store.checked_physical_binding(binding)? else {
@@ -1054,13 +1457,9 @@ impl Graph {
             if base_property(&column.term)? {
                 continue;
             }
-            if let crate::recoverability::Term::Apply { selected, receiver, .. } = &column.term {
-                if base_property(receiver)?
-                    && crate::invertibility::invertibility(selected, &mut fetch)?.is_some()
-                {
-                    continue;
-                }
-            }
+            // Even a reference key is a stored composition when the
+            // reference itself cannot be decoded. The caller excludes
+            // slots already used to implement a recovered reference.
             let key = crate::semantic_plan::values::stored_key(cell, &mut fetch)?;
             // A base property is read by its recipes, never as a stored formula:
             // the slot of `price:with_inverse(f)` stores price only through f.
@@ -1352,7 +1751,7 @@ impl crate::recoverability::Build for RecipeBuild<'_> {
 }
 
 /// The parent and predicate used to assemble recovery operations.
-fn filter_of(store: &crate::storage::Store, cell: &CellId) -> Result<Option<(CellId, CellId)>> {
+pub(super) fn filter_of(store: &crate::storage::Store, cell: &CellId) -> Result<Option<(CellId, CellId)>> {
     let mut fetch = store.fetch();
     let formula = fetch.cell(cell)?.formula.clone();
     crate::semantic_plan::evaluation::Evaluator::filter_inputs(formula, &mut fetch)

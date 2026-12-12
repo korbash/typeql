@@ -1138,7 +1138,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review3",
-  "reason": "Same on bot rows: the part table is not an implementation in M2; computed: 2 -> 20, 4 -> 70.",
+  "reason": "R3_BOTS covers exactly Bot and stores User.lifetime on those facts. The stored sums are 20 for bot 2 and 70 for bot 4.",
   "columns": [
    {
     "name": "id",
@@ -1162,14 +1162,13 @@
    }
   ],
   "metrics": {
-   "joins": 1,
+   "joins": 0,
    "reads": {
-    "\"fixture\".\"R3_USERS\"": 1,
-    "\"fixture\".\"R3_DEALS\"": 1
+    "\"fixture\".\"R3_BOTS\"": 1
    },
    "grouping_sets": 0,
-   "read_count": 2,
-   "aggregations": 1,
+   "read_count": 1,
+   "aggregations": 0,
    "windows": 0
   }
  },
@@ -1446,10 +1445,6 @@
    {
     "path": "project.lua",
     "line": 44
-   },
-   {
-    "path": "project.lua",
-    "line": 49
    }
   ]
  },
@@ -1983,7 +1978,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_review3",
-  "reason": "User has no from, buyer is stored nowhere, the view promises id and amount; the stored leaf buyer.country is read.",
+  "reason": "User has no table, buyer is stored nowhere, the view promises id and amount; the stored leaf buyer.country is read.",
   "columns": [
    {
     "name": "country",
@@ -6880,15 +6875,11 @@
   "status": "diagnostic",
   "oracle": "manual",
   "tables": "materializations_review3",
-  "reason": "Deal promises buyer, qty, paid, bonus; WIDE stores only id, amount and total: the stored formula must not make the promise pass. check error at from.",
+  "reason": "Deal promises buyer, qty, paid, bonus; WIDE stores only id, amount and total: the stored formula must not make the promise pass. check error at require_storage.",
   "diagnostics": [
    {
     "path": "project.lua",
     "line": 37
-   },
-   {
-    "path": "project.lua",
-    "line": 41
    }
   ]
  },

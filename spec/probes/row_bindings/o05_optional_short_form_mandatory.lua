@@ -14,7 +14,7 @@ Deal:declare("channel", tq.String | nil)
 local u = n.User:materialized_as{database = "fixture", table = "RB_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local t = n.Deal:materialized_as{database = "fixture", table = "RB_DEALS"}
 local row = t:row{AMOUNT = tq.Number | nil, CHANNEL = tq.String | nil, IS_WAP = tq.Bool, Q = tq.Number | nil}
 t.ID = Deal.id
@@ -29,5 +29,5 @@ local b = n.Deal:materialized_as{database = "fixture", table = "RB_OPT", optiona
 b.ID = Deal.id
 b.B = Deal.bonus
 w.OPT = b
-Deal:from{w.DEALS, w.OPT}
+Deal:require_storage{from = {w.DEALS, w.OPT}}
 return n.Deal:with_namespace(O)

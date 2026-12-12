@@ -46,9 +46,9 @@ tq.namespace("probe_inverse_shapes").build = function(third_part, deep)
         table.ID = table.id.native
         table.VALUE = target.value
         physical.OTHER = table
-        target:from{physical.SCALAR, physical.NESTED, physical.OTHER}
+        target:require_storage{from = {physical.SCALAR, physical.NESTED, physical.OTHER}}
     else
-        target:from{physical.SCALAR, physical.NESTED}
+        target:require_storage{from = {physical.SCALAR, physical.NESTED}}
     end
 
     n.Probe = tq.dimension()
@@ -67,7 +67,7 @@ tq.namespace("probe_inverse_shapes").build = function(third_part, deep)
     input.LINE = probe.line
     input.CODE = probe.code
     physical.PROBE = input
-    probe:from{physical.PROBE}
+    probe:require_storage{from = {physical.PROBE}}
 
     return {
         probe = probe,

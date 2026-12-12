@@ -14,7 +14,7 @@ e:declare("flag", tq.Bool | nil)
 local t = s.E:materialized_as{database = "db", table = "E"}
 t.ID = e.id; t.AMOUNT = e.amount; t.LABEL = e.label; t.FLAG = e.flag
 dwh.E = t
-e:from{dwh.E}
+e:require_storage{from = {dwh.E}}
 local D, d = base("D", tq.Integer, {eid = tq.Integer | nil}, {{ID = 1, EID = 5}, {ID = 2}})
 local out = D:with_namespace(O)
 out.id = d.id

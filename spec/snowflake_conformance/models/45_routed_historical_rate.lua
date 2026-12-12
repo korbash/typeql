@@ -53,14 +53,14 @@ for index, route in ipairs(routes) do
   table.ID, table.AMOUNT = detail.id, detail.amount
   table.CURRENCY, table.OPPOSITE, table.CODE = detail.currency, detail.opposite, detail.code
   tables["DETAIL_" .. suffix] = table
-  detail:from{tables["DETAIL_" .. suffix]}
+  detail:require_storage{from = {tables["DETAIL_" .. suffix]}}
   local value = detail.id:inverse(event.id.native):with_namespace(schema)
   amounts[#amounts + 1] = {branch, value.amount}
   currencies[#currencies + 1] = {branch, value.currency}
   opposites[#opposites + 1] = {branch, value.opposite}
   codes[#codes + 1] = {branch, value.code}
 end
-event:from(sources)
+event:require_storage{from = sources}
 event.amount = event:case(amounts)
 event.currency = event:case(currencies)
 event.opposite = event:case(opposites)
@@ -73,7 +73,7 @@ rate:declare("value", tq.Number)
 local rates = table_for(schema.Rate, "RATE", {{ID = 1, VALUE = 0.5}, {ID = 4, VALUE = 0.25}})
 rates.ID, rates.VALUE = rate.id, rate.value
 tables.RATE = rates
-rate:from{tables.RATE}
+rate:require_storage{from = {tables.RATE}}
 local observed_day = rate.id:max{by = rate.id}:asof(event.day, {fallback = "next"})
 local historical = rate.id:inverse(observed_day):with_namespace(schema).value
 

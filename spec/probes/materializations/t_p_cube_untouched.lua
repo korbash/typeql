@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MT_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -38,7 +38,7 @@ r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 -- The daily image: groups of deals by (day, country); a tuple with a null
 -- country is a fact.
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -65,7 +65,7 @@ end
 -- The group of a report row.
 local at = tq.tuple{day = Report.day, country = Report.country}
 local revenue = Deal.amount:sum{by = key}
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local report = tq.use("probe_cube").build
 local cube = report(n.Deal, n, function(x) return {country = x.country} end, {"country"}, {{"country"}},
   {revenue = function(input, by) return input.amount:sum{by = by} end})
@@ -76,7 +76,7 @@ c.LEVEL = Cube.level
 c.COUNTRY = Cube.country
 c.REVENUE = Cube.revenue
 w.CUBE = c
-n.Cube:from{w.CUBE}
+n.Cube:require_storage{from = {w.CUBE}}
 -- A cube table is a record of the union of its levels: a level's stage is
 -- not matched to it (only an image's own record serves a stage), so cubes
 -- read as before: enumerating the cube reads CUBE.

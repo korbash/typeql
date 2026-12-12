@@ -17,7 +17,7 @@ mu.COUNTRY = u.country_id
 mu.REFERRER = u.referrer_id
 mu.SCORE = u.score
 dwh.USERS = mu
-u:from{dwh.USERS}
+u:require_storage{from = {dwh.USERS}}
 s.C = tq.dimension()
 local c = s.C:with_namespace(s)
 c:declare("cid", tq.Integer, {inverse = true})
@@ -28,7 +28,7 @@ mc.ID = c.cid
 mc.NAME = c.cname
 mc.ROWS = c.crows
 dwh.COUNTRIES = mc
-c:from{dwh.COUNTRIES}
+c:require_storage{from = {dwh.COUNTRIES}}
 s.D = tq.dimension()
 local d = s.D:with_namespace(s)
 d:declare("did", tq.Integer, {inverse = true})
@@ -47,7 +47,7 @@ md.AMT = d.amt
 md.NAME = d.dname
 md.KIND = d.kind
 dwh.DEALS = md
-d:from{dwh.DEALS}
+d:require_storage{from = {dwh.DEALS}}
 local buyer = u.id:inverse(d.buyer_id):with_namespace(s)
 local seller = u.id:inverse(d.seller_id):with_namespace(s)
 local broker = u.id:inverse(d.broker_id):with_namespace(s)
@@ -68,7 +68,7 @@ mv.COUNTRY = tq.unused
 mv.REFERRER = tq.unused
 mv:with_inverse(function(r) return r:filter(r.SCORE:gt(15)) end)
 dwh.V_USERS = mv
-v:from{dwh.V_USERS}
+v:require_storage{from = {dwh.V_USERS}}
 local pr = tq.product{l = s.U, r = s.V}
 local l = pr.l:with_namespace(s)
 local r = pr.r:with_namespace(s)

@@ -121,6 +121,13 @@ fn main() {
     }
     if arguments.get(1).is_some_and(|a| a == "--help") {
         println!("typeql rebuild|check|sql|inspect|preview|schema|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
+        println!("{}", typeql_lsp::cli::SQL_USAGE);
+        println!("typeql schema reports each table's declared max_lag in seconds when known.");
+        return;
+    }
+    if matches!(&arguments[1..], [cmd, flag] if cmd == "sql" && flag == "--help") {
+        println!("{}", typeql_lsp::cli::SQL_USAGE);
+        println!("  --max-lag   Maximum data lag in minutes or hours (e.g. 15m, 2h, 0m).");
         return;
     }
     if !arguments

@@ -5,7 +5,7 @@ U:declare('id',tq.Integer,{inverse=true})
 local t=tq.catalog{schema=ns.User,rows={{ID=1},{ID=2}}}
 t.ID=U.id
 ns.Users=t
-ns.User:from{ns.Users}
+ns.User:require_storage{from = {ns.Users}}
 ns.Product=ns.User*ns.User*ns.User
 local P=ns.Product
 local out=P:with_namespace(tq.file_namespace('output'))

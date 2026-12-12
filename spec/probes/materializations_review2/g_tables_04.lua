@@ -25,7 +25,7 @@ local t3 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
 t3.ID = S.id
 t3.C4 = S.p4
 w.T04 = t3
-S:from{w.T01, w.T02, w.T03, w.T04}
+S:require_storage{from = {w.T01, w.T02, w.T03, w.T04}}
 -- 4 tables, each the only one storing its property: all 4 are read.
 local o = n.S:with_namespace(O)
 o.id = S.id

@@ -7,5 +7,5 @@ t:declare("label", tq.String)
 local c = tq.catalog{schema = s.Thing, rows = {{ID = 1, LABEL = "a"}}}
 c.ID = t.id; c.LABEL = t.label
 s.THING = c
-t:from{s.THING}
+t:require_storage{from = {s.THING}}
 return s.Thing

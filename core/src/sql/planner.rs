@@ -21,6 +21,8 @@ mod lookups;
 mod parts;
 mod pipeline;
 mod reads;
+mod recoveries;
+pub(crate) use recoveries::QueryRecoveries;
 mod reuse;
 pub(crate) use reuse::Plans;
 mod rows;
@@ -147,6 +149,19 @@ fn compile_view(
         Ok(formulas) => (formulas, None),
         Err(error) => (DisplayFormulas::default(), Some(error)),
     };
+    QueryRecoveries::plan(store, |mode| {
+        compile_attempt(store, view, &formulas, display_error.clone(), temporary, mode)
+    })
+}
+
+fn compile_attempt(
+    store: &Store,
+    view: &View<'_>,
+    formulas: &DisplayFormulas,
+    display_error: Option<crate::CoreError>,
+    temporary: &mut LocalCells,
+    mode: materializations::Mode,
+) -> Result<reuse::Plan> {
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
     // makes one more stage whole, so the retries are bounded.
@@ -162,7 +177,7 @@ fn compile_view(
         // An unsupported optional proof can fall back to the full input. Keep
         // resource, cancellation and engine failures visible to the request.
         let (reader_conditions, demand) = match conditions::collect(
-            store, temporary, &mut evaluator, root, columns, &formulas, &whole,
+            store, temporary, &mut evaluator, root, columns, formulas, &whole,
         ) {
             Ok(collected) => collected,
             Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
@@ -173,10 +188,12 @@ fn compile_view(
         };
         drop(demand_phase);
         let choice_phase = Phase::Choice.enter();
-        let (forced, every) = crate::interrupt::choice_mode();
-        let decisions = materializations::decide_all(store, &demand, materializations::Mode { forced, every })?;
+        let decisions = materializations::decide_all(store, &demand, mode)?;
+        if mode.every {
+            store.query_recoveries.borrow_mut().as_mut().unwrap().probe(&decisions);
+        }
         drop(choice_phase);
-        match plan(store, temporary, &formulas, &reader_conditions, &decisions, view, display_error.clone()) {
+        match plan(store, temporary, formulas, &reader_conditions, &decisions, view, display_error.clone()) {
             Err(Failure::Uncovered(stage)) if whole.insert(stage.clone()) => {
                 crate::interrupt::count_work(crate::interrupt::WorkKind::ReaderConditionMisses);
             }
@@ -451,7 +468,8 @@ pub(super) struct Planner<'a> {
     key_ranges: HashMap<(CellId, RowsId), crate::semantic_plan::Type>,
     assumed_types: HashMap<(CellId, *const scope::Part), Option<crate::semantic_plan::Type>>,
     read_kinds: HashMap<crate::semantic_plan::Type, Option<layout::ReadKind>>,
-    type_slots: HashMap<crate::semantic_plan::Type, usize>,
+    /// None while this attempt is resolving the type's physical identity.
+    type_slots: HashMap<crate::semantic_plan::Type, Option<usize>>,
     logical_layouts: HashMap<std::sync::Arc<super::relation::TypeLayout>, usize>,
     layouts: Vec<std::sync::Arc<super::relation::TypeLayout>>,
 }
@@ -771,8 +789,15 @@ impl Planner<'_> {
                             )),
                             None => display::type_error_of(name),
                         }),
-                        Failure::NoStorage { message, .. }
-                        | Failure::Error(crate::CoreError::Invalid(message)) => {
+                        Failure::NoStorage { message, population, definition } => Failure::NoStorage {
+                            message: match &context {
+                                Some(place) => format!("{message} in display column {name} ({place})"),
+                                None => format!("{message} in display column {name}"),
+                            },
+                            population,
+                            definition,
+                        },
+                        Failure::Error(crate::CoreError::Invalid(message)) => {
                             Failure::Error(crate::CoreError::Invalid(match &context {
                                 Some(place) => {
                                     format!("{message} in display column {name} ({place})")

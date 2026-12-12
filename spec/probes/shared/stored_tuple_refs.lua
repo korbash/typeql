@@ -8,7 +8,7 @@ function probes.references(ns, storage)
     local table = tq.catalog{schema = ns[name], rows = {{KEY = 1}, {KEY = 2}}}
     table.KEY = d.key
     storage[name] = table
-    d:from{table}
+    d:require_storage{from = {table}}
     d.id = d.key + offset
     return d
   end
@@ -28,7 +28,7 @@ function probes.references(ns, storage)
   visits.A = v.a:with_namespace(ns).key
   visits.B = v.b:with_namespace(ns).key
   storage.Visits = visits
-  v:from{visits}
+  v:require_storage{from = {visits}}
 
   ns.Write = tq.dimension()
   local w = ns.Write:with_namespace(ns)
@@ -42,7 +42,7 @@ function probes.references(ns, storage)
   records.DUO = w.duo
   records.NEST = w.nested
   storage.Records = records
-  w:from{records}
+  w:require_storage{from = {records}}
   return w, v, a
 end
 
@@ -57,6 +57,6 @@ function probes.events(ns, storage)
   table.BT = e.bt
   table.BI = e.bi
   storage.Events = table
-  e:from{table}
+  e:require_storage{from = {table}}
   return e
 end

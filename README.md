@@ -42,7 +42,7 @@ Use a Snowflake role with read access to the selected analytical data for Explor
 queries. Execution sends parameter values through SQL API bindings separately from SQL.
 
 See [reverse bindings](docs/reverse-sources.md) for implementing one dimension
-from several explicitly selected physical sources, including archive fallback.
+using several published tables, such as current and archived events.
 
 ### Set unions and fact identity
 
@@ -92,11 +92,54 @@ A precise declaration key may be published once, including when the value is ide
 
 Returning a dimension selects rows; visible applicable metrics select columns.
 There is no separate result or select-column entity in the target API.
-Physical tables describe existing storage by forward column formulas; `D:from{tables}`
-lists the tables of `D` itself, references use the referenced set's own `from`, and
-recovery is inferred, with `:with_inverse` where no rule applies.
-The compiler chooses which tables to read from each `from` list for the query.
-Codecs are planned for a later release. See the
+
+### Storage and freshness
+
+**Breaking change for consumers.** Remove every `D:from{...}` call when upgrading.
+There is no compatibility alias. Publish each table in a namespace after binding
+its columns. Publication makes the table and all its bindings available together.
+Unpublished tables stay local. The compiler can combine published tables, follow
+references and choose among equivalent ways to obtain a formula. Declaration
+order gives no priority. Use `:with_inverse` when recovery needs a manual inverse.
+
+For example, given the `Item` schema in [project.lua](examples/project.lua), a
+table with five minutes of maximum lag meets a fifteen-minute requirement.
+
+```lua
+local storage = tq.namespace("example_storage")
+local items = Item:materialized_as{
+    database = "example", table = "ITEMS", max_lag = tq.minutes(5),
+}
+items.ID = Item.id
+items.AMOUNT = Item.amount
+items.LABEL = Item.label
+storage.ITEMS = items
+Item:require_storage{max_lag = tq.minutes(15)}
+```
+
+Use `Item:require_storage()` for an optional build-time check of enumeration,
+identity, visible base properties and required references. A [namespace view](examples/dimensions/storage.lua)
+narrows the properties checked. To verify a particular combination, use
+`Event:require_storage{from={dwh.OLD,dwh.CURRENT}}` as in
+[reverse_sources.lua](examples/reverse_sources.lua). Each check is independent
+and leaves queries free to use other tables. Without a check, logical declarations
+can stand alone. Executable queries still need a valid implementation.
+
+A table's `max_lag` promises an end-to-end bound measured from the original
+events. Use nonnegative integers, as in `tq.minutes(5)` or `tq.hours(2)`.
+Supply the query's limit separately.
+
+```sh
+typeql sql report.lua --max-lag 15m
+typeql sql report.lua --max-lag 2h
+```
+
+With no query limit, all suitable tables qualify. A limit excludes tables with
+unknown or excessive lag. A plan's lag is the maximum across the tables it uses.
+If no plan qualifies, the compiler reports an error. A lag bound does not
+guarantee a common snapshot.
+
+See the
 [full binding contract](docs/reverse-sources.md) and [migration goals](docs/migration-plan.md#0-что-хотим-получить).
 
 
@@ -482,6 +525,7 @@ excluded. Model files have a global `tq`. Publish a Lua helper as
 namespace at file scope with `local helpers = tq.use('acme.helpers')` and call
 `helpers.build(...)`. Use `typeql sql FILE.lua` to compile the returned view
 from a particular file. With the path omitted, SQL displays `project.lua`.
+Use [`--max-lag`](#storage-and-freshness) to limit the lag of selected tables.
 Use `--explain` to append SQL comments describing table choices. Each explanation
 shows the requested values, selected tables and rejected alternatives.
 

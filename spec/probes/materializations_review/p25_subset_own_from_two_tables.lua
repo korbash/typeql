@@ -11,7 +11,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local ka, kb = tq.value(tq.String, "a"), tq.value(tq.String, "b")
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
@@ -25,7 +25,7 @@ a.KIND = Deal.kind
 a.AMOUNT = Deal.amount
 a.NOTE = Deal.note
 w.DEALS = a
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 n.Big = n.Deal:filter(Deal.amount:gt(25))
 local big = n.Big:with_namespace(n)
 local s = n.Big:materialized_as{database = "fixture", table = "MR_DEALS_BIG"}
@@ -46,7 +46,7 @@ k.AMOUNT = tq.unused
 k.NOTE = tq.unused
 k.TAG = tq.unused
 w.BIG_C = k
-n.Big:with_namespace(n:only{"id", "amount", "note"}):from{w.BIG_A, w.BIG_B, w.BIG_C}
+n.Big:with_namespace(n:only{"id", "amount", "note"}):require_storage{from = {w.BIG_A, w.BIG_B, w.BIG_C}}
 local o = n.Big:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

@@ -23,7 +23,7 @@ fn schema(model: &Model) -> Value {
 }
 
 /// `Deal` with a string key and an amount; `COLUMNS` and `RECOVERY` are
-/// replaced by the table columns and the `from` call of a test.
+/// replaced by the table columns and the `require_storage` call of a test.
 const DEALS: &str = r#"
 
 local deals=tq.namespace('deals')
@@ -36,7 +36,7 @@ local dwh=tq.namespace('dwh')
 local t=deals.Deal:materialized_as{database='dwh',table='DEALS'}
 COLUMNS
 dwh.DEALS=t
-deals.Deal:from{dwh.DEALS}
+deals.Deal:require_storage{from={dwh.DEALS}}
 return deals.Deal
 "#;
 
@@ -215,9 +215,9 @@ o.ORDER_ID=o.id
 o.PARTY_ID=o.party.key
 DISCRIMINATOR
 dwh.ORDERS=o
-ns.User:from{dwh.USERS}
-ns.Bot:from{dwh.BOTS}
-ns.Order:from{dwh.ORDERS}
+ns.User:require_storage{from={dwh.USERS}}
+ns.Bot:require_storage{from={dwh.BOTS}}
+ns.Order:require_storage{from={dwh.ORDERS}}
 local shown=tq.file_namespace('shown')
 local view=ns.Order:with_namespace(shown)
 view.id=order.id;view.user=order.party:is(ns.User);view.bot=order.party:is(ns.Bot)
@@ -281,7 +281,7 @@ fn rule_six_case_column_discriminates_the_row_key_of_a_union_table() {
                 "dwh.ORDERS=o\nlocal a=ns.Actor:materialized_as{{database='main',table='ACTORS'}}\na.ACTOR_ID=a.key\n{kind}\ndwh.ACTORS=a"
             ),
         )
-        .replace("ns.Order:from{dwh.ORDERS}", "")
+        .replace("ns.Order:require_storage{from={dwh.ORDERS}}", "")
     };
     assert_errors(
         &Model::new(&[("demo/model.lua", &actors(""))]).rebuild(),
@@ -322,7 +322,7 @@ w.ID=w.id
 w.AMOUNT=w.amount
 @WCOLUMNS@
 dwh.WITHDRAWALS=w
-Robux:with_namespace(payments:only{'id','amount','method'}):from{@PARTS@}
+Robux:with_namespace(payments:only{'id','amount','method'}):require_storage{from={@PARTS@}}
 local shown=tq.file_namespace('shown')
 local view=Robux:with_namespace(shown)
 view.id=robux.id;view.amount=robux.amount;view.method=robux.method
@@ -425,7 +425,7 @@ fn a_table_inverse_cannot_read_an_unused_column() {
         "w.CODE=tq.unused\nw:with_inverse(function(rows) return rows:filter(rows.CODE:is('W1')) end)",
         ALL_PARTS,
     );
-    // The read fails at the inverse; the table and `from`, which selected
+    // The read fails at the inverse; the table and `require_storage`, which selected
     // the failed table, forward that cause without repeating it.
     assert_errors(
         &model.rebuild(),
@@ -449,7 +449,7 @@ local t=n.Item:materialized_as{{database='fixture',table='ITEM'}}
 t.ID=n.Item.id
 {bindings}
 db.Item=t
-n.Item:from{{db.Item}}
+n.Item:require_storage{{from={{db.Item}}}}
 return n.Item"
     )
 }
@@ -536,7 +536,7 @@ tq.namespace('helpers').create=function(marker)
   t.EXTRA=tq.unused
   t.SPARE=marker
   db.Item=t
-  item:from{db.Item}
+  item:require_storage{from={db.Item}}
 end
 "#;
     let caller = "local n=tq.use('base')\ntq.namespace('helpers').create(tq.unused)\nreturn n.Item";
@@ -636,7 +636,7 @@ local t=Deal:materialized_as{{database='dwh',table='DEALS'}}
 t.ID=t.id
 t.X={column}
 dwh.DEALS=t
-Deal:from{{dwh.DEALS}}
+Deal:require_storage{{from={{dwh.DEALS}}}}
 return Deal
 "#
             ),

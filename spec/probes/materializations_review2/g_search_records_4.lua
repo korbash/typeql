@@ -149,7 +149,7 @@ t1_15.C15 = S1.p15
 t1_15.C31 = S1.p31
 t1_15.C47 = S1.p47
 w.T01_15 = t1_15
-S1:from{w.T01_00, w.T01_01, w.T01_02, w.T01_03, w.T01_04, w.T01_05, w.T01_06, w.T01_07, w.T01_08, w.T01_09, w.T01_10, w.T01_11, w.T01_12, w.T01_13, w.T01_14, w.T01_15}
+S1:require_storage{from = {w.T01_00, w.T01_01, w.T01_02, w.T01_03, w.T01_04, w.T01_05, w.T01_06, w.T01_07, w.T01_08, w.T01_09, w.T01_10, w.T01_11, w.T01_12, w.T01_13, w.T01_14, w.T01_15}}
 n.S2 = tq.dimension()
 local S2 = n.S2:with_namespace(n)
 S2:declare("id", tq.Integer, {inverse = true})
@@ -297,7 +297,7 @@ t2_15.C15 = S2.p15
 t2_15.C31 = S2.p31
 t2_15.C47 = S2.p47
 w.T02_15 = t2_15
-S2:from{w.T02_00, w.T02_01, w.T02_02, w.T02_03, w.T02_04, w.T02_05, w.T02_06, w.T02_07, w.T02_08, w.T02_09, w.T02_10, w.T02_11, w.T02_12, w.T02_13, w.T02_14, w.T02_15}
+S2:require_storage{from = {w.T02_00, w.T02_01, w.T02_02, w.T02_03, w.T02_04, w.T02_05, w.T02_06, w.T02_07, w.T02_08, w.T02_09, w.T02_10, w.T02_11, w.T02_12, w.T02_13, w.T02_14, w.T02_15}}
 n.S3 = tq.dimension()
 local S3 = n.S3:with_namespace(n)
 S3:declare("id", tq.Integer, {inverse = true})
@@ -445,7 +445,7 @@ t3_15.C15 = S3.p15
 t3_15.C31 = S3.p31
 t3_15.C47 = S3.p47
 w.T03_15 = t3_15
-S3:from{w.T03_00, w.T03_01, w.T03_02, w.T03_03, w.T03_04, w.T03_05, w.T03_06, w.T03_07, w.T03_08, w.T03_09, w.T03_10, w.T03_11, w.T03_12, w.T03_13, w.T03_14, w.T03_15}
+S3:require_storage{from = {w.T03_00, w.T03_01, w.T03_02, w.T03_03, w.T03_04, w.T03_05, w.T03_06, w.T03_07, w.T03_08, w.T03_09, w.T03_10, w.T03_11, w.T03_12, w.T03_13, w.T03_14, w.T03_15}}
 n.S4 = tq.dimension()
 local S4 = n.S4:with_namespace(n)
 S4:declare("id", tq.Integer, {inverse = true})
@@ -593,7 +593,7 @@ t4_15.C15 = S4.p15
 t4_15.C31 = S4.p31
 t4_15.C47 = S4.p47
 w.T04_15 = t4_15
-S4:from{w.T04_00, w.T04_01, w.T04_02, w.T04_03, w.T04_04, w.T04_05, w.T04_06, w.T04_07, w.T04_08, w.T04_09, w.T04_10, w.T04_11, w.T04_12, w.T04_13, w.T04_14, w.T04_15}
+S4:require_storage{from = {w.T04_00, w.T04_01, w.T04_02, w.T04_03, w.T04_04, w.T04_05, w.T04_06, w.T04_07, w.T04_08, w.T04_09, w.T04_10, w.T04_11, w.T04_12, w.T04_13, w.T04_14, w.T04_15}}
 n.D = tq.dimension()
 local D = n.D:with_namespace(n)
 D:declare("id", tq.Integer, {inverse = true})
@@ -608,7 +608,7 @@ d.K2 = D.r2.id
 d.K3 = D.r3.id
 d.K4 = D.r4.id
 w.D = d
-D:from{w.D}
+D:require_storage{from = {w.D}}
 local o = n.D:with_namespace(O)
 o.id = D.id
 o.v1_1 = D.r1.p1

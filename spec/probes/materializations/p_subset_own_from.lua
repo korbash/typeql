@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -27,7 +27,7 @@ x.ID = Deal.id
 x.AMOUNT = Deal.amount
 x.NOTE = Deal.note
 w.DEALS_WIDE = x
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 n.Big = n.Deal:filter(Deal.amount:gt(25))
 local a = n.Big:materialized_as{database = "fixture", table = "MZ_DEALS"}
 a.ID = Deal.id
@@ -42,9 +42,9 @@ b.BUYER_ID = tq.unused
 b.AMOUNT = Deal.amount
 b.NOTE = Deal.note
 w.BIG_B = b
--- Big has its own from of two tables (rows outside Big are dropped by the
+-- Big has two tables (rows outside Big are dropped by the
 -- condition derived from the stored amount): BIG_B covers note alone.
-n.Big:with_namespace(n:only{"id", "amount", "note"}):from{w.BIG_A, w.BIG_B}
+n.Big:with_namespace(n:only{"id", "amount", "note"}):require_storage{from = {w.BIG_A, w.BIG_B}}
 local o = n.Big:with_namespace(O)
 o.id = Deal.id
 o.note = Deal.note

@@ -61,7 +61,7 @@ dwh.E1 = t1
 local t2 = tq.catalog{schema = s.E:filter(e.note:is_not(nil)), rows = {{ID = 1, NOTE = "x"}, {ID = 4, NOTE = "zz"}}}
 t2.ID = e.id; t2.NOTE = e.note
 dwh.E2 = t2
-e:from{dwh.E1, dwh.E2}
+e:require_storage{from = {dwh.E1, dwh.E2}}
 local eb = p.id:inverse(e.bk)
 local ee = e.id:inverse(d.g):with_namespace(s)
 local o = D:with_namespace(O)

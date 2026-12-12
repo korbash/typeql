@@ -13,8 +13,8 @@ User:declare('score', tq.Number | nil)
 local u = tq.catalog{schema = User, rows = seed.USERS_FOR_DEALS}; u.USER_ID = u.id; u.COUNTRY = u.country; dwh.USERS = u
 local p = tq.catalog{schema = User, rows = seed.PROFILES}; p.USER_ID = p.id; p.SCORE = p.score; dwh.PROFILES = p
 local e = tq.catalog{schema = User:filter(User.email:is_not(nil)), rows = seed.EMAILS}; e.USER_ID = e.id; e.EMAIL = e.email; dwh.EMAILS = e
-User:from{dwh.USERS, dwh.PROFILES, dwh.EMAILS}
+User:require_storage{from = {dwh.USERS, dwh.PROFILES, dwh.EMAILS}}
 Deal:declare('id', tq.Integer, {inverse=true}); Deal:declare('buyer', User); Deal:declare('amount', tq.Number)
 local d = tq.catalog{schema = Deal, rows = seed.DEALS_BY_USER}; d.ID = d.id; d.BUYER_ID = d.buyer.id; d.AMOUNT = d.amount; dwh.DEALS = d
-Deal:from{dwh.DEALS}
+Deal:require_storage{from = {dwh.DEALS}}
 return User

@@ -11,7 +11,7 @@ local u0 = n.User:materialized_as{database = "fixture", table = "RV2_USERS"}
 u0.ID = User.id
 u0.COUNTRY = User.country
 w.USERS = u0
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -33,7 +33,7 @@ d2.ID = Deal.id
 d2.AMOUNT = Deal.amount
 d2.PAID = Deal.paid
 w.B_THREE = d2
-Deal:from{w.C_ONE, w.A_TWO, w.B_THREE}
+Deal:require_storage{from = {w.C_ONE, w.A_TWO, w.B_THREE}}
 -- Any two tables cover: least ordered names {A_TWO, B_THREE} = RV2_DEALS_B + RV2_DEALS_W.
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id

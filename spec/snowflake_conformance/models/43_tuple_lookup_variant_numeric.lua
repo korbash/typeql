@@ -11,7 +11,7 @@ Det:declare("label", tq.String)
 local t = tq.catalog{schema = s.Det, rows = {{N = 7, S = "a", LABEL = "seven"}, {N = 0.5, S = "b", LABEL = "half"}, {N = 9007199254740993, S = "c", LABEL = "big"}}}
 t.N = Det.id.n; t.S = Det.id.s; t.LABEL = Det.label
 dwh.DET = t
-Det:from{dwh.DET}
+Det:require_storage{from = {dwh.DET}}
 local A, a = base("A", tq.Integer, {p = tq.String, q = tq.String, k = tq.Integer}, {
   {ID = 1, P = "7", Q = "a", K = 7},
   {ID = 2, P = "0.50", Q = "b", K = 0},

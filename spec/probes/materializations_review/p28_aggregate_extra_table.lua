@@ -17,7 +17,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -30,7 +30,7 @@ x.CODE = tq.unused
 x.NOTE = Deal.note
 w.A_EXTRA = x
 -- A_EXTRA stores note, which the query does not read; it is first by name.
-Deal:from{w.DEALS, w.A_EXTRA}
+Deal:require_storage{from = {w.DEALS, w.A_EXTRA}}
 local o = n.User:with_namespace(O)
 o.id = User.id
 o.total = Deal.amount:sum{by = Deal.buyer}:at(n.User)

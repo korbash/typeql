@@ -14,7 +14,7 @@ email.ID = person.id
 email.EMAIL = person.email
 storage.People = people
 storage.Email = email
-person:from{storage.People, storage.Email}
+person:require_storage{from = {storage.People, storage.Email}}
 local result = fields.Person:with_namespace(tq.file_namespace("output"))
 result.id = person.id
 result.email = person.email

@@ -20,10 +20,11 @@ struct Projection {
     row: Option<(CellId, bool)>,
     display: Vec<(TypeId, CellId, bool)>,
     choice: (Option<usize>, bool),
+    max_lag: Option<u64>,
 }
 
 impl Projection {
-    fn new(view: &View<'_>, formulas: &DisplayFormulas) -> Self {
+    fn new(view: &View<'_>, formulas: &DisplayFormulas, max_lag: Option<u64>) -> Self {
         let mut display = formulas
             .bindings()
             .map(|(dtype, f)| (dtype.identity(), f.cell, f.explicit))
@@ -35,6 +36,7 @@ impl Projection {
             row: formulas.row.as_ref().map(|f| (f.cell, f.explicit)),
             display,
             choice: choice_mode(),
+            max_lag,
         }
     }
 }
@@ -231,7 +233,7 @@ pub(super) fn compile(
     // Resolution failures must follow the ordinary planner's diagnostic
     // ordering. Never consult a previous plan on an incomplete request.
     let key = match (&store.publication, &formulas) {
-        (Some(_), Ok(formulas)) => Some(Projection::new(view, formulas)),
+        (Some(_), Ok(formulas)) => Some(Projection::new(view, formulas, store.query_max_lag)),
         _ => None,
     };
     if let Some(key) = &key {
@@ -386,6 +388,25 @@ mod tests {
     }
 
     #[test]
+    fn plan_reuse_distinguishes_unlimited_zero_and_positive_lag() {
+        let (model, root, metric) = model();
+        let counters = WorkCounters::default();
+        let _guard = counters.enter();
+        for limit in [None, Some(0), Some(60), None, Some(60)] {
+            let store = Store::reader_with_lag(&model, limit).unwrap();
+            let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+                store.clone(),
+            )));
+            reader.with(|| {
+                super::super::compile_metrics(&store, &root, vec![("value".into(), metric)])
+                    .unwrap()
+            });
+        }
+        assert_eq!(counters.count(WorkKind::SqlPlanStores), 3);
+        assert_eq!(counters.count(WorkKind::SqlPlanHits), 2);
+    }
+
+    #[test]
     fn qualified_views_resolve_again_while_reusing_the_exact_application() {
         use crate::read_model::{
             DisplayRequest, DisplayTarget, ExplorerOutput, ExplorerRequest, SavedDisplayScope,
@@ -421,6 +442,7 @@ mod tests {
         let model = engine.published().unwrap();
         let display = |namespace: &str| {
             let request = DisplayRequest {
+                max_lag: None,
                 selector: DisplayTarget::Name {
                     saved: typeql_protocol::protocol::SavedAddress {
                         cell: root.to_string(),
@@ -525,7 +547,7 @@ mod tests {
             population_place: None,
             diagnostic_path: None,
         };
-        let mut key = Projection::new(&view, &DisplayFormulas::default());
+        let mut key = Projection::new(&view, &DisplayFormulas::default(), None);
         let (plan, manifest) = staged
             .with(|| {
                 Manifest::capture(&reader, || {

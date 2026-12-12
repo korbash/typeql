@@ -220,7 +220,7 @@ first:declare('value',tq.{kind})
 local source=ns.First:materialized_as{{database='main',table='{table}'}}
 source.id=source.id;source.value=source.value
 tq.namespace('dwh').FIRST=source
-ns.First:from{{tq.namespace('dwh').FIRST}}
+ns.First:require_storage{{from={{tq.namespace('dwh').FIRST}}}}
 return first"#
         )
     };

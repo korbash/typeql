@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MR_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local s = n.Deal:filter(Deal.note:is_not(nil)):materialized_as{database = "fixture", table = "MR_DEALS_NOTES"}
 s.ID = Deal.id
 s.NOTE = Deal.note
@@ -27,7 +27,7 @@ d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 d.NOTE = Deal.note
 w.DEALS = d
-Deal:from{w.A_NOTES, w.DEALS}
+Deal:require_storage{from = {w.A_NOTES, w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

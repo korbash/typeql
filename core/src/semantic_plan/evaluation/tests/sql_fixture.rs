@@ -1,7 +1,7 @@
 use super::*;
 use crate::semantic_plan::identity::BuiltinKind;
 use crate::storage::{
-    bindings::{BindingCell, Contract, Recovery, Representation, Storage},
+    bindings::{BindingCell, Contract, Recovery, RecoveryRole, Representation, Storage},
     CellName, NameMetadata, NameOwner, NameProvenance, Store,
 };
 
@@ -361,6 +361,7 @@ fn bind(
             row: None,
             slots: None,
             optional: false,
+            max_lag: None,
             scope: scope.clone(),
             storage,
             name: "fixture.rows".into(),
@@ -374,6 +375,7 @@ fn bind(
         &key,
         target,
         Contract::Recovery(Recovery {
+            role: RecoveryRole::Automatic,
             target: named(store, &key, "target", target)?,
             target_selection: named(store, &key, "target_selection", target_selection)?,
             target_view: scope.clone(),

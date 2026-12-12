@@ -45,11 +45,11 @@ for _, s in ipairs(sources) do
   w["D_" .. s] = phys
   parts[#parts + 1] = w["D_" .. s]
   w["C_" .. s] = det
-  ctx:from{w["C_" .. s]}
+  ctx:require_storage{from = {w["C_" .. s]}}
   local looked = ctx.native_id:inverse(part:with_namespace(n).id.native_id):with_namespace(inputs)
   contexts[#contexts + 1] = {s, looked}
 end
-Deal:with_namespace(n:only{"id", "created_at"}):from(parts)
+Deal:with_namespace(n:only{"id", "created_at"}):require_storage{from = parts}
 local branches = {}
 for _, c in ipairs(contexts) do
   branches[#branches + 1] = {Deal.id.source:eq(c[1]), tq.tuple{item = c[2].item, status = c[2].status, note = c[2].note}}

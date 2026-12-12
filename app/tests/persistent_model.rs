@@ -41,7 +41,7 @@ Item:declare('field',tq.String)
 local source=ns.Item:materialized_as{database='main',table='items'}
 source.id=source.id;source.field=source.field
 tq.namespace('dwh').ITEMS=source
-ns.Item:from{tq.namespace('dwh').ITEMS}
+ns.Item:require_storage{from={tq.namespace('dwh').ITEMS}}
 local observed=Item.field
 return Item
 "#,
@@ -265,8 +265,8 @@ fn set_union_fact_identity_survives_saved_plan_and_result_restarts() {
     let source = fs::read_to_string(&model)
         .unwrap()
         .replace(
-            "local source=ns.Item:materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ntq.namespace('dwh').ITEMS=source\nns.Item:from{tq.namespace('dwh').ITEMS}\n",
-            "Item:declare('kind',tq.value(tq.String,'raw')|tq.value(tq.String,'keyed'))\nlocal dwh=tq.namespace('dwh')\nlocal raw=ns.Item:filter(ns.Item.kind:eq('raw')):materialized_as{database='main',table='raw_items'}\nraw.raw_id=raw.id;raw.raw_field=raw.field\ndwh.RAW=raw\nlocal source=ns.Item:filter(ns.Item.kind:eq('keyed')):materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ndwh.ITEMS=source\nns.Item:from{dwh.RAW,dwh.RAW,dwh.ITEMS}\n",
+            "local source=ns.Item:materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ntq.namespace('dwh').ITEMS=source\nns.Item:require_storage{from={tq.namespace('dwh').ITEMS}}\n",
+            "Item:declare('kind',tq.value(tq.String,'raw')|tq.value(tq.String,'keyed'))\nlocal dwh=tq.namespace('dwh')\nlocal raw=ns.Item:filter(ns.Item.kind:eq('raw')):materialized_as{database='main',table='raw_items'}\nraw.raw_id=raw.id;raw.raw_field=raw.field\ndwh.RAW=raw\nlocal source=ns.Item:filter(ns.Item.kind:eq('keyed')):materialized_as{database='main',table='items'}\nsource.id=source.id;source.field=source.field\ndwh.ITEMS=source\nns.Item:require_storage{from={dwh.RAW,dwh.RAW,dwh.ITEMS}}\n",
         );
     assert!(source.contains("dwh.RAW,dwh.RAW"));
     fs::write(&model, source).unwrap();
@@ -568,6 +568,6 @@ fn public_cli_uses_an_unrelated_project() {
     assert!(!obsolete.status.success());
     assert_eq!(
         String::from_utf8_lossy(&obsolete.stderr),
-        "typeql-lsp: usage: typeql sql [FILE.lua] [--json|--explain]\n"
+        "typeql-lsp: usage: typeql sql [FILE.lua] [--json|--explain] [--max-lag Nm|Nh]\n"
     );
 }

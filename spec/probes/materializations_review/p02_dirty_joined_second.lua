@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MR_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local a = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 a.ID = Deal.id
 a.BUYER_ID = Deal.buyer.id
@@ -31,7 +31,7 @@ z:with_inverse(function(r) return r:filter(r.LIVE:eq(1)) end)
 w.Z_DIRTY = z
 -- note only in the second table by name, which has rows that are not facts:
 -- (1, "ghost") shares the id of deal 1 and must not be joined.
-Deal:from{w.A_CLEAN, w.Z_DIRTY}
+Deal:require_storage{from = {w.A_CLEAN, w.Z_DIRTY}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

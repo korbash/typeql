@@ -5,7 +5,7 @@ a:declare("key", tq.Integer, {inverse = true})
 local ac = tq.catalog{schema = ns.A, rows = {{KEY = 1}, {KEY = 2}}}
 ac.KEY = a.key
 ns.As = ac
-ns.A:from{ns.As}
+ns.A:require_storage{from = {ns.As}}
 a.id = a.key + 100
 
 ns.Visit = tq.dimension()
@@ -16,7 +16,7 @@ local vc = tq.catalog{schema = ns.Visit, rows = {{SEQ = 1, U = 1}, {SEQ = 2, U =
 vc.SEQ = v.seq
 vc.U = v.user:with_namespace(ns).key
 ns.Visits = vc
-ns.Visit:from{ns.Visits}
+ns.Visit:require_storage{from = {ns.Visits}}
 
 local key = v.seq:lt(3):choose(tq.tuple(v.user, v.seq), tq.unit)
 local img = key:image{"k"}

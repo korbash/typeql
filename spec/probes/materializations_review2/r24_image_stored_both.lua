@@ -11,7 +11,7 @@ local u0 = n.User:materialized_as{database = "fixture", table = "RV2_USERS"}
 u0.ID = User.id
 u0.COUNTRY = User.country
 w.USERS = u0
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -22,7 +22,7 @@ d0.ID = Deal.id
 d0.AMOUNT = Deal.amount
 d0.KIND = Deal.kind
 w.DEALS = d0
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local K = Deal.kind:image{"kind"}
 K.total = Deal.amount:sum{by = Deal.kind}
 K.cnt = n.Deal:count{by = Deal.kind}
@@ -38,5 +38,5 @@ kb.KIND = Kinds.kind
 kb.TOTAL = Kinds.total
 kb.CNT = Kinds.cnt
 w.K_B = kb
-n.Kinds:from{w.K_B, w.K_A}
+n.Kinds:require_storage{from = {w.K_B, w.K_A}}
 return n.Kinds:with_namespace(n)

@@ -26,11 +26,11 @@ for i = 1, 16 do
   s.ID = Si.id
   s.CNT = Si.cnt
   w[string.format("S%02d", i)] = s
-  Si:from{w[string.format("S%02d", i)]}
+  Si:require_storage{from = {w[string.format("S%02d", i)]}}
   g[string.format("R%02d", i)] = G[string.format("r%02d", i)].id
 end
 w.GD = g
-G:from{w.GD}
+G:require_storage{from = {w.GD}}
 local o = n.G:with_namespace(O)
 o.id = G.id
 for i = 1, 16 do

@@ -16,7 +16,7 @@ local function catalogue(ns, storage)
   lots.KEY = lot.key
   lots.INSTANCE = lot.instance
   storage.Lots = lots
-  lot:from{storage.Lots}
+  lot:require_storage{from = {storage.Lots}}
 
   ns.Item = tq.dimension()
   local item = ns.Item:with_namespace(ns)
@@ -32,7 +32,7 @@ local function catalogue(ns, storage)
   items.INSTANCE = item.instance
   items.LOT = item.lot:with_namespace(ns).key
   storage.Items = items
-  item:from{storage.Items}
+  item:require_storage{from = {storage.Items}}
   return item
 end
 
@@ -63,7 +63,7 @@ local function events(ns, storage, name, item, rows)
   table.AT = view.at
   table.OWN_INSTANCE = view.own_instance
   storage[name .. "s"] = table
-  view:from{storage[name .. "s"]}
+  view:require_storage{from = {storage[name .. "s"]}}
   view.instance = item.key:inverse(view.item_key):with_namespace(ns).instance
   return ns[name]
 end
@@ -110,7 +110,7 @@ local function parted(ns, storage, name, item, rows)
     storage[stored_name] = table
     tables[#tables + 1] = storage[stored_name]
   end
-  view:from(tables)
+  view:require_storage{from = tables}
   view.source = view.id.src
   view.key = view.id.k
   view.instance = item.key:inverse(view.item_key):with_namespace(ns).instance

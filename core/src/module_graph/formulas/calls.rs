@@ -55,7 +55,7 @@ impl Graph {
             method.evaluator(),
             crate::operations::Evaluation::Construction
         ) {
-            // `declare`, `from`, `materialized_as`, `image`, ... are
+            // `declare`, `require_storage`, `materialized_as`, `image`, ... are
             // declarations executed by Lua, never formula operations.
             return Err(CoreError::Invalid(format!(
                 "{name} is a declaration, not a formula operation"

@@ -11,7 +11,7 @@ local g = n.G:materialized_as{database = "fixture", table = "MT_G"}
 g.ID = G.id
 g.A = G.a
 w.G = g
-n.G:from{w.G}
+n.G:require_storage{from = {w.G}}
 -- 25 stages, the counts of G by a + i, each stored in the columns of
 -- MT_STAGES of its own image table: every stage is read from its table.
 -- Each image is published with its fields in its own namespace: many
@@ -32,7 +32,7 @@ for i = 1, size do
   t["V" .. suffix] = view["v" .. suffix]
   t["C" .. suffix] = view["c" .. suffix]
   w["T" .. suffix] = t
-  view:from{w["T" .. suffix]}
+  view:require_storage{from = {w["T" .. suffix]}}
   o["c" .. suffix] = n.G:count{by = k}:at(k)
 end
 return o

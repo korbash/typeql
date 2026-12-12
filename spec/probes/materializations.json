@@ -509,16 +509,11 @@
   "status": "diagnostic",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "note is stored in no table of from: the error names the property at from; the returned set reports no storage.",
+  "reason": "Neither published table stores note. The error names the property at require_storage.",
   "diagnostics": [
    {
     "line": 30,
     "message": "Deal.note: ни одна колонка выбранных таблиц не хранит это свойство; добавьте колонку с его формулой",
-    "path": "project.lua"
-   },
-   {
-    "line": 33,
-    "message": "no storage is selected for set Deal (project.lua:9)",
     "path": "project.lua"
    }
   ]
@@ -710,7 +705,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Same as l_aggregate_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "reason": "Same as l_aggregate_one_table with A_EXTRA first by name among published tables: the same reads and joins.",
   "columns": [
    {
     "name": "id",
@@ -804,7 +799,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Same as l_filter_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "reason": "Same as l_filter_one_table with A_EXTRA first by name among published tables: the same reads and joins.",
   "columns": [
    {
     "name": "amount",
@@ -888,7 +883,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Same as l_list_one_table with A_EXTRA first by name in from: no read of it, the same reads and joins.",
+  "reason": "Same as l_list_one_table with A_EXTRA first by name among published tables: no read of it, the same reads and joins.",
   "columns": [
    {
     "name": "amount",
@@ -938,7 +933,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "The list of deals from DEALS.",
+  "reason": "The query reads id and amount from the published DEALS table. The unused note property has no storage requirement.",
   "columns": [
    {
     "name": "amount",
@@ -988,7 +983,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Same as l_product_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "reason": "Same as l_product_one_table with A_EXTRA first by name among published tables: the same reads and joins.",
   "columns": [
    {
     "name": "amt",
@@ -1120,7 +1115,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Same as l_reference_one_table with USERS first by name in User's from: the demand on User comes through the reference (name only), USERS is not read.",
+  "reason": "Same as l_reference_one_table with USERS first by name among User tables: the demand on User comes through the reference (name only), USERS is not read.",
   "columns": [
    {
     "name": "id",
@@ -1222,7 +1217,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Same as l_window_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "reason": "Same as l_window_one_table with A_EXTRA first by name among published tables: the same reads and joins.",
   "columns": [
    {
     "name": "id",
@@ -1515,7 +1510,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Big has its own from of BIG_A (amount) and BIG_B (amount, note) over tables with rows outside Big, dropped by the condition derived from the stored amount: BIG_B alone covers note; deals 3, 4, 5.",
+  "reason": "Big is stored in BIG_A (amount) and BIG_B (amount, note) over tables with rows outside Big, dropped by the condition derived from the stored amount: BIG_B alone covers note; deals 3, 4, 5.",
   "columns": [
    {
     "name": "id",
@@ -1557,7 +1552,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations",
-  "reason": "Big (amount > 25) has no from: its facts are read from Deal's from, whose demand is amount (the filter) and note; DEALS_WIDE covers both alone.",
+  "reason": "Big (amount > 25) has no table. Its facts come from Deal, whose demand is amount (the filter) and note; DEALS_WIDE covers both alone.",
   "columns": [
    {
     "name": "id",
@@ -3029,10 +3024,6 @@
    {
     "path": "project.lua",
     "line": 31
-   },
-   {
-    "path": "project.lua",
-    "line": 38
    }
   ]
  },
@@ -6740,7 +6731,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_m3",
-  "reason": "Person.name (Person has no from) read on the members two references find, through MEMBERS. Order 10: buyer a is no member, seller b = Bob; 11: Bob, Eve; 12: Eve, no seller; 13: no buyer, Bob.",
+  "reason": "Person.name (Person has no table) read on the members two references find, through MEMBERS. Order 10: buyer a is no member, seller b = Bob; 11: Bob, Eve; 12: Eve, no seller; 13: no buyer, Bob.",
   "columns": [
    {
     "name": "buyer_name",
@@ -7482,7 +7473,7 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "materializations_m3",
-  "reason": "Person.name read on the Member an order's buyer finds (Person has no from): MEMBERS, the record of the stored subset, promises it. Buyer a is no member; order 13 has no buyer.",
+  "reason": "Person.name read on the Member an order's buyer finds (Person has no table): MEMBERS, the record of the stored subset, promises it. Buyer a is no member; order 13 has no buyer.",
   "columns": [
    {
     "name": "id",

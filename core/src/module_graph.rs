@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, CoreError>;
 mod arithmetic;
+mod automatic;
 mod bindings;
 mod builtins;
 mod formulas;
@@ -23,6 +24,7 @@ mod identity_tests;
 #[derive(Default)]
 pub(crate) struct Graph {
     values: BTreeMap<String, AddressValue>,
+    catalog_dependencies: std::cell::RefCell<BTreeSet<crate::storage::CellNameKey>>,
     affected_recoveries: BTreeSet<crate::storage::CellNameKey>,
     saved_name_changes: BTreeSet<crate::storage::CellNameKey>,
 }

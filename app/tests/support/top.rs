@@ -186,14 +186,14 @@ local tables=tq.namespace('rank_tables')
 local sensors=ns.Sensor:materialized_as{database='main',table='sensors'}
 sensors.id=ns.Sensor:with_namespace(ns).id
 tables.SENSORS=sensors
-ns.Sensor:with_namespace(ns):from{tables.SENSORS}
+ns.Sensor:with_namespace(ns):require_storage{from={tables.SENSORS}}
 local storage=ns.Reading:materialized_as{database='main',table='readings'}
 storage.key=Reading.key
 storage.sensor=Reading.sensor:with_namespace(ns).id
 storage.fallback=Reading.fallback:with_namespace(ns).id
 storage.value=Reading.value
 tables.READINGS=storage
-Reading:from{tables.READINGS}
+Reading:require_storage{from={tables.READINGS}}
 local out=Reading:with_namespace(tq.file_namespace('result'))
 out.key=Reading.key
 out.bucket=Reading.sensor:top{by=Reading.value,limit=1,other=Reading.fallback}

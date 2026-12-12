@@ -124,14 +124,14 @@ pub(crate) struct Demand {
 /// A stage of aggregates the record of its image serves (semantics §5.4.2,
 /// item 4): the population key of the image the record recovers, and the
 /// want of the record each measure the query reads from the stage is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct StageDemand {
     pub image: String,
     pub measures: BTreeMap<CellId, Want>,
 }
 
 /// The reads of one record a query uses.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Decision {
     /// The read that enumerates the facts.
     pub enumerator: usize,
@@ -285,9 +285,12 @@ pub(crate) fn reference_keys(
 /// The recovery of a record by its binding key.
 fn recovery_of(store: &crate::storage::Store, binding: &str) -> Result<Option<Recovery>> {
     use crate::storage::bindings::Contract;
+    if let Some(query) = store.query_recoveries.borrow().as_ref() {
+        return Ok(query.record(binding));
+    }
     Ok(match store.checked_physical_binding(binding)? {
         Some(physical) => match physical.contract {
-            Contract::Recovery(recovery) => Some(recovery),
+            Contract::Recovery(recovery) => store.recovery_for_lag(recovery, store.query_max_lag)?,
             _ => None,
         },
         None => None,
@@ -832,8 +835,9 @@ pub(crate) fn decide(
             })
             .collect(),
     };
-    // A single read explains itself only when a forced choice has variants.
-    Ok((decision, (!single || alternatives > 1).then_some(explanation)))
+    // A single read can still have an alternative in another identity
+    // group. Check mode keeps it until whole plans have been validated.
+    Ok((decision, (every || !single || alternatives > 1).then_some(explanation)))
 }
 
 /// The next combination of `set.len()` indexes below `n` in lexicographic
@@ -961,14 +965,9 @@ fn scalar_expression(
             | ExpressionKind::Aggregate { .. }
             | ExpressionKind::Top { .. }
             | ExpressionKind::InQuery { .. } => Ok(false),
-            ExpressionKind::Field { plan, name } => {
+            ExpressionKind::Field { .. } => {
                 if subset_reference(formula, record.fetch())? {
                     return Ok(false);
-                }
-                let key = crate::semantic_plan::values::population_key(plan, formula, record.fetch())?;
-                if record.own(&key)? {
-                    inputs.insert(Want::Field(name.clone()));
-                    return Ok(true);
                 }
                 match record.declared(&formula.id()?) {
                     Some(field) => {
@@ -1173,8 +1172,8 @@ impl Planner<'_> {
     }
 }
 
-/// The fields of a record's target view, indexed once per record by their
-/// declared property (a property of a wider set read on a stored subset).
+/// Index each target view by declaration. Its local names can differ
+/// from the original property names on both the set and its subsets.
 pub(crate) struct FieldIndex {
     declared: std::collections::HashMap<CellId, String>,
 }
@@ -1210,7 +1209,7 @@ pub(crate) fn holds_facts_of(
 }
 
 /// What deciding whether a stored subset's record promises a property of a
-/// base without a `from` needs of the records: the pass and the planner
+/// base without a recovery needs of the records: the pass and the planner
 /// look their records up their own way, the decision is one
 /// (`declared_on_subset`).
 pub(crate) trait SubsetRecords {
@@ -1231,7 +1230,7 @@ pub(crate) fn reference_type(value: &crate::semantic_plan::values::StaticType) -
 }
 
 /// The record of the stored subset `subset` (a refinement of a declared
-/// base) that promises the property `function` of a base without a `from`:
+/// base) that promises the property `function` of a base without a recovery:
 /// its population key and the promised field. Such a property read on a
 /// fact of the subset is read on the subset's rows (`Planner::
 /// declared_on_subset`) and demanded of its record (`Walk::

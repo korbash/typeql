@@ -13,7 +13,7 @@ currency:declare('id', tq.String, {inverse=true})
 Currency._value = currency.id
 local tables = 'sql.money.tables'
 local currencies = fixture.rows(Currency, currency, tables, 'Currencies', {{id='rub'},{id='usd'}}, {{'id'}})
-currency:from{currencies}
+currency:require_storage{from = {currencies}}
 local Price = tq.product{amount=tq.Number | nil,currency=Currency | nil}
 local Nested = tq.product{price=Price,enabled=tq.Bool}
 -- A non-null reference inside a recovered tuple stays non-null: a dangling
@@ -29,14 +29,14 @@ B:declare('only_b', tq.Bool)
 -- A reference is stored as the id of its currency (rule 4); tuples are
 -- assembled from their stored components (rule 2).
 local function currency_id(value) return value:with_namespace(input).id end
-A:from{fixture.table(input.A, A, tables, 'MoneyA', {}, {
+A:require_storage{from = {fixture.table(input.A, A, tables, 'MoneyA', {}, {
   {'id'}, {'amount', A.price.amount}, {'currency', currency_id(A.price.currency)},
   {'nested_amount', A.nested.price.amount}, {'nested_currency', currency_id(A.nested.price.currency)},
   {'flag', A.nested.enabled},
-})}
-B:from{fixture.table(input.B, B, tables, 'MoneyB', {}, {
+})}}
+B:require_storage{from = {fixture.table(input.B, B, tables, 'MoneyB', {}, {
   {'id'}, {'amount', B.price.amount}, {'currency', currency_id(B.price.currency)}, {'only_b'},
-})}
+})}}
 
 query('scalar', A, {amount=A.price.amount,currency=A.price.currency})
 query('nested', A, {amount=A.nested.price.amount,currency=A.nested.price.currency,flag=A.nested.enabled})

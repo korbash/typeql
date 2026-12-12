@@ -114,6 +114,7 @@ pub fn fixtures(w: &Workspace, module: &str) -> Result<Value> {
             let views = serde_json::from_value(query["view_options"].clone())
                 .map_err(|error| error.to_string())?;
             let request = DisplayRequest {
+                max_lag: None,
                 selector: DisplayTarget::Name {
                     saved: SavedAddress {
                         namespace: namespace.into(),
@@ -227,6 +228,55 @@ fn compile_saved(
     serde_json::from_value(result).map_err(|error| error.to_string().into())
 }
 
+pub const SQL_USAGE: &str = "usage: typeql sql [FILE.lua] [--json|--explain] [--max-lag Nm|Nh]";
+
+#[derive(Debug, PartialEq, Eq)]
+enum SqlOutput {
+    Text,
+    Json,
+    Explain,
+}
+
+fn parse_max_lag(value: &str) -> Result<u64> {
+    let invalid =
+        || format!("invalid --max-lag {value:?}: expected nonnegative minutes or hours (15m, 2h)");
+    let (digits, scale) = if let Some(minutes) = value.strip_suffix('m') {
+        (minutes, 60)
+    } else if let Some(hours) = value.strip_suffix('h') {
+        (hours, 3600)
+    } else {
+        return Err(invalid());
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .ok_or_else(|| format!("--max-lag {value:?} overflows seconds"))
+}
+
+fn sql_args(args: &[String]) -> Result<(&str, SqlOutput, Option<u64>)> {
+    let mut args = args.iter().map(String::as_str).peekable();
+    let file = args
+        .next_if(|arg| !arg.starts_with("--") && arg.ends_with(".lua"))
+        .unwrap_or("project.lua");
+    let mut output = SqlOutput::Text;
+    let mut max_lag = None;
+    while let Some(option) = args.next() {
+        match option {
+            "--json" if output == SqlOutput::Text => output = SqlOutput::Json,
+            "--explain" if output == SqlOutput::Text => output = SqlOutput::Explain,
+            "--max-lag" if max_lag.is_none() => {
+                max_lag = Some(parse_max_lag(args.next().ok_or(SQL_USAGE)?)?);
+            }
+            _ => return Err(SQL_USAGE.into()),
+        }
+    }
+    Ok((file, output, max_lag))
+}
+
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
     let w = Workspace::discover()?;
     if command == "lock" {
@@ -255,22 +305,10 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
     if command == "sql" {
-        const USAGE: &str = "usage: typeql sql [FILE.lua] [--json|--explain]";
-        let (file, option) = match args {
-            [] => ("project.lua", None),
-            [file] if file.ends_with(".lua") => (file.as_str(), None),
-            [option] => ("project.lua", Some(option.as_str())),
-            [file, option] if file.ends_with(".lua") => (file.as_str(), Some(option.as_str())),
-            _ => return Err(USAGE.into()),
-        };
-        let (as_json, explain) = match option {
-            None => (false, false),
-            Some("--json") => (true, false),
-            Some("--explain") => (false, true),
-            Some(_) => return Err(USAGE.into()),
-        };
+        let (file, output, max_lag) = sql_args(args)?;
         let path = w.root.join(file);
         let request = DisplayRequest {
+            max_lag,
             selector: DisplayTarget::File {
                 path: crate::platform::normalized(&path),
             },
@@ -279,11 +317,11 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         let model = crate::model_builder::ModelBuilder::shared(w)?;
         check_declarations(&model)?;
         let compiled = compile_saved(&model, request)?;
-        if as_json {
+        if output == SqlOutput::Json {
             println!("{}", saved::wire(compiled)?);
         } else {
             println!("{}", compiled.query.sql);
-            if explain {
+            if output == SqlOutput::Explain {
                 // Why the query reads these tables of each stored set
                 // (semantics §5.4.2), as SQL comments after the query.
                 for choice in &compiled.query.materializations {
@@ -384,6 +422,7 @@ pub fn probe_project(
     plan: &mut std::time::Duration,
 ) -> Result<ProjectProbe> {
     let request = DisplayRequest {
+        max_lag: None,
         selector: DisplayTarget::File {
             path: crate::platform::normalized(&path),
         },
@@ -437,6 +476,89 @@ pub fn probe_project(
                 }
                 Ok(observed(errors, None))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_max_lag_converts_whole_minutes_and_hours_to_seconds() {
+        let args = ["report.lua", "--max-lag", "15m", "--json"].map(String::from);
+        assert_eq!(
+            sql_args(&args).unwrap(),
+            ("report.lua", SqlOutput::Json, Some(900))
+        );
+        let args = ["--explain", "--max-lag", "2h"].map(String::from);
+        assert_eq!(
+            sql_args(&args).unwrap(),
+            ("project.lua", SqlOutput::Explain, Some(7200))
+        );
+        assert_eq!(parse_max_lag("0m").unwrap(), 0);
+        assert_eq!(
+            sql_args(&[]).unwrap(),
+            ("project.lua", SqlOutput::Text, None)
+        );
+    }
+
+    #[test]
+    fn sql_rejects_malformed_or_ambiguous_lag_options() {
+        for value in [
+            "",
+            "m",
+            "15",
+            "15s",
+            "1.5h",
+            "-1m",
+            "+1m",
+            "1h5m",
+            " 2h",
+            "18446744073709551616m",
+            "18446744073709551615h",
+        ] {
+            assert!(
+                parse_max_lag(value).unwrap_err().contains("--max-lag"),
+                "{value}"
+            );
+        }
+        for options in [
+            "--max-lag",
+            "--max-log 1h",
+            "--max-lag 1m --max-lag 2h",
+            "--max-lag 1m --json --explain",
+        ] {
+            let args = options
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            assert!(sql_args(&args).is_err(), "{options}");
+        }
+    }
+
+    #[test]
+    fn compile_packet_preserves_zero_and_omits_unspecified_lag() {
+        let mut packet = json!({"selector": {"path": "report.lua"}});
+        for lag in [None, Some(0), Some(900)] {
+            if let Some(seconds) = lag {
+                packet["max_lag"] = json!(seconds);
+            }
+            let args = ["--compile".into(), packet.to_string()];
+            let request = crate::requests::explorer_args(&args).unwrap();
+            let saved = SavedRequest::Explorer(Box::new(request));
+            let wire = saved::wire(saved).unwrap();
+            assert_eq!(
+                wire["request"]["request"].get("max_lag").cloned(),
+                lag.map(|n| json!(n))
+            );
+            let SavedRequest::Explorer(request) = serde_json::from_value(wire).unwrap() else {
+                panic!("expected explorer");
+            };
+            let ExplorerRequest::Compile(request) = *request else {
+                panic!("expected compile");
+            };
+            assert_eq!(request.max_lag, lag);
         }
     }
 }

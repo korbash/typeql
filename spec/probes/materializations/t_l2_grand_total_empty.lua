@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MT_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS_E"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -38,7 +38,7 @@ r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 -- The daily image: groups of deals by (day, country); a tuple with a null
 -- country is a fact.
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -65,12 +65,12 @@ end
 -- The group of a report row.
 local at = tq.tuple{day = Report.day, country = Report.country}
 local revenue = Deal.amount:sum{by = key}
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 tq.Unit.total = Deal.amount:sum{}
 local t = tq.Unit:materialized_as{database = "fixture", table = "MT_TOTAL_E"}
 t.TOTAL = t.total
 w.TOTAL = t
-tq.Unit:from{w.TOTAL}
+tq.Unit:require_storage{from = {w.TOTAL}}
 -- The total without a key is stored in the one row of a table of Unit:
 -- read on every user, no grouping of deals.
 local o = n.User:with_namespace(O)

@@ -14,7 +14,7 @@ local tB1 = n.S1:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB1.ID = S1.id
 tB1.C1 = S1.v
 w.B01 = tB1
-S1:from{w.A01, w.B01}
+S1:require_storage{from = {w.A01, w.B01}}
 n.S2 = tq.dimension()
 local S2 = n.S2:with_namespace(n)
 S2:declare("id", tq.Integer, {inverse = true})
@@ -27,7 +27,7 @@ local tB2 = n.S2:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB2.ID = S2.id
 tB2.C2 = S2.v
 w.B02 = tB2
-S2:from{w.A02, w.B02}
+S2:require_storage{from = {w.A02, w.B02}}
 n.S3 = tq.dimension()
 local S3 = n.S3:with_namespace(n)
 S3:declare("id", tq.Integer, {inverse = true})
@@ -40,7 +40,7 @@ local tB3 = n.S3:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB3.ID = S3.id
 tB3.C3 = S3.v
 w.B03 = tB3
-S3:from{w.A03, w.B03}
+S3:require_storage{from = {w.A03, w.B03}}
 n.S4 = tq.dimension()
 local S4 = n.S4:with_namespace(n)
 S4:declare("id", tq.Integer, {inverse = true})
@@ -53,7 +53,7 @@ local tB4 = n.S4:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB4.ID = S4.id
 tB4.C4 = S4.v
 w.B04 = tB4
-S4:from{w.A04, w.B04}
+S4:require_storage{from = {w.A04, w.B04}}
 n.S5 = tq.dimension()
 local S5 = n.S5:with_namespace(n)
 S5:declare("id", tq.Integer, {inverse = true})
@@ -66,7 +66,7 @@ local tB5 = n.S5:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB5.ID = S5.id
 tB5.C5 = S5.v
 w.B05 = tB5
-S5:from{w.A05, w.B05}
+S5:require_storage{from = {w.A05, w.B05}}
 n.S6 = tq.dimension()
 local S6 = n.S6:with_namespace(n)
 S6:declare("id", tq.Integer, {inverse = true})
@@ -79,7 +79,7 @@ local tB6 = n.S6:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB6.ID = S6.id
 tB6.C6 = S6.v
 w.B06 = tB6
-S6:from{w.A06, w.B06}
+S6:require_storage{from = {w.A06, w.B06}}
 n.S7 = tq.dimension()
 local S7 = n.S7:with_namespace(n)
 S7:declare("id", tq.Integer, {inverse = true})
@@ -92,7 +92,7 @@ local tB7 = n.S7:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB7.ID = S7.id
 tB7.C7 = S7.v
 w.B07 = tB7
-S7:from{w.A07, w.B07}
+S7:require_storage{from = {w.A07, w.B07}}
 n.S8 = tq.dimension()
 local S8 = n.S8:with_namespace(n)
 S8:declare("id", tq.Integer, {inverse = true})
@@ -105,7 +105,7 @@ local tB8 = n.S8:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB8.ID = S8.id
 tB8.C8 = S8.v
 w.B08 = tB8
-S8:from{w.A08, w.B08}
+S8:require_storage{from = {w.A08, w.B08}}
 n.S9 = tq.dimension()
 local S9 = n.S9:with_namespace(n)
 S9:declare("id", tq.Integer, {inverse = true})
@@ -118,7 +118,7 @@ local tB9 = n.S9:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB9.ID = S9.id
 tB9.C9 = S9.v
 w.B09 = tB9
-S9:from{w.A09, w.B09}
+S9:require_storage{from = {w.A09, w.B09}}
 n.S10 = tq.dimension()
 local S10 = n.S10:with_namespace(n)
 S10:declare("id", tq.Integer, {inverse = true})
@@ -131,7 +131,7 @@ local tB10 = n.S10:materialized_as{database = "fixture", table = "RV2_WIDE"}
 tB10.ID = S10.id
 tB10.C10 = S10.v
 w.B10 = tB10
-S10:from{w.A10, w.B10}
+S10:require_storage{from = {w.A10, w.B10}}
 n.D = tq.dimension()
 local D = n.D:with_namespace(n)
 D:declare("id", tq.Integer, {inverse = true})
@@ -158,7 +158,7 @@ d.K8 = D.r8.id
 d.K9 = D.r9.id
 d.K10 = D.r10.id
 w.D = d
-D:from{w.D}
+D:require_storage{from = {w.D}}
 local o = n.D:with_namespace(O)
 o.id = D.id
 o.v1 = D.r1.v

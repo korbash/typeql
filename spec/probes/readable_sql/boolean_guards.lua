@@ -18,7 +18,7 @@ t.STATUS = order.status
 t.PAID = order.paid
 t.REFUND = order.refund
 ns.ORDERS = t
-order:from{ns.ORDERS}
+order:require_storage{from = {ns.ORDERS}}
 local out = ns.Order:with_namespace(tq.file_namespace("output"))
 out.id = order.id
 out.settled = order.status:eq("done"):and_(order.paid:is_not()):and_(order.refund:is_not():not_())

@@ -143,8 +143,8 @@ if the model cannot answer at a position. Cancellation kills the active process 
 
 The SDK uses one backend: native.lua requires typeql._host, registered by Rust
 in a worker process using mlua. Lua 5.4.8 is vendored into the executable, with all
-standard libraries including debug. The Lua-source/binary ABI is 15. Engine IPC
-version 4 uses MessagePack for the identity handshake and ordered batches of
+standard libraries including debug. [sdk.json](../sdk.json) records the Lua-source/binary ABI.
+The [engine IPC version](../protocol/src/engine.rs) covers the MessagePack identity handshake and ordered batches of
 calls and results on an inherited Unix socketpair or Windows named pipe. Rust
 opens and owns the channel.
 The worker registers the declaration transport, protected commands, file facts

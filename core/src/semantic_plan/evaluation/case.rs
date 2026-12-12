@@ -259,7 +259,15 @@ impl PredicateEvidence {
                             .collect::<Result<Vec<_>>>()?;
                     }
                 }
-                entire.restrict(&positive.negate())?
+                // The caller already has a subset of the subject's type.
+                // Apply a finite exclusion directly to that subset. Building
+                // the whole nullable complement first would force a second
+                // intersection of two unions with distinct exclusions.
+                if excluded.is_empty() {
+                    entire.restrict(&positive.negate())?
+                } else {
+                    positive.negate()
+                }
             }
         } else {
             let test = self.membership.as_ref().expect("membership subject");
@@ -503,8 +511,8 @@ impl BranchBounds {
         // A failed static test also rules out the population alternatives
         // that lie inside its target, so `x:is(Adults)` then `x:is(Bot)`
         // exhausts `one_of{Adults, Bot}` (§3.2).
-        if !member && self.reachable && !test.static_target.is_empty()? {
-            if let Some(population) = self.populations.get_mut(&test.subject) {
+        if let Some(population) = self.populations.get_mut(&test.subject) {
+            if !member && self.reachable && !population.included.is_empty() && !test.static_target.is_empty()? {
                 for bound in &mut population.included {
                     let mut kept = Vec::new();
                     for part in std::mem::take(bound) {
@@ -1511,12 +1519,17 @@ impl Evaluator {
                 dynamic: Vec::new(),
             }));
         }
+        let targets = self.membership_targets(arguments, &inputs, &mut *fetch)?;
         let mut target = Type::empty();
         let mut static_target = Type::empty();
         let mut population = Vec::new();
         let mut dynamic = Vec::new();
-        for (dtype, part) in self.membership_targets(arguments, &inputs, &mut *fetch)? {
+        // Only a dynamic target needs population witnesses and a separate
+        // static bound. For a list of types or literals the two unions coincide.
+        let mixed = targets.iter().any(|(_, part)| part.as_ref().is_some_and(|p| p.dynamic));
+        for (dtype, part) in targets {
             target = either(&target, &dtype)?;
+            if !mixed { continue; }
             if let Some(part) = part.filter(|part| part.dynamic) {
                 if part.parameter {
                     // A parameter's value has a type bound, without an exact
@@ -1549,8 +1562,8 @@ impl Evaluator {
             negated: *method == Method::IsNot,
             comparison: false,
             ancestors,
+            static_target: if mixed { static_target } else { target.clone() },
             target,
-            static_target,
             population,
             dynamic,
         }))
@@ -2345,7 +2358,6 @@ impl Evaluator {
                 continue;
             }
             let mut branch = remaining.clone();
-            branch.reachable &= !key.disjoint(&truth)?;
             let always = key.subtype(&truth)?;
             remaining.reachable &= !always;
             let compound = matches!(

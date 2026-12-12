@@ -14,7 +14,7 @@ t.MIXED = E.mixed_key
 t.NESTED = E.nested_key
 t.PAIR = E.pair_key
 ns.Events = t
-ns.Event:from{ns.Events}
+ns.Event:require_storage{from = {ns.Events}}
 local out = ns.Event:with_namespace(tq.file_namespace("output"))
 out.id = E.id
 out.flat_json = E.flat_key

@@ -469,8 +469,16 @@ fn assert_table_positions(name: &str, model: &Value, root: &Path) {
             ),
             ("hover", "local old", ("local old=", "old", 0)),
             ("completion", "old.", ("old.UNITS=old.amount", "amount", 0)),
-            ("completion", "dwh.", ("Event:from{dwh.OLD", "OLD", 0)),
-            ("hover", "dwh.OLD", ("Event:from{dwh.OLD", "OLD", 0)),
+            (
+                "completion",
+                "dwh.",
+                ("Event:require_storage{from={dwh.OLD", "OLD", 0),
+            ),
+            (
+                "hover",
+                "dwh.OLD",
+                ("Event:require_storage{from={dwh.OLD", "OLD", 0),
+            ),
         ],
         "dimensions" => &[
             (

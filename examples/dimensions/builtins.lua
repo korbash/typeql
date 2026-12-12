@@ -10,7 +10,7 @@ local function catalog(name,values)
   local source=tq.catalog{schema=dimension,rows=rows}
   source.value=source.value
   dwh[name]=source
-  dimension:from{dwh[name]}
+  -- Publishing the catalog makes its rows available to queries.
   return dimension
 end
 -- A catalog record is one fact: repeated values of the injective value would be
@@ -36,7 +36,7 @@ local stored=Event:materialized_as{database='DEFAULT',table='Events'}
 stored.id=stored.id;stored.label=stored.label;stored.amount=stored.amount;stored.active=stored.active
 stored.happened_at=stored.at;stored.work_seconds=stored.work;stored.optional_at=stored.optional_at
 dwh.Events=stored
-Event:from{dwh.Events}
+
 local exports=tq.namespace('builtin_queries')
 exports.countries=Countries
 local countries=exports.countries:with_namespace(tq.namespace('builtin_query.countries'));countries.country=Countries:with_namespace(combined).value

@@ -849,8 +849,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         && case.expected["status"] == "ok"
                         && case.expected.get("known_debt").is_none()
                         && case.expected.get("lying_fixture").is_none()
-                        && actual.get("materializations").is_some()
                     {
+                        // A single-table choice can hide other identity groups
+                        // in the ordinary result. Always ask for the listing.
                         // Listing all covers does more search than an ordinary
                         // plan. Keep it out of observations and growth checks.
                         let listed = run(&mut Timing::default(), None, true);

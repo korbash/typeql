@@ -1,4 +1,4 @@
-//! Tables as local objects and `D:from { tables }` (reverse-sources.md):
+//! Tables as local objects and `D:require_storage{from={tables}}` (reverse-sources.md):
 //! column formulas, `tq.unused`, atomic publication, row keys, promised
 //! properties and exact diagnostics.
 use super::*;
@@ -74,8 +74,8 @@ const DEALS_RECOVERY: &str = r#"
 local users=tq.use('users')
 local deals=tq.use('deals')
 local dwh=tq.namespace('dwh')
-users.User:from{dwh.USERS}
-deals.Deal:from{SOURCES}
+users.User:require_storage{from={dwh.USERS}}
+deals.Deal:require_storage{from={SOURCES}}
 local shown=tq.namespace('deals_shown')
 local view=deals.Deal:with_namespace(shown)
 view.amount=deals.Deal.amount
@@ -101,7 +101,7 @@ fn deals(storage_extra: &str, after: &str, sources: &str) -> Model {
 }
 
 #[test]
-fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
+fn deals_table_is_keyed_by_deal_id_and_recovers_id_amount_and_buyer() {
     let model = deals("", "", "dwh.DEALS");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -152,7 +152,7 @@ fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
                 {"field":"buyer","rule":"reference","source":"dwh.DEALS",
                  "columns":["BUYER_ID"],"row_key":["DEAL_ID"],
                  "premises":["User.id: inverse = true",
-                    "User.id восстанавливает from у User"]},
+                    "User.id восстанавливается из материализаций User"]},
                 {"field":"id","rule":"direct read","source":"dwh.DEALS",
                  "columns":["DEAL_ID"],"row_key":["DEAL_ID"],"premises":[]}],
             "stored":[
@@ -163,28 +163,34 @@ fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
 }
 
 #[test]
-fn without_a_from_of_users_the_buyer_names_the_missing_from() {
+fn without_published_users_the_buyer_names_the_missing_storage() {
     let recovery = DEALS_RECOVERY
-        .replace("users.User:from{dwh.USERS}\n", "")
+        .replace("users.User:require_storage{from={dwh.USERS}}\n", "")
         .replace("SOURCES", "dwh.DEALS");
     let model = Model::new(&[
         ("demo/model.lua", ENTRY),
         ("demo/schema.lua", DEALS_SCHEMA),
         (
             "demo/storage.lua",
-            &DEALS_STORAGE.replace("EXTRA", "").replace("AFTER", ""),
+            &DEALS_STORAGE
+                .replace("EXTRA", "")
+                .replace("AFTER", "")
+                .replace("dwh.USERS=u", ""),
         ),
         ("demo/recovery.lua", &recovery),
     ]);
-    assert_errors(&model.rebuild(), &["Deal.buyer: у User нет from"]);
+    assert_errors(
+        &model.rebuild(),
+        &["Deal.buyer: у User нет физической реализации"],
+    );
 }
 
 #[test]
-fn a_view_narrows_the_promise_of_from() {
+fn a_view_narrows_the_requirement_but_preserves_the_full_schema() {
     let recovery = DEALS_RECOVERY
         .replace(
-            "deals.Deal:from{SOURCES}",
-            "deals.Deal:with_namespace(deals:only{'id','amount'}):from{dwh.DEALS}",
+            "deals.Deal:require_storage{from={SOURCES}}",
+            "deals.Deal:with_namespace(deals:only{'id','amount'}):require_storage{from={dwh.DEALS}}",
         )
         .replace("view.buyer_id=deals.Deal.buyer.id\n", "");
     let model = Model::new(&[
@@ -206,7 +212,7 @@ fn a_view_narrows_the_promise_of_from() {
             .iter()
             .map(|field| field["field"].clone())
             .collect::<Vec<_>>(),
-        ["amount", "id"]
+        ["amount", "buyer", "id"]
     );
 }
 
@@ -239,25 +245,36 @@ fn a_column_cannot_be_written_to_a_published_table() {
 #[test]
 fn an_unpublished_table_cannot_be_selected_in_from() {
     let model = deals(
-        "local hidden=deals.Deal:materialized_as{database='dwh',table='HIDDEN'}\nhidden.DEAL_ID=hidden.id\ndeals.Deal:from{hidden}",
+        "local hidden=deals.Deal:materialized_as{database='dwh',table='HIDDEN'}\nhidden.DEAL_ID=hidden.id\ndeals.Deal:require_storage{from={hidden}}",
         "",
         "dwh.DEALS",
     );
     assert_errors(
         &model.rebuild(),
-        &["from принимает только опубликованные таблицы; опубликуйте таблицу присваиванием в namespace"],
+        &["require_storage from expects a non-empty list of published tables"],
     );
 }
 
 #[test]
-fn from_accepts_neither_a_builder_nor_options() {
-    let expected =
-        "from принимает только список опубликованных таблиц; builder и опции не поддерживаются";
-    for call in [
-        "deals.Deal:from({dwh.DEALS}, function(rows) return rows end)",
-        "deals.Deal:from({dwh.DEALS}, {identity='id'})",
-        "deals.Deal:from{dwh.DEALS, identity='id'}",
-        "deals.Deal:from(function(rows) return rows end)",
+fn storage_rejects_builders_extra_arguments_and_named_entries_in_from() {
+    let options = "require_storage expects an optional options table";
+    for (call, expected) in [
+        (
+            "deals.Deal:require_storage({from={dwh.DEALS}}, function(rows) return rows end)",
+            options,
+        ),
+        (
+            "deals.Deal:require_storage({from={dwh.DEALS}}, {identity='id'})",
+            options,
+        ),
+        (
+            "deals.Deal:require_storage{from={dwh.DEALS, identity='id'}}",
+            "require_storage from expects a non-empty list of published tables",
+        ),
+        (
+            "deals.Deal:require_storage(function(rows) return rows end)",
+            options,
+        ),
     ] {
         let model = Model::new(&[
             ("demo/model.lua", ENTRY),
@@ -268,7 +285,7 @@ fn from_accepts_neither_a_builder_nor_options() {
             ),
             (
                 "demo/recovery.lua",
-                &DEALS_RECOVERY.replace("deals.Deal:from{SOURCES}", call),
+                &DEALS_RECOVERY.replace("deals.Deal:require_storage{from={SOURCES}}", call),
             ),
         ]);
         assert_errors(&model.rebuild(), &[expected]);
@@ -296,10 +313,7 @@ fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
     // An explicit key is a trusted uniqueness condition; an unused column
     // cannot be one.
     let model = Model::new(&[
-        (
-            "demo/model.lua",
-            " return true",
-        ),
+        ("demo/model.lua", " return true"),
         ("demo/schema.lua", DEALS_SCHEMA),
         (
             "demo/storage.lua",
@@ -313,21 +327,18 @@ fn a_table_without_an_inferred_or_explicit_key_is_an_error() {
 }
 
 #[test]
-fn two_from_for_one_set_are_an_error_at_each() {
+fn independent_storage_requirements_report_each_missing_publication() {
     let model = deals(
         "",
         "",
-        "dwh.DEALS}\ndeals.Deal:with_namespace(deals:only{'id','amount'}):from{dwh.DEALS",
+        "dwh.DEALS}}\ndeals.Deal:require_storage{from={dwh.ABSENT}}\ndeals.Deal:with_namespace(deals:only{'id','amount'}):require_storage{from={dwh.OTHER",
     );
-    let report = model.rebuild();
-    let messages = messages(&report["errors"]).collect::<Vec<_>>();
-    assert_eq!(
-        messages,
-        [
-            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
-            "Deal: у множества несколько from; перечислите все его таблицы в одном from",
+    assert_errors(
+        &model.rebuild(),
+        &[
+            "таблица dwh.ABSENT не опубликована",
+            "таблица dwh.OTHER не опубликована",
         ],
-        "{report}"
     );
 }
 
@@ -368,12 +379,12 @@ const DAILY_RECOVERY: &str = r#"
 
 local reports=tq.use('reports')
 local dwh=tq.namespace('dwh')
-reports.DailyRevenue:from{dwh.DAILY}
+reports.DailyRevenue:require_storage{from={dwh.DAILY}}
 return reports.DailyRevenue:with_namespace(reports)
 "#;
 
 #[test]
-fn daily_table_is_keyed_by_day_and_country_and_from_recovers_the_image_and_revenue() {
+fn daily_table_is_keyed_by_day_and_country_and_recovers_the_image_and_revenue() {
     let model = Model::new(&[
         ("demo/model.lua", "local reports=tq.namespace('reports');return reports.DailyRevenue:with_namespace(reports)"),
         ("demo/schema.lua", DAILY_SCHEMA),
@@ -446,9 +457,9 @@ orders.ORDER_ID=orders.id
 orders.PARTY_ID=orders.party.key
 DISCRIMINATOR
 dwh.ORDERS=orders
-ns.User:from{dwh.USERS}
-ns.Bot:from{dwh.BOTS}
-ns.Order:from{dwh.ORDERS}
+ns.User:require_storage{from={dwh.USERS}}
+ns.Bot:require_storage{from={dwh.BOTS}}
+ns.Order:require_storage{from={dwh.ORDERS}}
 local shown=tq.file_namespace('shown')
 local view=ns.Order:with_namespace(shown)
 view.id=ns.Order.id
@@ -490,7 +501,7 @@ fn a_union_reference_with_overlapping_ids_needs_a_branch_discriminator_column() 
 }
 
 #[test]
-fn renaming_a_column_changes_sql_but_no_logical_cell_without_rerunning_from() {
+fn renaming_a_column_changes_sql_but_no_logical_cell_without_rerunning_the_requirement() {
     let model = deals("", "", "dwh.DEALS");
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{report}");
@@ -556,7 +567,7 @@ c.ID=c.id
 c.TITLE=c.title
 c.ENABLED=c.enabled
 dwh.KINDS=c
-kinds.Kind:from{dwh.KINDS}
+kinds.Kind:require_storage{from={dwh.KINDS}}
 return kinds.Kind:with_namespace(kinds)
 "#;
 
@@ -609,10 +620,10 @@ fn deals_result(sql: &str) -> usize {
     sql_execution::check(&fixture, false)
 }
 
-/// `from` reads its tables through the name graph: the module order of the
+/// `require_storage` reads its tables through the name graph: the module order of the
 /// build does not decide the result, and warm and cold builds agree.
 #[test]
-fn from_executed_before_the_table_module_derives_once_the_table_appears() {
+fn requirement_executed_before_the_table_module_derives_once_the_table_appears() {
     let entry = "local shown=tq.namespace('deals').Deal:with_namespace(tq.namespace('deals_shown')); return shown";
     let files = |entry: &str| {
         Model::new(&[
@@ -637,8 +648,8 @@ fn from_executed_before_the_table_module_derives_once_the_table_appears() {
     let early = files(ENTRY);
     assert_eq!(early.rebuild()["errors"], json!([]));
     assert_eq!(compile(&early), cold);
-    // Warm: the table module changes without touching `from`; then the
-    // `from` module re-executes alone.
+    // Warm: the table module changes without touching `require_storage`; then the
+    // `require_storage` module re-executes alone.
     let storage = DEALS_STORAGE
         .replace("EXTRA", "-- edited")
         .replace("AFTER", "");
@@ -712,7 +723,7 @@ fn people_result(sql: &str, expected: Value) -> usize {
     };
     let fixture = json!({"tables":[
         people("people", json!([{"ID":1,"UID":"a"},{"ID":2,"UID":"b"}])),
-        people("archived_people", json!([{"ID":3,"UID":"c"}])),
+        people("archived_people", json!([{"ID":1,"UID":"a"},{"ID":2,"UID":"b"}])),
         people("members", json!([{"ID":2,"UID":"b"}])),
         {"database":"main","name":"orders","fields":[{"name":"ID","kind":"number"},
          {"name":"BUYER","kind":"string"}],
@@ -721,13 +732,13 @@ fn people_result(sql: &str, expected: Value) -> usize {
     sql_execution::check(&fixture, false)
 }
 
-/// Rule 4 reads the key through the `from` of the referenced set; a table
+/// Rule 4 reads the key through the published tables of the referenced set; a table
 /// of another set in `from`, even one storing the key, is an error.
 #[test]
-fn rule_four_reads_the_key_through_the_from_of_its_set() {
+fn rule_four_reads_the_key_through_the_storage_of_its_set() {
     let other = people_model(
         "ns.Person|nil",
-        "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS,dwh.ARCHIVE}",
+        "ns.Person:require_storage{from={dwh.PEOPLE}}\nns.Order:require_storage{from={dwh.ORDERS,dwh.ARCHIVE}}",
     );
     assert_errors(
         &other.rebuild(),
@@ -735,11 +746,11 @@ fn rule_four_reads_the_key_through_the_from_of_its_set() {
     );
     let model = people_model(
         "ns.Person|nil",
-        "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS}",
+        "ns.Person:require_storage{from={dwh.PEOPLE}}\nns.Order:require_storage{from={dwh.ORDERS}}",
     );
     assert_eq!(model.rebuild()["errors"], json!([]));
-    // The selected people table maps the stored UIDs "a" and "b" to IDs 1
-    // and 2. The archived person "c" is outside that recovery.
+    // Both people tables map the stored UIDs "a" and "b" to IDs 1
+    // and 2. The dangling UID "c" is absent from both.
     assert_eq!(
         people_result(
             &compile(&model),
@@ -756,7 +767,7 @@ fn rule_four_reads_the_key_through_the_from_of_its_set() {
 fn a_subset_and_a_non_null_reference_are_recovered_through_the_key() {
     let member = people_model(
         "ns.Member|nil",
-        "ns.Member:from{dwh.MEMBERS}\nns.Order:from{dwh.ORDERS}",
+        "ns.Member:require_storage{from={dwh.MEMBERS}}\nns.Order:require_storage{from={dwh.ORDERS}}",
     );
     assert_eq!(member.rebuild()["errors"], json!([]));
     assert_eq!(
@@ -768,7 +779,7 @@ fn a_subset_and_a_non_null_reference_are_recovered_through_the_key() {
     );
     let required = people_model(
         "ns.Person",
-        "ns.Person:from{dwh.PEOPLE}\nns.Order:from{dwh.ORDERS}",
+        "ns.Person:require_storage{from={dwh.PEOPLE}}\nns.Order:require_storage{from={dwh.ORDERS}}",
     );
     assert_eq!(required.rebuild()["errors"], json!([]));
 }
@@ -785,7 +796,7 @@ local dwh=tq.namespace('dwh')
 local t=ns.Item:materialized_as{database='main',table='ITEMS'}
 t.SOURCE=t.key.source; t.NATIVE=t.key.native
 dwh.ITEMS=t
-ns.Item:from{dwh.ITEMS}
+ns.Item:require_storage{from={dwh.ITEMS}}
 return true
 "#,
     )]);
@@ -820,8 +831,8 @@ local dwh=tq.namespace('dwh')
 local c=ns.Currency:materialized_as{database='main',table='currencies'}; c.ID=c.id; dwh.C=c
 local t=ns.B:materialized_as{database='main',table='b'}
 t.ID=t.id; t.AMOUNT=t.price.amount; t.CURRENCY=t.price.currency.id; dwh.B=t
-ns.Currency:from{dwh.C}
-ns.B:from{dwh.B}
+ns.Currency:require_storage{from={dwh.C}}
+ns.B:require_storage{from={dwh.B}}
 local shown=tq.file_namespace('shown')
 local view=ns.B:with_namespace(shown)
 view.amount=ns.B.price.amount

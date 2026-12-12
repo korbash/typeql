@@ -12,7 +12,7 @@ events.ID = events.id
 events.A = events.a
 events.TEXT = events.text
 s.Ev = events
-Events:from{s.Ev}
+Events:require_storage{from = {s.Ev}}
 local v = Events.a
 for i = 1, 16 do v = v + v * 2 end
 s.W1 = Events:filter(v:gt(0))

@@ -12,7 +12,7 @@ events.ID = events.id
 events.A = events.a
 events.TEXT = events.text
 s.Ev = events
-Events:from{s.Ev}
+Events:require_storage{from = {s.Ev}}
 local v = Events.a
 local b = Events.a:gt(0)
 for i = 1, 4 do b = b:and_(b:or_(Events.id:gt(i))) end

@@ -11,7 +11,7 @@ local u0 = n.User:materialized_as{database = "fixture", table = "RV2_USERS"}
 u0.ID = User.id
 u0.COUNTRY = User.country
 w.USERS = u0
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -30,7 +30,7 @@ d1.ID = Deal.id
 d1.AMOUNT = Deal.amount
 d1.NOTE = Deal.note
 w.B_CLEAN = d1
-Deal:from{w.A_DIRTY, w.B_CLEAN}
+Deal:require_storage{from = {w.A_DIRTY, w.B_CLEAN}}
 -- Both tables cover; A_DIRTY is first by name and has non-fact rows (LIVE = 0).
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id

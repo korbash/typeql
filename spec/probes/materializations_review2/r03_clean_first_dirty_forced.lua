@@ -11,7 +11,7 @@ local u0 = n.User:materialized_as{database = "fixture", table = "RV2_USERS"}
 u0.ID = User.id
 u0.COUNTRY = User.country
 w.USERS = u0
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -30,7 +30,7 @@ d1.KIND = Deal.kind
 d1.LIVE = Deal.live
 d1:with_inverse(function(r) return r:filter(r.LIVE:eq(1)) end)
 w.Z_DIRTY = d1
-Deal:from{w.A_CLEAN, w.Z_DIRTY}
+Deal:require_storage{from = {w.A_CLEAN, w.Z_DIRTY}}
 local K = Deal.kind:image{"kind"}
 K.total = Deal.amount:sum{by = Deal.kind}
 K.cnt = n.Deal:count{by = Deal.kind}

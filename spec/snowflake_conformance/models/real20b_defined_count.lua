@@ -16,7 +16,7 @@ t.ID = Entry.id
 t.CATEGORY = Entry.category
 t.SCORE = Entry.score
 n.ENTRIES = t
-n.Entry:from{n.ENTRIES}
+n.Entry:require_storage{from = {n.ENTRIES}}
 local Groups = Entry.category:image{"category"}
 Groups.observations = Entry.score:defined():count{by = Entry.category}
 return Groups

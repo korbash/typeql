@@ -14,7 +14,7 @@ Deal:declare("channel", tq.String | nil)
 local u = n.User:materialized_as{database = "fixture", table = "RB_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 -- A parse the column type promises is evaluated on rows the storage inverse
 -- excludes too: their text does not parse, the query does not fail.
 n.Note = tq.dimension()
@@ -29,7 +29,7 @@ t.FLAG = Note.flag
 t[row.N:to_number()] = Note.value
 t:with_inverse(function(r) return r:filter(r.FLAG:eq(1):not_()) end)
 w.NOTES = t
-Note:from{w.NOTES}
+Note:require_storage{from = {w.NOTES}}
 local o = n.Note:with_namespace(O)
 o.id = Note.id
 o.value = Note.value

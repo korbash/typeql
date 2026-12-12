@@ -335,6 +335,24 @@ impl Planner<'_> {
             if self.rows(*found).binding(population).is_some() {
                 return self.cell(function, *found);
             }
+            // An inverse may have found the fact in a separately stored
+            // subset. Its rows bind the subset alone, even when they already
+            // supply this declaration of the parent. Keep the lookup's
+            // presence test: a recipe need not be strict in its columns.
+            if let (Some(domain), Some(key)) = (source.nominal_domain(), self.rows(*found).recovered_key()) {
+                if let Some(inner) = self.recovered_type(&key)? {
+                    if super::materializations::holds_facts_of(&inner, domain)? {
+                        if let Some(value) = self.declared_read(function, *found)? {
+                            if self.rows(*found).optional {
+                                let present = fact.sql.clone().is_null(true);
+                                let value = super::guard::guarded(value, &present);
+                                return Ok(self.choice(vec![(present, value)], Value::null()));
+                            }
+                            return Ok(value);
+                        }
+                    }
+                }
+            }
         }
         // Unit (a rolled cube role) is no fact of a declared base.
         if fact.always_null() || fact.is_unit() {
@@ -447,7 +465,7 @@ impl Planner<'_> {
         self.apply_on_fact(function, fact, rows)
     }
 
-    /// A property of a base without a `from` that the record of the stored
+    /// A property of a base without a recovery that the record of the stored
     /// subset `dtype` promises, on a fact of the subset (a reference carries
     /// it by its key): read on the subset's rows found by the fact's
     /// identity (`Walk::demand_on_subset` demands it). `None` otherwise.
@@ -753,7 +771,7 @@ impl Planner<'_> {
             true => rows,
             false => self.joined(fields, record, source, rows)?,
         };
-        Ok(Some(self.cell(&implementation, on)?))
+        Ok(Some(self.decode(&implementation, on)?))
     }
 
     /// What `want` of `record` is on `rows`, which hold its facts: a
@@ -775,7 +793,7 @@ impl Planner<'_> {
                 let Some((decoded, on)) = self.recorded_field(&fields, Some(&(record.clone(), held)), name, rows)? else {
                     return defect("a served measure without its recipe");
                 };
-                self.cell(&decoded, on)
+                self.decode(&decoded, on)
             }
             Want::Cell(key) => {
                 let recipes = self.stored_recipes(&record, key)?;
@@ -821,7 +839,8 @@ impl Planner<'_> {
             };
             let held = held.map(|held| (record.clone(), held));
             if let Some((decoded, on)) = self.recorded_field(&fields, held.as_ref(), &name, rows)? {
-                return Ok(Some(self.cell(&decoded, on)?));
+                let declaration = self.fetch().cell(&behind)?;
+                return Ok(Some(self.promised_field(&declaration.formula, &decoded, on)?));
             }
         }
         Ok(None)
@@ -1016,7 +1035,7 @@ impl Planner<'_> {
         let Some(own) = fields.get(&identity) else {
             return defect("identity without a recovered field");
         };
-        let probe = self.cell(own, rows)?;
+        let probe = self.decode(own, rows)?;
         let Some(theirs) = joined_fields.get(&recovery.identity).copied() else {
             return defect("joined table without an identity field");
         };
@@ -1028,7 +1047,7 @@ impl Planner<'_> {
                     return defect("a joined table read without an alias");
                 };
                 let prototype = self.add_rows(rows.clone());
-                let column = self.cell(&theirs, prototype)?;
+                let column = self.decode(&theirs, prototype)?;
                 // The promised identity may be a decoded formula.
                 let key_column = self.write_key(&column)?.aliased("__typeql_identity");
                 let query = self.select(
@@ -1038,7 +1057,7 @@ impl Planner<'_> {
                 self.record_target(key, query, rows, "joined")
             }
         };
-        let target_identity = self.cell(&theirs, prototype)?;
+        let target_identity = self.decode(&theirs, prototype)?;
         let probe = self.lookup_key(&probe, &target_identity)?;
         let lookup = Lookup::equal(
             self.rows(prototype).relation.clone(),
@@ -1096,13 +1115,23 @@ impl Planner<'_> {
             Some(Binding::Recovered { fields, record }) => {
                 // The read the property is taken from: the one these rows
                 // hold, or another read of the record joined by identity.
-                if let Some((decoded, on)) = self.recorded_field(&fields, record.as_ref(), name, rows)? {
-                    return self.promised_field(formula, &decoded, on);
+                // The author's view may rename this declaration, or use its
+                // spelling for a different declaration in another namespace.
+                let selected = match &record {
+                    Some((record, _)) => Some(record.clone()),
+                    None => self.record(&key)?,
+                };
+                let field = formula.id()?;
+                if let Some(column) = selected.as_ref().and_then(|r| r.index.declared(&field)) {
+                    if let Some((decoded, on)) = self.recorded_field(&fields, record.as_ref(), column, rows)? {
+                        return self.promised_field(formula, &decoded, on);
+                    }
                 }
-                Err(
-                    crate::CoreError::from(format!("no storage is selected for metric {name}"))
-                        .into(),
-                )
+                Err(super::Failure::NoStorage {
+                    message: super::recoveries::storage_message(self.store, &format!("metric {name}")),
+                    population: key,
+                    definition: None,
+                })
             }
             Some(Binding::Value { .. }) => defect("a field of a fact that is a value"),
             Some(Binding::Product { .. }) => defect("a field of a product other than its roles"),
@@ -1125,7 +1154,7 @@ impl Planner<'_> {
                         continue;
                     };
                     if let Some((decoded, on)) = self.recorded_field(&fields, record.as_ref(), &column, rows)? {
-                        let value = self.cell(&decoded, on)?;
+                        let value = self.decode(&decoded, on)?;
                         return self.within_promised(formula, value);
                     }
                 }
@@ -1139,7 +1168,7 @@ impl Planner<'_> {
     /// read of the record the property comes.
     fn promised_field(&mut self, formula: &CellFormula, decoded: &CellId, rows: RowsId) -> Result<Value> {
         let population = self.cell_population(decoded)?;
-        let value = self.cell(decoded, rows)?;
+        let value = self.decode(decoded, rows)?;
         if population.is_none_or(|population| self.rows(rows).binding(&population).is_some()) {
             return self.within_promised(formula, value);
         }

@@ -31,11 +31,22 @@ impl Graph {
     ) -> Result<()> {
         use SdkOperator::*;
         match operation {
-            BindingFrom {
+            RequireStorage {
                 target,
                 target_scope,
-                tables,
-            } => self.binding_from(site, target, &target_scope, tables),
+                options,
+            } => {
+                let options = declaration_syntax::options(
+                    &options,
+                    "require_storage expects an optional options table",
+                )?;
+                declaration_syntax::option_names(options, &["from", "max_lag"], "require_storage")?;
+                let tables = declaration_syntax::option(options, "from")
+                    .map(declaration_syntax::storage_tables)
+                    .transpose()?;
+                let max_lag = declaration_syntax::max_lag(self, options)?;
+                self.require_storage(site, target, &target_scope, tables, max_lag)
+            }
             RowColumn {
                 domain,
                 column,

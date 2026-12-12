@@ -36,14 +36,14 @@ local a = Party:filter(Party.id.src:eq('a')):materialized_as{database='fixture',
 a.AID = a.id.nid
 a.ALABEL = a.label
 dwh.ARCHIVE = a
-Party:from{dwh.PARTIES, dwh.ARCHIVE}
+Party:require_storage{from = {dwh.PARTIES, dwh.ARCHIVE}}
 
 local o = schema.Order:materialized_as{database='fixture', table='key_orders'}
 o.OID = o.id
 o.OSRC = o.party_src
 o.FK = o.party_nid
 dwh.ORDERS = o
-schema.Order:from{dwh.ORDERS}
+schema.Order:require_storage{from = {dwh.ORDERS}}
 
 local queries = tq.namespace('sql.inverse_keys.queries')
 queries.orders = schema.Order

@@ -6,7 +6,7 @@ local t=tq.catalog{schema=ns.User,rows={{A=7,B='user'}}}
 t.A=U.id[1]
 t.B=U.id[2]
 ns.Users=t
-ns.User:from{ns.Users}
+ns.User:require_storage{from = {ns.Users}}
 ns:with_fields_in(ns).Named=tq.product{flag=tq.Bool,tag=tq.String}
 local P=tq.product(ns.Named,ns.User,tq.Unit)
 local user=U.id:inverse(tq.tuple(7,'user'))

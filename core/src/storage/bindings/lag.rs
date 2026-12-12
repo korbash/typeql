@@ -1,0 +1,181 @@
+//! Freshness is a property of the tables that implement a read. A required
+//! maximum applies separately to every table, including referenced sets.
+use super::*;
+
+impl Representation {
+    pub(crate) fn meets_lag(&self, max_lag: Option<u64>) -> bool {
+        max_lag.is_none_or(|limit| self.max_lag.is_some_and(|lag| lag <= limit))
+    }
+}
+
+impl Store {
+    pub(super) fn source_meets_lag(&self, key: &str, max_lag: Option<u64>) -> bool {
+        self.map_physical_binding(key, |row| match &row.contract {
+            Contract::Representation(table) => table.meets_lag(max_lag),
+            Contract::Recovery(_) => false,
+        }) == Some(true)
+    }
+
+    /// Restrict a published record before collecting demand. Source numbers
+    /// in stored recipes are positions in the original ordered list of reads.
+    pub(crate) fn recovery_for_lag(
+        &self,
+        mut recovery: Recovery,
+        max_lag: Option<u64>,
+    ) -> Result<Option<Recovery>> {
+        if !recovery.is_automatic() {
+            return Ok(None);
+        }
+        if max_lag.is_some() {
+            let mut eligible = BTreeSet::new();
+            for binding in recovery.sources.values() {
+                crate::interrupt::check()?;
+                if self.source_meets_lag(binding, max_lag) {
+                    eligible.insert(binding.clone());
+                }
+            }
+            if recovery
+                .parts
+                .iter()
+                .any(|part| !eligible.contains(&part.binding))
+            {
+                return Ok(None);
+            }
+            recovery
+                .sources
+                .retain(|_, binding| eligible.contains(binding));
+            let mut positions = Vec::with_capacity(recovery.reads.len());
+            let mut next = 0;
+            recovery.reads.retain(|read| {
+                let keep = match read.kind {
+                    ReadKind::Partition => !recovery.parts.is_empty(),
+                    _ => eligible.contains(&read.binding),
+                };
+                positions.push(keep.then_some(next));
+                next += usize::from(keep);
+                keep
+            });
+            recovery.stored.retain_mut(|stored| {
+                let Some(old) = stored.read else {
+                    return recovery.sources.contains_key(&stored.table);
+                };
+                stored.read = positions.get(old).copied().flatten();
+                stored.read.is_some()
+            });
+        }
+        let enumerates = recovery.enumerators().next().is_some();
+        Ok(enumerates.then_some(recovery))
+    }
+}
+
+#[test]
+fn freshness_preserves_recipe_indices_and_requires_a_complete_enumerator() -> Result<()> {
+    let store = Store::memory()?;
+    let slot = BindingCell::named("record", "target");
+    let formula = CellId::fixture("amount");
+    let mut record = Recovery {
+        role: RecoveryRole::Automatic,
+        target: slot.clone(),
+        target_selection: slot.clone(),
+        target_view: Default::default(),
+        identity: "id".into(),
+        fact_value: vec![],
+        reads: vec![],
+        parts: vec![],
+        discriminator: None,
+        sources: BTreeMap::new(),
+        tables: vec![],
+        lookups: vec![],
+        stored: vec![],
+    };
+    for (name, max_lag, kind) in [
+        ("catalog", None, ReadKind::Whole),
+        ("daily", Some(86400), ReadKind::Whole),
+        ("recent", Some(900), ReadKind::Whole),
+        ("extra", Some(0), ReadKind::Optional),
+    ] {
+        let table = Representation {
+            domain: slot.clone(),
+            selection: slot.clone(),
+            row: None,
+            slots: None,
+            optional: kind == ReadKind::Optional,
+            max_lag,
+            scope: Default::default(),
+            storage: if name == "catalog" {
+                Storage::Finite { rows: vec![] }
+            } else {
+                Storage::Table {
+                    database: "db".into(),
+                    table: name.into(),
+                    key: None,
+                }
+            },
+            name: name.into(),
+            unused: vec![],
+            row_inverse: vec![],
+        };
+        store.physical_put(
+            name,
+            &PhysicalBinding {
+                owner: "fixture".into(),
+                factory: false,
+                contract: Contract::Representation(table),
+            },
+        )?;
+        record.sources.insert(name.into(), name.into());
+        record.stored.push(StoredFormula {
+            formula,
+            table: name.into(),
+            slot: "amount".into(),
+            kind,
+            subject: String::new(),
+            read: Some(record.reads.len()),
+            cell: Some(slot.clone()),
+            rule: String::new(),
+            field: None,
+        });
+        record.reads.push(RecoveryRead {
+            source: name.into(),
+            binding: name.into(),
+            kind,
+            population: slot.clone(),
+            fields: vec![],
+        });
+    }
+    assert_eq!(
+        store.recovery_for_lag(record.clone(), None)?.as_ref(),
+        Some(&record)
+    );
+    assert!(store.recovery_for_lag(record.clone(), Some(899))?.is_none());
+    let fresh = store.recovery_for_lag(record.clone(), Some(900))?.unwrap();
+    assert_eq!(fresh.reads.len(), 2);
+    let recipes = fresh
+        .stored_recipes(&formula)
+        .map(|(i, entry)| (i, entry.table.as_str(), fresh.reads[i].binding.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(recipes, [(0, "recent", "recent"), (1, "extra", "extra")]);
+
+    record.role = RecoveryRole::Required {
+        explicit: true,
+        max_lag: None,
+    };
+    assert!(store.recovery_for_lag(record.clone(), None)?.is_none());
+    record.role = RecoveryRole::Automatic;
+    record.reads.truncate(1);
+    record.reads[0].kind = ReadKind::Partition;
+    record.reads[0].binding.clear();
+    record.stored.clear();
+    record.parts = ["daily", "recent"]
+        .into_iter()
+        .map(|name| RecoveryPart {
+            population: slot.clone(),
+            binding: name.into(),
+            literals: vec![],
+            bound: None,
+        })
+        .collect();
+    assert!(store.recovery_for_lag(record.clone(), Some(900))?.is_none());
+    assert!(store.recovery_for_lag(record, Some(86400))?.is_some());
+    Ok(())
+}

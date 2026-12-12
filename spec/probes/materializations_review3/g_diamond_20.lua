@@ -19,7 +19,7 @@ for k = 1, 20 do
   t[string.format("D%02d", k)] = d
 end
 w.A_STORED = t
-S:from{w.A_STORED, w.B_INPUTS}
+S:require_storage{from = {w.A_STORED, w.B_INPUTS}}
 local o = n.S:with_namespace(O)
 o.id = S.id
 o.c = c

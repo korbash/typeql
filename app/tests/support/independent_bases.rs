@@ -23,7 +23,7 @@ local function base(name, id, props, rows)
   table.sort(names)
   for _,f in ipairs(names) do v:declare(f,props[f]); t[f:upper()]=v[f] end
   dwh[name:upper()]=t
-  v:from{dwh[name:upper()]}
+  v:require_storage{from={dwh[name:upper()]}}
   return D,v
 end
 local User,user=base('User',tq.Integer,{p=tq.String},{{ID=42,P='12'},{ID=7,P='x'}})

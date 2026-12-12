@@ -17,7 +17,7 @@ ev.STATUS = ev.status
 ev.TEXT = ev.text
 ev.AMT = ev.amt
 s.EV = ev
-E:from{s.EV}
+E:require_storage{from = {s.EV}}
 s.V = E:filter(E.moment:gte(tq.value(tq.Time, "2024-04-01T00:00:00Z")):and_(E.moment:lt(tq.value(tq.Time, "2024-04-01T01:00:00Z"))))
 local vv = s.V:with_namespace(s)
 s.V2 = s.V:filter(vv.id:row_number{order_by = vv.moment}:eq(1))

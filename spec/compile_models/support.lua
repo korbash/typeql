@@ -34,7 +34,7 @@ local function columns(t, view, list)
 end
 
 -- Publish a table storing `dimension` as `namespace.NAME` and return the
--- published reference for `from`.
+-- published reference for a storage requirement.
 function M.table(dimension, view, namespace, name, options, list)
   local t = dimension:materialized_as{
     database=options.database or 'fixture', table=options.table or name, key=options.key,
@@ -69,7 +69,7 @@ function M.catalog(schema, namespace, name, id_type, properties, rows)
     view:declare(field, properties[field])
     list[#list + 1] = {field}
   end
-  view:from{M.rows(dimension, view, namespace .. '.tables', name, rows, list)}
+  view:require_storage{from = {M.rows(dimension, view, namespace .. '.tables', name, rows, list)}}
   return dimension, view
 end
 

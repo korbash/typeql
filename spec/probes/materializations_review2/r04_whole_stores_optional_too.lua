@@ -11,7 +11,7 @@ local u0 = n.User:materialized_as{database = "fixture", table = "RV2_USERS"}
 u0.ID = User.id
 u0.COUNTRY = User.country
 w.USERS = u0
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -26,7 +26,7 @@ d1.ID = Deal.id
 d1.AMOUNT = Deal.amount
 d1.BONUS = Deal.bonus
 w.DEALS = d1
-Deal:from{w.A_OPT, w.DEALS}
+Deal:require_storage{from = {w.A_OPT, w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.bonus = Deal.bonus

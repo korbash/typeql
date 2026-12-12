@@ -61,7 +61,7 @@ describe('Named Cartesian products',function()
     source.CURRENCY=Row.payload.price.currency
     source.OPTIONAL_CURRENCY=Row.optional_currency
     ns.FLAT_PRODUCTS=source
-    Row:from{ns.FLAT_PRODUCTS}
+    Row:require_storage{from = {ns.FLAT_PRODUCTS}}
     local out=Row:with_namespace(tq.file_namespace('display_product'))
     out.amount=Row.payload.price.amount*2
     out.optional_amount=Row.optional.amount

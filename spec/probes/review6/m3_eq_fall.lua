@@ -14,7 +14,7 @@ events.MOMENT = events.moment
 events.STATUS = events.status
 events.TEXT = events.text
 s.Ev = events
-Events:from{s.Ev}
+Events:require_storage{from = {s.Ev}}
 local start = tq.value(tq.Time, "2024-03-31T23:00:00+00:00")
 local cutoff = tq.value(tq.Time, "2024-04-01T02:00:00+02:00")
 local output = tq.file_namespace("output")

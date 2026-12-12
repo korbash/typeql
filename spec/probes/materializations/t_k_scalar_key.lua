@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MT_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -38,7 +38,7 @@ r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 -- The daily image: groups of deals by (day, country); a tuple with a null
 -- country is a fact.
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -65,7 +65,7 @@ end
 -- The group of a report row.
 local at = tq.tuple{day = Report.day, country = Report.country}
 local revenue = Deal.amount:sum{by = key}
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local C = Deal.country:image{"country"}
 C.country_revenue = Deal.amount:sum{by = Deal.country}
 n.Countries = C
@@ -74,7 +74,7 @@ local c = n.Countries:materialized_as{database = "fixture", table = "MT_COUNTRY"
 c.COUNTRY = Countries.country
 c.REVENUE = Countries.country_revenue
 w.COUNTRIES = c
-n.Countries:from{w.COUNTRIES}
+n.Countries:require_storage{from = {w.COUNTRIES}}
 -- A scalar key: deal 5 has no country, its key is dropped (null).
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id

@@ -16,7 +16,7 @@ n:declare("pid", tq.Integer | nil)
 n:declare("name", tq.String)
 local nt = tq.catalog{schema = s.N, rows = {{ID = 1, NAME = "n1"}, {ID = 2, PID = 1, NAME = "n2"}, {ID = 3, PID = 2, NAME = "n3"}, {ID = 4, PID = 9, NAME = "n4"}, {ID = 5, PID = 4, NAME = "n5"}}}
 nt.ID = n.id; nt.PID = n.pid; nt.NAME = n.name
-dwh.N = nt; n:from{dwh.N}
+dwh.N = nt; n:require_storage{from = {dwh.N}}
 n.parent = n.id:inverse(n.pid)
 local out = s.N:with_namespace(O)
 out.id = n.id

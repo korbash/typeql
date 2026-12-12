@@ -11,7 +11,7 @@ records.A = target.key.a
 records.B = target.key.b
 records.PAYLOAD = target.payload
 tq.file_namespace("target_storage").Records = records
-target:from{records}
+target:require_storage{from = {records}}
 local Input, input = base("Input", tq.Integer, {a=tq.Integer,b=tq.Integer}, {
   {ID=1,A=1,B=2},{ID=2,A=1,B=2},{ID=3,A=1,B=2},
 })

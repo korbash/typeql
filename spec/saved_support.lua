@@ -21,7 +21,7 @@ function M.bind(dimension, view, fields, table_name, rows)
   for _,field in ipairs(fields) do source[field:upper()]=view[field] end
   local tables=tq.namespace('saved_tables')
   tables[table_name]=source
-  view:from{tables[table_name]}
+  view:require_storage{from = {tables[table_name]}}
   return tables[table_name]
 end
 

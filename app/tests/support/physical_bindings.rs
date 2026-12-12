@@ -148,7 +148,7 @@ fn p4_recovery(table: &str) -> String {
 
 local ns=tq.namespace('rs')
 local tables=tq.namespace('rs_tables')
-ns.User:with_namespace(ns:only{{'email'}}):from{{tables.{table}}}
+ns.User:with_namespace(ns:only{{'email'}}):require_storage{{from={{tables.{table}}}}}
 return true
 "#
     )
@@ -162,7 +162,7 @@ fn p4_lookup(sources: &str) -> String {
 local ns=tq.namespace('rs')
 local tables=tq.namespace('rs_tables')
 local order=ns.Order:with_namespace(ns)
-order:from{{{sources}}}
+order:require_storage{{from={{{sources}}}}}
 return order:with_namespace(ns:only{{'id','buyer'}})
 "#
     )
@@ -218,15 +218,7 @@ fn recovery_over_a_source_that_became_invalid_reports_the_same_cause_warm_and_co
 #[test]
 fn lookup_over_an_invalid_candidate_keeps_the_same_report_warm_and_cold() {
     let (initial, warm, cold) = broken_source_reports(true, "tables.ORDERS");
-    let ambiguous = "User: у множества несколько from; перечислите все его таблицы в одном from";
-    assert_eq!(
-        initial,
-        [
-            "demo/a.lua:7: Order.buyer: у User несколько from".to_owned(),
-            format!("demo/r_archive.lua:6: {ambiguous}"),
-            format!("demo/r_people.lua:6: {ambiguous}"),
-        ]
-    );
+    assert_eq!(initial, Vec::<String>::new());
     // Once the people table is invalid, the archive is the only recovery of
     // the email.
     assert_eq!(cold, [format!("demo/storage.lua:8: {NOT_APPLICABLE}")]);
@@ -247,7 +239,7 @@ local parties = probe.Party:materialized_as{database = "fixture", table = "parti
 parties.id = Party.id
 parties.label = Party.label
 fixture.PARTIES = parties
-Party:from{fixture.PARTIES}
+Party:require_storage{from={fixture.PARTIES}}
 probe.Order = tq.dimension()
 local Order = probe.Order:with_namespace(probe)
 Order:declare("id", tq.String, {inverse = true})
@@ -256,7 +248,7 @@ local orders = probe.Order:materialized_as{database = "fixture", table = "orders
 orders.id = Order.id
 orders.party_id = Order.party:with_namespace(probe).id
 fixture.ORDERS = orders
-Order:from{fixture.ORDERS}
+Order:require_storage{from={fixture.ORDERS}}
 local view = probe.Order:with_namespace(tq.namespace("view"))
 view.id = Order.id
 view.party = Order.party
@@ -311,29 +303,30 @@ fn a_property_of_a_fact_found_by_key_is_read_from_its_recovery() {
 }
 
 #[test]
-fn a_property_of_a_fact_found_by_key_ignores_an_unselected_table() {
-    // The archive table is published but selected by no `from`; SQL must not
-    // read it.
+fn a_property_of_a_fact_found_by_key_ignores_an_unpublished_table() {
+    // A local, unpublished table cannot take part in the query.
     assert_party_orders(&PARTY_ORDERS.replace(
         "probe.Order = tq.dimension()\n",
         r#"local archive = probe.Party:materialized_as{database = "fixture", table = "archived_parties"}
 archive.id = Party.id
 archive.label = Party.label
-fixture.ARCHIVE = archive
 probe.Order = tq.dimension()
 "#,
     ));
 }
 
 #[test]
-fn a_reference_needs_a_from_of_its_set() {
+fn a_reference_needs_a_published_table_of_its_set() {
     assert_eq!(
-        party_order_errors(&PARTY_ORDERS.replace("Party:from{fixture.PARTIES}\n", "")),
-        ["demo/model.lua:20: Order.party: у Party нет from"]
+        party_order_errors(&PARTY_ORDERS.replace(
+            "fixture.PARTIES = parties\nParty:require_storage{from={fixture.PARTIES}}\n",
+            "\n"
+        )),
+        ["demo/model.lua:20: Order.party: у Party нет физической реализации"]
     );
 }
 
-/// Party recovered by two `from`: `parties` stores `parties_fields` (with id),
+/// Two independent requirements for Party: `parties` stores `parties_fields` (with id),
 /// `coded` stores `coded_fields` (with code).
 fn two_party_implementations(parties_fields: &[&str], coded_fields: &[&str]) -> String {
     let columns = |table: &str, fields: &[&str]| {
@@ -368,9 +361,9 @@ fn two_party_implementations(parties_fields: &[&str], coded_fields: &[&str]) -> 
             &columns("parties", parties_fields),
         )
         .replace(
-            "Party:from{fixture.PARTIES}",
+            "Party:require_storage{from={fixture.PARTIES}}",
             &format!(
-                "Party:with_namespace(probe:only{{{}}}):from{{fixture.PARTIES}}\nlocal coded = probe.Party:materialized_as{{database = \"fixture\", table = \"coded_parties\"}}\n{}fixture.CODED = coded\nParty:with_namespace(probe:only{{{}}}):from{{fixture.CODED}}",
+                "Party:with_namespace(probe:only{{{}}}):require_storage{{from={{fixture.PARTIES}}}}\nlocal coded = probe.Party:materialized_as{{database = \"fixture\", table = \"coded_parties\"}}\n{}fixture.CODED = coded\nParty:with_namespace(probe:only{{{}}}):require_storage{{from={{fixture.CODED}}}}",
                 only(parties_fields),
                 columns("coded", coded_fields),
                 only(coded_fields)
@@ -379,21 +372,14 @@ fn two_party_implementations(parties_fields: &[&str], coded_fields: &[&str]) -> 
 }
 
 #[test]
-fn two_from_of_the_referenced_set_are_reported_with_the_reference() {
-    // A set has one `from`, whatever their views; the reference to it has
-    // no single `from` to read its key through.
-    let second = "Party: у множества несколько from; перечислите все его таблицы в одном from";
+fn independent_storage_requirements_on_party_do_not_conflict_with_references() {
     for (parties, coded) in [
         (&["id", "label"][..], &["code", "label"][..]),
         (&["id", "code"][..], &["code", "label"][..]),
     ] {
         assert_eq!(
             party_order_errors(&two_party_implementations(parties, coded)),
-            [
-                format!("demo/model.lua:13: {second}"),
-                format!("demo/model.lua:18: {second}"),
-                "demo/model.lua:27: Order.party: у Party несколько from".to_owned(),
-            ]
+            Vec::<String>::new()
         );
     }
 }

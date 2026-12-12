@@ -460,11 +460,11 @@ return tq.Unit
 
 #[test]
 fn a_repaired_recovery_source_leaves_no_recovery_error() {
-    let bad = "\nlocal probe = tq.namespace('wm.probe'); probe.P = tq.dimension(); tq.use(probe)\nlocal P = probe.P:with_namespace(probe)\nP:declare('id', tq.String, {inverse=true})\nP.broken = P.id:nope()\nlocal src = probe.P:materialized_as{database='fx', table='parties'}\nsrc.PID = src.id\nsrc.BROKEN = src.broken\ntq.namespace('wm.dwh').PARTIES = src\nprobe.P:from{tq.namespace('wm.dwh').PARTIES}\nreturn tq.Unit\n";
+    let bad = "\nlocal probe = tq.namespace('wm.probe'); probe.P = tq.dimension(); tq.use(probe)\nlocal P = probe.P:with_namespace(probe)\nP:declare('id', tq.String, {inverse=true})\nP.broken = P.id:nope()\nlocal src = probe.P:materialized_as{database='fx', table='parties'}\nsrc.PID = src.id\nsrc.BROKEN = src.broken\ntq.namespace('wm.dwh').PARTIES = src\nprobe.P:require_storage{from={tq.namespace('wm.dwh').PARTIES}}\nreturn tq.Unit\n";
     let good = bad
         .replace("P.broken = P.id:nope()\n", "")
         .replace("src.BROKEN = src.broken\n", "");
-    // The failed metric is the only cause: its column and `from` do not
+    // The failed metric is the only cause: its column and storage requirement do not
     // cascade.
     let cause: &[&str] = &["project.lua:5 no method nope for receiver"];
     assert_steps(
@@ -482,7 +482,7 @@ fn a_one_of_decoder_over_a_failed_source_reports_causes_not_cascades() {
     // Party is assembled from two parts: a keyed table and an archive with
     // an explicit key; the source component of the identity comes from the
     // part filters (rule 7).
-    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nprobe.Party = tq.dimension()\nlocal Party = probe.Party:with_namespace(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nParty:declare('id', PId, {inverse=true})\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.id.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.id.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.id.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.id.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:from{dwh.PARTIES, dwh.ARCHIVE}\nreturn tq.Unit\n";
+    let bad = "\nlocal probe = tq.namespace('c.probe'); tq.use(probe)\nprobe.Party = tq.dimension()\nlocal Party = probe.Party:with_namespace(probe)\nlocal PId = tq.product{src=tq.value(tq.String,'p')|tq.value(tq.String,'a'), nid=tq.String}\nParty:declare('id', PId, {inverse=true})\nParty:declare('label', tq.String | nil)\nParty.broken = Party.label:nope()\nlocal dwh = tq.namespace('c.dwh')\nlocal parties = probe.Party:filter(probe.Party.id.src:eq('p')):materialized_as{database='fx', table='parties', key={'PID'}}\nparties.PID = parties.id.nid; parties.PLABEL = parties.label\nparties.BROKEN = parties.broken\ndwh.PARTIES = parties\nlocal archive = probe.Party:filter(probe.Party.id.src:eq('a')):materialized_as{database='fx', table='archive', key={'AID'}}\narchive.AID = archive.id.nid; archive.ALABEL = archive.label\ndwh.ARCHIVE = archive\nprobe.Party:require_storage{from={dwh.PARTIES, dwh.ARCHIVE}}\nreturn tq.Unit\n";
     let good = bad
         .replace("Party.broken = Party.label:nope()\n", "")
         .replace("parties.BROKEN = parties.broken\n", "");
@@ -524,8 +524,8 @@ t.DEAL_ID = t.id
 t.AMOUNT = t.amount
 t.RAW_FLAG = tq.unused
 dwh.DEALS = t
-deals.Deal:from{dwh.DEALS}
-deals.User:from{dwh.USERS}
+deals.Deal:require_storage{from={dwh.DEALS}}
+deals.User:require_storage{from={dwh.USERS}}
 return true
 ";
 const DEALS_METRICS: &str = "
@@ -574,12 +574,12 @@ fn unchanged_consumer_follows_physical_coverage_and_its_removal() {
     // Adding amount there makes the first table redundant for this consumer.
     let schema = DEALS_SCHEMA.replace("return true", "deal:declare('note', tq.String | nil)");
     let split = DEALS_TABLES.replace(
-        "deals.Deal:from{dwh.DEALS}",
+        "deals.Deal:require_storage{from={dwh.DEALS}}",
         "local x = deals.Deal:materialized_as{database='dwh', table='NOTE_ROWS'}
 x.ID = x.id
 x.NOTE_TEXT = x.note
 dwh.NOTE_ROWS = x
-deals.Deal:from{dwh.DEALS, dwh.NOTE_ROWS}",
+deals.Deal:require_storage{from={dwh.DEALS, dwh.NOTE_ROWS}}",
     );
     let covered = split.replace("x.ID = x.id", "x.ID = x.id\nx.COVERED_PRICE = x.amount");
     let warm = root("project");
@@ -748,7 +748,7 @@ fn measure_formula_and_binding_edits() {
 }
 
 #[test]
-fn removing_a_conflicting_from_republishes_the_unchanged_recovery() {
+fn adding_and_removing_an_independent_requirement_keeps_the_same_plan() {
     let schema = "local n=tq.use('n')
 n.User=tq.dimension()
 n.User:with_namespace(n):declare('id',tq.Integer,{inverse=true})
@@ -759,8 +759,8 @@ local b=n.User:materialized_as{database='main',table='people_b'}
 b.ID=b.id
 n.B=b
 return true";
-    let a = "local n=tq.namespace('n'); n.User:with_namespace(n):from{n.A}";
-    let b = "local n=tq.namespace('n'); n.User:with_namespace(n):from{n.B}";
+    let a = "local n=tq.namespace('n'); n.User:with_namespace(n):require_storage{from={n.A}}";
+    let b = "local n=tq.namespace('n'); n.User:with_namespace(n):require_storage{from={n.B}}";
     let base = [
         ("schema.lua", Some(schema)),
         ("a.lua", Some(a)),
@@ -771,32 +771,37 @@ return true";
     write(&warm, &base);
     for source in [Some(b), Some("return true"), Some(b), None, Some(b)] {
         write(&warm, &[("b.lua", source)]);
-        let files = base.into_iter().chain([("b.lua", source)])
+        let files = base
+            .into_iter()
+            .chain([("b.lua", source)])
             .filter_map(|(path, text)| Some((path.to_owned(), text?.to_owned())))
             .collect::<Vec<_>>();
         let expected = cold("main", &files);
         let built = snapshot(&warm, &store, "main.lua");
-        let conflict = source == Some(b);
-        if conflict {
-            let message = "User: у множества несколько from; перечислите все его таблицы в одном from";
-            assert_eq!(expected.errors, [format!("a.lua:1 {message}"), format!("b.lua:1 {message}")]);
-        } else {
-            assert!(expected.errors.is_empty(), "{:?}", expected.errors);
-            assert!(expected.sql.starts_with("status Some(0)") && expected.sql.contains("people_a")
-                && !expected.sql.contains("people_b"), "{}", expected.sql);
-        }
+        assert!(expected.errors.is_empty(), "{:?}", expected.errors);
+        assert!(
+            expected.sql.starts_with("status Some(0)")
+                && expected.sql.contains("people_a")
+                && !expected.sql.contains("people_b"),
+            "{}",
+            expected.sql
+        );
         assert_same(&built, &expected, &format!("b.lua = {source:?}"));
-        if !conflict {
-            assert!(command(&warm, &["owner", "stop"], &store).status.success());
-            assert_same(&snapshot(&warm, &store, "main.lua"), &expected, "reopened recovery");
-        }
+        assert!(command(&warm, &["owner", "stop"], &store).status.success());
+        assert_same(
+            &snapshot(&warm, &store, "main.lua"),
+            &expected,
+            "reopened recovery",
+        );
     }
 }
 
 #[test]
-fn unchanged_from_follows_table_owner_and_column_changes() {
-    let (tables, from) = DEALS_TABLES.split_once("deals.Deal:from").unwrap();
-    let from = format!("local deals=tq.use('deals')\nlocal dwh=tq.namespace('dwh')\ndeals.Deal:from{from}");
+fn unchanged_requirement_follows_table_owner_and_column_changes() {
+    let (tables, from) = DEALS_TABLES
+        .split_once("deals.Deal:require_storage")
+        .unwrap();
+    let from = format!("local deals=tq.use('deals')\nlocal dwh=tq.namespace('dwh')\ndeals.Deal:require_storage{from}");
     let renamed = tables.replace("t.AMOUNT =", "t.PRICE =");
     assert_steps(
         "project",
@@ -818,7 +823,7 @@ fn unchanged_from_follows_table_owner_and_column_changes() {
     );
 }
 
-/// Review 8, 3.1: the tables and their `from` move to a module that executes
+/// Review 8, 3.1: the tables and their storage requirement move to a module that executes
 /// before the old holder re-executes, and back.
 #[test]
 fn moving_table_publications_between_modules_matches_a_cold_build() {
@@ -935,7 +940,7 @@ local u = deals.User:materialized_as{database='dwh', table='USERS'}
 u.A = u.id
 u.B = u.uid
 dwh.USERS = u
-deals.User:from{dwh.USERS}
+deals.User:require_storage{from={dwh.USERS}}
 return deals.User
 ";
     let swapped = project.replace(
@@ -953,12 +958,12 @@ return deals.User
 }
 
 
-/// A `from` on a union of bases (review 8, step 2.3) follows its target view
+/// A storage requirement on a union of bases (review 8, step 2.3) follows its target view
 /// by Name: a metric published on the union by another module changes the
-/// view without re-executing the `from` module, and the warm build equals a
+/// view without re-executing the storage requirement module, and the warm build equals a
 /// cold one, whole.
 #[test]
-fn a_union_from_follows_a_changed_view_like_a_cold_build() {
+fn a_union_requirement_follows_a_changed_view_like_a_cold_build() {
     let main = "local deals=tq.namespace('deals');return deals.Actor:with_namespace(deals)\n";
     let schema = "
 local deals=tq.namespace('deals')
@@ -986,9 +991,9 @@ return true
     let recovery = "
 local deals=tq.use('deals')
 local dwh=tq.namespace('dwh')
-deals.User:from{dwh.USERS}
-deals.Bot:from{dwh.BOTS}
-deals.Actor:from{dwh.ACTORS}
+deals.User:require_storage{from={dwh.USERS}}
+deals.Bot:require_storage{from={dwh.BOTS}}
+deals.Actor:require_storage{from={dwh.ACTORS}}
 return deals.Actor
 ";
     let unlabelled = "return true\n";
@@ -1068,7 +1073,7 @@ r.b = r.id + 1
 local t = n.Row:materialized_as{database='demo',table='rows'}
 t.ID = t.id
 n.Rows = t
-n.Row:from{n.Rows}
+n.Row:require_storage{from={n.Rows}}
 return true";
     let aliases = "local n = tq.namespace('demo')
 local r = n.Row:with_namespace(n)

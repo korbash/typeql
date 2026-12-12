@@ -111,6 +111,9 @@ pub(crate) enum Operation {
         /// A fact may have no row (`optional = true`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         optional: bool,
+        /// Maximum end-to-end lag in seconds. A change invalidates storage proofs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_lag: Option<u64>,
     },
     ImplementationColumn(String),
     /// The value of a slot (semantics §5.3) on the read: the expression of

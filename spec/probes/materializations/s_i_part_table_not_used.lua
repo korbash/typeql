@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MS_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -29,7 +29,7 @@ local p = n.Deal:filter(Deal.paid):materialized_as{database = "fixture", table =
 p.ID = Deal.id
 p.COUNTRY = Deal.buyer.country
 w.PAID = p
-Deal:from{w.DEALS, w.PAID}
+Deal:require_storage{from = {w.DEALS, w.PAID}}
 -- A formula stored only in a table over a filter serves its part only
 -- (stage M5): the country is computed through users, PAID is not read.
 local o = n.Deal:with_namespace(O)

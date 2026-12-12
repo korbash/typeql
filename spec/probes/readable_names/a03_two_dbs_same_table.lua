@@ -11,7 +11,7 @@ local mx = s.X:materialized_as{database = "fixture", table = "rows", key = {"ID"
 mx.ID = x.id
 mx.V = x.v
 dwh.rows = mx
-x:from{dwh.rows}
+x:require_storage{from = {dwh.rows}}
 s.Y = tq.dimension()
 local y0 = s.Y:with_namespace(s)
 y0:declare("yid", tq.Integer, {inverse = true})
@@ -20,7 +20,7 @@ local my = s.Y:materialized_as{database = "fixture", table = "aggregate", key = 
 my.ID = y0.yid
 my.GRP = y0.grp
 dwh.aggregate = my
-y0:from{dwh.aggregate}
+y0:require_storage{from = {dwh.aggregate}}
 s.Z = tq.dimension()
 local z = s.Z:with_namespace(s)
 z:declare("zid", tq.Integer, {inverse = true})
@@ -29,7 +29,7 @@ local mz = s.Z:materialized_as{database = "other", table = "rows", key = {"ID"}}
 mz.ID = z.zid
 mz.V = z.w
 dwh.other_rows = mz
-z:from{dwh.other_rows}
+z:require_storage{from = {dwh.other_rows}}
 local zz = z.zid:inverse(x.id):with_namespace(s)
 local out = s.X:with_namespace(O)
 out.id = x.id

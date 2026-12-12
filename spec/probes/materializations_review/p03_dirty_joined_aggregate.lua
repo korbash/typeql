@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MR_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local a = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 a.ID = Deal.id
 a.NOTE = Deal.note
@@ -32,7 +32,7 @@ z:with_inverse(function(r) return r:filter(r.LIVE:eq(1)) end)
 w.Z_DIRTY = z
 -- amount and buyer only in the dirty second table: the ghost row (1, buyer 4,
 -- 999) and row 6 are not facts.
-Deal:from{w.A_CLEAN, w.Z_DIRTY}
+Deal:require_storage{from = {w.A_CLEAN, w.Z_DIRTY}}
 local o = n.User:with_namespace(O)
 o.id = User.id
 o.total = Deal.amount:sum{by = Deal.buyer}:at(n.User)

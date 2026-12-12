@@ -64,7 +64,7 @@ tq.namespace("probe_u16").build = function(parts, opts)
     physical[part.table] = t
     tables[#tables + 1] = physical[part.table]
   end
-  if not opts.no_from then target:from(tables) end
+  if not opts.skip_requirement then target:require_storage{from = tables} end
 
   n.Probe = tq.dimension()
   local probe = n.Probe:with_namespace(n)
@@ -77,7 +77,7 @@ tq.namespace("probe_u16").build = function(parts, opts)
   input.SEQ = probe.seq
   for _, name in ipairs(names) do input[name:upper()] = probe[name] end
   physical.PROBE = input
-  probe:from{physical.PROBE}
+  probe:require_storage{from = {physical.PROBE}}
 
   local f = {n = n, physical = physical, probe = probe, Probe = n.Probe, target = target, Target = n.Target, K = K}
   function f.key(kind) return K[kind].key(probe) end

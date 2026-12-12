@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "R_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -33,13 +33,13 @@ d.DAY = Deal.day
 d.COUNTRY = Deal.country
 d.PAID = Deal.paid
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local r = n.Report:materialized_as{database = "fixture", table = "R_REPORT"}
 r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 n.Paid = n.Deal:filter(Deal.paid)
 local Paid = n.Paid:with_namespace(n)
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -68,7 +68,7 @@ local t = tq.Unit:materialized_as{database = "fixture", table = "R_TOTAL2"}
 t.TOTAL = t.total
 t.PAID_TOTAL = t.paid_total
 w.TOTAL2 = t
-tq.Unit:from{w.TOTAL2}
+tq.Unit:require_storage{from = {w.TOTAL2}}
 local o = n.User:with_namespace(O)
 o.id = User.id
 o.all = Deal.amount:sum{}:at(tq.unit)

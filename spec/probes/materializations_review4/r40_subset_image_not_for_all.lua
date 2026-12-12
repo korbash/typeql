@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "R_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -33,13 +33,13 @@ d.DAY = Deal.day
 d.COUNTRY = Deal.country
 d.PAID = Deal.paid
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local r = n.Report:materialized_as{database = "fixture", table = "R_REPORT"}
 r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 n.Paid = n.Deal:filter(Deal.paid)
 local Paid = n.Paid:with_namespace(n)
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -72,7 +72,7 @@ bg.DAY = Big.day
 bg.COUNTRY = Big.country
 bg.PAID = Big.paid
 w.BIG = bg
-n.Big:from{w.BIG}
+n.Big:require_storage{from = {w.BIG}}
 local bkey = tq.tuple{day = Big.day, country = Big.country}
 local BDays = bkey:image()
 BDays.big_revenue = Big.amount:sum{by = bkey}
@@ -85,7 +85,7 @@ local function big_table()
   t.COUNTRY = BigDaily.country
   t.REVENUE = BigDaily.big_revenue
   w.BIGT = t
-  n.BigDaily:from{w.BIGT}
+  n.BigDaily:require_storage{from = {w.BIGT}}
 end
 big_table()
 local o = n.Report:with_namespace(O)

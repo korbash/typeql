@@ -104,17 +104,34 @@ describe('Rust core boundary',function()
     expect.truthy(symbolic.is_expr(Input.expanded))
     expect.truthy(symbolic.is_expr(Input.distinct))
   end)
-  it('diagnoses a builder in from without aborting other declarations',function()
+  it('rejects removed and malformed storage declarations without aborting subsequent ones',function()
     local ns=tq.namespace('BuilderResultValidation')
     ns.Row=tq.dimension()
     local row=ns.Row:with_namespace(ns)
     row:declare('id',tq.Number,{inverse=true})
     local source=tq.catalog{schema=ns.Row,rows={}}
     source.ID=row.id
-    ns.ROWS=source
-    expect.raises_exact('from принимает только список опубликованных таблиц; builder и опции не поддерживаются',function()
-      row:from({ns.ROWS},function(read) return read end)
+    expect.raises_exact('require_storage from expects a non-empty list of published tables',function()
+      row:require_storage{from={source}}
     end)
+    ns.ROWS=source
+    expect.raises_exact('no method from for receiver',function()
+      row:from{ns.ROWS}
+    end)
+    expect.raises_exact('require_storage expects an optional options table',function()
+      row:require_storage({from={ns.ROWS}},function(read) return read end)
+    end)
+    expect.raises_exact('require_storage from expects a non-empty list of published tables',function()
+      row:require_storage{from={}}
+    end)
+    expect.raises_exact('unknown require_storage option readable',function()
+      row:require_storage{readable=true}
+    end)
+    expect.raises_exact('max_lag expects a non-negative integer duration in minutes or hours',function()
+      row:require_storage{max_lag=5}
+    end)
+    row:require_storage()
+    row:require_storage{from={ns.ROWS}}
     row.after=7
   end)
   -- 5.1 disposition: looks up catalogue data in Rust and preserves false values.

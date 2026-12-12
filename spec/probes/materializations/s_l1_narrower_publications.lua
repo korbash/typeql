@@ -28,7 +28,7 @@ u.BOT = User.bot
 u.LIFETIME = User.lifetime
 u.SCORE10 = User.score10
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -36,7 +36,7 @@ d.AMOUNT = Deal.amount
 d.QTY = Deal.qty
 d.PAID = Deal.paid
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 -- USERS stores lifetime and score10 for every user. total and score are
 -- other cells: total is grouped (bots only), score reads SCORE10 where
 -- the user is a bot and is null elsewhere.

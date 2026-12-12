@@ -88,7 +88,7 @@ do
   source.CURRENCY=Row.payload.price.currency
   source.OPTIONAL_CURRENCY=Row.optional_currency
   ns.FLAT_PRODUCTS=source
-  Row:from{ns.FLAT_PRODUCTS}
+  Row:require_storage{from = {ns.FLAT_PRODUCTS}}
   local out=Row:with_namespace(scope('display_product'))
   out.amount=Row.payload.price.amount*2
   out.optional_amount=Row.optional.amount
@@ -272,7 +272,7 @@ do
   -- Stored emails are already lower-case: the trusted inverse is the identity.
   source.NORMALIZED=User.email:lower():with_inverse(function(v) return v end)
   ns.NORMALIZED_USERS=source
-  User:from{ns.NORMALIZED_USERS}
+  User:require_storage{from = {ns.NORMALIZED_USERS}}
   queries.normalized = User
 end
 
@@ -498,7 +498,7 @@ do
   source.PUBLIC_ID = Item.id
   source.AMOUNT_CENTS = Item.amount * 100
   ns.REVERSE_BUILDER = source
-  Item:from{ns.REVERSE_BUILDER}
+  Item:require_storage{from = {ns.REVERSE_BUILDER}}
   queries.reverse_builder = Item
 end
 

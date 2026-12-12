@@ -20,7 +20,7 @@ function probes.users(fields, storage, key_name, mode)
     records.LABEL = user.label
     if mode == "distinct" then records.ID = user.id end
     storage.Users = records
-    user:from{records}
+    user:require_storage{from = {records}}
     return user
 end
 
@@ -37,7 +37,7 @@ function probes.report(fields, storage, output, key_name, active)
     records.UID = visit.user:with_namespace(fields)[key_name]
     if active then records.ACTIVE = visit.active:with_namespace(fields).uid end
     storage.Visits = records
-    visit:from{records}
+    visit:require_storage{from = {records}}
     local out = fields.Visit:with_namespace(output)
     out.seq = visit.seq
     return visit, out

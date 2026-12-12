@@ -28,7 +28,7 @@ u.COUNTRY = User.country
 u.BOT = User.bot
 u.MANAGER_ID = User.manager.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R3_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -42,7 +42,7 @@ local row = p:row{ID = tq.Integer, BONUS1 = tq.Number}
 p.ID = Deal.id
 p.BONUS1 = Deal.amount * 2
 w.OPT2 = p
-Deal:from{w.DEALS, w.OPT2}
+Deal:require_storage{from = {w.DEALS, w.OPT2}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.b = Deal.amount * 2

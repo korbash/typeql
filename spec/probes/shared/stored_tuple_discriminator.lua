@@ -15,7 +15,7 @@ function probes.build(ns, storage, output, column_type)
   table.ID = record.id
   table.CODE = record.code
   storage.Records = table
-  record:from{table}
+  record:require_storage{from = {table}}
 
   local view = ns.Record:with_namespace(output)
   view.id = record.id

@@ -15,7 +15,7 @@ kk:declare("id", tq.product{a = tq.Integer, b = tq.String}, {inverse = true})
 kk:declare("w", tq.Integer)
 local kt = tq.catalog{schema = s.KK, rows = {{A = 1, B = 'x"y', W = 1}, {A = -2, B = "", W = 2}}}
 kt.A = kk.id.a; kt.B = kk.id.b; kt.W = kk.w
-dwh.KK = kt; kk:from{dwh.KK}
+dwh.KK = kt; kk:require_storage{from = {dwh.KK}}
 s.KK._value = kk.id.b
 local out = Deal:with_namespace(O)
 out.id = deal.id

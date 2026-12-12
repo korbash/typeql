@@ -9,7 +9,7 @@ local orders = tq.catalog{schema = n.Order, rows = {
 }}
 orders.QTY = Order.qty
 tables.ORDERS = orders
-Order:from{tables.ORDERS}
+Order:require_storage{from = {tables.ORDERS}}
 local v = n.Order:with_namespace(tq.file_namespace('output'))
 local e = Order.qty
 e = (e + 1) * (e - 1)

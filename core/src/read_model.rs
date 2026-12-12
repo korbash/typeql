@@ -127,7 +127,11 @@ impl PublishedModel {
     }
 
     pub fn explorer(&self, request: ExplorerRequest) -> Result<ExplorerOutput, CoreError> {
-        self.with_reader(|store, engine| match request {
+        let max_lag = match &request {
+            ExplorerRequest::Compile(request) => request.max_lag,
+            _ => None,
+        };
+        self.with_reader_lag(max_lag, |store, engine| match request {
             ExplorerRequest::Open(request) => open_saved(store, engine, request)
                 .map(Box::new)
                 .map(ExplorerOutput::Document),
@@ -148,7 +152,15 @@ impl PublishedModel {
         &self,
         read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        let store = Store::reader(self)?;
+        self.with_reader_lag(None, read)
+    }
+
+    fn with_reader_lag<T>(
+        &self,
+        max_lag: Option<u64>,
+        read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let store = Store::reader_with_lag(self, max_lag)?;
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
@@ -409,6 +421,9 @@ pub struct SchemaTable {
     /// The number of records of a catalog (`tq.catalog`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rows: Option<usize>,
+    /// Declared maximum end-to-end lag in seconds. Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_lag: Option<u64>,
     /// Columns marked `tq.unused`: never read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unused: Vec<String>,
@@ -553,6 +568,7 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
             rows,
             content,
             row_key,
+            max_lag: rep.max_lag,
             unused: rep.unused.clone(),
             recoveries: vec![],
         });
@@ -589,6 +605,10 @@ fn schema_recoveries(
         let Contract::Recovery(recovery) = binding.contract else {
             continue;
         };
+        // A require_storage proof does not provide another query implementation.
+        if !recovery.is_automatic() {
+            continue;
+        }
         let target = match store.require_result(&recovery.target.cell(store)?)?.r#type {
             crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
             _ => continue,
@@ -1683,6 +1703,7 @@ mod saved_explorer_tests {
         }
         assert_eq!(before, published.cells().unwrap());
         let compile = ExplorerRequest::Compile(DisplayRequest {
+            max_lag: None,
             selector: DisplayTarget::Name {
                 saved: address("first"),
             },

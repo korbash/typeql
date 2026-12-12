@@ -473,7 +473,7 @@ ns.Rows=tq.dimension();local D=ns.Rows
 D:declare('id',tq.Integer,{inverse=true})
 local t=D:materialized_as{database='fixture',table='ITEMS'}
 t.ID=D.id;ns.ITEMS=t
-D:from{ns.ITEMS}
+D:require_storage{from={ns.ITEMS}}
 return D
 "#,
         )],
@@ -507,7 +507,7 @@ D:declare('id',tq.Integer,{inverse=true})
 D:declare('label',tq.String)
 local t=D:materialized_as{database='fixture',table='ITEMS'}
 t.ID=D.id;t.LABEL=D.label;ns.ITEMS=t
-D:from{ns.ITEMS}
+D:require_storage{from={ns.ITEMS}}
 local output=D:with_namespace(tq.file_namespace('output'))
 for i=1,200 do output['c'..i]=D.id:inverse(D.id+i).label end
 return output
@@ -570,7 +570,7 @@ fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
         package.path = ... .. '/lua/?.lua'
         local packets,ref={},0
         package.loaded['typeql._host']={
-          abi=22,array_metatable={},null={},
+          abi=23,array_metatable={},null={},
           file_access=function(f) return f end,
           file_location=function() return 'a.lua',3 end,
           reference_generation=function() return 1 end,

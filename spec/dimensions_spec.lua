@@ -88,7 +88,7 @@ describe('Dimension and independent metric core', function()
     stored.USER_ID=User.id
     stored.NORMALIZED=User.email:lower():with_inverse(function(v) return v end)
     tables.STORED=stored
-    User:from{tables.STORED}
+    User:require_storage{from = {tables.STORED}}
   end)
 
   it('inverts a complete tuple of image projections',function()

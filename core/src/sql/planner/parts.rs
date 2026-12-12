@@ -13,7 +13,10 @@ use crate::storage::{CellFormula, CellId};
 /// A variant or a value proof still needs the exact logical range.
 fn fixed_carrier(clean: &Type) -> bool {
     use crate::sql::scalar::PhysicalType;
-    PhysicalType::logical(clean).is_ok_and(|carrier| carrier != PhysicalType::Variant)
+    // Null has already been removed. The choice between two scalar
+    // carriers (e.g. integer and decimal) cannot make a variant.
+    clean.storage_kind().and_then(|kind| PhysicalType::logical(kind))
+        .is_ok_and(|carrier| carrier != PhysicalType::Variant)
 }
 
 impl Planner<'_> {

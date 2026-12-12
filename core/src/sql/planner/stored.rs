@@ -14,6 +14,14 @@ pub(super) fn stored_key(
     dtype: &Type,
     reference_identity: &impl Fn(&Type) -> super::Result<Option<Type>>,
 ) -> super::Result<Option<StoredKey>> {
+    key_layout(dtype, reference_identity, &mut BTreeSet::new())
+}
+
+fn key_layout(
+    dtype: &Type,
+    reference_identity: &impl Fn(&Type) -> super::Result<Option<Type>>,
+    active: &mut BTreeSet<crate::semantic_plan::TypeId>,
+) -> super::Result<Option<StoredKey>> {
     let null = Type::builtin(BuiltinKind::Null);
     let dtype = dtype.without_null(&null)?;
     let carrier = dtype.carrier();
@@ -21,7 +29,15 @@ pub(super) fn stored_key(
         // A stored nominal component contains the selected key of its
         // fact. Decode it in that key's layout, including nested roles.
         return match reference_identity(&dtype)? {
-            Some(key) => stored_key(&key, reference_identity),
+            Some(key) => {
+                let id = dtype.identity();
+                if !active.insert(id) {
+                    return Err(super::recoveries::cyclic_recovery());
+                }
+                let layout = key_layout(&key, reference_identity, active);
+                active.remove(&id);
+                layout
+            }
             None => Ok(Some(StoredKey::Nominal(base))),
         };
     }
@@ -84,8 +100,8 @@ pub(super) fn stored_key(
                 .collect(),
         )?;
         let (Some(scalar), Some(product)) = (
-            stored_key(&scalar, reference_identity)?,
-            stored_key(&product, reference_identity)?,
+            key_layout(&scalar, reference_identity, active)?,
+            key_layout(&product, reference_identity, active)?,
         ) else {
             return Ok(None);
         };
@@ -99,7 +115,7 @@ pub(super) fn stored_key(
     };
     let mut fields = Vec::with_capacity(roles.len());
     for role in roles.iter() {
-        let Some(key) = stored_key(&role.dtype, reference_identity)? else {
+        let Some(key) = key_layout(&role.dtype, reference_identity, active)? else {
             return Ok(None);
         };
         fields.push((role.name.clone(), key));

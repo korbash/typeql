@@ -23,7 +23,7 @@ local nt = paid:materialized_as{database = "fixture", table = "notes"}
 nt.ID = nt.id
 nt.NOTE = nt.note
 s.NOTES = nt
-E:from{s.EV, s.NOTES}
+E:require_storage{from = {s.EV, s.NOTES}}
 s.V = E:filter(E.note:ne("x"))
 local out = s.V:with_namespace(O)
 out.id = E.id

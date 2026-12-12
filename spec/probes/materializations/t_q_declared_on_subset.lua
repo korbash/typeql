@@ -17,12 +17,12 @@ m.ID = m.id
 m.UID = m.uid
 m.NAME = m.name
 w.MEMBERS = m
-n.Member:from{w.MEMBERS}
+n.Member:require_storage{from = {w.MEMBERS}}
 local t = n.Order:materialized_as{database = "fixture", table = "MT_ORDERS"}
 t.ID = t.id
 t.BUYER = t.buyer.uid
 w.ORDERS = t
-n.Order:from{w.ORDERS}
+n.Order:require_storage{from = {w.ORDERS}}
 -- name is declared on Person and read on the member an order's buyer
 -- finds: the record of the stored subset Member promises it (MEMBERS).
 -- Buyer "a" is no member: no fact, null.

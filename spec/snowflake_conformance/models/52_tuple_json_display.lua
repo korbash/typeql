@@ -10,7 +10,7 @@ local k=s.Keys:with_namespace(s)
 k:declare('id',tq.product{a=tq.Integer,b=tq.String},{inverse=true})
 local t=tq.catalog{schema=s.Keys,rows={{A=1,B='x'},{A=2,B='x'}}}
 t.A=k.id.a;t.B=k.id.b
-dwh.KEYS=t;k:from{dwh.KEYS}
+dwh.KEYS=t;k:require_storage{from = {dwh.KEYS}}
 local out=D:with_namespace(tq.file_namespace('output'))
 out.id=d.id
 out.named=tq.tuple{amount=d.id,buyer=d.name}

@@ -10,6 +10,7 @@ use crate::semantic_plan::{
 use crate::storage::ReadCells;
 use cell_operation::{Method, Operation};
 use std::collections::BTreeMap;
+mod lag;
 pub(crate) mod row_key;
 pub(crate) use row_key::infer_row_key;
 pub(super) const BINDINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("bindings");
@@ -108,6 +109,7 @@ mod tests {
                             row: None,
                             slots: None,
                             optional: false,
+                            max_lag: None,
                             scope: Default::default(),
                             storage: Storage::Table {
                                 database: "db".into(),
@@ -193,6 +195,7 @@ mod tests {
                 row: None,
                 slots: None,
                 optional: false,
+                max_lag: None,
                 scope: Default::default(),
                 storage: Storage::Table {
                     database: "db".into(),
@@ -217,6 +220,7 @@ mod tests {
         let Contract::Representation(ref mut source) = binding.contract else {
             unreachable!()
         };
+        source.max_lag = Some(900);
         source.storage = Storage::Table {
             database: "db".into(),
             table: "second".into(),
@@ -234,11 +238,16 @@ mod tests {
         assert_eq!(store.stats().cells_created, before);
         let loaded = store.physical_binding("source").unwrap().unwrap();
         assert!(
-            matches!(loaded.contract,Contract::Representation(Representation{storage:Storage::Table{table,..},..}) if table=="second")
+            matches!(loaded.contract, Contract::Representation(Representation {
+                max_lag: Some(900),
+                storage: Storage::Table { table, .. },
+                ..
+            }) if table == "second")
         );
         let Contract::Representation(ref mut source) = binding.contract else {
             unreachable!()
         };
+        source.max_lag = None;
         source.storage = Storage::Finite {
             rows: vec![BTreeMap::from([
                 ("id".into(), Datum::Integer(0)),
@@ -346,6 +355,9 @@ pub(crate) struct Representation {
     /// joined on the left, a missing row reads as NULL columns.
     #[serde(default)]
     pub optional: bool,
+    /// Declared end-to-end delay, in seconds. None gives no guarantee.
+    #[serde(default)]
+    pub max_lag: Option<u64>,
     pub scope: crate::scope::FileScope,
     pub storage: Storage,
     /// `(namespace, name)` of the table object, `namespace.name`.
@@ -358,8 +370,28 @@ pub(crate) struct Representation {
     #[serde(default)]
     pub row_inverse: Vec<BindingCell>,
 }
+/// A requirement checks one proof. Only automatic records serve reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum RecoveryRole {
+    Automatic,
+    Required {
+        explicit: bool,
+        max_lag: Option<u64>,
+    },
+}
+
+impl RecoveryRole {
+    pub(crate) fn max_lag(self) -> Option<u64> {
+        match self {
+            Self::Automatic => None,
+            Self::Required { max_lag, .. } => max_lag,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Recovery {
+    pub role: RecoveryRole,
     pub target: BindingCell,
     pub target_selection: BindingCell,
     pub target_view: crate::scope::FileScope,
@@ -385,12 +417,12 @@ pub(crate) struct Recovery {
     pub discriminator: Option<RecoveryDiscriminator>,
     /// Selected tables: `namespace.name` to the binding key.
     pub sources: BTreeMap<String, String>,
-    /// The table objects `from` names, resolved through the name graph:
+    /// The table objects of this declaration, resolved through the name graph:
     /// a table published later or elsewhere reaches the recovery by Name.
     #[serde(default)]
     pub tables: Vec<CellNameKey>,
     /// Rule 4: for each inverse key a derived field needs, its recovery
-    /// through the `from` of the referenced set (semantics §5.4.1).
+    /// through a published implementation of the referenced set (§5.4.1).
     #[serde(default)]
     pub lookups: Vec<KeyLookup>,
     /// Every binding of every table of the record by its formula (semantics
@@ -505,14 +537,14 @@ pub(crate) struct RecoveryDiscriminator {
 }
 
 /// The implementation of an inverse key `key` (a declared metric) through
-/// the `from` of its set: the identity and the key read from its tables.
+/// an automatic record of its set: the identity and the key read from its tables.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct KeyLookup {
     pub key: CellId,
     /// The referenced set.
     pub table: String,
     pub recovery: Recovery,
-    /// The `from` declaration of the referenced set.
+    /// The automatic declaration of the referenced set.
     #[serde(default)]
     pub declaration: Option<CellNameKey>,
 }
@@ -526,6 +558,10 @@ pub(crate) struct FactProjection {
 }
 
 impl Recovery {
+    pub(crate) fn is_automatic(&self) -> bool {
+        self.role == RecoveryRole::Automatic
+    }
+
     pub(crate) fn is_fact_value(&self) -> bool {
         !self.fact_value.is_empty()
     }
@@ -604,15 +640,10 @@ pub(crate) struct FieldDerivation {
 
 impl Recovery {
     pub(crate) fn name(&self, binding: &str) -> CellNameKey {
-        // Every usable recovery has all of its inputs selected. Indexing by
-        // just one of them therefore finds it without duplicating declarations.
-        let source = self
-            .sources
-            .values()
-            .min()
-            .expect("nonempty recovery sources");
+        // The declaration survives edits to its candidate tables, including
+        // the interval before the first matching table is published.
         CellNameKey::Project(ProjectName::Recovery {
-            source: source.clone(),
+            source: binding.into(),
             binding: binding.into(),
         })
     }
@@ -622,84 +653,20 @@ impl Recovery {
     }
 }
 
-const MISSING_INVERSE_IMPLEMENTATION: &str =
-    "inverse lookup needs an explicitly selected physical implementation";
-
 #[derive(Default)]
 pub(crate) struct RecoveryCheck {
     pub(crate) dependencies: BTreeSet<String>,
-    pub(crate) ambiguities: Vec<crate::CoreError>,
 }
 
-pub(crate) struct InverseBinding {
-    pub binding: String,
-    pub recovery: Recovery,
-    /// The first recipe of the key: it names the request in the cycle check.
-    pub request: CellId,
-    /// What every recipe of the key reads: each read that stores the key,
-    /// its recipe of the key and of the identity.
-    pub cells: Vec<CellId>,
-}
-
-impl Store {
-    /// The inverse implementation of the key field `key` of a recovery:
-    /// every read that recovers the key, with its identity.
-    fn inverse_binding(&self, binding: String, recovery: &Recovery, key: &str) -> Result<InverseBinding> {
-        let mut cells = Vec::new();
-        let mut request = None;
-        for read in &recovery.reads {
-            let decoded = self.recovery_fields(read)?;
-            let Some(metric) = decoded.get(key) else { continue };
-            let identity = decoded
-                .get(&recovery.identity)
-                .ok_or("recovery lost its identity field")?;
-            request.get_or_insert(*metric);
-            cells.extend([read.population.cell(self)?, *metric, *identity]);
-        }
-        Ok(InverseBinding {
-            binding,
-            recovery: recovery.clone(),
-            request: request.ok_or("recovery lost its inverse key field")?,
-            cells,
-        })
-    }
-}
-
-/// A lookup a derived field needs from another implementation:
-/// `Metric:inverse(key)`, decoded by the implementation of the key.
+/// A lookup needed by a derived field, decoded through the target's key.
 struct KeyRead(CellId);
 
-fn ambiguous_implementations(
-    binding: &str,
-    selected: Vec<InverseBinding>,
-    message: String,
-) -> crate::CoreError {
-    crate::error::SemanticError::new(
-        crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation {
-            binding: binding.into(),
-            candidates: selected
-                .into_iter()
-                .map(|implementation| implementation.binding)
-                .collect(),
-        },
-        message,
-    )
-    .into()
+struct InverseBinding<'a> {
+    binding: &'a str,
+    recovery: &'a Recovery,
+    cells: Vec<CellId>,
 }
 
-pub(crate) fn inverse_ambiguity(error: &crate::CoreError) -> Option<(&str, &BTreeSet<String>)> {
-    use crate::error::SemanticErrorKind::AmbiguousPhysicalImplementation;
-    match error {
-        crate::CoreError::Semantic(error) => match &error.kind {
-            AmbiguousPhysicalImplementation {
-                binding,
-                candidates,
-            } => Some((binding, candidates)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
 impl Store {
     /// Whether the recovered value `cell` fits the promised type when only
     /// the nulls its recovery adds are ignored: a lookup by a stored key
@@ -836,6 +803,8 @@ pub(crate) enum BindingKind {
     Table,
     Catalog,
     Recovery,
+    /// A static proof has a binding and diagnostics but supplies no SQL reads.
+    Requirement,
 }
 
 impl Contract {
@@ -849,7 +818,8 @@ impl Contract {
                 storage: Storage::Finite { .. },
                 ..
             }) => BindingKind::Catalog,
-            Self::Recovery(_) => BindingKind::Recovery,
+            Self::Recovery(recovery) if recovery.is_automatic() => BindingKind::Recovery,
+            Self::Recovery(_) => BindingKind::Requirement,
         }
     }
 }
@@ -1070,18 +1040,22 @@ impl Store {
     }
 
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
+        Ok(self.map_physical_binding(key, Clone::clone))
+    }
+
+    // A freshness check needs only metadata. Avoid cloning table contents.
+    fn map_physical_binding<T>(&self, key: &str, read: impl FnOnce(&PhysicalBinding) -> T) -> Option<T> {
         if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
             reads.binding(key);
         }
         if let Some(binding) = self.draft_physical_binding(key) {
-            return Ok(binding);
+            return binding.as_ref().map(read);
         }
-        Ok(self
-            .revision_index
+        self.revision_index
             .borrow()
             .physical
             .get(key)
-            .map(|row| row.binding.clone()))
+            .map(|row| read(&row.binding))
     }
     pub(crate) fn published_bindings(
         &self,
@@ -1220,134 +1194,99 @@ impl Store {
         }
     }
 
-    /// A current, not retiring binding. A recovery binding exists only while
-    /// its last validation passed: a rejected one is deleted, so a selected
-    /// implementation is valid.
-    pub(crate) fn physical_is_declared(&self, binding: &str) -> Result<bool> {
-        let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
-        Ok(self.cell_get_name(&key)?.is_some_and(|candidate| {
-            !self.cell_declaration_retiring(candidate.metadata.owner(), &key)
-        }))
-    }
-
-    /// A selected source must still be declared; an invalid one reports its cause.
-    fn physical_require_source(&self, binding: &str) -> Result<()> {
-        let key = CellNameKey::Project(ProjectName::Binding(binding.into()));
-        let Some(candidate) = self
-            .cell_get_name(&key)?
-            .filter(|candidate| !self.cell_declaration_retiring(candidate.metadata.owner(), &key))
-        else {
-            return Err("selected physical source no longer exists".into());
-        };
-        if let Value::Error(cause) = self.require_result(&candidate.cell)?.value {
-            return Err(cause.into());
+    /// A declaration can list competing tables. Check the tables of the
+    /// derived reads, or the entire list for an explicit requirement.
+    fn require_sources(&self, recovery: &Recovery, max_lag: Option<u64>) -> Result<()> {
+        if recovery.enumerators().next().is_none() {
+            return Err("recovery needs a complete enumeration of the set".into());
+        }
+        let explicit = matches!(recovery.role, RecoveryRole::Required { explicit: true, .. });
+        let mut used = recovery.reads.iter()
+            .filter(|read| read.kind != ReadKind::Partition)
+            .map(|read| read.binding.as_str())
+            .chain(recovery.parts.iter().map(|part| part.binding.as_str()))
+            .collect::<BTreeSet<_>>();
+        for (table, binding) in &recovery.sources {
+            if !used.remove(binding.as_str()) && !explicit {
+                continue;
+            }
+            let Some((_, candidate)) = self.physical_name(binding)? else {
+                return Err(format!("physical source {table} is no longer published").into());
+            };
+            if let Value::Error(cause) = self.require_result(&candidate.cell)?.value {
+                return Err(cause.into());
+            }
+            if !self.source_meets_lag(binding, max_lag) {
+                return Err(match max_lag {
+                    Some(limit) => format!("physical source {table} does not meet max_lag {limit}s"),
+                    None => format!("physical source {table} is not a published table"),
+                }.into());
+            }
+        }
+        if !used.is_empty() {
+            return Err("recovery reads a table outside its implementation".into());
         }
         Ok(())
     }
 
-    fn physical_inverse_among(
+    /// The declaration pass has already derived the compatible tables and
+    /// identity for this key. Check that very proof, including its inputs,
+    /// without looking for a substitute among requirements on the same set.
+    fn inverse_binding<'a>(
         &self,
-        binding: &str,
-        scope: &Recovery,
+        scope: &'a Recovery,
         function: &CellId,
-        available: impl Fn(&str) -> Result<bool>,
-    ) -> Result<InverseBinding> {
-        let mut selected =
-            self.physical_implementations(binding, scope, function, true, available)?;
-        match selected.len() {
-            0 => Err(MISSING_INVERSE_IMPLEMENTATION.into()),
-            1 => Ok(selected.pop().expect("one implementation")),
-            _ => Err(ambiguous_implementations(
-                binding,
-                selected,
-                "ambiguous physical implementations for inverse lookup".into(),
-            )),
-        }
-    }
-
-    /// Recoveries that decode `function` for its exact domain from sources
-    /// selected by `scope`.
-    fn physical_implementations(
-        &self,
-        binding: &str,
-        scope: &Recovery,
-        function: &CellId,
-        invertible: bool,
-        available: impl Fn(&str) -> Result<bool>,
-    ) -> Result<Vec<InverseBinding>> {
+        max_lag: Option<u64>,
+        available: &impl Fn(&str) -> Result<bool>,
+    ) -> Result<InverseBinding<'a>> {
         let mut fetch = self.fetch();
         let domain = Domain::metric_cell(function, &mut fetch)?
             .ok_or("inverse lookup requires a metric domain")?;
-        // Keep the original receiver's exact domain through aliases.
-        let metric = Self::declared_key(function, invertible, |id| fetch.read(id))?;
-
-        // Rule 4: the selected table that stores the key, fixed when the
-        // recovery was derived.
-        for (index, lookup) in scope.lookups.iter().enumerate() {
-            if lookup.key != metric {
+        let metric = Self::declared_key(function, true, |id| fetch.read(id))?;
+        for lookup in &scope.lookups {
+            let recovery = &lookup.recovery;
+            if lookup.key != metric || !recovery.is_automatic() {
                 continue;
             }
-            let Some(candidate) =
-                self.cell_dimension_domain(&lookup.recovery.target.cell(self)?)?
+            let Some(name @ CellNameKey::Project(ProjectName::Recovery { binding, .. })) =
+                lookup.declaration.as_ref()
             else {
                 continue;
             };
-            if !domain.equivalent(&candidate)? {
+            let Some(entry) = self.cell_get_name(name)? else {
                 continue;
-            }
-            let target = columns(self, &lookup.recovery.target_selection.cell(self)?)?;
-            let (key, _) = target
-                .iter()
-                .find(|(_, cell)| *cell == metric)
-                .ok_or("recovery lost its inverse key field")?;
-            return Ok(vec![self.inverse_binding(
-                format!("{binding}:lookup:{index}"),
-                &lookup.recovery,
-                key,
-            )?]);
-        }
-        let sources = scope.sources.values().collect::<BTreeSet<_>>();
-        let mut candidates = vec![(binding.into(), scope.clone())];
-        for source in sources {
-            for (name, entry) in self.recovery_names(source)? {
-                let CellNameKey::Project(ProjectName::Recovery {
-                    binding: candidate, ..
-                }) = &name
-                else {
-                    continue;
-                };
-                if candidate != binding
-                    && !self.cell_declaration_retiring(entry.metadata.owner(), &name)
-                    && available(candidate)?
-                {
-                    candidates.push((candidate.clone(), self.recovery_recipe(&entry.cell)?));
-                }
-            }
-        }
-        let mut selected = Vec::new();
-        for (key, recovery) in candidates {
-            if !recovery
-                .sources
-                .values()
-                .all(|read| scope.sources.values().any(|selected| selected == read))
-            {
+            };
+            let declaration = self.require_cell(&entry.cell)?;
+            if !available(binding)? || !matches!(
+                &declaration.formula.operation,
+                Operation::ImplementationRecovery { binding: key, recovery }
+                    if key == binding && recovery.is_automatic()
+            ) {
                 continue;
             }
             let Some(candidate) = self.cell_dimension_domain(&recovery.target.cell(self)?)? else {
                 continue;
             };
-            if !domain.equivalent(&candidate)? {
+            if !domain.equivalent(&candidate)? && !candidate.covers(&domain)? {
                 continue;
             }
+            self.require_sources(recovery, max_lag)?;
             let target = columns(self, &recovery.target_selection.cell(self)?)?;
-            if !target.iter().any(|(_, cell)| cell == &metric) || recovery.is_fact_value() {
-                continue;
+            let (field, _) = target.iter().find(|(_, cell)| *cell == metric)
+                .ok_or("recovery lost its inverse key field")?;
+            let mut cells = Vec::new();
+            for read in &recovery.reads {
+                let decoded = self.recovery_fields(read)?;
+                let Some(key) = decoded.get(field) else { continue };
+                let identity = decoded.get(&recovery.identity)
+                    .ok_or("recovery lost its identity field")?;
+                cells.extend([read.population.cell(self)?, *key, *identity]);
             }
-            for (key_field, _) in target.iter().filter(|(_, cell)| cell == &metric) {
-                selected.push(self.inverse_binding(key.to_owned(), &recovery, key_field)?);
+            if !cells.is_empty() {
+                return Ok(InverseBinding { binding, recovery, cells });
             }
         }
-        Ok(selected)
+        Err("inverse lookup needs a published implementation of the referenced key".into())
     }
 
     /// The inverse keys (`Metric:inverse(...)` functions) an implementation
@@ -1410,7 +1349,7 @@ impl Store {
             match formula.operation {
                 Operation::ImplementationRead(key) => {
                     if !scope.sources.values().any(|source| source == &key) {
-                        return Err("recovery reads a table that its from does not select".into());
+                        return Err("recovery reads a table outside its implementation".into());
                     }
                 }
                 Operation::ImplementationColumn(_) => {
@@ -1460,49 +1399,50 @@ impl Store {
 
     fn physical_validate_lookups(
         &self,
-        binding: &str,
         scope: &Recovery,
         lookups: Vec<KeyRead>,
+        max_lag: Option<u64>,
         available: &impl Fn(&str) -> Result<bool>,
         active: &mut BTreeSet<(String, CellId)>,
         validated: &mut BTreeSet<(String, CellId)>,
     ) -> Result<RecoveryCheck> {
         let mut check = RecoveryCheck::default();
         for KeyRead(function) in lookups {
-            let selected = self.physical_inverse_among(binding, scope, &function, available);
-            let selected = match selected {
-                Err(error) if inverse_ambiguity(&error).is_some() => {
-                    check.ambiguities.push(error);
-                    continue;
+            crate::interrupt::check()?;
+            let selected = match self.inverse_binding(scope, &function, max_lag, available) {
+                Ok(selected) => selected,
+                Err(error) if error.invalidates_command() => return Err(error),
+                Err(error) => {
+                    // Name the missing premise at its use site, only on a failure.
+                    for field in scope.reads.iter().flat_map(|read| &read.fields) {
+                        let Some(cell) = &field.cell else { continue };
+                        if self.inverse_functions(&cell.cell(self)?)?.contains(&function) {
+                            return Err(format!("{}: {error}", field.subject).into());
+                        }
+                    }
+                    return Err(error);
                 }
-                result => result?,
             };
-            if selected.binding != binding {
-                check.dependencies.insert(selected.binding.clone());
-            }
-            let request = (selected.binding.clone(), selected.request);
+            check.dependencies.insert(selected.binding.to_owned());
+            let request = (selected.binding.to_owned(), function);
             if validated.contains(&request) {
                 continue;
             }
             if !active.insert(request.clone()) {
                 return Err("cycle in physical implementation without a terminal read".into());
             }
-            let lookups =
-                self.physical_recovery_lookups(&selected.recovery, selected.cells.clone())?;
-            let result = self.physical_validate_lookups(
-                &selected.binding,
-                &selected.recovery,
+            let lookups = self.physical_recovery_lookups(selected.recovery, selected.cells)?;
+            let nested = self.physical_validate_lookups(
+                selected.recovery,
                 lookups,
+                max_lag,
                 available,
                 active,
                 validated,
-            );
+            )?;
             active.remove(&request);
-            let nested = result?;
-            if nested.ambiguities.is_empty() {
-                validated.insert(request);
-            }
-            check.ambiguities.extend(nested.ambiguities);
+            validated.insert(request);
+            check.dependencies.extend(nested.dependencies);
         }
         Ok(check)
     }
@@ -1531,67 +1471,26 @@ impl Store {
         Ok(fields)
     }
 
-    /// A derived reference names its field and the missing lookup premise
-    /// (reverse-sources.md, «Восстановление: выведенная и ручная форма»).
-    fn physical_validate_derived(
-        &self,
-        binding: &str,
-        recovery: &Recovery,
-        available: &impl Fn(&str) -> Result<bool>,
-    ) -> Result<()> {
-        for field in recovery.reads.iter().flat_map(|read| &read.fields) {
-            let Some(cell) = field.cell.as_ref().filter(|_| !field.keys.is_empty()) else {
-                continue;
-            };
-            let lookups = self.physical_recovery_lookups(recovery, vec![cell.cell(self)?])?;
-            let error = match self.physical_validate_lookups(
-                binding,
-                recovery,
-                lookups,
-                available,
-                &mut BTreeSet::new(),
-                &mut BTreeSet::new(),
-            ) {
-                Err(error)
-                    if !error.invalidates_command() && inverse_ambiguity(&error).is_none() =>
-                {
-                    error
-                }
-                Err(error) if error.invalidates_command() => return Err(error),
-                _ => continue,
-            };
-            let premise = match error.to_string().as_str() {
-                MISSING_INVERSE_IMPLEMENTATION => format!(
-                    "нет физической реализации {} среди выбранных источников",
-                    field.keys.join(", ")
-                ),
-                other => other.to_owned(),
-            };
-            return Err(format!("{}: {premise}", field.subject).into());
-        }
-        Ok(())
-    }
-
     pub(crate) fn physical_validate_recovery_inputs(&self, recovery: &Recovery) -> Result<()> {
-        for source in recovery.sources.values() {
-            self.physical_require_source(source)?;
-        }
-        self.physical_recovery_lookups(recovery, self.recovery_cells(recovery)?)?;
-        Ok(())
+        self.require_sources(recovery, recovery.role.max_lag())
     }
 
     pub(crate) fn physical_validate_recovery(
         &self,
-        binding: &str,
+        _binding: &str,
         recovery: &Recovery,
         available: impl Fn(&str) -> Result<bool>,
     ) -> Result<RecoveryCheck> {
-        self.physical_validate_derived(binding, recovery, &available)?;
         let functions = self.physical_recovery_lookups(recovery, self.recovery_cells(recovery)?)?;
+        // A query can read an independent field even if another field needs
+        // a key with no implementation. Only a requirement promises all fields.
+        if recovery.is_automatic() {
+            return Ok(RecoveryCheck::default());
+        }
         self.physical_validate_lookups(
-            binding,
             recovery,
             functions,
+            recovery.role.max_lag(),
             &available,
             &mut BTreeSet::new(),
             &mut BTreeSet::new(),
@@ -1617,31 +1516,82 @@ impl Store {
         let reads = recovery
             .reads
             .iter()
-            .map(|read| self.recovery_fields(read))
+            .map(|read| Ok((read.kind, self.recovery_fields(read)?)))
             .collect::<Result<Vec<_>>>()?;
         for (name, cell) in target {
             let recipes = reads
                 .iter()
-                .filter_map(|fields| fields.get(&name).copied())
+                .filter_map(|(kind, fields)| Some((*kind, fields.get(&name)?)))
                 .collect::<Vec<_>>();
             if recipes.is_empty() {
+                if recovery.is_automatic() && name != recovery.identity {
+                    continue;
+                }
                 return Err(format!("recovery is missing promised property {name}").into());
             }
             // The fact of a union of bases, recovered through its branch keys.
             if matches!(self.require_result(&cell)?.value, Value::Set { .. }) {
                 continue;
             }
-            for source in &recipes {
-                self.validate_recipe_type(recovery, &name, &cell, source)?;
+            for (kind, source) in recipes {
+                self.validate_recipe_type(recovery, &name, &cell, kind, source)?;
             }
         }
         Ok(())
     }
 
+    /// derive_partition proves coverage and constructs one outer CASE arm per
+    /// part. Only its final NULL is unreachable. Each arm still has to meet
+    /// the promise, including any nested CASE or tuple.
+    fn trusted_partition(
+        &self,
+        source: &CellId,
+        parts: usize,
+        target: &Type,
+        null: &Type,
+    ) -> Result<bool> {
+        let source = self.require_cell(source)?;
+        let [_, arms @ .., CellInput::Cell(default)] = source.formula.inputs.as_slice() else {
+            return Ok(false);
+        };
+        if !matches!(source.formula.operation, Operation::Case)
+            || parts == 0
+            || arms.len() != 2 * parts
+            || !matches!(
+                self.require_cell(default)?.formula.operation,
+                Operation::Literal(Datum::Null)
+            )
+        {
+            return Ok(false);
+        }
+        for arm in arms.chunks_exact(2) {
+            let CellInput::Cell(value) = &arm[1] else {
+                return Ok(false);
+            };
+            let valid = match &self.require_cell(value)?.result.r#type {
+                StaticType::Literal(dtype) => dtype.subtype(target)?,
+                _ => self.trusted_recovered(value, target, null, 0)?,
+            };
+            if !valid {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Every recipe recovers a value of the promised property's type.
-    fn validate_recipe_type(&self, recovery: &Recovery, name: &str, cell: &CellId, source: &CellId) -> Result<()> {
+    fn validate_recipe_type(
+        &self,
+        recovery: &Recovery,
+        name: &str,
+        cell: &CellId,
+        kind: ReadKind,
+        source: &CellId,
+    ) -> Result<()> {
         let (target, actual) = (self.require_result(cell)?, self.require_result(source)?);
-        let (StaticType::Metric(target), StaticType::Metric(actual)) = (target.r#type, actual.r#type) else {
+        let (StaticType::Metric(target), StaticType::Metric(actual)) =
+            (target.r#type, actual.r#type)
+        else {
             // A failed column definition reports its own cause.
             for value in [target.value, actual.value] {
                 if let Value::Error(cause) = value {
@@ -1654,7 +1604,13 @@ impl Store {
         // the trusted contract (reverse-sources.md «Ключ, образ и
         // показ»): the lookup's null does not widen the property type.
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-        if !self.trusted_recovered(source, &target.result, &null, 0)? {
+        let valid = if kind == ReadKind::Partition {
+            actual.result.subtype(&target.result)?
+                || self.trusted_partition(source, recovery.parts.len(), &target.result, &null)?
+        } else {
+            self.trusted_recovered(source, &target.result, &null, 0)?
+        };
+        if !valid {
             let subject = recovery
                 .recipes(name)
                 .next()

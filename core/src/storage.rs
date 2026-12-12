@@ -109,9 +109,9 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 76; // Recovery records hold every read, recipe and stored formula.
+const SCHEMA_VERSION: u32 = 77; // Persist materialization lag and independent storage requirements.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 56; // CASE and filters share predicate implications and conditional read types.
+pub(crate) const SEMANTICS_VERSION: u32 = 57; // Published materializations participate in recovery automatically.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -189,6 +189,7 @@ pub(crate) struct Store {
     revision_index: RefCell<RevisionIndex>,
     name_revisions: RefCell<NameRevisions>,
     plan_reads: RefCell<Option<cells::manifest::Reads>>,
+    pub(crate) query_recoveries: RefCell<Option<crate::sql::planner::QueryRecoveries>>,
     name_draft: RefCell<Option<cells::NameDraft>>,
     // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
@@ -199,6 +200,8 @@ pub(crate) struct Store {
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
     read_only: bool,
+    /// Request-local maximum lag in seconds, set only on compile readers.
+    pub(crate) query_max_lag: Option<u64>,
     pub(crate) plans: std::sync::Arc<crate::sql::planner::Plans>,
     pub(crate) publication: Option<std::sync::Arc<()>>,
     pub(crate) cache_epoch: std::cell::Cell<u64>,
@@ -301,7 +304,7 @@ impl Store {
             .map_err(|e| crate::CoreError::Storage(format!("{}: {e}", path.display())))
     }
     fn new_owner(database: Database) -> Result<Rc<Self>> {
-        let store = Self::state(std::sync::Arc::new(database), None);
+        let store = Self::state(std::sync::Arc::new(database), None, None);
         store.begin()?;
         store.initialize_schema()?;
         store.load_cells()?;
@@ -339,7 +342,13 @@ impl Store {
         })
     }
     pub(crate) fn reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        let store = Self::state(model.database.clone(), Some(model));
+        Self::reader_with_lag(model, None)
+    }
+    pub(crate) fn reader_with_lag(
+        model: &crate::PublishedModel,
+        query_max_lag: Option<u64>,
+    ) -> Result<Rc<Self>> {
+        let store = Self::state(model.database.clone(), Some(model), query_max_lag);
         *store.configuration.borrow_mut() = model.configuration.clone();
         *store.read_transaction.borrow_mut() = Some(ReadTransaction(model.snapshot.clone()));
         *store.graph.borrow_mut() = model.cells.clone();
@@ -354,7 +363,7 @@ impl Store {
             .as_ref()
             .ok_or("database closed")?
             .clone();
-        let store = Self::state(database, None);
+        let store = Self::state(database, None, None);
         if let Some((graph, index)) = self.graph_at_begin.borrow().as_ref() {
             *store.graph.borrow_mut() = graph.clone();
             *store.revision_index.borrow_mut() = index.clone();
@@ -367,13 +376,18 @@ impl Store {
         *store.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
         Ok(store)
     }
-    fn state(database: std::sync::Arc<Database>, reader: Option<&crate::PublishedModel>) -> Rc<Self> {
+    fn state(
+        database: std::sync::Arc<Database>,
+        reader: Option<&crate::PublishedModel>,
+        query_max_lag: Option<u64>,
+    ) -> Rc<Self> {
         let store = Rc::new(Self {
             graph: Default::default(),
             graph_at_begin: Default::default(),
             revision_index: Default::default(),
             name_revisions: Default::default(),
             plan_reads: Default::default(),
+            query_recoveries: Default::default(),
             name_draft: Default::default(),
             cell_garbage: Default::default(),
             saved_name_owner: Default::default(),
@@ -382,6 +396,7 @@ impl Store {
             explicit_inputs: RefCell::new(None),
             database: RefCell::new(Some(database)),
             read_only: reader.is_some(),
+            query_max_lag,
             plans: reader.map(|model| model.plans.clone()).unwrap_or_default(),
             publication: reader.map(|model| model.publication.clone()),
             cache_epoch: Default::default(),

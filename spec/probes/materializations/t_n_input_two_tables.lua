@@ -24,7 +24,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MT_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -38,7 +38,7 @@ r.ID = Report.id
 r.DAY = Report.day
 r.COUNTRY = Report.country
 w.REPORT = r
-Report:from{w.REPORT}
+Report:require_storage{from = {w.REPORT}}
 -- The daily image: groups of deals by (day, country); a tuple with a null
 -- country is a fact.
 local key = tq.tuple{day = Deal.day, country = Deal.country}
@@ -66,14 +66,14 @@ end
 local at = tq.tuple{day = Report.day, country = Report.country}
 local revenue = Deal.amount:sum{by = key}
 w.DAILY = daily("MT_DAILY", {REVENUE = "revenue", DEALS = "deals"})
-n.Daily:from{w.DAILY}
+n.Daily:require_storage{from = {w.DAILY}}
 local x = n.Deal:materialized_as{database = "fixture", table = "MT_DEALS_WIDE"}
 x.ID = Deal.id
 x.AMOUNT = Deal.amount
 x.DAY = Deal.day
 x.COUNTRY = Deal.country
 w.DEALS_WIDE = x
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 -- Deals have two tables; the stage is read from DAILY, so neither is read
 -- for it: the key of each deal is read from DEALS (first by name).
 local o = n.Deal:with_namespace(O)

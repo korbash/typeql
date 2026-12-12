@@ -16,7 +16,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.A_CATALOG, w.USERS}
+User:require_storage{from = {w.A_CATALOG, w.USERS}}
 local o = n.User:with_namespace(O)
 o.id = User.id
 o.country = User.country

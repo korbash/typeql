@@ -16,5 +16,5 @@ local f = F:with_namespace(s)
 local t2 = F:materialized_as{database = "db", table = "E2"}
 t2.ID = f.id; t2.LABEL = f.label; t2.AMOUNT = f.amount; t2.FLAG = f.flag
 dwh.E2 = t2
-e:from{dwh.E2}
+e:require_storage{from = {dwh.E2}}
 return s.E

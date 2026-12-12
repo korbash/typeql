@@ -23,13 +23,13 @@ m.ID = User.id
 m.UID = User.uid
 m.NAME = User.name
 w.USER_NAMES = m
-User:from{w.USERS, w.USER_NAMES}
+User:require_storage{from = {w.USERS, w.USER_NAMES}}
 local a = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 a.ID = Deal.id
 a.AMOUNT = Deal.amount
 a.BUYER_ID = Deal.buyer.id
 w.DEALS = a
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 n.Probe = tq.dimension()
 local Probe = n.Probe:with_namespace(n)
 Probe:declare("pid", tq.Integer, {inverse = true})
@@ -38,7 +38,7 @@ local p = tq.catalog{schema = n.Probe, rows = {{PID = 1, K = "u1"}, {PID = 2, K 
 p.PID = Probe.pid
 p.K = Probe.k
 w.PROBES = p
-Probe:from{w.PROBES}
+Probe:require_storage{from = {w.PROBES}}
 local o = n.Probe:with_namespace(O)
 o.k = Probe.k
 o.name = User.uid:inverse(Probe.k).name

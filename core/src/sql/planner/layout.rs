@@ -413,11 +413,19 @@ impl Planner<'_> {
 
     fn intern_type_layout(&mut self, dtype: &Type) -> Result<usize> {
         if let Some(&known) = self.type_slots.get(dtype) {
-            return Ok(known);
+            return known.ok_or_else(super::recoveries::cyclic_recovery);
         }
-        let layout = Arc::new(self.type_layout(dtype)?);
-        let index = self.intern_layout(layout);
-        self.type_slots.insert(dtype.clone(), index);
+        // A selected key can itself contain a reference to this type.
+        self.type_slots.insert(dtype.clone(), None);
+        let layout = match self.type_layout(dtype) {
+            Ok(layout) => layout,
+            Err(error) => {
+                self.type_slots.remove(dtype);
+                return Err(error);
+            }
+        };
+        let index = self.intern_layout(Arc::new(layout));
+        self.type_slots.insert(dtype.clone(), Some(index));
         Ok(index)
     }
 
@@ -1377,6 +1385,87 @@ pub(super) fn constant(value: &Sql) -> bool {
     let mut columns = 0;
     value.visit_columns(&mut |_| columns += 1);
     columns == 0 && !value.reads_lookup()
+}
+
+#[test]
+fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(), crate::CoreError> {
+    use super::{Failure, QueryRecoveries};
+    use crate::semantic_plan::{evaluation::Evaluator, identity::{MetricDeclKey, NominalDeclKey}};
+    use crate::storage::{
+        bindings::{Contract, ReadKind, Recovery, RecoveryRead, RecoveryRole},
+        cell_operation::{Operation, SetRecipe},
+        CellFormula, CellId, CellInput, NameOwner, Store,
+    };
+
+    let store = Store::memory()?;
+    let mut evaluator = Evaluator::new(&store.sdk_types())?;
+    let mut save = |operation, inputs| {
+        let formula = CellFormula { operation, inputs };
+        let result = evaluator.evaluate(&formula, store.fetch())?;
+        store.save_cell(formula, result)
+    };
+    let nominal = |name: &str| NominalDeclKey { namespace: "demo".into(), name: name.into() };
+    let a = save(Operation::Dimension { declaration: nominal("A") }, vec![])?;
+    let b = save(Operation::Dimension { declaration: nominal("B") }, vec![])?;
+    let number = save(Operation::Set(SetRecipe::Base(BaseIdentity::Builtin(BuiltinKind::Number))), vec![])?;
+    let mut publish = |group: &str, target: CellId, key: CellId| -> std::result::Result<(), crate::CoreError> {
+        let owner = NameOwner::from_module("demo");
+        let metric = save(
+            Operation::SourceField {
+                key: MetricDeclKey { namespace: "demo".into(), name: group.into(), domain: target },
+                unique: true,
+                fixture_identity: false,
+            },
+            vec![CellInput::Cell(target), CellInput::Cell(key)],
+        )?;
+        let columns = save(Operation::Composition(vec![group.into()]), vec![CellInput::Cell(metric)])?;
+        let slot = store.physical_input(group, "target", target, owner.clone())?;
+        let selection = store.physical_input(group, "selection", columns, owner.clone())?;
+        store.stage_physical_binding(group, target, Contract::Recovery(Recovery {
+            role: RecoveryRole::Automatic, target: slot.clone(), target_selection: selection,
+            target_view: Default::default(), identity: group.into(), fact_value: vec![],
+            reads: vec![RecoveryRead {
+                source: group.into(), binding: group.into(), kind: ReadKind::Whole,
+                population: slot, fields: vec![],
+            }],
+            parts: vec![], discriminator: None, sources: Default::default(),
+            tables: vec![], lookups: vec![], stored: vec![],
+        }), owner, None)
+    };
+    publish("a_by_b", a, b)?;
+    publish("b_by_a", b, a)?;
+    let root = Type::Base(BaseIdentity::Declared(nominal("A")));
+    // Resolve A → B → A before the scalar alternative becomes available.
+    let mut attempts = 0;
+    let mut attempt = |_| {
+        attempts += 1;
+        let temporary = Default::default();
+        let formulas = Default::default();
+        let conditions = Default::default();
+        let decisions = Default::default();
+        let mut planner = super::planner(&store, &temporary, &formulas, &conditions, &decisions, None)?;
+        let result = planner.component_layout(&root);
+        assert!(planner.type_slots.values().all(Option::is_some));
+        let layout = result?;
+        let TypeLayout::Reference { key, .. } = layout.as_ref() else { panic!("expected A by B") };
+        let TypeLayout::Reference { key, .. } = key.as_ref() else { panic!("expected B by id") };
+        assert!(matches!(key.as_ref(), TypeLayout::Scalar { .. }));
+        // A successful retry must return a complete plan. This fixture
+        // only describes the identity layouts, so project one constant.
+        let query = super::Select::new(vec![Sql::int(1)]).query();
+        Ok(super::reuse::Plan {
+            relation: crate::sql::relation::normalize(&[], &query, &Default::default(), &[])?,
+            parameters: vec![],
+            result_columns: vec![],
+            materializations: vec![],
+        })
+    };
+    assert!(matches!(QueryRecoveries::plan(&store, &mut attempt),
+        Err(Failure::NoStorage { message, .. }) if message == "cyclic recovery through inverse keys"));
+    publish("b_by_id", b, number)?;
+    QueryRecoveries::plan(&store, attempt).map_err(Failure::into_error)?;
+    assert_eq!(attempts, 3);
+    Ok(())
 }
 
 #[cfg(test)]

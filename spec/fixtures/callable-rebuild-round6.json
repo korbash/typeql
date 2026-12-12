@@ -1,7 +1,7 @@
 {
   "a01_more_specific_appears": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "R/project": "tq.use(\"m\")\nlocal nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.x = nb.B.v\no.y = nb.Big.v\no.s = nb.Small.v\nreturn o\n"
@@ -21,7 +21,7 @@
   ],
   "a04_overlapping_appears": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
       "R/project": "tq.use(\"m\")\nlocal nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.y = nb.Big.v\nreturn o\n"
@@ -39,7 +39,7 @@
   ],
   "a10_include_alias": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\nlocal nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).q = D:with_namespace(nb).w + 1\n",
       "R/project": "tq.use(\"all\")\nlocal nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.x = nb.B.v\no.q = nb.B.q\nreturn o\n"
@@ -68,7 +68,7 @@
   ],
   "b03_image_prepared_fields": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/img": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal key = tq.tuple(B.w, B.w * 0)\nlocal K = key:image{\"wv\", \"z\"}\nK.c = nb.B:count{by = key}\nnb:with_fields_in(tq.namespace(\"m\")).Ws = K\n",
       "R/project": "tq.use(\"m\")\nreturn tq.namespace(\"nb\").Ws\n"
@@ -94,7 +94,7 @@
   ],
   "c01_big_filter_changes": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
@@ -115,7 +115,7 @@
   ],
   "c02_overlap_becomes_nested": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
       "P/m3": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Mid\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 5\n",
@@ -136,7 +136,7 @@
   ],
   "c03_alias_makes_equal": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
@@ -151,7 +151,7 @@
   ],
   "d02_chain_body_type_change": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/c2": "tq.use(\"m\")\nlocal nb = tq.namespace(\"nb\")\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v2 = nb.B.v + 1\n",
@@ -176,7 +176,7 @@
   ],
   "d04_chain_middle_specific": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/c2": "tq.use(\"m\")\nlocal nb = tq.namespace(\"nb\")\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v2 = nb.B.v + 1\n",
@@ -198,7 +198,7 @@
   ],
   "e03_mutual_two_namespaces": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/a": "tq.use(\"mb\")\nlocal nb = tq.namespace(\"nb\")\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"ma\")).a = nb.B:with_namespace(nb).w\n",
       "P/b": "tq.use(\"ma\")\nlocal nb = tq.namespace(\"nb\")\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"mb\")).b = nb.B.a + 1\n",
@@ -222,7 +222,7 @@
   ],
   "h02_use_namespace_empty_then_filled": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "R/project": "tq.use(\"m\")\nlocal nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.x = nb.B.v\no.y = nb.Big.v\nreturn o\n"
     },
@@ -243,7 +243,7 @@
   ],
   "c03a_alias_then_delete_holder": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
@@ -264,7 +264,7 @@
   ],
   "c03b_alias_then_move_holder": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
@@ -285,7 +285,7 @@
   ],
   "c03c_alias_then_body_change": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
@@ -306,7 +306,7 @@
   ],
   "c03d_domain_move_free_key": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/m2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
@@ -324,7 +324,7 @@
   ],
   "c03e_mover_sorts_first": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\n",
       "P/b2": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.Big\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 3\n",
@@ -345,7 +345,7 @@
   ],
   "c03f_same_module_park": [
     {
-      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\nd:from{n.T_B}\n",
+      "P/base": "local n = tq.namespace(\"nb\")\nn.B = tq.dimension()\nlocal d = n.B:with_namespace(n)\nd:declare(\"id\", tq.Integer, {inverse = true})\nd:declare(\"w\", tq.Integer)\nlocal t = tq.catalog{schema = n.B, rows = {{ID = 1, W = 5}, {ID = 2, W = 7}}}\nt.ID = d.id\nt.W = d.w\nn.T_B = t\n",
       "P/dom": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nnb.Big = nb.B:filter(B.w:gt(5))\nnb.Small = nb.B:filter(B.w:lte(5))\nnb.Mid = nb.B:filter(B.w:lt(7))\n",
       "P/m1": "local nb = tq.namespace(\"nb\")\nlocal B = nb.B:with_namespace(nb)\nlocal D = nb.B\nD:with_namespace(tq.namespace(\"m\")).v = D:with_namespace(nb).w * 2\nlocal D2 = nb.Big\nD2:with_namespace(tq.namespace(\"m\")).v = D2:with_namespace(nb).w * 3\n",
       "R/project": "tq.use(\"m\")\nlocal nb = tq.namespace(\"nb\")\nlocal o = nb.B:with_namespace(tq.file_namespace(\"e\"))\no.id = nb.B:with_namespace(nb).id\no.x = nb.B.v\no.y = nb.Big.v\no.i = nb.Mid.v\nreturn o\n"

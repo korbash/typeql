@@ -63,7 +63,7 @@ g.GIFT_CREATED = g.time
 g.CODE = tq.unused
 dwh.GIFTCARDS = g
 Purchase:with_namespace(schema:only{'id', 'user', 'time', 'total', 'status'})
-  :from{dwh.GAMEPASSES, dwh.FASTPASSES, dwh.SUPERPASSES, dwh.GIFTCARDS}
+  :require_storage{from = {dwh.GAMEPASSES, dwh.FASTPASSES, dwh.SUPERPASSES, dwh.GIFTCARDS}}
 
 local output = Purchase:with_namespace(tq.namespace('sql.robux.output'))
 output.identity_source = purchase.id.source

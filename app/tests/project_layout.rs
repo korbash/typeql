@@ -74,7 +74,6 @@ items.id=items.id
 items.label=items.label
 local tables=tq.namespace('inventory_tables')
 tables.ITEMS=items
-Item:from{tables.ITEMS}
 
 return Item
 "#,

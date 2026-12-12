@@ -14,7 +14,7 @@ Deal:declare("channel", tq.String | nil)
 local u = n.User:materialized_as{database = "fixture", table = "RB_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 -- A catalog has no physical rows.
 local c = tq.catalog{schema = n.User, rows = {{id = 1}}}
 local row = c:row{ID = tq.Integer}

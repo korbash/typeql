@@ -21,7 +21,7 @@ local function actor(name, rows)
   local view = dimension:with_namespace(schema)
   view:declare('id', tq.Integer, {inverse=true})
   local source = fixture.rows(dimension, view, tables, name, rows or {{id=42}}, {{'id'}})
-  view:from{source}
+  view:require_storage{from = {source}}
   return dimension, view, source
 end
 local User, user, people = actor('User')
@@ -47,7 +47,7 @@ local orders = fixture.table(schema.Order, Order, tables, 'Orders', {table='deco
   {'base', schema.Order:case{{buyer:is(User), 'user'}, {buyer:is(Bot), 'bot'}}},
   {'actor_id', buyer:with_namespace(schema).key},
 })
-Order:from{orders}
+Order:require_storage{from = {orders}}
 
 local Buyers = Order.buyer:image{'buyer'}
 query('buyers', Buyers, {label=Buyers.buyer}, true)

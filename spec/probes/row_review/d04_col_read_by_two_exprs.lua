@@ -12,7 +12,7 @@ Deal:declare("buyer", n.User)
 local u = n.User:materialized_as{database = "fixture", table = "XT_USERS"}
 u.ID = User.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 Deal:declare("x", tq.Number)
 Deal:declare("y", tq.Number)
 Deal:declare("a", tq.Integer | nil)
@@ -24,7 +24,7 @@ t.A = Deal.a
 t[row.A:coalesce(0)] = Deal.x
 t[row.A:coalesce(0) * 2 + 1] = Deal.y
 w.DEALS = t
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.a = Deal.a

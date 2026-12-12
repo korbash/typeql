@@ -17,7 +17,7 @@ ev.STATUS = ev.status
 ev.TEXT = ev.text
 ev.AMT = ev.amt
 s.EV = ev
-E:from{s.EV}
+E:require_storage{from = {s.EV}}
 s.V = E:filter(E.status:eq("paid"))
 local vv = s.V:with_namespace(s)
 s.V2 = s.V:filter(s.V:count{by = vv.status}:at(vv.status):eq(4))

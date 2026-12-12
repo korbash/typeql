@@ -12,6 +12,16 @@ fn owner(name: &Name) -> &str {
     name.metadata.owner()
 }
 
+fn table_publication(entry: &Name) -> bool {
+    matches!(
+        entry.metadata.provenance,
+        NameProvenance::PhysicalBinding {
+            kind: BindingKind::Table | BindingKind::Catalog,
+            ..
+        }
+    )
+}
+
 /// Names of one physical binding. Table bindings are keyed by the published
 /// object, so two modules publishing one table share these keys.
 fn binding_member(key: &NameKey) -> bool {
@@ -45,6 +55,8 @@ pub(in crate::storage) struct Draft {
     exports: BTreeMap<String, BTreeSet<NameKey>>,
     changes: BTreeSet<NameKey>,
     selection_changes: BTreeSet<NameKey>,
+    // Capture both sides before draft roots are flushed and old cells collected.
+    catalog_changes: BTreeMap<Option<NominalDeclKey>, BTreeSet<String>>,
 }
 
 impl Store {
@@ -126,6 +138,22 @@ impl Store {
     fn name_root(&self, key: &NameKey, name: &Name) -> Option<NominalDeclKey> {
         match key {
             NameKey::Metric { .. } => self.metric_root(&name.cell),
+            NameKey::Project(ProjectName::Binding(_) | ProjectName::Recovery { .. }) => {
+                let root = self.cell(&name.cell)?;
+                let target = match root.formula.operation {
+                    Operation::ImplementationRepresentation { .. } => root.formula.inputs.get(1),
+                    Operation::ImplementationRecovery { .. } => root.formula.inputs.first(),
+                    _ => None,
+                };
+                let target = match target {
+                    Some(Input::Cell(id)) => self.cell(id)?,
+                    _ => root,
+                };
+                match &target.result.r#type {
+                    StaticType::Set(dtype) => dtype.nominal_root().cloned(),
+                    _ => None,
+                }
+            }
             NameKey::Project(ProjectName::DisplayValue(_)) => {
                 let cell = self.cell(&name.cell)?;
                 let Some(Input::Cell(receiver)) = cell.formula.inputs.first() else {
@@ -219,10 +247,28 @@ impl Store {
             .map(|name| self.recovery_selector(&key, name))
             .transpose()?
             .flatten();
-        if let (Some((_, true)), NameKey::Project(ProjectName::Binding(binding))) =
-            (&recovery, &key)
-        {
-            draft.bindings.remove(binding);
+        if let NameKey::Project(ProjectName::Binding(binding)) = &key {
+            if value
+                .as_ref()
+                .and_then(|name| self.forwarded_target(name))
+                .is_some()
+            {
+                draft.bindings.remove(binding);
+            }
+            let previous = draft
+                .names
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| self.saved_name(&key));
+            for entry in previous.iter().chain(value.iter()) {
+                if table_publication(entry) {
+                    draft
+                        .catalog_changes
+                        .entry(self.name_root(&key, entry))
+                        .or_default()
+                        .insert(binding.clone());
+                }
+            }
         }
         self.names_changed(&key);
         draft.names.set(key, value, root, visible, recovery);
@@ -730,11 +776,32 @@ impl Store {
         self.stage_contract(&address, key, binding)
     }
 
-    /// The population is derived from the canonical recovery binding name.
-    /// A forwarded failure carries the target as the error cell's first input.
+    /// Neither a failed implementation nor a failed requirement retains the
+    /// previous contract. Only implementations belong to population ranges.
+    fn forwarded_target(&self, name: &Name) -> Option<CellId> {
+        if !matches!(
+            name.metadata.provenance,
+            NameProvenance::PhysicalBinding {
+                kind: BindingKind::Recovery | BindingKind::Requirement,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let binding = self.cell(&name.cell)?;
+        match (
+            &binding.formula.operation,
+            binding.formula.inputs.as_slice(),
+        ) {
+            (Operation::Error(_), [Input::Cell(target), Input::Cell(_)]) => Some(*target),
+            _ => None,
+        }
+    }
+
+    /// Index the role saved in the name, even on reopen before the physical
+    /// contracts are loaded. The planner and its manifest use this same range.
     fn recovery_selector(&self, key: &NameKey, name: &Name) -> Result<Option<RecoverySelector>> {
         use crate::semantic_plan::values::{population_key, population_of};
-        use crate::storage::cell_operation::Operation;
 
         if !matches!(key, NameKey::Project(ProjectName::Binding(_)))
             || !matches!(
@@ -747,21 +814,13 @@ impl Store {
         {
             return Ok(None);
         }
-        let binding = self.require_cell(&name.cell)?;
-        let (target, failed) = match (
-            &binding.formula.operation,
-            binding.formula.inputs.as_slice(),
-        ) {
-            (Operation::Error(_), [Input::Cell(target), Input::Cell(_)]) => {
-                (self.require_cell(target)?, true)
-            }
-            _ => (binding, false),
-        };
+        let forwarded = self.forwarded_target(name);
+        let target = self.require_cell(forwarded.as_ref().unwrap_or(&name.cell))?;
         population_of(target.result.value.clone())
             .map(|source| {
                 Ok((
                     population_key(&source, &target.formula, self.fetch())?,
-                    failed,
+                    forwarded.is_some(),
                 ))
             })
             .transpose()
@@ -774,7 +833,16 @@ impl Store {
         if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
             reads.population(population);
         }
+        let mut query = self.query_recoveries.borrow_mut();
+        if let Some(known) = query.as_ref().and_then(|query| query.selected(population)) {
+            return Ok(known);
+        }
+        let mut eligible = Vec::new();
         for failed in [false, true] {
+            // Only index inspection reports the cause of a failed binding.
+            if failed && query.is_some() {
+                break;
+            }
             let selector = (population.into(), failed);
             let candidates = {
                 let revision = self.revision_index.borrow();
@@ -802,10 +870,24 @@ impl Store {
                 let Contract::Recovery(recovery) = contract.contract else {
                     return Err("population binding has no recovery contract".into());
                 };
-                return Ok(Some((binding, recovery)));
+                // An index inspection outside planning returns the published
+                // record itself. Planning always validates the eligible reads.
+                if query.is_none() && self.query_max_lag.is_none() && recovery.is_automatic() {
+                    return Ok(Some((binding, recovery)));
+                }
+                crate::interrupt::planning_charge(1)?;
+                if let Some(record) = self.recovery_for_lag(recovery, self.query_max_lag)? {
+                    if query.is_none() {
+                        return Ok(Some((binding, record)));
+                    }
+                    eligible.push((binding, record));
+                }
             }
         }
-        Ok(None)
+        match query.as_mut() {
+            Some(query) => query.choose(self, population, eligible),
+            None => Ok(None),
+        }
     }
 
     /// Save `binding` under `key` with the Name at `address`.
@@ -842,7 +924,7 @@ impl Store {
         let draft = current.as_ref()?;
         let address = NameKey::Project(ProjectName::Binding(key.into()));
         match draft.names.get(&address)? {
-            Some(_) if draft.names.failed_recovery(&address) => Some(None),
+            Some(name) if self.forwarded_target(name).is_some() => Some(None),
             Some(_) => draft.bindings.get(key).cloned().map(Some),
             None => Some(None),
         }
@@ -1330,7 +1412,7 @@ impl Store {
             .flatten();
         let old = previous.as_ref();
         if let NameKey::Project(ProjectName::Binding(name)) = key {
-            if value.is_none() || matches!(&recovery, Some((_, true))) {
+            if value.is_none_or(|name| self.forwarded_target(name).is_some()) {
                 self.physical_remove(name)?;
             }
         }
@@ -2223,13 +2305,25 @@ impl Store {
         self.cell_name_prefix(&NameKey::namespace_prefix(namespace))
     }
 
-    /// Every `from` declaration.
-    pub(crate) fn all_recovery_names(&self) -> Result<Vec<(NameKey, Name)>> {
-        self.cell_name_prefix(&[7])
+    pub(crate) fn take_catalog_changes(
+        &self,
+    ) -> BTreeMap<Option<NominalDeclKey>, BTreeSet<String>> {
+        self.name_draft
+            .borrow_mut()
+            .as_mut()
+            .map(|draft| std::mem::take(&mut draft.catalog_changes))
+            .unwrap_or_default()
     }
 
-    pub(crate) fn recovery_names(&self, source: &str) -> Result<Vec<(NameKey, Name)>> {
-        self.cell_name_prefix(&NameKey::recovery_prefix(source))
+    pub(crate) fn catalog_bindings(&self, roots: &[NominalDeclKey]) -> Vec<(NameKey, Name)> {
+        self.raw_names(NameKey::BINDING_PREFIX, Some(roots), None)
+            .into_iter()
+            .filter(|(_, entry)| table_publication(entry))
+            .collect()
+    }
+
+    pub(crate) fn catalog_requests(&self, roots: &[NominalDeclKey]) -> Vec<(NameKey, Name)> {
+        self.raw_names(&[7], Some(roots), None)
     }
 
     fn raw_names(

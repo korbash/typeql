@@ -17,14 +17,14 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 d.NOTE = Deal.note
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local o = n.User:with_namespace(O)
 o.id = User.id
 o.total = Deal.amount:sum{by = Deal.buyer}:at(n.User)

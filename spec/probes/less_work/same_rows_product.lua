@@ -32,12 +32,12 @@ local function part(label, name)
   detail.KIND = ctx.ckind
   detail:with_inverse(function(r) return r:filter(r.KIND:ne("skip")) end)
   dwh["CTX_" .. name] = detail
-  ctx:from{dwh["CTX_" .. name]}
+  ctx:require_storage{from = {dwh["CTX_" .. name]}}
   return dwh[name], ctx.native:inverse(rows:with_namespace(s).id.native):with_namespace(s).x
 end
 local ta, xa = part("a", "LW_A")
 local tb, xb = part("b", "LW_B")
-item:from{ta, tb}
+item:require_storage{from = {ta, tb}}
 item.x = s.Item:case{{item.id.source:eq("a"), xa}, {item.id.source:eq("b"), xb}}
 local pairs_ = tq.product{l = s.Item, r = s.Item}
 local l = pairs_.l:with_namespace(s)

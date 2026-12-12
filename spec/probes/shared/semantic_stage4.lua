@@ -48,7 +48,7 @@ function factory.inverse(n)
   local stored = tq.catalog{schema = data.Row, rows = {{CODE = n + 3}}}
   stored.CODE = value
   data.Rows = stored
-  row:from{data.Rows}
+  row:require_storage{from = {data.Rows}}
   return row
 end
 
@@ -57,7 +57,7 @@ function factory.case(n)
   local stored = tq.catalog{schema = data.Row, rows = {{ID = 3}, {ID = n + 1}}}
   stored.ID = row.id
   data.Rows = stored
-  row:from{data.Rows}
+  row:require_storage{from = {data.Rows}}
   local arms = {default = 0}
   for i = 1, n do
     arms[i] = {row.id:eq(i), i * 2}
@@ -74,7 +74,7 @@ function factory.filtered_case(n)
   local stored = tq.catalog{schema = data.Row, rows = {{ID = 1}, {ID = n}}}
   stored.ID = row.id
   data.Rows = stored
-  row:from{data.Rows}
+  row:require_storage{from = {data.Rows}}
   local arms = {default = 0}
   for i = 1, n do arms[i] = {row.id:eq(i), i * 2} end
   local out = data.Part:with_namespace(tq.file_namespace("output"))
@@ -93,7 +93,7 @@ function factory.pair_case(n)
   stored.ID = row.id
   stored.CODE = row.code
   data.Rows = stored
-  row:from{data.Rows}
+  row:require_storage{from = {data.Rows}}
   local arms = {default = "none"}
   for i = 0, n - 1 do arms[i + 1] = {row.code:is(2 * i, 2 * i + 1), "p" .. i} end
   local out = data.Row:with_namespace(tq.file_namespace("output"))

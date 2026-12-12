@@ -11,7 +11,7 @@ local g = n.G:materialized_as{database = "fixture", table = "R_G"}
 g.ID = G.id
 g.A = G.a
 w.G = g
-n.G:from{w.G}
+n.G:require_storage{from = {w.G}}
 local size = 50
 local k = G.a
 local I = k:image{"v"}
@@ -28,7 +28,7 @@ for i = 1, size do
   t["C" .. suffix] = view["c" .. suffix]
 end
 w.MEAS = t
-view:from{w.MEAS}
+view:require_storage{from = {w.MEAS}}
 local o = n.G:with_namespace(O)
 o.id = G.id
 for i = 1, size do

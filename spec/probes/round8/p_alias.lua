@@ -17,7 +17,7 @@ ev.STATUS = ev.status
 ev.TEXT = ev.text
 ev.AMT = ev.amt
 s.EV = ev
-E:from{s.EV}
+E:require_storage{from = {s.EV}}
 s.A = E:filter(E.status:eq("paid"))
 s.B = s.A
 s.C = s.B:filter(E.text:to_date():gt(tq.value(tq.Day, "2000-01-01")))

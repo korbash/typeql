@@ -21,7 +21,7 @@ local nb = tq.catalog{schema = s.Entry:filter(Entry.id.source:eq("text")), rows 
 nb.ID = nb.id.native_id
 nb.W = Entry.w
 dwh.STRINGS = nb
-Entry:from{dwh.NUMBERS, dwh.STRINGS}
+Entry:require_storage{from = {dwh.NUMBERS, dwh.STRINGS}}
 s.F = s.Entry:filter(s.Entry:case{{is_numeric, Entry.id.native_id:gt(8)}, default = Entry.id.native_id:ne("")})
 local out = s.F:with_namespace(O)
 out.w = Entry.w

@@ -21,7 +21,7 @@ mt.G = t.g
 mt.NID = t.nid
 mt.Z = t.z
 dwh.RP_T = mt
-t:from{dwh.RP_T}
+t:require_storage{from = {dwh.RP_T}}
 -- a second root over the same table, with an optional storage filter
 local function root(name, filter)
   s[name] = tq.dimension()
@@ -40,7 +40,7 @@ local function root(name, filter)
   m.Z = tq.unused
   if filter then m:with_inverse(filter) end
   dwh["M_" .. name] = m
-  k:from{dwh["M_" .. name]}
+  k:require_storage{from = {dwh["M_" .. name]}}
   return k
 end
 O.Rows = s.T:filter(t.kind:eq("k"))

@@ -15,13 +15,13 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 w.DEALS = d
-Deal:from{w.DEALS}
+-- Only the requested properties need storage when there is no requirement.
+Deal:declare("note", tq.String | nil)
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

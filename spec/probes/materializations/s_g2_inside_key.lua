@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MS_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -32,7 +32,7 @@ x.BUYER_ID = Deal.buyer.id
 x.COUNTRY = Deal.buyer.country
 x.PREV = Deal.amount:lag{partition_by = Deal.buyer, order_by = Deal.id}
 w.DEALS_WIDE = x
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 local prev = Deal.amount:lag{partition_by = Deal.buyer, order_by = Deal.id}
 -- A stored leaf as a by key: deals grouped by the buyer's country read it
 -- from DEALS_WIDE, users are not read. ru: 10 + 40 + 60, us: 50.

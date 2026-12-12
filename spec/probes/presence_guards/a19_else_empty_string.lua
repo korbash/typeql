@@ -17,7 +17,7 @@ mu.COUNTRY = u.country_id
 mu.SCORE = u.score
 mu.TXT = u.utxt
 dwh.Q3U = mu
-u:from{dwh.Q3U}
+u:require_storage{from = {dwh.Q3U}}
 s.C = tq.dimension()
 local c = s.C:with_namespace(s)
 c:declare("cid", tq.Integer, {inverse = true})
@@ -28,7 +28,7 @@ mc.ID = c.cid
 mc.NAME = c.cname
 mc["__typeql_present"] = c.cflag
 dwh.Q3C = mc
-c:from{dwh.Q3C}
+c:require_storage{from = {dwh.Q3C}}
 s.D = tq.dimension()
 local d = s.D:with_namespace(s)
 d:declare("did", tq.Integer, {inverse = true})
@@ -49,7 +49,7 @@ md.TXT = d.txt
 md.EV = d.ev_id
 md.DZONE = d.dzone
 dwh.Q3D = md
-d:from{dwh.Q3D}
+d:require_storage{from = {dwh.Q3D}}
 local buyer = u.id:inverse(d.buyer_id):with_namespace(s)
 local seller = u.id:inverse(d.seller_id):with_namespace(s)
 local ucountry = c.cid:inverse(u.country_id):with_namespace(s)
@@ -65,7 +65,7 @@ me.TS = e.ts
 me.TS2 = tq.unused
 me.ZONE = tq.unused
 dwh.Q3E = me
-e:from{dwh.Q3E}
+e:require_storage{from = {dwh.Q3E}}
 local ev = e.eid:inverse(d.ev_id):with_namespace(s)
 local out = s.D:with_namespace(O)
 out.id = d.did

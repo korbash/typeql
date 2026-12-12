@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -27,9 +27,9 @@ x.ID = Deal.id
 x.AMOUNT = Deal.amount
 x.NOTE = Deal.note
 w.DEALS_WIDE = x
--- Big has no from of its own: its facts are read from the from of Deal,
+-- Big has no table of its own. Its facts come from Deal,
 -- whose demand is amount (the filter) and note (the column): DEALS_WIDE.
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 n.Big = n.Deal:filter(Deal.amount:gt(25))
 local o = n.Big:with_namespace(O)
 o.id = Deal.id

@@ -18,7 +18,7 @@ t.KIND = ev.kind
 t.V = ev.v
 t.MOMENT = tq.unused
 dwh.LW_EB = t
-ev:from{dwh.LW_EB}
+ev:require_storage{from = {dwh.LW_EB}}
 local label = s.Ev:case{{ev.kind:eq("k"), "kay"}, default = "other"}
 local mixed = s.Ev:case{{ev.kind:eq("k"), "kay"}, {ev.v:is_not(), "none"}, default = ev.kind}
 O.Rows = s.Ev:filter(label:eq("kay"):or_(mixed:eq("m")))

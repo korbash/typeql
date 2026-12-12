@@ -163,7 +163,7 @@ local tables = tq.namespace('item_tables')
 local items = shop.Item:materialized_as{database = 'fixture', TABLE = 'items'}
 items.ID = Item.id
 tables.ITEMS = items
-Item:from{tables.ITEMS}
+Item:require_storage{from={tables.ITEMS}}
 shop.Order = tq.dimension()
 local Order = shop.Order:with_namespace(shop)
 Order:declare('id', tq.Integer, {inverse = true})
@@ -172,7 +172,7 @@ local orders = shop.Order:materialized_as{database = 'fixture', table = 'orders'
 orders.ID = Order.id
 orders.ITEM_ID = Order.item:with_namespace(shop).id
 tables.ORDERS = orders
-Order:from{tables.ORDERS}
+Order:require_storage{from={tables.ORDERS}}
 return Order
 "#;
 

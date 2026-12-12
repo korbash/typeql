@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local a = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS_WIDE", optional = true}
 a.ID = Deal.id
 a.NOTE = Deal.note
@@ -28,7 +28,7 @@ d.AMOUNT = Deal.amount
 w.DEALS = d
 -- A_OPT stores everything the query reads (note) but lists no facts:
 -- DEALS enumerates and A_OPT is joined on the left for note.
-Deal:from{w.A_OPT, w.DEALS}
+Deal:require_storage{from = {w.A_OPT, w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.note = Deal.note

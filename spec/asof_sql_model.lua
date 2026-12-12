@@ -15,7 +15,7 @@ local function model()
     local table=dimension:materialized_as{database='main',table=name}
     for _,property in ipairs(properties) do table[property]=target[property] end
     tables[name]=table
-    target:from{tables[name]}
+    target:require_storage{from = {tables[name]}}
   end
   bind(rate_dimension,Rate,'RateHistory',{'day','value'})
   bind(event_dimension,Event,'RateEvents',{'id','day'})

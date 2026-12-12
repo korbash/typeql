@@ -45,7 +45,7 @@ local t2 = tq.catalog{schema = n.Item:filter(it.id.src:eq("b")), rows = {{K = 10
 t2.K = it.id.k
 t2.VAL = it.val
 phys.T2 = t2
-it:from{phys.T1, phys.T2}
+it:require_storage{from = {phys.T1, phys.T2}}
 local o = n.Item:with_namespace(m.O)
 o.id = it.id.k
 local ex = it.val * 2 + it.val

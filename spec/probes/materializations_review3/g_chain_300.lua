@@ -20,7 +20,7 @@ for k = 2, size do
   t[string.format("K%03d", k)] = c
 end
 w.A_STORED = t
-S:from{w.A_STORED, w.B_INPUTS}
+S:require_storage{from = {w.A_STORED, w.B_INPUTS}}
 local o = n.S:with_namespace(O)
 o.id = S.id
 o.chain = c

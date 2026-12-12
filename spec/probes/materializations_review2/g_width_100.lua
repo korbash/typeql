@@ -311,7 +311,7 @@ t1.C98 = S.p98
 t1.C99 = S.p99
 t1.C100 = S.p100
 w.T02 = t1
-S:from{w.T01, w.T02}
+S:require_storage{from = {w.T01, w.T02}}
 -- Two tables storing all 100 properties: one read.
 local o = n.S:with_namespace(O)
 o.id = S.id

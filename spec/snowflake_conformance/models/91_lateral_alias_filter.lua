@@ -10,7 +10,7 @@ local t = tq.catalog{schema = ns.Item, rows = {
 t.ID = item.id
 t.CODE = item.code
 ns.ITEMS = t
-item:from{ns.ITEMS}
+item:require_storage{from = {ns.ITEMS}}
 local norm = item.code:strip():upper()
 local nonempty = ns.Item:case{{norm:ne(""), norm}}
 local output = tq.file_namespace("output")

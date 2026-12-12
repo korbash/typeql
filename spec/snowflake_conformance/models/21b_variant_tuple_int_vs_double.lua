@@ -21,7 +21,7 @@ local nb = tq.catalog{schema = s.Entry:filter(Entry.id.source:eq("text")), rows 
 nb.ID = nb.id.native_id
 nb.W = Entry.w
 dwh.STRINGS = nb
-Entry:from{dwh.NUMBERS, dwh.STRINGS}
+Entry:require_storage{from = {dwh.NUMBERS, dwh.STRINGS}}
 local v = s.Entry:case{{Entry.id:is(numeric_key), Entry.id.native_id}, default = Entry.id.native_id:to_number()}
 local key = tq.tuple(v, Entry.id.source:eq("number"))
 local img = key:image{"v", "isnum"}

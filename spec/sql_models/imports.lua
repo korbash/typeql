@@ -14,8 +14,8 @@ ARow:declare('load_id', tq.Number, {inverse=true})
 ARow:declare('id', tq.Number)
 ARow:declare('amount', tq.Number)
 ARow:declare('backend', tq.String)
-ARow:from{fixture.table(input.ARow, ARow, tables, 'ImportA', {table='ImportAStorage'},
-  {{'load_id'}, {'id'}, {'amount'}, {'backend'}})}
+ARow:require_storage{from = {fixture.table(input.ARow, ARow, tables, 'ImportA', {table='ImportAStorage'},
+  {{'load_id'}, {'id'}, {'amount'}, {'backend'}})}}
 local decoded = tq.file_namespace('grouped_a')
 tq.set_default_namespace(decoded)
 local key = ARow.id
@@ -30,8 +30,8 @@ local B = input.B:with_namespace(input)
 B:declare('id', tq.String, {inverse=true})
 B:declare('amount', tq.Number)
 B:declare('extra', tq.Bool)
-B:from{fixture.table(input.B, B, tables, 'ImportB', {table='ImportBStorage'},
-  {{'id'}, {'amount'}, {'extra'}})}
+B:require_storage{from = {fixture.table(input.B, B, tables, 'ImportB', {table='ImportBStorage'},
+  {{'id'}, {'amount'}, {'extra'}})}}
 
 local both = tq.one_of{input.A,input.B}
 both.id = both:case{{both:is(input.A),A.id},{both:is(input.B),B.id}}
@@ -53,7 +53,7 @@ query('filtered', input.Filtered, {amount=public.amount,double_amount=renamed.do
 
 local Person = input.Person:with_namespace(input)
 Person:declare('id', tq.String, {inverse=true})
-Person:from{fixture.table(input.Person, Person, tables, 'ImportPeople', {}, {{'id'}})}
+Person:require_storage{from = {fixture.table(input.Person, Person, tables, 'ImportPeople', {}, {{'id'}})}}
 local aliases = Person:with_namespace(tq.file_namespace('aliases'))
 aliases.user = Person.id:inverse(Person.id)
 aliases.user_id = aliases.user

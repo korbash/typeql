@@ -14,7 +14,7 @@ tq.namespace('fixture_copies').build=function(label)
   local copies=schema.EventRow:materialized_as{database='DEFAULT',table='EventCopies'}
   copies.load_id=row.load_id;copies.native_id=row.native_id;copies.units=row.units
   dwh.COPIES=copies
-  row:from{dwh.COPIES}
+  row:require_storage{from = {dwh.COPIES}}
   local by=row.native_id
   local events=by:image{'id'}
   events.amount=(row.units/100):min{by=by}

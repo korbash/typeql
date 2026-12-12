@@ -9,7 +9,7 @@ function probes.base(fields, name, key, label)
     local table = tq.catalog{schema = raw, rows = {{KEY = key}}}
     table.KEY = view.key
     fields[name .. "s"] = table
-    view:from{fields[name .. "s"]}
+    view:require_storage{from = {fields[name .. "s"]}}
     return raw, view
 end
 

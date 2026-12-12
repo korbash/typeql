@@ -391,6 +391,7 @@ async fn route(
             };
             let mut preview = app
                 .explore(ExplorerRequest::Compile(DisplayRequest {
+                    max_lag: None,
                     selector: target,
                     scope: None,
                 }))

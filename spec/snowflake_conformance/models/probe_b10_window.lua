@@ -19,7 +19,7 @@ dwh.NUMBERS = a
 local b = tq.catalog{schema = Entry:filter(Entry.id.source:eq('text')), rows = seed.TEXT_ENTRIES}
 b.ID = b.id.native_id; b.VAL = b.val; b.LABEL = b.label
 dwh.STRINGS = b
-Entry:from{dwh.NUMBERS, dwh.STRINGS}
+Entry:require_storage{from = {dwh.NUMBERS, dwh.STRINGS}}
 local v = Entry:with_namespace(tq.file_namespace('o'))
 v.rn = Entry.val:row_number{order_by = Entry.val, partition_by = Entry.id.source}
 return v

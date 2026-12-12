@@ -15,7 +15,7 @@ dwh.T1 = t1
 local t2 = tq.catalog{schema = s.U, rows = {{ID = 9007199254740993, CITY = "x"}, {ID = 2}, {ID = 1, CITY = "y"}}}
 t2.ID = U.id; t2.CITY = U.city
 dwh.T2 = t2
-U:from{dwh.T1, dwh.T2}
+U:require_storage{from = {dwh.T1, dwh.T2}}
 local Deal, deal = base("Deal", tq.Integer, {uid = tq.Integer | nil}, {
   {ID = 10, UID = 1}, {ID = 11, UID = 1}, {ID = 12, UID = 9007199254740993},
   {ID = 13, UID = 9007199254740992}, {ID = 14}})

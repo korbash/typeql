@@ -14,7 +14,7 @@ e:declare("flag", tq.Bool | nil)
 local t = s.E:materialized_as{database = "db", table = "E"}
 t.ID = e.id; t.AMOUNT = e.amount; t.LABEL = e.label; t.FLAG = e.flag
 dwh.E = t
-e:from{dwh.E}
+e:require_storage{from = {dwh.E}}
 local k = tq.tuple(e.label, e.flag)
 local I = k:image{"l", "f"}
 local tt = I:materialized_as{database = "db", table = "IMG"}

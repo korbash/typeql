@@ -17,7 +17,7 @@ u1.ID = User.id
 u1.COUNTRY = User.country
 u1.NAME = User.name
 w.U_B = u1
-User:from{w.U_A, w.U_B}
+User:require_storage{from = {w.U_A, w.U_B}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 Deal:declare("id", tq.Integer, {inverse = true})
@@ -32,7 +32,7 @@ d1.ID = Deal.id
 d1.AMOUNT = Deal.amount
 d1.NOTE = Deal.note
 w.B_DEALS = d1
-Deal:from{w.A_DEALS, w.B_DEALS}
+Deal:require_storage{from = {w.A_DEALS, w.B_DEALS}}
 local pr = tq.product{d = n.Deal:filter(Deal.amount:gt(35)), u = n.User:filter(User.country:is_not(nil))}
 local pd = pr.d:with_namespace(n)
 local pu = pr.u:with_namespace(n)

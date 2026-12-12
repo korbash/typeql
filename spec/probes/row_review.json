@@ -607,11 +607,11 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "xt",
-  "reason": "The part table with a case expression read as the set of facts with a bonus (N2).",
+  "reason": "XT_BONUS enumerates exactly the deals with a bonus. The case returns 100 or 7, including 7 for a null B (N2).",
   "columns": [
    {
     "name": "bonus",
-    "nullable": true,
+    "nullable": false,
     "type": "Number"
    },
    {
@@ -635,13 +635,12 @@
    ]
   ],
   "metrics": {
-   "joins": 1,
+   "joins": 0,
    "reads": {
-    "\"fixture\".\"XT_BONUS\"": 1,
-    "\"fixture\".\"XT_DEALS\"": 1
+    "\"fixture\".\"XT_BONUS\"": 1
    },
    "grouping_sets": 0,
-   "read_count": 2,
+   "read_count": 1,
    "aggregations": 0,
    "windows": 0
   }

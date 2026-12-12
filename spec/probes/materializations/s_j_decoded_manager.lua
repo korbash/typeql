@@ -19,7 +19,7 @@ u.ID = User.id
 u.COUNTRY = User.country
 u.MANAGER_ID = User.manager.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -32,7 +32,7 @@ x.ID = Deal.id
 x.AMOUNT = Deal.amount
 x.MANAGER_ID = Deal.buyer.manager.id
 w.DEALS_WIDE = x
-Deal:from{w.DEALS, w.DEALS_WIDE}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE}}
 -- buyer.manager is a fact stored by its key (rule 4): decoded from
 -- DEALS_WIDE, its country read through the users' record. DEALS is not
 -- read.

@@ -18,7 +18,7 @@ stored.ID = Row.id; stored.AMOUNT = Row.amount; stored.NAME = Row.name
 stored.FLAG = Row.flag; stored.DAY = Row.day; stored.STAMP = Row.stamp
 local dwh = tq.namespace('dwh')
 dwh.ROWS = stored
-Row:from{dwh.ROWS}
+Row:require_storage{from={dwh.ROWS}}
 local out = tq.file_namespace('report')
 BODY
 "#;

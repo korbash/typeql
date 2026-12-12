@@ -7,4 +7,4 @@ tq.Unit.paid2 = n.Paid:with_namespace(n).amount:sum{}
 local t = tq.Unit:materialized_as{database = "fixture", table = "R_TOTAL_P"}
 t.PAID_TOTAL = t.paid2
 w.TOTAL_P = t
-tq.Unit:from{w.TOTAL_P}
+tq.Unit:require_storage{from = {w.TOTAL_P}}

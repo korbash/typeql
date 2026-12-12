@@ -66,8 +66,8 @@ end
 function methods.image(receiver,site,dimension,...)
   return require('typeql.runtime.declarations').image(receiver,site,dimension,...)
 end
-function methods.from(receiver,site,_,...)
-  return require('typeql.runtime.declarations').from(receiver,site,...)
+function methods.require_storage(receiver,site,_,...)
+  return require('typeql.runtime.declarations').require_storage(receiver,site,...)
 end
 function methods.with_inverse(receiver,site,dimension,inverse,...)
   return require('typeql.runtime.declarations').with_inverse(receiver,site,dimension,inverse,select('#',...))

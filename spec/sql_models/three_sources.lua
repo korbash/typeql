@@ -58,7 +58,7 @@ w.CURRENCY = tq.unused
 w.WALLET = tq.unused
 w.WITHDRAWAL_NOTE = tq.unused
 dwh.WITHDRAWALS = w
-Purchase:from{dwh.GIFTS, dwh.PASSES, dwh.WITHDRAWALS}
+Purchase:require_storage{from = {dwh.GIFTS, dwh.PASSES, dwh.WITHDRAWALS}}
 
 local output = Purchase:with_namespace(tq.namespace('sql.three_sources.output'))
 output.identity_source = purchase.id.source

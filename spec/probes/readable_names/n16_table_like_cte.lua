@@ -17,7 +17,7 @@ mu.COUNTRY = u.country_id
 mu.REFERRER = u.referrer_id
 mu.SCORE = u.score
 dwh.USERS = mu
-u:from{dwh.USERS}
+u:require_storage{from = {dwh.USERS}}
 s.C = tq.dimension()
 local c = s.C:with_namespace(s)
 c:declare("cid", tq.Integer, {inverse = true})
@@ -28,7 +28,7 @@ mc.ID = c.cid
 mc.NAME = c.cname
 mc.ROWS = c.crows
 dwh.COUNTRIES = mc
-c:from{dwh.COUNTRIES}
+c:require_storage{from = {dwh.COUNTRIES}}
 s.D = tq.dimension()
 local d = s.D:with_namespace(s)
 d:declare("did", tq.Integer, {inverse = true})
@@ -47,7 +47,7 @@ md.AMT = d.amt
 md.NAME = d.dname
 md.KIND = d.kind
 dwh.DEALS = md
-d:from{dwh.DEALS}
+d:require_storage{from = {dwh.DEALS}}
 local buyer = u.id:inverse(d.buyer_id):with_namespace(s)
 local seller = u.id:inverse(d.seller_id):with_namespace(s)
 local broker = u.id:inverse(d.broker_id):with_namespace(s)
@@ -67,7 +67,7 @@ ml.value = lk.lval
 ml.found = lk.lfound
 ml.key = lk.lkey
 dwh.lookup_keys = ml
-lk:from{dwh.lookup_keys}
+lk:require_storage{from = {dwh.lookup_keys}}
 local f1 = lk.lid:inverse(d.buyer_id):with_namespace(s)
 local f2 = lk.lid:inverse(d.seller_id):with_namespace(s)
 local f3 = lk.lid:inverse(f1.lkey):with_namespace(s)

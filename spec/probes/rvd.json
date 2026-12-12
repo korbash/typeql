@@ -1755,7 +1755,7 @@
         "inline:7ed374072151": 1,
         "inline:8fbfcc0183c8": 1
       },
-      "joins": 4,
+      "joins": 3,
       "grouping_sets": 0,
       "aggregations": 1,
       "windows": 0

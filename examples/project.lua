@@ -13,10 +13,10 @@ local doubled = Item.amount * 2
 Item.adjusted = doubled + 1
 
 local storage = tq.namespace('example_storage')
-local items = Item:materialized_as{database = 'example', table = 'ITEMS'}
+local items = Item:materialized_as{database = 'example', table = 'ITEMS', max_lag = tq.minutes(5)}
 items.ID = Item.id
 items.AMOUNT = Item.amount
 items.LABEL = Item.label
 storage.ITEMS = items
-Item:from{storage.ITEMS}
+Item:require_storage{max_lag = tq.minutes(15)}
 return Item

@@ -3,7 +3,7 @@ assert(_VERSION == 'Lua 5.4', 'TypeQL requires Lua 5.4')
 local json = require('typeql.json')
 local paths = require('typeql.paths')
 local native=require('typeql._host')
-assert(native.abi==22, 'incompatible TypeQL SDK ABI; rebuild the SDK')
+assert(native.abi==23, 'incompatible TypeQL SDK ABI; rebuild the SDK')
 local M={library=paths.normalize(assert(package.searchpath('typeql.native',package.path)))}
 -- A coroutine stack ends at its body. Rust records the resuming call site so a
 -- diagnostic raised inside the coroutine reports the line that resumed it.

@@ -18,7 +18,7 @@ d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local u = n.User:materialized_as{database = "fixture", table = "MR_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
@@ -29,7 +29,7 @@ z.ID = User.id
 z.NAME = User.name
 z:with_inverse(function(r) return r:filter(r.LIVE:eq(1)) end)
 w.Z_UDIRTY = z
-User:from{w.A_USERS, w.Z_UDIRTY}
+User:require_storage{from = {w.A_USERS, w.Z_UDIRTY}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.country = Deal.buyer.country

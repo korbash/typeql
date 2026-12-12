@@ -27,7 +27,7 @@ x.ID = Deal.id
 x.AMOUNT = Deal.amount
 x.COUNTRY = Deal.buyer.country
 w.WIDE = x
-Deal:with_namespace(n:only{"id", "amount"}):from{w.WIDE}
+Deal:with_namespace(n:only{"id", "amount"}):require_storage{from = {w.WIDE}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.country = Deal.buyer.country

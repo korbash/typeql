@@ -15,7 +15,7 @@ m.TS = e.ts
 m.D = e.d
 m.ZONE = e.zone
 dwh.RQ_T = m
-e:from{dwh.RQ_T}
+e:require_storage{from = {dwh.RQ_T}}
 local function day(x) return tq.value(tq.Day, x) end
 local function time(x) return tq.value(tq.Time, x) end
 s.F = s.E:filter(e.ts:to_day():gt(time("2024-02-29T00:30:00Z")))

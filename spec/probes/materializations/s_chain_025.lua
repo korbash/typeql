@@ -22,7 +22,7 @@ end
 w.A_STORED = t
 -- A chain of 25 stored scalar formulas, each the input of the next: the
 -- last one is read from A_STORED (first by name), the chain is not walked.
-S:from{w.A_STORED, w.B_INPUTS}
+S:require_storage{from = {w.A_STORED, w.B_INPUTS}}
 local o = n.S:with_namespace(O)
 o.id = S.id
 o.chain = c

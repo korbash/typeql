@@ -3100,6 +3100,10 @@
         "rows": {
           "type": "number"
         },
+        "max_lag": {
+          "type": "number",
+          "description": "Declared maximum end-to-end lag in seconds. Omitted when unknown."
+        },
         "unused": {
           "type": "array",
           "items": {

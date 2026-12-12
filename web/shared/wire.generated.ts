@@ -51,5 +51,5 @@ export type SchemaDerivation = { "field": string; "rule": string; "source"?: str
 export type SchemaRecovery = { "target": string; "identity": string; "sources": { [key: string]: string }; "enumerators": Array<string>; "fields": Array<SchemaDerivation>; "stored"?: Array<SchemaStored> };
 export type SchemaStored = { "formula": string; "table": string; "slot": string; "kind": string };
 export type SchemaRowKey = { "rule": string; "columns": Array<string>; "premises": Array<string> };
-export type SchemaTable = { "table": string; "schema": string; "name"?: string; "fields"?: Array<SchemaField>; "skipped"?: string; "row_key"?: SchemaRowKey; "rows"?: number; "unused"?: Array<string>; "recoveries"?: Array<SchemaRecovery> };
+export type SchemaTable = { "table": string; "schema": string; "name"?: string; "fields"?: Array<SchemaField>; "skipped"?: string; "row_key"?: SchemaRowKey; "rows"?: number; "max_lag"?: number; "unused"?: Array<string>; "recoveries"?: Array<SchemaRecovery> };
 export type Schema = Array<SchemaTable>;

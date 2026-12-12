@@ -1,5 +1,5 @@
 //! Derived recovery fields (semantics §5.4.1, reverse-sources.md «Правила
-//! вывода»): `D:from { tables }` derives every promised field from column
+//! вывода»): `D:require_storage{from={tables}}` derives every promised field from column
 //! formulas; per-field diagnostics have exact texts.
 use super::*;
 
@@ -38,7 +38,7 @@ t.OPERATION_ID=money.id
 t.AMOUNT_CENTS=FORMULA
 t.CREATED_AT=money.created_at
 dwh.MONEY=t
-money:from{dwh.MONEY}
+money:require_storage{from={dwh.MONEY}}
 local shown=tq.file_namespace('shown')
 local view=schema.Money:with_namespace(shown)
 view.id=money.id;view.amount=money.amount
@@ -111,7 +111,7 @@ trips.ORIGIN=trip.route.origin
 trips.TARGET=trip.route.target
 PRESENCE
 dwh.TRIPS=trips
-trip:from{dwh.TRIPS}
+trip:require_storage{from={dwh.TRIPS}}
 return true
 "#;
 
@@ -148,7 +148,7 @@ fn a_nullable_tuple_needs_a_presence_flag() {
 }
 
 /// The DAILY_REVENUE table of reverse-sources.md «Ключ строки»: one row per
-/// `(day, country)` of an image, recovered by `from` without an identity. A
+/// `(day, country)` of an image, recovered without an identity. A
 /// reader of a metric outside the table joins the recovered facts by the same
 /// key value as the computed image.
 const DAILY: &str = r#"
@@ -166,7 +166,7 @@ local dwh=tq.namespace('dwh')
 local stored=deals.Deal:materialized_as{database='dwh',table='DEALS'}
 stored.DEAL_ID=deal.id;stored.AMOUNT=deal.amount;stored.COUNTRY=deal.country;stored.CREATED_AT=deal.created_at
 dwh.DEALS=stored
-deal:from{dwh.DEALS}
+deal:require_storage{from={dwh.DEALS}}
 local key=tq.tuple{day=deal.created_at:to_day(),country=deal.country}
 local Days=key:image()
 Days.revenue=deal.amount:sum{by=key}
@@ -176,7 +176,7 @@ local daily=Daily:with_namespace(reports)
 local t=Daily:materialized_as{database='dwh',table='DAILY_REVENUE'}
 t.DAY=daily.day;t.COUNTRY=daily.country;t.REVENUE=daily.revenue
 dwh.DAILY=t
-daily:from{dwh.DAILY}
+daily:require_storage{from={dwh.DAILY}}
 local shown=tq.file_namespace('shown')
 local view=Daily:with_namespace(shown)
 view.day=daily.day;view.country=daily.country;view.revenue=daily.revenue

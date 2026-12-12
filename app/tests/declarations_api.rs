@@ -1302,7 +1302,7 @@ local dwh=tq.namespace('dwh')
 local physical=ns.Reading:materialized_as{database='main',table='readings'}
 physical.id=physical.id;physical.at=physical.at;physical.label=physical.label
 dwh.READINGS=physical
-ns.Reading:from{dwh.READINGS}
+ns.Reading:require_storage{from={dwh.READINGS}}
 Reading.window=tq.Date:parameter('window','Reporting window')
 local output=Reading:with_namespace(tq.file_namespace('output'))
 output.id=Reading.id
@@ -1358,7 +1358,7 @@ local function bind(dimension, name, role, id, value)
   local source=tq.catalog{schema=dimension,rows={{ID=id,VALUE=value}}}
   source.ID=source.id;source.VALUE=source[role]
   dwh[name]=source
-  dimension:from{dwh[name]}
+  dimension:require_storage{from={dwh[name]}}
 end
 bind(ns.Incoming,'INCOMING','left',1,10)
 bind(ns.Outgoing,'OUTGOING','right',2,20)
@@ -1403,7 +1403,7 @@ return out
 }
 
 #[test]
-fn h_explicit_binding_compiles_the_saved_dimension_on_request() {
+fn h_publication_alone_compiles_the_saved_dimension_on_request() {
     let source = r#"
 local ns=tq.namespace('core');ns.Item=tq.dimension();local Item=ns.Item
 tq.set_default_namespace(ns);tq.use(ns)
@@ -1412,7 +1412,6 @@ local dwh=tq.namespace('dwh')
 local source=Item:materialized_as{database='main',table='items'}
 source.id=source.id;source.amount=source.amount;source.label=source.label
 dwh.ITEMS=source
-Item:from{dwh.ITEMS}
 return Item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -1448,26 +1447,23 @@ source.id=source.id;source.amount=source.amount
 "#;
 
 #[test]
-fn h_from_accepts_only_a_nonempty_list_of_published_tables() {
-    const NOT_A_LIST: &str = "from ожидает непустой список опубликованных таблиц";
-    const BUILDER: &str =
-        "from принимает только список опубликованных таблиц; builder и опции не поддерживаются";
+fn h_require_storage_checks_the_explicit_list_of_published_tables() {
+    const NOT_A_LIST: &str = "require_storage from expects a non-empty list of published tables";
+    const BUILDER: &str = "require_storage expects an optional options table";
     for (body, cause) in [
-        ("dwh.ITEMS=source;Item:from({})", NOT_A_LIST),
-        ("dwh.ITEMS=source;Item:from({bad=false})", NOT_A_LIST),
-        ("dwh.ITEMS=source;Item:from(dwh.ITEMS)", NOT_A_LIST),
+        ("dwh.ITEMS=source;Item:from{dwh.ITEMS}", "no method from for receiver"),
+        ("dwh.ITEMS=source;Item:require_storage{from={}}", NOT_A_LIST),
+        ("dwh.ITEMS=source;Item:require_storage{from={bad=false}}", NOT_A_LIST),
+        ("dwh.ITEMS=source;Item:require_storage{from=dwh.ITEMS}", NOT_A_LIST),
         (
-            "dwh.ITEMS=source;Item:from({dwh.ITEMS},function(read) return read end)",
+            "dwh.ITEMS=source;Item:require_storage({from={dwh.ITEMS}},function(read) return read end)",
             BUILDER,
         ),
-        ("dwh.ITEMS=source;Item:from({dwh.ITEMS},7)", BUILDER),
-        ("dwh.ITEMS=source;Item:from({dwh.ITEMS},{identity='id'})", BUILDER),
+        ("dwh.ITEMS=source;Item:require_storage({from={dwh.ITEMS}},7)", BUILDER),
+        ("dwh.ITEMS=source;Item:require_storage({from={dwh.ITEMS}},{identity='id'})", BUILDER),
+        ("Item:require_storage{from={source}}", NOT_A_LIST),
         (
-            "Item:from{source}",
-            "from принимает только опубликованные таблицы; опубликуйте таблицу присваиванием в namespace",
-        ),
-        (
-            "dwh.ITEMS=source;Item:from{dwh.ITEMS,dwh.MISSING}",
+            "dwh.ITEMS=source;Item:require_storage{from={dwh.ITEMS,dwh.MISSING}}",
             "таблица dwh.MISSING не опубликована",
         ),
     ] {
@@ -1484,7 +1480,7 @@ fn h_from_accepts_only_a_nonempty_list_of_published_tables() {
 fn h_named_handle_survives_module_reopen_and_storage_edits_leave_logical_cells_identical() {
     let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
     let storage="tq.use('core');local Item=tq.namespace('core').Item;local t=Item:materialized_as{database='storage',table='old_items'};t.id=t.id;t.amount=t.amount;tq.namespace('dwh').ITEMS=t;return true";
-    let decoder="tq.use('core');local Item=tq.namespace('core').Item;Item:from{tq.namespace('dwh').ITEMS};return true";
+    let decoder="tq.use('core');local Item=tq.namespace('core').Item;Item:require_storage{from={tq.namespace('dwh').ITEMS}};return true";
     let view="local Item=tq.namespace('core').Item;tq.use('core',{only={'amount'}});return Item";
     let model = Model::new(&[
         ("demo/model.lua", view),
@@ -1535,7 +1531,7 @@ tq.use(ns)
 local source=tq.catalog{schema=ns.Row,rows={{ID=0},{ID=1}}}
 source.ID=source.id
 tq.namespace('dwh').ROWS=source
-ns.Row:from{tq.namespace('dwh').ROWS}
+ns.Row:require_storage{from={tq.namespace('dwh').ROWS}}
 local out=Row:with_namespace(tq.file_namespace('classified'))
 local label=Row:case{{Row.id:is(0),'cv'}}
 out.id=Row.id
@@ -1576,7 +1572,7 @@ local source=tq.catalog{schema=ns.Row,rows={{ID=1,LABEL=5},{ID=2,LABEL=5}}}
 source.ID=source.id
 source.LABEL=source.label
 tq.namespace('dwh').ROWS=source
-ns.Row:from{tq.namespace('dwh').ROWS}
+ns.Row:require_storage{from={tq.namespace('dwh').ROWS}}
 local salted=Row.id+tq.Number:parameter('identity_salt','Offset applied to fact IDs')
 local low=Row:filter(salted:lte(8))
 local high=Row:filter(salted:gte(8))
@@ -1619,7 +1615,7 @@ local current=Event:filter(Event.origin:eq('current')):materialized_as{database=
 current.native_id=current.id:substring(9):with_inverse(function(v) return 'current/'..v end)
 current.units=current.amount
 dwh.CURRENT=current
-Event:with_namespace(ns:only{'id','amount'}):from{dwh.OLD,dwh.CURRENT}
+Event:with_namespace(ns:only{'id','amount'}):require_storage{from={dwh.OLD,dwh.CURRENT}}
 return Event:with_namespace(ns:only{'id','amount'})"#,
     )]);
     let report = model.rebuild();
@@ -1651,8 +1647,8 @@ dwh.USERS=users
 local source=Item:materialized_as{database='storage',table='items'}
 source.id=source.id;source.owner=source.owner.id
 dwh.ITEMS=source
-ns.User:with_namespace(ns:only{'id'}):from{dwh.USERS}
-Item:from{dwh.ITEMS}
+ns.User:with_namespace(ns:only{'id'}):require_storage{from={dwh.USERS}}
+Item:require_storage{from={dwh.ITEMS}}
 return Item"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -1685,7 +1681,7 @@ dwh.RAW=raw
 local keyed=Item:filter(Item.kind:eq('keyed')):materialized_as{database='main',table='items'}
 keyed.id=keyed.id;keyed.amount=keyed.amount
 dwh.ITEMS=keyed
-Item:with_namespace(ns:only{'id','amount'}):from{dwh.RAW,dwh.RAW,dwh.ITEMS}
+Item:with_namespace(ns:only{'id','amount'}):require_storage{from={dwh.RAW,dwh.RAW,dwh.ITEMS}}
 return Item:with_namespace(ns:only{'id','amount'})"#
         .to_owned();
     let model = Model::new(&[("demo/model.lua", &source)]);
@@ -1807,7 +1803,7 @@ fn reverse_sources_rows(copies: bool) {
 fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() {
     let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();ns.Item:with_namespace(ns):declare('id',tq.Number,{inverse=true});ns.Item:with_namespace(ns):declare('amount',tq.Number);return ns.Item";
     let storage="local Item=tq.namespace('core').Item;tq.use('core',{only={'id','amount'},prefix='raw_'});local t=Item:materialized_as{database='storage',table='items'};t.RAW_ID=t.raw_id;t.RAW_AMOUNT=t.raw_amount;tq.namespace('dwh').ITEMS=t;return true";
-    let view="local Item=tq.namespace('core').Item;local ns=tq.namespace('core');Item:with_namespace(ns:only{'id','amount'}):from{tq.namespace('dwh').ITEMS};tq.use(ns,{only={'id','amount'},rename={amount='quantity'}});return Item";
+    let view="local Item=tq.namespace('core').Item;local ns=tq.namespace('core');Item:with_namespace(ns:only{'id','amount'}):require_storage{from={tq.namespace('dwh').ITEMS}};tq.use(ns,{only={'id','amount'},rename={amount='quantity'}});return Item";
     let model = Model::new(&[
         ("demo/model.lua", view),
         ("demo/schema.lua", schema),
@@ -1839,22 +1835,31 @@ fn h_author_scope_fixes_physical_names_and_exact_only_survives_new_properties() 
 }
 
 #[test]
-fn h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback() {
-    const TWO_FROM: &str =
-        "Item: у множества несколько from; перечислите все его таблицы в одном from";
+fn h_requirements_are_independent_of_each_other_and_of_source_selection() {
     let second = "local second=Item:materialized_as{database='main',table='other_items'}\nsecond.id=second.id;second.amount=second.amount\ndwh.OTHER=second\n";
-    // Two `from` of one set are ambiguous; two tables of one `from` storing
-    // the same property are two implementations of it (semantics §5.4.2).
-    for (from, expected) in [
-        (
-            "Item:from{dwh.ITEMS}\nItem:from{dwh.OTHER}",
-            vec![TWO_FROM, TWO_FROM],
-        ),
-        ("Item:from{dwh.ITEMS,dwh.OTHER}", vec![]),
+    let mut baseline = None;
+    for checks in [
+        "",
+        "Item:require_storage{}",
+        "Item:require_storage()",
+        "Item:require_storage{from={dwh.OTHER}}",
+        "Item:require_storage{from={dwh.ITEMS}}\nItem:require_storage{from={dwh.OTHER}}",
+        "Item:require_storage{from={dwh.ITEMS,dwh.OTHER}}",
     ] {
-        let source = format!("{BINDING_SCHEMA}dwh.ITEMS=source\n{second}{from}\nreturn Item");
+        let source = format!("{BINDING_SCHEMA}dwh.ITEMS=source\n{second}{checks}\nreturn Item");
         let model = Model::new(&[("demo/model.lua", &source)]);
-        assert_errors(&model.rebuild(), &expected);
+        assert_errors(&model.rebuild(), &[]);
+        let query = aggregate_sql(&model, "demo/model.lua");
+        let sql = query["sql"].as_str().unwrap();
+        assert!(
+            sql.contains("\"items\"") && !sql.contains("other_items"),
+            "{sql}"
+        );
+        if let Some(expected) = &baseline {
+            assert_eq!(&query["sql"], expected);
+        } else {
+            baseline = Some(query["sql"].clone());
+        }
     }
 }
 
@@ -1925,18 +1930,18 @@ local function people_table(name,table)
   dwh[name]=t
 end
 people_table('PEOPLE','people')
-people_table('ARCHIVE','archived_people')
+people_table('Z_ARCHIVE','archived_people')
 local orders=ns.Order:materialized_as{database='main',table='orders'}
 orders.id=orders.id
 orders.fk=orders.buyer.uid
 dwh.ORDERS=orders
-ns.Person:from{dwh.PEOPLE}
-ns.Order:from{dwh.ORDERS}
+ns.Person:require_storage{from={dwh.PEOPLE}}
+ns.Order:require_storage{from={dwh.ORDERS}}
 return Order:filter(true):with_namespace(ns:only{'id','buyer'})
 "#;
 
 fn late_people_recovery() -> String {
-    const RECOVERY: &str = "ns.Person:from{dwh.PEOPLE}\n";
+    const RECOVERY: &str = "ns.Person:require_storage{from={dwh.PEOPLE}}\n";
     INVERSE_READER.replace(RECOVERY, "").replace(
         "return Order:filter(true)",
         &format!("{RECOVERY}return Order:filter(true)"),
@@ -1997,44 +2002,51 @@ fn h_inverse_reader_uses_the_selected_key_implementation_and_keeps_missing_order
     );
 }
 
-fn inverse_reader_error(source: &str, expected: &str, bindings: usize) {
+fn inverse_reader_error(source: &str, expected: &str) {
     let report = Model::new(&[("demo/model.lua", source)]).rebuild();
     let errors = report["errors"].as_array().unwrap();
     assert_eq!(errors.len(), 1, "{}", report["errors"]);
     assert_eq!(errors[0]["message"], expected);
-    let published = report["names"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row[0]["kind"] == "project" && row[0]["value"]["kind"] == "binding")
-        .count();
-    assert_eq!(
-        published, bindings,
-        "invalid recovery must not be published"
-    );
+    // All automatic implementations and the successful requirements remain
+    // published, exactly as if the invalid Order requirement were absent.
+    let omitted = source
+        .lines()
+        .filter(|line| !line.starts_with("ns.Order:require_storage"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let valid = Model::new(&[("demo/model.lua", &omitted)]).rebuild();
+    assert_errors(&valid, &[]);
+    let bindings = |report: &Value| {
+        report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row[0]["kind"] == "project" && row[0]["value"]["kind"] == "binding")
+            .map(|row| row[0].clone())
+            .collect::<Vec<_>>()
+    };
+    let expected_bindings = bindings(&valid);
+    assert!(!expected_bindings.is_empty());
+    assert_eq!(bindings(&report), expected_bindings);
 }
 
 #[test]
-fn h_inverse_reader_rejects_a_set_without_from() {
-    // Three tables are published; the failed Order recovery is not.
-    inverse_reader_error(
-        &late_people_recovery().replace("ns.Person:from{dwh.PEOPLE}\n", ""),
-        "Order.buyer: у Person нет from",
-        3,
-    );
+fn h_inverse_reader_rejects_a_target_without_published_tables() {
+    let missing = late_people_recovery()
+        .replace("ns.Person:require_storage{from={dwh.PEOPLE}}\n", "")
+        .replace("  dwh[name]=t", "  -- keep both implementations local");
+    inverse_reader_error(&missing, "Order.buyer: у Person нет физической реализации");
 }
 
 #[test]
 fn h_inverse_reader_rejects_tables_of_another_set() {
-    // Rule 4 reads Person.uid through the `from` of Person
-    // (reverse-sources.md «Восстановление»); its tables are not listed again.
+    // The explicit list for Order cannot include the target of Order.buyer.
     inverse_reader_error(
         &INVERSE_READER.replace(
-            "ns.Order:from{dwh.ORDERS}",
-            "ns.Order:from{dwh.ORDERS,dwh.PEOPLE,dwh.ARCHIVE}",
+            "ns.Order:require_storage{from={dwh.ORDERS}}",
+            "ns.Order:require_storage{from={dwh.ORDERS,dwh.Z_ARCHIVE}}",
         ),
-        "Order: from перечисляет только таблицы Order и его частей; dwh.ARCHIVE хранит Person",
-        4,
+        "Order: from перечисляет только таблицы Order и его частей; dwh.Z_ARCHIVE хранит Person",
     );
 }
 
@@ -2053,7 +2065,7 @@ local people=ns.Person:materialized_as{database='main',table='people'}
 people.id=people.id
 people.uid=people.uid
 tq.namespace('dwh').PEOPLE=people
-ns.Person:from{tq.namespace('dwh').PEOPLE}
+ns.Person:require_storage{from={tq.namespace('dwh').PEOPLE}}
 return Person
 "#;
 
@@ -2085,7 +2097,7 @@ fn h_inverse_reader_can_use_its_own_anchored_key() {
 fn h_cli_sql_compiles_the_requested_view_and_reports_failures() {
     let source = format!(
         r#"{BINDING_SCHEMA}
-dwh.ITEMS=source;Item:from{{dwh.ITEMS}}
+dwh.ITEMS=source;Item:require_storage{{from={{dwh.ITEMS}}}}
 return Item"#
     );
     let model = Model::new(&[("demo/model.lua", &source)]);
@@ -2124,9 +2136,11 @@ return Item"#
 
 #[test]
 fn d9_sql_rejects_ambiguous_visible_columns() {
-    // The table and `from` live in a file that does not import the
+    // The table and storage requirement live in a file that does not import the
     // alternative metric; only the displaying file sees both.
-    let storage = format!("{BINDING_SCHEMA}dwh.ITEMS=source;Item:from{{dwh.ITEMS}}\nreturn Item");
+    let storage = format!(
+        "{BINDING_SCHEMA}dwh.ITEMS=source;Item:require_storage{{from={{dwh.ITEMS}}}}\nreturn Item"
+    );
     let source = r#"local Item=tq.namespace('core').Item
 local ns=tq.namespace('core');tq.use(ns)
 local alternative=tq.namespace('alternative');Item:with_namespace(alternative).amount=Item:with_namespace(ns).amount+1;tq.use(alternative)
@@ -2166,7 +2180,7 @@ fn h_explicit_grouped_decoder_distinguishes_copies_of_one_event() {
 
 #[test]
 fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
-    let missing = format!("{BINDING_SCHEMA}Item:declare('label',tq.String|nil);dwh.ITEMS=source;Item:from{{dwh.ITEMS}};return Item");
+    let missing = format!("{BINDING_SCHEMA}Item:declare('label',tq.String|nil);dwh.ITEMS=source;Item:require_storage{{from={{dwh.ITEMS}}}};return Item");
     let model = Model::new(&[("demo/model.lua", &missing)]);
     assert_errors(
         &model.rebuild(),
@@ -2175,8 +2189,8 @@ fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
     // A view narrows the promise; the unrecovered property has no physical
     // implementation and is not silently null.
     let narrowed = missing.replace(
-        "Item:from{dwh.ITEMS}",
-        "Item:with_namespace(ns:only{'id','amount'}):from{dwh.ITEMS}",
+        "Item:require_storage{from={dwh.ITEMS}}",
+        "Item:with_namespace(ns:only{'id','amount'}):require_storage{from={dwh.ITEMS}}",
     );
     let report = model.save("demo/model.lua", &narrowed);
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
@@ -2198,7 +2212,7 @@ fn h_unstored_nullable_property_is_an_error_until_narrowed_or_stored() {
 }
 
 #[test]
-fn h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected() {
+fn h_local_tables_are_unavailable_and_same_requirement_can_be_repeated() {
     let model = Model::new(&[("demo/model.lua", &format!("{BINDING_SCHEMA}return Item"))]);
     assert_eq!(model.rebuild()["errors"], json!([]));
     let output = model.command(&["sql", "demo/model.lua"]);
@@ -2208,37 +2222,42 @@ fn h_no_recovery_is_discovered_and_duplicate_contracts_are_rejected() {
     let source = format!(
         r#"{BINDING_SCHEMA}
 dwh.ITEMS=source
-local function decode() Item:from{{dwh.ITEMS}} end
+local function decode() Item:require_storage{{from={{dwh.ITEMS}}}} end
 decode()
 return Item"#
     );
+    let recovery_bindings = |report: &Value| {
+        report["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row[0]["value"]["kind"] == "recovery")
+            .map(|row| {
+                row[0]["value"]["value"]["binding"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+    };
     for compile_first in [false, true] {
         let model = Model::new(&[("demo/model.lua", &source)]);
         let accepted = model.rebuild();
         assert_eq!(accepted["errors"], json!([]));
-        let recovery = accepted["names"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row[0]["value"]["kind"] == "recovery")
-            .unwrap();
-        let key = recovery[0]["value"]["value"]["binding"].as_str().unwrap();
-        if compile_first {
-            assert!(model.command(&["sql", "demo/model.lua"]).status.success());
-        }
+        let original_bindings = recovery_bindings(&accepted);
+        assert!(!original_bindings.is_empty());
+        let original = compile_first.then(|| aggregate_sql(&model, "demo/model.lua"));
         let report = model.save(
             "demo/model.lua",
             &source.replace("return Item", "decode();return Item"),
         );
-        let _ = key;
-        assert!(
-            has_error(
-                &report,
-                "Item: у множества несколько from; перечислите все его таблицы в одном from"
-            ),
-            "{}",
-            report["errors"]
-        );
+        assert_eq!(report["errors"], json!([]));
+        assert!(original_bindings.is_subset(&recovery_bindings(&report)));
+        let compiled = aggregate_sql(&model, "demo/model.lua");
+        assert!(compiled["sql"].as_str().unwrap().contains("items"));
+        if let Some(original) = original {
+            assert_eq!(compiled["sql"], original["sql"]);
+        }
     }
 }
 
@@ -2246,7 +2265,7 @@ return Item"#
 fn h_catalog_literals_attributes_and_storage_edits_use_typed_owned_bindings() {
     let schema="local ns=tq.namespace('core');ns.Item=tq.dimension();local item=ns.Item:with_namespace(ns);item:declare('id',tq.Number,{inverse=true});item:declare('title',tq.String);item:declare('enabled',tq.Bool|nil);item:declare('amount',tq.Number);return ns.Item";
     let storage="tq.use('core');local Item=tq.namespace('core').Item;local c=tq.catalog{schema=Item,rows={{ID=0,TITLE='',ENABLED=false,AMOUNT=0},{ID=1,TITLE='one',AMOUNT=5}}};c.ID=c.id;c.TITLE=c.title;c.ENABLED=c.enabled;c.AMOUNT=c.amount;tq.namespace('dwh').ITEMS=c;return true";
-    let entry="tq.use('core');local Item=tq.namespace('core').Item;Item:from{tq.namespace('dwh').ITEMS};return Item:with_namespace(tq.namespace('core'))";
+    let entry="tq.use('core');local Item=tq.namespace('core').Item;Item:require_storage{from={tq.namespace('dwh').ITEMS}};return Item:with_namespace(tq.namespace('core'))";
     let model = Model::new(&[
         ("demo/model.lua", entry),
         ("demo/schema.lua", schema),
@@ -2353,7 +2372,7 @@ local catalog = tq.catalog{schema = ns.Flag, rows = {
 catalog.ID = catalog.id
 catalog.ENABLED = catalog.enabled
 tq.namespace('dwh').FLAGS = catalog
-ns.Flag:from{tq.namespace('dwh').FLAGS}
+ns.Flag:require_storage{from={tq.namespace('dwh').FLAGS}}
 return flag"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -2386,7 +2405,7 @@ Copy:declare('load_id',tq.Number,{inverse=true});Copy:declare('id',tq.String)
 local source=tq.catalog{schema=Copy,rows={{LOAD_ID=1,ID='same'},{LOAD_ID=2,ID='same'},{LOAD_ID=3,ID=''}}}
 source.LOAD_ID=source.load_id;source.ID=source.id
 tq.namespace('dwh').COPIES=source
-Copy:from{tq.namespace('dwh').COPIES}
+Copy:require_storage{from={tq.namespace('dwh').COPIES}}
 local items=Copy.id:image{'id'}
 items.copies=Copy:count{by=Copy.id}
 return items"#;
@@ -2468,7 +2487,7 @@ fn h_named_table_and_catalog_handles_keep_false_and_null_and_selected_column_nam
 item:declare('id',tq.Number,{inverse=true});item:declare('value',tq.Bool|nil);item:declare('origin',tq.value(tq.String,'stored')|tq.value(tq.String,'finite'))
 local stored=ns.Item:filter(ns.Item.origin:eq('stored')):materialized_as{database='main',table='items'};stored.id=stored.id;stored.value=stored.value;tq.namespace('dwh').STORED=stored
 local finite=tq.catalog{schema=ns.Item:filter(ns.Item.origin:eq('finite')),rows={{code=2,value=false},{code=3}}};finite.code=finite.id;finite.value=finite.value;tq.namespace('dwh').FINITE=finite
-ns.Item:with_namespace(ns:only{'id','value'}):from{tq.namespace('dwh').STORED,tq.namespace('dwh').FINITE};return item:with_namespace(ns:only{'id','value'})"#;
+ns.Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace('dwh').STORED,tq.namespace('dwh').FINITE}};return item:with_namespace(ns:only{'id','value'})"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
@@ -2505,7 +2524,7 @@ fn h_two_named_catalogs_with_one_schema_keep_distinct_stable_physical_keys() {
 item:declare('id',tq.String,{inverse=true});item:declare('value',tq.Number);item:declare('side',tq.value(tq.String,'left')|tq.value(tq.String,'right'))
 local left=tq.catalog{schema=Item:filter(Item.side:eq('left')),rows={{ID='same',VALUE=1}}};left.ID=left.id:substring(6):with_inverse(function(v) return 'left/'..v end);left.VALUE=left.value;tq.namespace('dwh').LEFT=left
 local right=tq.catalog{schema=Item:filter(Item.side:eq('right')),rows={{ID='same',VALUE=2}}};right.ID=right.id:substring(7):with_inverse(function(v) return 'right/'..v end);right.VALUE=right.value;tq.namespace('dwh').RIGHT=right
-Item:with_namespace(ns:only{'id','value'}):from{tq.namespace('dwh').LEFT,tq.namespace('dwh').RIGHT};return item:with_namespace(ns:only{'id','value'})"#;
+Item:with_namespace(ns:only{'id','value'}):require_storage{from={tq.namespace('dwh').LEFT,tq.namespace('dwh').RIGHT}};return item:with_namespace(ns:only{'id','value'})"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let first = model.rebuild();
     assert_eq!(first["errors"], json!([]), "{}", first["errors"]);
@@ -2530,7 +2549,7 @@ Item:with_namespace(ns:only{'id','value'}):from{tq.namespace('dwh').LEFT,tq.name
     assert_ne!(before["sql"], after["sql"]);
     assert_eq!(sql_execution::check(&fixture(&after, 3), false), 1);
     // Publishing the second catalog under the first name is a duplicate
-    // object key; `from` then lists one part twice.
+    // object key; the requirement then lists one part twice.
     let duplicate = source.replace("dwh').RIGHT", "dwh').LEFT");
     let failed = model.save("demo/model.lua", &duplicate);
     assert_errors(
@@ -2550,7 +2569,7 @@ fn h_catalog_columns_and_same_name_namespace_objects_use_explicit_views() {
     let source = r#"local ns=tq.namespace('core');ns.raw=tq.String;ns.Item=tq.dimension();local Item=ns.Item;local item=Item:with_namespace(ns);tq.use(ns)
 item:declare('id',tq.Number,{inverse=true});item:declare('raw',tq.String);item:declare('amount',tq.Number)
 local source=tq.catalog{schema=Item,rows={{ID=1,RAW='sample',AMOUNT=3}}};source.ID=source.id;source.RAW=source.raw;source.AMOUNT=source.amount;tq.namespace('dwh').ITEMS=source
-Item:from{tq.namespace('dwh').ITEMS}
+Item:require_storage{from={tq.namespace('dwh').ITEMS}}
 local shown=tq.file_namespace('shown');local out=Item:with_namespace(shown);out.id=item.id;out.raw=item.raw;out.doubled=item.amount*2;return out"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
@@ -2574,7 +2593,7 @@ local shown=tq.file_namespace('shown');local out=Item:with_namespace(shown);out.
 fn h_catalog_boolean_inverse_identity_keeps_false_as_a_fact() {
     let source = r#"local ns=tq.namespace('flags');ns.Flag=tq.dimension();local flag=ns.Flag:with_namespace(ns)
 tq.use(ns);flag:declare('id',tq.Bool,{inverse=true});local source=tq.catalog{schema=ns.Flag,rows={{ID=false},{ID=true}}};source.ID=source.id;tq.namespace('dwh').FLAGS=source
-ns.Flag:from{tq.namespace('dwh').FLAGS};return flag"#;
+ns.Flag:require_storage{from={tq.namespace('dwh').FLAGS}};return flag"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     let report = model.rebuild();
     assert_eq!(report["errors"], json!([]), "{}", report["errors"]);
@@ -2598,7 +2617,7 @@ local Positive=Item:filter(Item.amount:gt(0))
 local physical=Positive:materialized_as{database='main',table='positive_items'}
 physical.id=physical.id;physical.amount=physical.amount
 tq.namespace('dwh').POSITIVE=physical
-Positive:from{tq.namespace('dwh').POSITIVE}
+Positive:require_storage{from={tq.namespace('dwh').POSITIVE}}
 return Item:with_namespace(ns)"#;
     let model = Model::new(&[("demo/model.lua", source)]);
     assert_eq!(model.rebuild()["errors"], json!([]));
@@ -2781,7 +2800,7 @@ dwh.SUMMARY = stored
     // summary set and its stored total.
     let valid = format!(
         r#"{storage}
-schema.SummaryRows:from{{dwh.SUMMARY}}
+schema.SummaryRows:require_storage{{from={{dwh.SUMMARY}}}}
 return schema.SummaryRows:with_namespace(schema)
 "#
     );
@@ -2802,7 +2821,7 @@ return schema.SummaryRows:with_namespace(schema)
 
     let invalid = format!(
         r#"{storage}
-schema.Item:from{{dwh.SUMMARY}}
+schema.Item:require_storage{{from={{dwh.SUMMARY}}}}
 return Item
 "#
     );
@@ -3009,7 +3028,7 @@ local source = schema.Row:materialized_as{database='fixture',table='AmountOnly'}
 source.id = source.id
 source.amount = source.price.amount
 tq.namespace('dwh').AMOUNT_ONLY = source
-schema.Row:from{tq.namespace('dwh').AMOUNT_ONLY}
+schema.Row:require_storage{from={tq.namespace('dwh').AMOUNT_ONLY}}
 return Row
 "#;
     let report = Model::new(&[("demo/model.lua", incomplete)]).rebuild();
@@ -3642,7 +3661,7 @@ local physical=tq.catalog{schema=p.Item,rows={{ID=1,AMOUNT=0},{ID=2}}}
 physical.ID=physical.id
 physical.AMOUNT=physical.amount
 tq.namespace('dwh').ITEMS=physical
-p.Item:from{tq.namespace('dwh').ITEMS}
+p.Item:require_storage{from={tq.namespace('dwh').ITEMS}}
 local totals=tq.Unit:with_namespace(p)
 totals.intersect=(Item.amount & Item):count()
 totals.product=(Item.amount * Item):count()

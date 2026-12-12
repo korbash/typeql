@@ -177,10 +177,6 @@ pub(crate) enum SemanticErrorKind {
     /// The engine work budget ran out on a declaration. The module fails at
     /// that declaration; the command and the other modules continue.
     WorkBudget,
-    AmbiguousPhysicalImplementation {
-        binding: String,
-        candidates: std::collections::BTreeSet<String>,
-    },
 }
 impl SemanticError {
     pub(crate) fn new(kind: SemanticErrorKind, message: String) -> Self {

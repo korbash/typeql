@@ -333,7 +333,7 @@ impl Planner<'_> {
                         let Some(decoded) = fields.get(&field) else {
                             return defect("key projection without a recovered field");
                         };
-                        projections.push((path, self.cell(decoded, rows)?));
+                        projections.push((path, self.decode(decoded, rows)?));
                     }
                     let dtype = current.recovered_type.as_ref().ok_or_else(|| {
                         crate::CoreError::Internal("recovered projections without their fact type".into())
@@ -348,7 +348,7 @@ impl Planner<'_> {
                 let Some(decoded) = fields.get(&identity) else {
                     return defect("identity without a recovered field");
                 };
-                let identity = self.cell(decoded, rows)?;
+                let identity = self.decode(decoded, rows)?;
                 // Facts of several bases (a recovered union) are their
                 // identities, each carrying its base.
                 if current.domain.is_none() && identity.tagged() {

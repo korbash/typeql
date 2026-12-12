@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MR_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local a = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS_DIRTY"}
 a.ID = Deal.id
 a.BUYER_ID = Deal.buyer.id
@@ -32,7 +32,7 @@ b.NOTE = Deal.note
 w.B_CLEAN = b
 -- The first enumerator by name has rows that are not facts (LIVE = 0, one
 -- with the id of deal 1); note is only in the clean second table.
-Deal:from{w.A_DIRTY, w.B_CLEAN}
+Deal:require_storage{from = {w.A_DIRTY, w.B_CLEAN}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.amount = Deal.amount

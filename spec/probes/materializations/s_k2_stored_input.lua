@@ -17,7 +17,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MS_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -36,7 +36,7 @@ local y = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS_WIDE"}
 y.ID = Deal.id
 y.TOTAL2 = total + 1
 w.DEALS_WIDE2 = y
-Deal:from{w.DEALS, w.DEALS_WIDE, w.DEALS_WIDE2}
+Deal:require_storage{from = {w.DEALS, w.DEALS_WIDE, w.DEALS_WIDE2}}
 -- total + 1 is stored in DEALS_WIDE2; its input total in DEALS_WIDE, which
 -- the country needs anyway: DEALS_WIDE alone, total + 1 computed from TOTAL.
 local o = n.Deal:with_namespace(O)

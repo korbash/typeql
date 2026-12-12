@@ -22,13 +22,13 @@ m.NAME = User.name
 w.USER_NAMES = m
 -- USERS is first by name and not needed: the demand on User comes through
 -- the reference Deal.buyer and is name only.
-User:from{w.USERS, w.USER_NAMES}
+User:require_storage{from = {w.USERS, w.USER_NAMES}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.name = Deal.buyer.name

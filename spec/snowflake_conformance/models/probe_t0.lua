@@ -22,6 +22,6 @@ t.AMOUNT = t.amount
 t.BUYER_ID = t.buyer.id
 t.RAW_FLAG = tq.unused
 dwh.DEALS = t
-deals.Deal:from{dwh.DEALS}
-deals.User:from{dwh.USERS}
+deals.Deal:require_storage{from = {dwh.DEALS}}
+deals.User:require_storage{from = {dwh.USERS}}
 return deals.Deal

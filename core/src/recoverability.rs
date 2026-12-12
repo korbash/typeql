@@ -1,4 +1,4 @@
-//! Recoverability of target fields from the columns of explicitly selected
+//! Recoverability of target fields from the columns of published
 //! tables (semantics §5.4–5.4.1, architecture §3.10).
 //!
 //! This is the implementation side: a recipe says how to compute a target
@@ -1822,7 +1822,7 @@ impl Deriver<'_, '_> {
                     premises.extend(self.premises(&proof)?);
                     let name = (self.names)(&key)?;
                     let set = name.rsplit_once('.').map_or(name.as_str(), |(set, _)| set);
-                    premises.push(format!("{name} восстанавливает from у {set}"));
+                    premises.push(format!("{name} восстанавливается из материализаций {set}"));
                     return Ok(Some(Ok((
                         Recipe::Reference {
                             value: value.recipe,

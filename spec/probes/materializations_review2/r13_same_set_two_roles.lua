@@ -16,7 +16,7 @@ local u1 = n.User:materialized_as{database = "fixture", table = "RV2_USERS_B"}
 u1.ID = User.id
 u1.NAME = User.name
 w.U_B = u1
-User:from{w.U_A, w.U_B}
+User:require_storage{from = {w.U_A, w.U_B}}
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
 

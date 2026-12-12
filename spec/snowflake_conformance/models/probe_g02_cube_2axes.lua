@@ -15,7 +15,7 @@ local r = tq.catalog{schema = Region, rows = seed.REGIONS}; r.ID = r.id; r.NAME 
 local o = tq.catalog{schema = Org, rows = seed.ORGANIZATIONS}; o.ID = o.id; o.REGION_ID = o.region.id; o.TITLE = o.title; dwh.ORGS = o
 local u = tq.catalog{schema = User, rows = seed.USERS_BY_ORGANIZATION}; u.ID = u.id; u.ORG_ID = u.org.id; u.COUNTRY = u.country; u.NAME = u.name; dwh.USERS = u
 local t = tq.catalog{schema = Order, rows = seed.ORDERS}; t.ID = t.id; t.BUYER_ID = t.buyer.id; t.AMOUNT = t.amount; t.QTY = t.qty; t.AT = t.at; t.STATUS = t.status; dwh.ORDERS = t
-Region:from{dwh.REGIONS}; Org:from{dwh.ORGS}; User:from{dwh.USERS}; Order:from{dwh.ORDERS}
+Region:require_storage{from = {dwh.REGIONS}}; Org:require_storage{from = {dwh.ORGS}}; User:require_storage{from = {dwh.USERS}}; Order:require_storage{from = {dwh.ORDERS}}
 local obs = Order:filter(Order.status:is_not(nil))
 local function lvl(st, day, name)
   local k = tq.tuple{level = name, status = st, day = day}

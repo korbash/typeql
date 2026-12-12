@@ -336,7 +336,7 @@ fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
         values::{Completed, SetPlan, Source, StaticType, Value},
         Type,
     };
-    use crate::storage::bindings::{BindingCell, BindingKind, Contract, Recovery};
+    use crate::storage::bindings::{BindingCell, BindingKind, Contract, Recovery, RecoveryRole};
 
     let path = path();
     let success = NameKey::Project(ProjectName::Binding("success".into()));
@@ -349,6 +349,7 @@ fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
     let origin = NameOwner::from_module("fixture");
     let slot = BindingCell::named("success", "target");
     let selected = Recovery {
+        role: RecoveryRole::Automatic,
         target: slot.clone(),
         target_selection: slot.clone(),
         target_view: Default::default(),
@@ -768,7 +769,9 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
         values::{Completed, SetPlan, Source, StaticType, Value},
         Type,
     };
-    use crate::storage::bindings::{BindingCell, Contract, Recovery, Representation, Storage};
+    use crate::storage::bindings::{
+        BindingCell, BindingKind, Contract, Recovery, RecoveryRole, Representation, Storage,
+    };
 
     let db = Store::memory()?;
     let origin = NameOwner::from_module("fixture");
@@ -805,12 +808,13 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
             StaticType::Set(dtype),
         )?,
     )?;
-    let recovery = |key: &str, table: &str| -> Result<()> {
+    let recovery = |key: &str, table: &str, role: RecoveryRole| -> Result<()> {
         let slot = db.physical_input(key, "target", target, origin.clone())?;
         db.stage_physical_binding(
             key,
             target,
             Contract::Recovery(Recovery {
+                role,
                 target: slot.clone(),
                 target_selection: slot,
                 target_view: Default::default(),
@@ -828,7 +832,7 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
             None,
         )
     };
-    let table = |key: &str, physical: &str| -> Result<()> {
+    let table = |key: &str, physical: &str, max_lag: Option<u64>| -> Result<()> {
         let slot = db.physical_input(key, "domain", target, origin.clone())?;
         db.stage_physical_binding(
             key,
@@ -839,6 +843,7 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
                 row: None,
                 slots: None,
                 optional: false,
+                max_lag,
                 scope: Default::default(),
                 storage: Storage::Table {
                     database: "db".into(),
@@ -853,22 +858,79 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
             None,
         )
     };
-    table("selected", "a")?;
-    recovery("first", "selected")?;
+    // Neither the empty range nor a direct read of it depends on static
+    // requirements, including a requirement ordered before every candidate.
+    table("selected", "a", Some(60))?;
+    let required = RecoveryRole::Required {
+        explicit: true,
+        max_lag: Some(60),
+    };
+    recovery("check", "selected", required)?;
+    let proof = publish()?;
+    assert!(empty.valid(&proof)?);
+    assert_eq!(
+        proof.published_binding_keys(BindingKind::Requirement)?,
+        ["check"]
+    );
+    assert!(proof
+        .published_binding_keys(BindingKind::Recovery)?
+        .is_empty());
+    let (choice, checked_empty) = capture(&proof)?;
+    assert!(choice.is_none());
+    db.cell_delete_name(&NameKey::Project(ProjectName::Binding("check".into())))?;
+    let removed = publish()?;
+    assert!(checked_empty.valid(&removed)?);
+
+    recovery("first", "selected", RecoveryRole::Automatic)?;
     let first = publish()?;
     assert!(!empty.valid(&first)?);
     assert!(empty.valid(&before)?);
     let (choice, single) = capture(&first)?;
     assert_eq!(choice.as_deref(), Some("first"));
 
-    table("alternative", "b")?;
-    recovery("second", "alternative")?;
+    recovery("check", "selected", required)?;
+    let checked = publish()?;
+    assert!(single.valid(&checked)?);
+    let (choice, checked_single) = capture(&checked)?;
+    assert_eq!(choice.as_deref(), Some("first"));
+    let failure = literal(&db, 12);
+    let cause = db.save_cell(
+        Formula {
+            operation: operation::Operation::Error("failed requirement".into()),
+            inputs: vec![Input::Cell(target), Input::Cell(failure)],
+        },
+        Completed::new(Value::Error("failed requirement".into()), StaticType::Error)?,
+    )?;
+    db.cell_names_begin();
+    db.cell_put_name(
+        &NameKey::Project(ProjectName::Binding("check".into())),
+        &Name {
+            cell: cause,
+            source: None,
+            metadata: NameMetadata::new(
+                origin.clone(),
+                NameProvenance::PhysicalBinding {
+                    kind: BindingKind::Requirement,
+                    definition: None,
+                },
+            ),
+        },
+    )?;
+    assert!(db.physical_binding("check")?.is_none());
+    db.cell_names_finish()?;
+    let failed = publish()?;
+    assert!(checked_single.valid(&failed)?);
+    assert!(failed.physical_binding("check")?.is_none());
+    assert!(failed.checked_physical_binding("check").is_err());
+
+    table("alternative", "b", None)?;
+    recovery("second", "alternative", RecoveryRole::Automatic)?;
     let second = publish()?;
     assert!(!single.valid(&second)?);
     let (choice, both) = capture(&second)?;
     assert_eq!(choice.as_deref(), Some("first"));
 
-    table("alternative-unrelated", "c")?;
+    table("alternative-unrelated", "c", None)?;
     let unrelated = publish()?;
     assert!(both.valid(&unrelated)?);
     let (_, by_key) = Manifest::capture(&unrelated, || {
@@ -877,16 +939,22 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
     let (_, selected) = Manifest::capture(&unrelated, || {
         unrelated.checked_physical_binding("selected")
     })?;
-    table("alternative", "new_b")?;
+    table("alternative", "new_b", None)?;
     let changed = publish()?;
     assert!(!both.valid(&changed)?);
     assert!(!by_key.unwrap().valid(&changed)?);
     assert!(selected.unwrap().valid(&changed)?);
-    let (_, after) = capture(&changed)?;
+    // A freshness guarantee alone can change which alternative is eligible.
+    let (_, before_lag) = capture(&changed)?;
+    table("alternative", "new_b", Some(900))?;
+    let fresh = publish()?;
+    assert!(!before_lag.valid(&fresh)?);
+    assert!(before_lag.valid(&changed)?);
+    let (_, after) = capture(&fresh)?;
     db.physical_input("alternative", "domain", literal(&db, 10), origin.clone())?;
     let rebound = publish()?;
     assert!(!after.valid(&rebound)?);
-    assert!(after.valid(&changed)?);
+    assert!(after.valid(&fresh)?);
 
     let input = BindingCell::named("selected", "domain");
     let (_, exact) = Manifest::capture(&rebound, || input.cell(&rebound))?;

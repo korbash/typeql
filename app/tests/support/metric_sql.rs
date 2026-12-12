@@ -11,7 +11,7 @@ local stored=ns.Deal:materialized_as{database='main',table='deals'}
 stored.id=Deal.id;stored.country=Deal.country;stored.buyer=Deal.buyer;stored.amount=Deal.amount
 local tables=tq.namespace('metric_sql_tables')
 tables.DEALS=stored
-Deal:from{tables.DEALS}
+Deal:require_storage{from={tables.DEALS}}
 return Deal
 "#;
 
@@ -38,7 +38,7 @@ local catalog=tq.catalog{schema=ns.Country,rows={{id='FR'},{id='RU'}}}
 catalog.id=Country.id
 local tables=tq.namespace('country_tables')
 tables.COUNTRIES=catalog
-Country:with_namespace(ns:only{'id'}):from{tables.COUNTRIES}
+Country:with_namespace(ns:only{'id'}):require_storage{from={tables.COUNTRIES}}
 local key=Country.id:inverse(Deal.country)
 local revenue=Deal.amount:sum{by=key}
 Country.revenue=revenue

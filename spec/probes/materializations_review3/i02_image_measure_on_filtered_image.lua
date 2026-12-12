@@ -28,7 +28,7 @@ u.COUNTRY = User.country
 u.BOT = User.bot
 u.MANAGER_ID = User.manager.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R3_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -37,7 +37,7 @@ d.QTY = Deal.qty
 d.PAID = Deal.paid
 d.BONUS = Deal.bonus
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 local P = Deal.paid:image{"paid"}
 P.total = Deal.amount:sum{by = Deal.paid}
 n.PaidK = P
@@ -46,7 +46,7 @@ local pk = n.PaidK:materialized_as{database = "fixture", table = "R3_PAIDK"}
 pk.PAID = PaidK.paid
 pk.TOTAL = PaidK.total
 w.PK = pk
-n.PaidK:from{w.PK}
+n.PaidK:require_storage{from = {w.PK}}
 n.BigK = n.PaidK:filter(PaidK.total:gt(200))
 local o = n.BigK:with_namespace(O)
 o.paid = PaidK.paid

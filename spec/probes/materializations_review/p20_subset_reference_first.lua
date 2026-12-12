@@ -23,7 +23,7 @@ m.ID = User.id
 m.UID = User.uid
 m.NAME = User.name
 w.USER_NAMES = m
-User:from{w.USERS, w.USER_NAMES}
+User:require_storage{from = {w.USERS, w.USER_NAMES}}
 n.Vip = n.User:filter(User.country:eq("ru"))
 Deal:declare("vip", n.Vip | nil)
 local a = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
@@ -36,7 +36,7 @@ local b = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
 b.ID = Deal.id
 b.NOTE = tq.unused
 w.B_OTHER = b
-Deal:from{w.A_DEALS, w.B_OTHER}
+Deal:require_storage{from = {w.A_DEALS, w.B_OTHER}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.vip = Deal.vip.id

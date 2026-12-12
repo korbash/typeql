@@ -9,7 +9,7 @@ local function source(name, rows)
   t.ID = row.id
   t.AMOUNT = row.amount
   ns[name:upper()] = t
-  row:from{ns[name:upper()]}
+  row:require_storage{from = {ns[name:upper()]}}
   return ns[name], row
 end
 local A, a = source("Alpha", {{ID = 1, AMOUNT = 10}, {ID = 2, AMOUNT = 20}})

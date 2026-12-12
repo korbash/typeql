@@ -29,7 +29,7 @@ u.BOT = User.bot
 u.MANAGER_ID = User.manager.id
 u.LIFETIME = User.lifetime
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "R3_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -42,7 +42,7 @@ local p = n.Deal:materialized_as{database = "fixture", table = "R3_OPT", optiona
 p.ID = Deal.id
 p.BLIFE = Deal.buyer.lifetime
 w.OPT = p
-Deal:from{w.DEALS, w.OPT}
+Deal:require_storage{from = {w.DEALS, w.OPT}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.lifetime = Deal.buyer.lifetime

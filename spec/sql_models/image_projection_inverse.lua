@@ -15,7 +15,7 @@ stored.TOKEN = Event.token
 stored.REQUESTED_PROJECT = Event.requested_project
 stored.REQUESTED_TOKEN = Event.requested_token
 names.EVENTS = stored
-names.Event:from{names.EVENTS}
+names.Event:require_storage{from = {names.EVENTS}}
 
 local key = tq.tuple(Event.project_id, Event.token)
 names:with_fields_in(names).Result = key:image{'project','token'}

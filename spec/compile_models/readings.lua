@@ -12,6 +12,6 @@ tq.namespace('fixture_readings').build = function(name)
   local source=ns.Reading:materialized_as{database='fixture',table='cube_readings'}
   for _,field in ipairs{'id','day','country','sensor','amount'} do source[field:upper()]=Reading[field] end
   ns.CUBE_READINGS=source
-  Reading:from{ns.CUBE_READINGS}
+  Reading:require_storage{from = {ns.CUBE_READINGS}}
   return Reading, ns
 end

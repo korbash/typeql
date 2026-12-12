@@ -1,7 +1,7 @@
 //! Versioned engine IPC. Frames contain ordered batches on a private channel.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 pub fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, String> {
     let mut input = rmp_serde::Deserializer::from_read_ref(body);

@@ -63,7 +63,7 @@ local t15 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
 t15.ID = S.id
 t15.C5 = S.p5
 w.Z5 = t15
-S:from{w.A01, w.A02, w.A03, w.A04, w.A05, w.A06, w.A07, w.A08, w.A09, w.A10, w.A11, w.Z1, w.Z2, w.Z3, w.Z4, w.Z5}
+S:require_storage{from = {w.A01, w.A02, w.A03, w.A04, w.A05, w.A06, w.A07, w.A08, w.A09, w.A10, w.A11, w.Z1, w.Z2, w.Z3, w.Z4, w.Z5}}
 -- The least cover is {Z1..Z5}: 5 reads, 4 joins; the A tables store only id.
 local o = n.S:with_namespace(O)
 o.id = S.id

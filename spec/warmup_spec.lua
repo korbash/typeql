@@ -43,7 +43,7 @@ describe('Warmup caches',function()
       end)
       local tables=tq.file_namespace('physical_tables')
       tables.REVERSE_BUILDER=source
-      Item:from{tables.REVERSE_BUILDER}
+      Item:require_storage{from = {tables.REVERSE_BUILDER}}
     end)
     expect.equal(calls,1)
   end)

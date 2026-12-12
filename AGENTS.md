@@ -74,50 +74,66 @@ Key rules:
   names are columns. There is no tq.result or separate select-column entity.
   Show direct metrics; related facts are references, not recursively expanded fields.
 - `D._value = expr` accepts any well-typed TypeQL formula on D that SQL can return as one scalar per fact with a statically known column type. The cell may be NULL. Apply display only in the output projection. Reading `_value` inside a formula is invalid. Keep typed keys for grouping, images and inverse lookup. See semantics §7.8.
-- Physical tables describe storage in the forward direction; logical cells and types
-  never depend on them. SQL = plan + bindings. `D:materialized_as{database, table[, key]}`
-  returns a local table whose rows are facts of `D`. A binding is an equation
-  `expression over the row = formula over the fact`: `t.NAME = formula` is the short
-  form (one column), `t[expression] = formula` the full form over `row.COL` of
-  `local row = t:row{COL = type}` (physical types, once per table, not on a catalog)
-  and literals; joins, relations, aggregates, images and windows are not row
-  expressions. A `t:row` column with NULL bound short to a property without NULL is
-  a check error. A full binding gives no row key; a table with one is only a source.
-  `:with_inverse(f)` is the manual mode of the solver for both forms.
-  `t.NAME = tq.unused` marks a column nobody reads, and `ns.NAME = t` publishes
-  the table with all columns atomically. Columns are not metrics and live in no
-  namespace; there are no raw columns without an equation; `declare` on a table is an error.
-  Absent: namespace-driven columns, `source.columns`, returning tables from a model file, and builders or options in `from`.
-  `D:from{tables}` lists the published tables that store `D` or its parts; a set has
-  one `from`. A reference to another set is recovered through that set's own `from`
-  (its tables are not repeated; no cycle through keys). Several tables of one set
-  join by identity: inner when each stores all of `D`, left for a table declared
-  over `D:filter(...)`. `D:materialized_as{database, table[, key], optional = true}`
-  stores properties of all of `D` where a fact may lack a row: it is left-joined by
-  identity without a presence guard, a missing row reads as all NULL (every `row.COL`
-  is `declared | nil`, the short form included; only the join column of the identity
-  is checked against its declared type), it lists no facts and gives no set
-  key, so `from` also needs an enumerating table; `optional` over `D:filter(...)` is
-  a check error. Literal arithmetic on Integer and Number is treated as exactly
-  invertible. Rust infers the row
-  key of each table (stored total injective metrics, by-key projections, cube levels,
-  or an explicit trusted `key`) and recovers the promised properties by the finite
-  rules of semantics §5.4.1. Where no rule applies the author attaches the inverse
-  with `expr:with_inverse(f)` on the value formula or `t:with_inverse(f)` on the
-  table (which rows are facts); there is no other manual recovery form.
-  No synthesized `ROW_NUMBER()` row identity (docs/reverse-sources.md).
-  Decode through the selected total injective metric. Its inverse is defined on its image. Rendered values (including Unit's `"all"`) do not identify facts or recover an arbitrary source row.
-  Tables listed in `from` are a permission, not an order: a property may be stored in
-  several of them, several may store the whole set, a binding with a computed formula
-  implements that formula cell, and a stored measure of an image serves every read of
-  the same aggregate cell (semantics §5.4.2). Matching is identity of formula cells.
-  The compiler picks the tables per query by row operations (reads, joins, groupings,
-  windows), ties by table name; the choice never changes rows. A table outside `from`
-  is never read. Codecs, freshness, storage statistics and recomputing one stored
-  measure from another are future work (docs/materialization-planning.md).
-  User-declared data constraints are trusted as facts. Formula validation uses
-  those facts; reality is not checked now. Generated data-validation tests are
-  future work, not a prerequisite for bindings.
+- Physical storage never changes logical formulas, types, fact identity or metric
+  resolution. SQL = plan + bindings. `D:materialized_as{database, table}` describes a local table with
+  optional `key`, `optional` and `max_lag` settings. `ns.NAME = t` atomically
+  publishes the table and all its bindings. Check each table at publication,
+  including its row key, physical types and equations. All published
+  materializations automatically participate in recovery and SQL selection.
+  Unpublished tables are unavailable. There is no `D:from`, `source`, `readable`
+  or other read permission.
+- A binding is a trusted equation `expression over the row = formula over the fact`.
+  The short form `t.NAME = formula` uses one column. The full form
+  `t[expression] = formula` uses columns of the current row, literals and scalar
+  operations. Declare physical types once with `local row = t:row{COL = type}`
+  on a table. Relations, joins, aggregates, images and windows cannot occur on
+  the left. Its type must fit the right side, including NULL. Compute the left
+  side directly even when it cannot be inverted. Both forms are eligible for
+  reading. A table with any full binding cannot be an automatic generation target.
+  `t.NAME = tq.unused` marks an unread column. Columns are outside metric namespaces.
+  No raw columns without equations, `declare` on a table, `source.columns` or
+  returning tables from model files.
+- Rust infers a row key from single-column slots for total injective metrics,
+  typed key projections and cube levels, or accepts an explicit trusted `key`.
+  A complex row expression cannot establish one. Never synthesize `ROW_NUMBER()`
+  identity. Use the finite recovery rules in semantics §5.4.1, including exact
+  literal arithmetic for Integer and Number. `expr:with_inverse(f)` on the right
+  receives the entire left value. `t:with_inverse(f)` selects which rows are facts.
+  Decode references through a suitable published implementation of the target
+  and a total injective metric whose inverse is defined on its image. No cycles
+  through keys. Display values, including Unit's `"all"`, never identify facts.
+- Join by recovered identity, inner for tables covering all of `D` and left for
+  subsets joined to the whole. A partition must provably cover the target
+  without overlap. `optional = true` stores values for all of `D` without
+  enumerating facts or providing set identity. Left-join without a presence
+  guard. Evaluate every equation on physical NULLs for a missing row, so
+  `coalesce(0)` can yield zero. Every `row.COL` has type `declared | nil`,
+  including the short form. Only the identity join column is checked against
+  its declared type. No optional tables over filters, on catalogs or in a
+  partition used as the enumerator.
+- `D:require_storage()` optionally requires static proof of enumeration, identity,
+  visible base properties and necessary references. A namespace view limits
+  the properties. For derived sets check identity and directly stored visible
+  fields. Each requirement is independent. `from = {a, b}` within a requirement
+  checks that specific published set of tables for `D` or its parts. Without it
+  find a compatible combination. Neither the set nor a requirement's freshness
+  limit restricts future requests. Logical declarations need no physical source
+  unless required by a check or an executable request.
+- Rust chooses a compatible combination per query from all published alternatives
+  by contents, coverage, cost and freshness (semantics §5.4.2). Declaration order
+  gives no priority. Reuse stored expressions, compositions, aggregates, images,
+  windows and derived sets only with proven equivalence. Preserve typed keys,
+  roles, multiplicity, evaluation domain, null and aggregate semantics. Global
+  optimality is not guaranteed. Missing implementations require a diagnostic.
+- `max_lag` on a materialization declares maximum end-to-end lag from source
+  events. Use `tq.minutes(n)` or `tq.hours(n)` with a nonnegative integer and
+  checked conversion. Omission means unknown. `require_storage { max_lag = ... }`
+  and a separate request limit such as `typeql sql report.lua --max-lag 15m`
+  exclude sources with unknown or excessive lag. Without a limit both known and
+  unknown lag are allowed. Combined lag is the maximum across used sources.
+  Freshness does not guarantee a common snapshot.
+- User-declared data constraints are trusted as facts. Formula validation uses
+  those facts. Runtime data validation and generated tests are future work.
 - The model is a graph of immutable cells: `CellId = hash(op, input cells,
   literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
 - The only reverse structures are `cells.users` and `names.users`. No readiness

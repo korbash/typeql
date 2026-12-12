@@ -10,7 +10,7 @@ probes.product = function(ns, id)
     local source = tq.catalog{schema = ns[name], rows = rows}
     source.KEY = d.key
     ns[name .. "s"] = source
-    d:from{source}
+    d:require_storage{from = {source}}
     d.id = display(d)
     return ns[name]
   end

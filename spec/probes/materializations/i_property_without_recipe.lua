@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -26,8 +26,8 @@ local x = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS_WIDE"}
 x.ID = Deal.id
 x.AMOUNT = Deal.amount
 w.DEALS_WIDE = x
--- note is stored in no table of from: an error naming the property.
-Deal:from{w.DEALS, w.DEALS_WIDE}
+-- neither table stores note: an error naming the property.
+Deal:require_storage()
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 return o

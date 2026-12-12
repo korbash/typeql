@@ -11,7 +11,7 @@ u.ID = User.id
 u.UID = tq.unused
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local ka, kb = tq.value(tq.String, "a"), tq.value(tq.String, "b")
 n.Deal = tq.dimension()
 local Deal = n.Deal:with_namespace(n)
@@ -29,7 +29,7 @@ b.ID = Deal.id
 b.CODE = tq.unused
 b.NOTE = Deal.note
 w.B_NOTES = b
-Deal:from{w.A_DEALS, w.B_NOTES}
+Deal:require_storage{from = {w.A_DEALS, w.B_NOTES}}
 n.Big = n.Deal:filter(Deal.amount:gt(25))
 local o = n.Big:with_namespace(O)
 o.id = Deal.id

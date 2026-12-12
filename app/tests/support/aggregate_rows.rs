@@ -16,13 +16,13 @@ local tables=tq.namespace('observation_tables')
 local groups=schema.Group:materialized_as{database='main',table='groups'}
 groups.id=Group.id
 tables.GROUPS=groups
-Group:from{tables.GROUPS}
+Group:require_storage{from={tables.GROUPS}}
 local observations=schema.Observation:materialized_as{database='main',table='observations'}
 observations.id=Observation.id
 observations.group=Observation.group:with_namespace(schema).id
 for _,name in ipairs{'amount','flag','note','day'} do observations[name]=Observation[name] end
 tables.OBSERVATIONS=observations
-Observation:from{tables.OBSERVATIONS}
+Observation:require_storage{from={tables.OBSERVATIONS}}
 tq.namespace('observation_fixture').schema=function() return schema end
 return schema
 "#;
@@ -121,7 +121,7 @@ rows.id=Row.id
 rows.small=Row.small
 local tables=tq.namespace('sum_tables')
 tables.ROWS=rows
-Row:from{tables.ROWS}
+Row:require_storage{from={tables.ROWS}}
 local computed=ns.Row:with_namespace(tq.namespace('computed_sums'))
 computed.one=computed:case{{true,1}}
 return Row
@@ -217,7 +217,7 @@ row:declare('stamp',tq.Time)
         "row.amount:sum{by=row.stamp}:asof(row.stamp,{fallback='next',falback='none'})",
         "row:case{{true,1},defualt=0}",
         "(function() local t=ns.Row:materialized_as{database='main',table='rows',key={'AMOUNT'},tabel='rows'} t.AMOUNT=row.amount ns.ROWS=t end)()",
-        "row:from({},{identiy='amount'})",
+        "row:require_storage{identiy='amount'}",
         "(function() local t=tq.catalog{schema=ns.Row,rows={},nmae='rows'} t.AMOUNT=row.amount ns.ROWS=t end)()",
         "tq.use(ns,{onyl={'amount'}})",
     ]
@@ -244,7 +244,7 @@ row:declare('stamp',tq.Time)
             vec!["unknown asof option falback"],
             vec!["unknown case option defualt"],
             vec!["unknown materialized_as option tabel"],
-            vec!["from принимает только список опубликованных таблиц; builder и опции не поддерживаются"],
+            vec!["unknown require_storage option identiy"],
             vec!["unknown catalog option nmae"],
             vec!["unknown namespace view option onyl"],
         ]
@@ -528,20 +528,20 @@ local users=User:materialized_as{database='main',table='users'}
 users.id=user.id
 users.is_bot=user.is_bot
 tables.USERS=users
-user:from{tables.USERS}
+user:require_storage{from={tables.USERS}}
 local bot_view=Bot:with_namespace(schema)
 local bots=Bot:materialized_as{database='main',table='users'}
 bots.id=bot_view.id
 bots.is_bot=bot_view.is_bot
 bots:with_inverse(function(rows) return rows:filter(rows.is_bot:eq(true)) end)
 tables.BOTS=bots
-Bot:with_namespace(schema:only{'id'}):from{tables.BOTS}
+Bot:with_namespace(schema:only{'id'}):require_storage{from={tables.BOTS}}
 local deals=Deal:materialized_as{database='main',table='deals'}
 deals.id=deal.id
 deals.buyer=deal.buyer:with_namespace(schema).id
 deals.amount=deal.amount
 tables.DEALS=deals
-deal:from{tables.DEALS}
+deal:require_storage{from={tables.DEALS}}
 local output=tq.file_namespace('metrics')
 local bot=Bot:with_namespace(output)
 tq.set_default_namespace(tq.file_namespace('group_keys'))
@@ -592,7 +592,7 @@ local function bind(target,view,name,field)
   stored.id=view.id
   stored[field]=view[field]
   tables[name]=stored
-  view:from{tables[name]}
+  view:require_storage{from={tables[name]}}
 end
 bind(Rate,rate,'rates','value')
 bind(Event,event,'events','timestamp')

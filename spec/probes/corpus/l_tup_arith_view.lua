@@ -15,7 +15,7 @@ nk:declare("id", tq.product{a = tq.Integer, b = tq.String | nil}, {inverse = tru
 nk:declare("v", tq.Integer)
 local kt = tq.catalog{schema = s.NK, rows = {{A = 1, B = "x", V = 10}, {A = 2, V = 20}, {A = 3, B = "", V = 30}}}
 kt.A = nk.id.a; kt.B = nk.id.b; kt.V = nk.v
-dwh.NK = kt; nk:from{dwh.NK}
+dwh.NK = kt; nk:require_storage{from = {dwh.NK}}
 local base = tq.use("probe_support").build(s, dwh)
 local D, d = base("D", tq.Integer, {r = tq.Integer | nil, kb = tq.String | nil}, {{ID = 1, R = 1, KB = "x"}, {ID = 2, R = 2}, {ID = 3, R = 3, KB = ""}, {ID = 4, R = 3}, {ID = 5, R = 2, KB = "x"}, {ID = 6}})
 local f = nk.id:inverse(tq.tuple{a = d.r * 1 + 0, b = d.kb})

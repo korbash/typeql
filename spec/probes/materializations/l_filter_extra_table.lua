@@ -16,7 +16,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -27,7 +27,7 @@ e.ID = Deal.id
 e.PAID = Deal.paid
 w.A_EXTRA = e
 -- A_EXTRA is first by name and not needed by the filter: no read of it.
-Deal:from{w.A_EXTRA, w.DEALS}
+Deal:require_storage{from = {w.A_EXTRA, w.DEALS}}
 n.Big = n.Deal:filter(Deal.amount:gt(25))
 local o = n.Big:with_namespace(O)
 o.id = Deal.id

@@ -83,12 +83,12 @@ local c = tq.catalog{schema=Kind, rows={
 c.ID = c.id
 c.TITLE = c.title
 dwh.KINDS = c
-User:from{dwh.USERS}
-Bot:from{dwh.BOTS}
-Deal:from{dwh.DEALS}
-Order:from{dwh.ORDERS}
-Purchase:from{dwh.CARD, dwh.CASH}
-Kind:from{dwh.KINDS}
+User:require_storage{from = {dwh.USERS}}
+Bot:require_storage{from = {dwh.BOTS}}
+Deal:require_storage{from = {dwh.DEALS}}
+Order:require_storage{from = {dwh.ORDERS}}
+Purchase:require_storage{from = {dwh.CARD, dwh.CASH}}
+Kind:require_storage{from = {dwh.KINDS}}
 
 local queries = tq.namespace('sql.shapes.queries')
 local deals = Deal:with_namespace(tq.namespace('sql.shapes.deals'))

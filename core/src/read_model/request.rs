@@ -155,6 +155,9 @@ pub struct SavedDisplayScope {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayRequest {
+    /// Maximum end-to-end lag in seconds for compilation only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lag: Option<u64>,
     pub selector: DisplayTarget,
     #[serde(default)]
     pub scope: Option<SavedDisplayScope>,

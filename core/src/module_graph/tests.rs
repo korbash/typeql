@@ -5,6 +5,11 @@ use crate::formula::ExpressionKind;
 /// `dwh.<table> = Row:materialized_as{database='main', table=<table>, key={}}`
 /// with `columns`, as Lua sends the publication of a local table.
 fn table_records(table: &str, columns: Value) -> Vec<Value> {
+    // A trusted empty key for tables without an identifying metric.
+    table_with_key(table, columns, json!({}))
+}
+
+fn table_with_key(table: &str, columns: Value, key: Value) -> Vec<Value> {
     vec![
         json!({"kind":"namespace","ref":format!("@typeql:dwh_{table}"),"name":"dwh",
             "location":{"path":"/model.lua","line":1}}),
@@ -13,8 +18,7 @@ fn table_records(table: &str, columns: Value) -> Vec<Value> {
             "location":{"path":"/model.lua","line":7},
             "table":{"domain":"@typeql:d","storage":{"kind":"table","entries":{
                 "s:database":{"value":"main"},"s:table":{"value":table},
-                // A trusted empty key: these fixture tables store no metric.
-                "s:key":{"kind":"table","entries":{}}}},
+                "s:key":{"kind":"table","entries":key}}},
               "columns":columns,"scope":{}}}),
     ]
 }
@@ -25,6 +29,88 @@ fn row_fixture(mut records: Vec<Value>) -> Value {
         json!({"kind":"dimension","ref":"@typeql:d","name":"Row","arguments":0}),
     );
     super::identity_tests::proven_fixture(json!({ "records": records }))
+}
+
+#[test]
+fn the_retired_from_declaration_is_not_a_wire_alias() {
+    let error = serde_json::from_value::<crate::lua_boundary::SdkConstruction>(json!({
+        "name":"binding_from", "ref":"@typeql:old", "target":"@typeql:d",
+        "target_scope":{}, "tables":[]
+    }))
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("unknown variant `binding_from`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn storage_checks_are_optional_and_each_requested_table_set_must_suffice() {
+    let requirement = |line: usize, table: Option<&str>| {
+        let options = match table {
+            None => json!({}),
+            Some(name) => json!({"s:from":{"kind":"table","entries":{
+                "n:1":{"reference":{"$typeql_name":{"kind":"object",
+                    "value":{"namespace":"dwh","name":name}}}}
+            }}}),
+        };
+        json!({"kind":"sdk","name":"require_storage","ref":format!("@typeql:check_{line}"),
+            "location":{"path":"/model.lua","line":line},"target":"@typeql:d",
+            "target_scope":{"namespace":"fixture"},"options":{"kind":"table","entries":options}})
+    };
+    for (publish, checks, failure) in [
+        (false, vec![], None),
+        (
+            false,
+            vec![requirement(8, None)],
+            Some((8, "require_storage: нет подходящих опубликованных таблиц")),
+        ),
+        (
+            true,
+            vec![requirement(8, None), requirement(9, Some("full"))],
+            None,
+        ),
+        (
+            true,
+            vec![requirement(8, None), requirement(9, Some("ids"))],
+            Some((9, "amount")),
+        ),
+    ] {
+        let mut engine = crate::Engine::memory().unwrap();
+        engine.command(crate::Transaction::Begin).unwrap();
+        engine.saved_names_begin("model").unwrap();
+        let mut records = vec![
+            json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+                "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
+            json!({"kind":"field","ref":"@typeql:amount","domain":"@typeql:d","name":"amount",
+                "returns":"number"}),
+        ];
+        if publish {
+            for table in ["ids", "full"] {
+                let mut columns = vec![json!({"name":"ID","value":{"reference":"@typeql:id"}})];
+                if table == "full" {
+                    columns.push(json!({"name":"AMOUNT","value":{"reference":"@typeql:amount"}}));
+                }
+                records.extend(table_with_key(
+                    table,
+                    json!(columns),
+                    json!({"n:1":{"value":"ID"}}),
+                ));
+            }
+        }
+        records.extend(checks);
+        append_fixture(&engine, row_fixture(records)).unwrap();
+        engine.saved_names_finish().unwrap();
+        if let Some((line, message)) = failure {
+            let errors = engine.declaration_diagnostics(Some("/model.lua")).unwrap();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].site.location.line, line);
+            assert!(errors[0].message.contains(message), "{}", errors[0]);
+        } else {
+            engine.validate_declarations().unwrap();
+        }
+        engine.command(crate::Transaction::Commit).unwrap();
+    }
 }
 
 #[test]

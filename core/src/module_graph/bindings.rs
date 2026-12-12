@@ -1,12 +1,12 @@
-//! Published tables and `from` (reverse-sources.md): typed physical
+//! Published tables and storage requirements (reverse-sources.md): typed physical
 //! contracts, separately from logical cells.
+use super::automatic::{automatic_key, PreparedGroups};
+use super::derivation::Identifying;
 use super::*;
 use crate::lua_boundary::{DimensionInput, DisplayScope, ExpressionSite, TableDeclaration};
-use crate::storage::{
-    bindings::*, CellInput, CellNameKey, CellUser, DiagnosticSubject, ProjectName,
-};
+use crate::storage::{bindings::*, CellInput, CellNameKey, DiagnosticSubject, ProjectName};
 
-fn binding_key(value: &impl serde::Serialize) -> Result<String> {
+pub(super) fn binding_key(value: &impl serde::Serialize) -> Result<String> {
     Ok(format!(
         "{:x}",
         Sha256::digest(crate::storage::canonical_key(value)?)
@@ -15,7 +15,7 @@ fn binding_key(value: &impl serde::Serialize) -> Result<String> {
 
 /// The binding key of the table object `(namespace, name)`: an object key
 /// admits one publication, so `from` addresses it before it is published.
-fn table_key(namespace: &str, name: &str) -> Result<String> {
+pub(super) fn table_key(namespace: &str, name: &str) -> Result<String> {
     binding_key(&("table", namespace, name))
 }
 
@@ -24,7 +24,7 @@ const NOT_A_TABLE: &str =
     "from принимает только опубликованные таблицы; опубликуйте таблицу присваиванием в namespace";
 
 impl Graph {
-    fn physical_selection(
+    pub(super) fn physical_selection(
         &self,
         domain: &CellId,
         scope: &DisplayScope,
@@ -57,16 +57,25 @@ impl Graph {
     /// `row.COL` of a table storing `domain`, of the declared type `dtype`;
     /// in an optional table every column may be NULL (an absent row), so
     /// its type is the declared one or Null (semantics §5.3).
-    pub(super) fn row_column(&self, domain: CellId, declared_type: CellId, name: &str, optional: bool) -> Result<CellId> {
+    pub(super) fn row_column(
+        &self,
+        domain: CellId,
+        declared_type: CellId,
+        name: &str,
+        optional: bool,
+    ) -> Result<CellId> {
         let dtype = declared_type;
         let dtype = match optional {
             false => dtype,
             true => {
                 let declared = crate::context::with(|c| c.store.require_result(&dtype))?;
-                let crate::semantic_plan::values::StaticType::Set(declared) = declared.r#type else {
+                let crate::semantic_plan::values::StaticType::Set(declared) = declared.r#type
+                else {
                     return Err("t:row: тип колонки должен быть типом TypeQL".into());
                 };
-                let nullable = declared.union(&crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?;
+                let nullable = declared.union(&crate::semantic_plan::Type::builtin(
+                    crate::semantic_plan::identity::BuiltinKind::Null,
+                ))?;
                 super::cell_build::type_cell_for(&nullable, &mut complete)?
             }
         };
@@ -76,7 +85,11 @@ impl Graph {
             // the join column of the identity is checked against it.
             inputs: match optional {
                 false => vec![CellInput::Cell(domain), CellInput::Cell(dtype)],
-                true => vec![CellInput::Cell(domain), CellInput::Cell(dtype), CellInput::Cell(declared_type)],
+                true => vec![
+                    CellInput::Cell(domain),
+                    CellInput::Cell(dtype),
+                    CellInput::Cell(declared_type),
+                ],
             },
         })
     }
@@ -101,9 +114,11 @@ impl Graph {
         }
         let catalog = table.catalog.is_some();
         let mut optional = false;
+        let mut max_lag = None;
         let (storage, explicit) = match (&table.storage, &table.catalog) {
             (Some(storage), None) => {
-                let binding = declaration_syntax::table_binding(storage)?;
+                let binding = declaration_syntax::table_binding(self, storage)?;
+                max_lag = binding.max_lag;
                 optional = binding.optional;
                 (
                     Storage::Table {
@@ -159,7 +174,11 @@ impl Graph {
         let mut row_cells = Vec::new();
         for column in table.row.iter().flatten() {
             let dtype = self.syntax_cell(
-                column.dimension.dimension().cloned().ok_or("t:row: тип колонки должен быть типом TypeQL")?,
+                column
+                    .dimension
+                    .dimension()
+                    .cloned()
+                    .ok_or("t:row: тип колонки должен быть типом TypeQL")?,
             )?;
             row_cells.push(self.row_column(domain, dtype, &column.name, optional)?);
             row_names.push(column.name.clone());
@@ -189,9 +208,14 @@ impl Graph {
                 }
                 (None, Some(expression)) => {
                     let expression = self.scalar_argument(expression)?;
-                    (crate::storage::bindings::row_slot_label(&expression, &cell), expression)
+                    (
+                        crate::storage::bindings::row_slot_label(&expression, &cell),
+                        expression,
+                    )
                 }
-                (None, None) => return Err(CoreError::Internal("table binding has no column".into())),
+                (None, None) => {
+                    return Err(CoreError::Internal("table binding has no column".into()))
+                }
             };
             // The same equation twice is one statement.
             if column.name.is_none() && names.contains(&label) {
@@ -251,6 +275,7 @@ impl Graph {
                 },
                 unused: unused.clone(),
                 optional,
+                max_lag,
             },
             inputs,
         })?;
@@ -267,8 +292,12 @@ impl Graph {
                     .store
                     .physical_input(&key, "selection", selection, origin.clone())?,
                 row: Some(c.store.physical_input(&key, "row", row, origin.clone())?),
-                slots: Some(c.store.physical_input(&key, "slots", slots, origin.clone())?),
+                slots: Some(
+                    c.store
+                        .physical_input(&key, "slots", slots, origin.clone())?,
+                ),
                 optional,
+                max_lag,
                 scope,
                 storage,
                 name: format!("{namespace}.{name}"),
@@ -313,30 +342,32 @@ impl Graph {
         Ok(root)
     }
 
-    /// `D:from { tables }`: every promised property of `D` must be
+    /// `D:require_storage { from = tables, max_lag = limit }`: every promised property of `D` must be
     /// recoverable from the selected tables (semantics §5.4). The tables are
     /// read through their object Names, so the declaration does not depend
     /// on which modules have executed: the contract is derived after the
     /// wave, when every published table is known (`publish_recoveries`).
-    pub(super) fn binding_from(
+    pub(super) fn require_storage(
         &mut self,
         site: &ExpressionSite,
         target: DimensionInput,
         target_scope: &DisplayScope,
-        tables: Vec<Option<DimensionInput>>,
+        tables: Option<Vec<Option<DimensionInput>>>,
+        max_lag: Option<u64>,
     ) -> Result<()> {
         let target_reference = self.returned_reference(target.clone())?;
         let target = self.syntax_cell(target)?;
         if self.error_message(&target)?.is_none() {
-            self.require_binding_dimension(&target, "from target must be a dimension")?;
+            self.require_binding_dimension(&target, "require_storage target must be a dimension")?;
         }
-        if tables.is_empty() {
+        let explicit = tables.is_some();
+        if tables.as_ref().is_some_and(Vec::is_empty) {
             return Err("from ожидает непустой список опубликованных таблиц".into());
         }
         let store = &crate::context::current().store;
         let mut objects = Vec::new();
         let mut bindings = BTreeMap::new();
-        for table in tables {
+        for table in tables.unwrap_or_default() {
             let key = match table.ok_or(NOT_A_TABLE)? {
                 DimensionInput::Name {
                     key: key @ CellNameKey::Object { .. },
@@ -359,7 +390,9 @@ impl Graph {
         let (visible, target_view) = self.physical_selection(&target, target_scope)?;
         let origin = crate::context::with(|c| c.store.name_owner(site.location.as_ref()))?;
         let key = binding_key(&(
-            "recovery",
+            "require_storage",
+            explicit,
+            max_lag,
             &origin.declared_by,
             &target_reference,
             &target_view,
@@ -372,6 +405,7 @@ impl Graph {
             (BindingCell::named(&key, "visible"), visible),
         ];
         let declaration = Recovery {
+            role: RecoveryRole::Required { explicit, max_lag },
             target: slots[0].0.clone(),
             target_selection: slots[1].0.clone(),
             target_view,
@@ -386,12 +420,9 @@ impl Graph {
             stored: vec![],
         };
         let name = declaration.name(&key);
-        // The same `from` again in one module: a set has one `from`.
-        if let Err(error) = store.cell_check_export(&name, None) {
-            if error.invalidates_command() {
-                return Err(error);
-            }
-            return Err(second_from_error(store, &target)?.into());
+        // Equal requirements in one module have the same proof.
+        if store.cell_get_name(&name)?.is_some() {
+            return Ok(());
         }
         let metadata = NameMetadata::new(
             origin.clone(),
@@ -402,8 +433,7 @@ impl Graph {
         // contract and creates no cells.
         if let Some(root) = store.cell_stored_name(&name)? {
             let previous = store.recovery_recipe(&root.cell)?;
-            let same = previous.tables == declaration.tables
-                && previous.sources == declaration.sources
+            let same = (!explicit || previous.tables == declaration.tables)
                 && previous.target_view == declaration.target_view
                 && store
                     .cell_stored_name(&previous.target.0)?
@@ -427,7 +457,7 @@ impl Graph {
                 )?;
                 let diagnostic = CellNameKey::Diagnostic {
                     module: origin.declared_by.clone(),
-                    name: format!("binding_from:{key}"),
+                    name: format!("require_storage:{key}"),
                 };
                 let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
                 // Reclaim this unchanged publication, or its rejection, from
@@ -462,26 +492,80 @@ impl Graph {
         key: &str,
         target: CellId,
         visible: CellId,
-        target_view: crate::scope::FileScope,
+        recovery: &Recovery,
         bindings: BTreeMap<String, String>,
-    ) -> Result<std::result::Result<(Recovery, Vec<(BindingCell, CellId)>), CellId>> {
+        prepared: &mut PreparedGroups,
+    ) -> Result<(Recovery, Vec<(BindingCell, CellId)>)> {
         let store = &crate::context::current().store;
-        let fields = view_columns(store, &visible)?;
-        let mut promised = promised_fields(store, &target, &fields, &bindings)?;
-        // The fact of a union of bases has no injective metric of its own: it
-        // is recovered as a reference to one of the bases through the branch
-        // keys the table stores (rules 4 and 6).
-        if union_of_bases(store, &target)? {
-            let mut injective = false;
-            for (_, cell) in &promised {
-                injective |= store.invertibility(cell)?.is_some();
+        let role = recovery.role;
+        // A named bundle may borrow the exact automatic group's structural
+        // proof. An unrestricted requirement must still try other groups.
+        let mut automatic = None;
+        let proof = match role {
+            RecoveryRole::Automatic => {
+                automatic = prepared.remove(key);
+                automatic.as_ref().filter(|_| recovery.sources == bindings)
             }
-            if !injective {
-                promised.push((FACT.into(), target));
+            RecoveryRole::Required { explicit: true, .. } if !prepared.is_empty() => {
+                let domain = store
+                    .cell_dimension_domain(&target)?
+                    .ok_or("expected a dimension")?;
+                prepared.get(&automatic_key(domain.key()?, &bindings)?)
             }
+            _ => None,
         }
-        let (identifying, fact_value) = recovery_identity(store, &target, &promised)?;
-        let derived = self.derive_recovery(&target, &promised, &identifying, &bindings)?;
+        .filter(|proof| proof.target == target);
+        // A qualified view can select the same fields as an unqualified
+        // publication. Compare the actual named cells, never just types.
+        let shared_view = match proof {
+            Some(proof) if !proof.subset => {
+                proof.visible == visible
+                    || view_columns(store, &proof.visible)? == view_columns(store, &visible)?
+            }
+            _ => false,
+        };
+        let properties = match proof {
+            Some(proof) if shared_view => std::rc::Rc::clone(&proof.properties),
+            _ => std::rc::Rc::new(recovery_properties(store, &target, &visible, &bindings)?),
+        };
+        let proof = proof.filter(|proof| shared_view || proof.properties == properties);
+        let promised = &properties.promised;
+        let fact_value = &properties.fact_value;
+        let check = |group: &mut super::derivation::Derived| {
+            if recovery.is_automatic() {
+                return Ok(Lookups::default());
+            }
+            self.checked_group(
+                group,
+                key,
+                "",
+                None,
+                Lookups {
+                    max_lag: role.max_lag(),
+                    ..Default::default()
+                },
+            )
+        };
+        let derived = match proof {
+            Some(_) if recovery.is_automatic() => automatic.map(|proof| proof.derived),
+            Some(proof) if proof.covers_requirement() => Some(proof.derived.clone()),
+            _ => None,
+        };
+        let (derived, lookups) = match derived {
+            Some(mut group) => {
+                let lookups = check(&mut group)?;
+                (group, lookups)
+            }
+            None => self.derive_recovery(
+                &target,
+                promised,
+                &properties.identifying,
+                &bindings,
+                role,
+                check,
+            )?,
+        };
+        let bindings = selected_bindings(bindings, &derived);
         // A fact value is identified by its projections, not by a field.
         let identity = match fact_value.is_empty() {
             true => derived.identity.first().cloned().unwrap_or_default(),
@@ -499,7 +583,10 @@ impl Graph {
             .collect::<Vec<_>>();
         let selection = complete(CellFormula {
             operation: Operation::Composition(held.iter().map(|(name, _)| name.clone()).collect()),
-            inputs: held.iter().map(|(_, cell)| CellInput::Cell(*cell)).collect(),
+            inputs: held
+                .iter()
+                .map(|(_, cell)| CellInput::Cell(*cell))
+                .collect(),
         })?;
         let mut slots = vec![
             (BindingCell::named(key, "target"), target),
@@ -509,33 +596,37 @@ impl Graph {
         let parts = recovery_parts(&derived.parts, &mut slots, |index| {
             BindingCell::named(key, &format!("part:{index}"))
         });
-        let mut lookups = Lookups::default();
-        let mut stored = stored_formulas(store, &bindings, &derived.reads)?;
-        // The stored fields of a derived set (a measure of an image) are
-        // read by their formula too, from any read that recovers them.
+        // Requirements prove the promised fields and their inverse lookups.
+        // Only a query provider needs the index of other stored expressions.
+        let mut stored = Vec::new();
         let mut by_formula = BTreeMap::new();
-        let mut fetch = store.fetch();
-        // Every promised field is read by its own recipes, never as a
-        // stored formula of a slot (a projection of a cube, a key).
         let mut promised_keys = BTreeSet::new();
-        for (_, cell) in &promised {
-            if let crate::semantic_plan::values::Value::Metric(_) = crate::storage::ReadCells::read(&mut fetch, cell)?.1.value {
-                promised_keys.insert(crate::semantic_plan::values::stored_key(*cell, &mut fetch)?);
-            }
-        }
-        for (name, cell) in &promised {
-            if *name == identity {
-                continue;
-            }
-            let crate::semantic_plan::values::Value::Metric(_) = crate::storage::ReadCells::read(&mut fetch, cell)?.1.value else {
-                continue;
-            };
-            if let crate::recoverability::Term::Leaf(leaf) = crate::recoverability::term(cell, &mut fetch)? {
-                if matches!(store.formula(&leaf)?.map(|formula| formula.operation), Some(Operation::SourceField { .. })) {
+        if recovery.is_automatic() {
+            stored = stored_formulas(store, &bindings, &derived.reads)?;
+            let mut fetch = store.fetch();
+            for (name, cell) in promised {
+                let crate::semantic_plan::values::Value::Metric(_) =
+                    crate::storage::ReadCells::read(&mut fetch, cell)?.1.value
+                else {
+                    continue;
+                };
+                let formula = crate::semantic_plan::values::stored_key(*cell, &mut fetch)?;
+                promised_keys.insert(formula);
+                if *name == identity {
                     continue;
                 }
+                if let crate::recoverability::Term::Leaf(leaf) =
+                    crate::recoverability::term(cell, &mut fetch)?
+                {
+                    if matches!(
+                        store.formula(&leaf)?.map(|formula| formula.operation),
+                        Some(Operation::SourceField { .. })
+                    ) {
+                        continue;
+                    }
+                }
+                by_formula.insert(name.clone(), formula);
             }
-            by_formula.insert(name.clone(), crate::semantic_plan::values::stored_key(*cell, &mut fetch)?);
         }
         let mut reads = Vec::new();
         for (index, read) in derived.reads.into_iter().enumerate() {
@@ -547,7 +638,6 @@ impl Graph {
                 let cell = slot(&format!("field:{}", field.field));
                 field.cell = Some(cell.clone());
                 slots.push((cell.clone(), implementation));
-                self.lookups_of(key, "", &field.subject, implementation, &mut lookups)?;
                 if let Some(formula) = by_formula.get(&field.field) {
                     stored.push(StoredFormula {
                         formula: *formula,
@@ -565,9 +655,11 @@ impl Graph {
             }
             // The computed formulas this read supplies (semantics §5.4.2,
             // item 3): a table of the whole set or an optional one.
-            if matches!(read.kind, ReadKind::Whole | ReadKind::Optional) {
-                // A slot a promised reference is decoded from stores its key,
-                // not a computed formula of the set (`buyer.uid`).
+            if recovery.is_automatic() && matches!(read.kind, ReadKind::Whole | ReadKind::Optional)
+            {
+                // A reference key can be outside the inverse image or the
+                // referenced subset (§5.4.1, rule 4). Reading it directly
+                // would bypass both that test and the lookup's lag limit.
                 let keys = fields
                     .iter()
                     .filter(|field| field.rule == "reference")
@@ -575,18 +667,21 @@ impl Graph {
                     .collect::<BTreeSet<_>>();
                 for found in self.derive_stored(&read.binding)? {
                     let direct = !found.decoded;
-                    if promised_keys.contains(&found.formula) || (direct && keys.contains(&found.slot)) {
+                    if promised_keys.contains(&found.formula)
+                        || (direct && keys.contains(&found.slot))
+                    {
                         continue;
                     }
-                    let cell = slot(&format!("{}:{}", if direct { "stored" } else { "decoded" }, found.slot));
-                    // A decoded fact finds its key through the `from` of
-                    // its set; without one it is no recipe.
-                    if !direct && !self.try_lookups(key, &found.slot, found.implementation, &mut lookups)? {
-                        continue;
-                    }
+                    let cell = slot(&format!(
+                        "{}:{}",
+                        if direct { "stored" } else { "decoded" },
+                        found.slot
+                    ));
                     slots.push((cell.clone(), found.implementation));
                     let known = stored.iter_mut().find(|entry| {
-                        entry.formula == found.formula && entry.table == read.source && entry.slot == found.slot
+                        entry.formula == found.formula
+                            && entry.table == read.source
+                            && entry.slot == found.slot
                     });
                     match known {
                         Some(entry) => {
@@ -616,12 +711,6 @@ impl Graph {
                 fields,
             });
         }
-        if let Some(failed) = lookups.failed {
-            return Ok(Err(failed));
-        }
-        if !lookups.errors.is_empty() {
-            return Err(lookups.errors.join("\n").into());
-        }
         stored.sort_by(|a, b| (a.formula, &a.table, &a.slot).cmp(&(b.formula, &b.table, &b.slot)));
         slots.extend(lookups.slots);
         let lookups = lookups
@@ -630,11 +719,12 @@ impl Graph {
             .map(|(_, lookup)| lookup)
             .collect::<Vec<_>>();
         let declaration = Recovery {
+            role,
             target: slots[0].0.clone(),
             target_selection: slots[1].0.clone(),
-            target_view,
+            target_view: recovery.target_view.clone(),
             identity,
-            fact_value,
+            fact_value: fact_value.clone(),
             reads,
             sources: bindings,
             tables: vec![],
@@ -643,29 +733,63 @@ impl Graph {
             discriminator: derived.discriminator,
             stored,
         };
-        Ok(Ok((declaration, slots)))
+        Ok((declaration, slots))
     }
 
-    /// The inverse keys of an optional recipe (a decoded stored formula):
-    /// kept only when every one is recovered; a missing one drops the
-    /// recipe instead of failing the record.
-    fn try_lookups(&self, key: &str, subject: &str, implementation: CellId, lookups: &mut Lookups) -> Result<bool> {
-        let mut trial = Lookups {
-            found: lookups.found.clone(),
-            chain: lookups.chain.clone(),
-            ..Default::default()
-        };
-        self.lookups_of(key, "", subject, implementation, &mut trial)?;
-        if !trial.errors.is_empty() || trial.failed.is_some() {
-            return Ok(false);
+    /// A structurally complete group proves a requirement only if each
+    /// promised field has a usable recipe, including all inverse keys.
+    /// Trials share catalog subscriptions, but only the winning trial's
+    /// implementation slots and lookup declarations are published.
+    fn checked_group(
+        &self,
+        group: &mut super::derivation::Derived,
+        key: &str,
+        prefix: &str,
+        subject: Option<&str>,
+        mut lookups: Lookups,
+    ) -> Result<Lookups> {
+        let mut missing = BTreeMap::new();
+        for read in &mut group.reads {
+            let mut usable = Vec::new();
+            for (field, implementation) in std::mem::take(&mut read.fields) {
+                let found = lookups.found.len();
+                let slots = lookups.slots.len();
+                self.lookups_of(
+                    key,
+                    prefix,
+                    subject.unwrap_or(&field.subject),
+                    implementation,
+                    &mut lookups,
+                )?;
+                if lookups.errors.is_empty() {
+                    usable.push((field, implementation));
+                } else {
+                    lookups.found.truncate(found);
+                    lookups.slots.truncate(slots);
+                    missing.insert(field.field, std::mem::take(&mut lookups.errors));
+                }
+            }
+            read.fields = usable;
         }
-        lookups.found = trial.found;
-        lookups.slots.extend(trial.slots);
-        Ok(true)
+        for read in &group.reads {
+            for (field, _) in &read.fields {
+                missing.remove(&field.field);
+            }
+        }
+        if !missing.is_empty() {
+            return Err(CoreError::UnavailableReference(
+                missing
+                    .into_values()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ));
+        }
+        Ok(lookups)
     }
 
     /// Rule 4: the inverse keys an implementation reads, each recovered
-    /// through the `from` of its set.
+    /// through a physical implementation of its set.
     fn lookups_of(
         &self,
         key: &str,
@@ -693,9 +817,9 @@ impl Graph {
     }
 
     /// Rule 4 (semantics §5.4.1): the inverse key `function` is recovered
-    /// through the `from` of the referenced set (reverse-sources.md
+    /// through a physical implementation of the referenced set (reverse-sources.md
     /// «Восстановление»): the found fact's identity and the key, read from
-    /// the tables of that `from`. Keys recovered through further references
+    /// the tables of that implementation. Keys recovered through further references
     /// follow their own sets; a key needed again on its own chain is a cycle.
     fn key_lookup(
         &self,
@@ -722,89 +846,98 @@ impl Graph {
             Some(Operation::SourceField { key, .. }) => key.name,
             _ => "key".into(),
         };
-        let missing = format!("{subject}: from у {set} не восстанавливает {name}");
-        // The `from` of the referenced set; for a subset without its own,
-        // the narrowest `from` covering it (the key checks the subset).
-        let mut equivalent = Vec::new();
-        let mut covering = Vec::new();
-        let mut failed = None;
-        for (declaration, entry) in store.all_recovery_names()? {
-            let CellNameKey::Project(ProjectName::Recovery { binding, .. }) = &declaration else {
-                continue;
-            };
+        // Only automatic declarations are providers. A requirement with a
+        // narrow view, a fixed bundle or a freshness limit proves no more
+        // than its own statement and never enters this search.
+        let request = LookupRequest {
+            key,
+            slot,
+            subject,
+            metric,
+            name: &name,
+            field: &field,
+            set: &set,
+        };
+        let mut candidates = Vec::new();
+        for (declaration, entry) in self.catalog_recoveries(&domain)? {
             if store.cell_declaration_retiring(entry.metadata.owner(), &declaration) {
                 continue;
             }
             let recovery = store.recovery_recipe(&entry.cell)?;
-            let Ok(other) = recovery.target.cell(store) else {
+            if !recovery.is_automatic() {
                 continue;
-            };
+            }
+            let other = recovery.target.cell(store)?;
             let Some(candidate) = store.cell_dimension_domain(&other)? else {
                 continue;
             };
-            // A `from` over a failed table forwards that table's cause; it
-            // is not a second `from` of its set.
-            match self.table_bindings(&recovery.tables) {
-                Ok(Err(failure)) => {
-                    if domain.equivalent(&candidate)? || candidate.covers(&domain)? {
-                        failed.get_or_insert(failure);
-                    }
-                    continue;
-                }
+            if candidate.covers(&domain)? {
+                candidates.push((
+                    !domain.equivalent(&candidate)?,
+                    declaration,
+                    recovery,
+                    other,
+                ));
+            }
+        }
+        candidates.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let mut cause = None;
+        for (_, declaration, recovery, other) in candidates {
+            let CellNameKey::Project(ProjectName::Recovery { binding, .. }) = &declaration else {
+                continue;
+            };
+            let result =
+                self.lookup_candidate(&request, binding, &declaration, &recovery, other, outer);
+            match result {
+                Ok(Ok(found)) => return Ok(Ok(found)),
                 Err(error) if error.invalidates_command() => return Err(error),
-                _ => {}
-            }
-            let found = (declaration.clone(), binding.clone(), recovery, other);
-            if domain.equivalent(&candidate)? {
-                equivalent.push(found);
-            } else if candidate.covers(&domain)? {
-                covering.push((found, candidate));
-            }
-        }
-        if equivalent.is_empty() {
-            let mut narrowest = Vec::new();
-            for (index, (_, candidate)) in covering.iter().enumerate() {
-                let mut wider = false;
-                for (other, (_, known)) in covering.iter().enumerate() {
-                    if other != index && candidate.covers(known)? && !known.covers(candidate)? {
-                        wider = true;
-                    }
+                Ok(Err(message)) => {
+                    cause.get_or_insert(message);
                 }
-                if !wider {
-                    narrowest.push(index);
+                Err(error) => {
+                    cause.get_or_insert_with(|| format!("{subject}: {error}"));
                 }
             }
-            equivalent = covering
-                .into_iter()
-                .enumerate()
-                .filter(|(index, _)| narrowest.contains(index))
-                .map(|(_, (found, _))| found)
-                .collect();
         }
-        let (declaration, binding, recovery, other) = match equivalent.len() {
-            0 if failed.is_some() => {
-                outer.failed = failed;
-                return Ok(Err(missing));
-            }
-            0 => return Ok(Err(format!("{subject}: у {set} нет from"))),
-            1 => equivalent.pop().expect("one from"),
-            _ => return Ok(Err(format!("{subject}: у {set} несколько from"))),
-        };
-        if outer
+        let mut cause =
+            cause.unwrap_or_else(|| format!("{subject}: у {set} нет физической реализации"));
+        if let Some(limit) = outer.max_lag {
+            cause.push_str(&format!(" (max_lag = {limit} с)"));
+        }
+        Ok(Err(cause))
+    }
+
+    fn lookup_candidate(
+        &self,
+        request: &LookupRequest<'_>,
+        binding: &str,
+        declaration: &CellNameKey,
+        recovery: &Recovery,
+        other: CellId,
+        outer: &mut Lookups,
+    ) -> Result<std::result::Result<KeyLookup, String>> {
+        let store = &crate::context::current().store;
+        let mut fetch = store.fetch();
+        let LookupRequest {
+            key,
+            slot,
+            subject,
+            metric,
+            name,
+            field,
+            set,
+        } = *request;
+        let missing = format!("{subject}: физическая реализация {set} не восстанавливает {name}");
+        if let Some(start) = outer
             .chain
             .iter()
-            .any(|(known, cell, _)| *known == binding && *cell == metric)
+            .position(|(known, cell, _)| known == binding && *cell == metric)
         {
-            let start = outer
-                .chain
-                .iter()
-                .position(|(known, cell, _)| *known == binding && *cell == metric)
-                .expect("a link of the chain");
             let mut links = outer.chain[start..]
                 .iter()
                 .map(|(_, _, name)| name.clone())
                 .collect::<Vec<_>>();
-            links.push(name);
+            links.push(name.to_owned());
             return Ok(Err(format!(
                 "{subject}: цикл по ключам: {}",
                 links.join(" → ")
@@ -815,49 +948,80 @@ impl Graph {
             Err(error) if error.invalidates_command() => return Err(error),
             Ok(Err(_)) | Err(_) => return Ok(Err(missing)),
         };
-        let Some(visible) = store.cell_get_name(&BindingCell::named(&binding, "visible").0)? else {
+        let Some(visible) = store.cell_get_name(&BindingCell::named(binding, "visible").0)? else {
             return Ok(Err(missing));
         };
-        let visible = view_columns(store, &visible.cell)?;
-        let promised = promised_fields(store, &other, &visible, &tables)?;
-        let mut promises_key = false;
-        for (_, cell) in &promised {
-            promises_key |= matches!(
-                crate::recoverability::term(cell, &mut fetch)?,
-                crate::recoverability::Term::Leaf(leaf) if leaf == metric
-            );
-        }
-        if !promises_key {
-            return Ok(Err(missing));
-        }
-        // The identity of the referenced record: the first ranked candidate
-        // every table of its `from` stores (semantics §5.4.2), chosen by the
-        // same derivation as the record's own.
-        let Ok((crate::module_graph::derivation::Identifying::OneOf(candidates), _)) =
-            recovery_identity(store, &other, &promised)
-        else {
-            return Ok(Err(missing));
+        let role = RecoveryRole::Required {
+            explicit: false,
+            max_lag: outer.max_lag,
         };
+        let tables = self.eligible_tables(tables, role)?;
+        let RecoveryProperties {
+            promised,
+            identifying,
+            ..
+        } = recovery_properties(store, &other, &visible.cell, &tables)?;
+        let candidates = match identifying {
+            Identifying::OneOf(names)
+            | Identifying::Available {
+                candidates: names, ..
+            } => names,
+            Identifying::All(_) => return Ok(Err(missing)),
+        };
+        // Require only the lookup key and some usable identity. Other
+        // candidate identities are alternatives, not extra obligations.
         let mut fields = Vec::new();
-        for name in &candidates {
-            let Some((_, cell)) = promised.iter().find(|(known, _)| known == name) else {
+        let mut hidden = BTreeSet::new();
+        for candidate in &candidates {
+            let Some((_, cell)) = promised.iter().find(|(known, _)| known == candidate) else {
                 return Ok(Err(missing));
             };
             let cell = match crate::recoverability::term(cell, &mut fetch)? {
                 crate::recoverability::Term::Leaf(leaf) => leaf,
                 _ => *cell,
             };
-            fields.push((name.clone(), cell));
+            if cell != metric {
+                hidden.insert(candidate.clone());
+            }
+            fields.push((candidate.clone(), cell));
         }
         if !fields.iter().any(|(_, cell)| *cell == metric) {
+            let field = if fields.iter().any(|(known, _)| known == field) {
+                format!("(lookup:{metric})")
+            } else {
+                field.to_owned()
+            };
             fields.push((field, metric));
         }
-        let identifying = crate::module_graph::derivation::Identifying::OneOf(candidates);
-        let derived = match self.derive_recovery(&other, &fields, &identifying, &tables) {
-            Ok(derived) => derived,
-            Err(error) if error.invalidates_command() => return Err(error),
-            Err(_) => return Ok(Err(missing)),
-        };
+        let identifying = Identifying::Available { candidates, hidden };
+        let (derived, nested) =
+            match self.derive_recovery(&other, &fields, &identifying, &tables, role, |group| {
+                let mut chain = outer.chain.clone();
+                chain.push((binding.to_owned(), metric, name.to_owned()));
+                self.checked_group(
+                    group,
+                    key,
+                    &format!("{slot}:"),
+                    Some(subject),
+                    Lookups {
+                        max_lag: outer.max_lag,
+                        chain,
+                        ..Default::default()
+                    },
+                )
+            }) {
+                Ok(proof) => proof,
+                Err(error) if error.invalidates_command() => return Err(error),
+                Err(CoreError::UnavailableReference(cause)) => return Ok(Err(cause)),
+                Err(_) => return Ok(Err(missing)),
+            };
+        let tables = selected_bindings(tables, &derived);
+        fields.retain(|(field, _)| {
+            derived
+                .reads
+                .iter()
+                .any(|read| read.fields.iter().any(|(recipe, _)| &recipe.field == field))
+        });
         let Some(identity) = derived.identity.first().cloned() else {
             return Ok(Err(missing));
         };
@@ -875,11 +1039,6 @@ impl Graph {
                 .map(|(_, cell)| CellInput::Cell(*cell))
                 .collect(),
         })?;
-        let mut nested = Lookups {
-            chain: outer.chain.clone(),
-            ..Default::default()
-        };
-        nested.chain.push((binding.clone(), metric, name.clone()));
         let mut slots = vec![
             (slot_name("target"), other),
             (slot_name("target_selection"), target_selection),
@@ -896,13 +1055,6 @@ impl Graph {
                 let field_slot = slot_name(&format!("read:{index}:field:{}", derivation.field));
                 derivation.cell = Some(field_slot.clone());
                 slots.push((field_slot, implementation));
-                self.lookups_of(
-                    key,
-                    &format!("{slot}:"),
-                    subject,
-                    implementation,
-                    &mut nested,
-                )?;
                 derivations.push(derivation);
             }
             reads.push(RecoveryRead {
@@ -913,18 +1065,13 @@ impl Graph {
                 fields: derivations,
             });
         }
-        if nested.failed.is_some() {
-            outer.failed = nested.failed;
-        }
-        if let Some(error) = nested.errors.into_iter().next() {
-            return Ok(Err(error));
-        }
         slots.extend(nested.slots);
         outer.slots.extend(slots);
         Ok(Ok(KeyLookup {
             key: metric,
-            table: set,
+            table: set.to_owned(),
             recovery: Recovery {
+                role: RecoveryRole::Automatic,
                 target: slot_name("target"),
                 target_selection: slot_name("target_selection"),
                 target_view: Default::default(),
@@ -938,11 +1085,11 @@ impl Graph {
                 lookups: nested.found.into_iter().map(|(_, lookup)| lookup).collect(),
                 stored: vec![],
             },
-            declaration: Some(declaration),
+            declaration: Some(declaration.clone()),
         }))
     }
 
-    /// The named tables of a `from`, as they are published now: binding
+    /// The named tables of a bundle, as they are published now: binding
     /// keys by `namespace.name`, or the failed table.
     fn table_bindings(
         &self,
@@ -976,6 +1123,45 @@ impl Graph {
         Ok(Ok(bindings))
     }
 
+    /// A named proof must use its entire bundle. An unrestricted proof
+    /// can discard stale alternatives before solving for coverage.
+    fn eligible_tables(
+        &self,
+        tables: BTreeMap<String, String>,
+        role: RecoveryRole,
+    ) -> Result<BTreeMap<String, String>> {
+        let store = &crate::context::current().store;
+        let mut eligible = BTreeMap::new();
+        for (name, binding) in tables {
+            if let Some(limit) = role.max_lag() {
+                let Some(Contract::Representation(table)) =
+                    store.physical_binding(&binding)?.map(|b| b.contract)
+                else {
+                    return Err(NOT_A_TABLE.into());
+                };
+                if !table.meets_lag(Some(limit)) {
+                    if matches!(role, RecoveryRole::Required { explicit: true, .. }) {
+                        return Err(format!(
+                            "require_storage: {name} не удовлетворяет max_lag = {limit} с"
+                        )
+                        .into());
+                    }
+                    continue;
+                }
+            }
+            eligible.insert(name, binding);
+        }
+        if eligible.is_empty() {
+            let limit = role
+                .max_lag()
+                .map_or_else(String::new, |n| format!(" при max_lag = {n} с"));
+            return Err(
+                format!("require_storage: нет подходящих опубликованных таблиц{limit}").into(),
+            );
+        }
+        Ok(eligible)
+    }
+
     /// Tables are read through Names, so a changed table reaches its
     /// recoveries without re-executing Lua: the contract is derived again
     /// from the current tables (architecture §3.10).
@@ -984,6 +1170,7 @@ impl Graph {
         name: &CellNameKey,
         mut root: CellName,
         recovery: Recovery,
+        prepared: &mut PreparedGroups,
     ) -> Result<Refresh> {
         let CellNameKey::Project(ProjectName::Recovery { binding: key, .. }) = name else {
             return Ok(Refresh::Ready(root, recovery));
@@ -992,26 +1179,22 @@ impl Graph {
         let Some(visible) = store.cell_get_name(&BindingCell::named(key, "visible").0)? else {
             return Ok(Refresh::Ready(root, recovery));
         };
-        self.require_binding_dimension(
-            &recovery.target.cell(store)?,
-            "from target must be a dimension",
-        )?;
-        // The named tables, as they are published now.
-        let bindings = match self.table_bindings(&recovery.tables)? {
+        let target = recovery.target.cell(store)?;
+        self.require_binding_dimension(&target, "require_storage target must be a dimension")?;
+        let tables = match recovery.role {
+            RecoveryRole::Required {
+                explicit: false, ..
+            } => self.catalog_tables(&target)?,
+            _ => recovery.tables.clone(),
+        };
+        let bindings = match self.table_bindings(&tables)? {
             Ok(bindings) => bindings,
-            Err(failed) => return Ok(Refresh::Failed(recovery.target.cell(store)?, failed)),
+            Err(failed) => return Ok(Refresh::Failed(target, failed)),
         };
-        let (mut declaration, slots) = match self.recovery_contract(
-            key,
-            recovery.target.cell(store)?,
-            visible.cell,
-            recovery.target_view.clone(),
-            bindings,
-        )? {
-            Ok(contract) => contract,
-            Err(failed) => return Ok(Refresh::Failed(recovery.target.cell(store)?, failed)),
-        };
-        declaration.tables = recovery.tables.clone();
+        let bindings = self.eligible_tables(bindings, recovery.role)?;
+        let (mut declaration, slots) =
+            self.recovery_contract(key, target, visible.cell, &recovery, bindings, prepared)?;
+        declaration.tables = tables;
         let mut unchanged = declaration == recovery;
         for (slot, cell) in &slots {
             unchanged &= store
@@ -1022,16 +1205,19 @@ impl Graph {
             return Ok(Refresh::Ready(root, recovery));
         }
         let origin = root.metadata.owner_origin();
-        // An unchanged `from` can reclaim its previous slots before the
+        // An unchanged requirement can reclaim its previous slots before the
         // tables are refreshed. Retire only recipes the new contract lost,
         // including slots of nested lookups, in the same name draft.
         if declaration != recovery {
-            let retained = slots.iter().map(|(slot, _)| &slot.0).collect::<BTreeSet<_>>();
+            let retained = slots
+                .iter()
+                .map(|(slot, _)| &slot.0)
+                .collect::<BTreeSet<_>>();
             for slot in recovery_slots(&recovery, key) {
                 if !retained.contains(&slot.0)
-                    && store.cell_get_name(&slot.0)?.is_some_and(|current| {
-                        current.metadata.owner_origin() == origin
-                    })
+                    && store
+                        .cell_get_name(&slot.0)?
+                        .is_some_and(|current| current.metadata.owner_origin() == origin)
                 {
                     store.cell_delete_name(&slot.0)?;
                 }
@@ -1044,9 +1230,8 @@ impl Graph {
         Ok(Refresh::Ready(root, declaration))
     }
 
-    /// A recovery over a failed source is still declared for its target. Its
-    /// value is the source's Error, so readers of the target get that cause
-    /// instead of a missing implementation. The source reports the cause.
+    /// Report the failed source at the storage requirement. The diagnostic
+    /// belongs to this check and never participates in SQL source selection.
     fn declare_failed_recovery(
         &mut self,
         site: &ExpressionSite,
@@ -1073,7 +1258,7 @@ impl Graph {
             let metadata = NameMetadata::new(
                 origin,
                 NameProvenance::PhysicalBinding {
-                    kind: crate::storage::bindings::BindingKind::Recovery,
+                    kind: crate::storage::bindings::BindingKind::Requirement,
                     definition: site.location.clone(),
                 },
             );
@@ -1103,7 +1288,8 @@ impl Graph {
     }
 
     pub(crate) fn publish_recoveries(&mut self) -> Result<()> {
-        let mut pending = std::mem::take(&mut self.affected_recoveries);
+        let mut prepared = self.refresh_catalog()?;
+        let pending = std::mem::take(&mut self.affected_recoveries);
         if pending.is_empty() {
             return Ok(());
         }
@@ -1111,53 +1297,15 @@ impl Graph {
         let mut declarations: BTreeMap<String, (CellNameKey, CellName, Recovery)> = BTreeMap::new();
         let mut refresh_failures = BTreeMap::new();
         let mut failed_tables = BTreeMap::new();
-        let mut widened = false;
-        loop {
-            let Some(name) = pending.pop_first() else {
-                // `from` declarations of one set decide their ambiguity
-                // together: a changed one wakes the others of its set. A
-                // rejected one may now find the `from` of a set it refers to.
-                if widened {
-                    break;
-                }
-                widened = true;
-                let mut domains = Vec::new();
-                for (_, (_, _, recovery)) in &declarations {
-                    if let Some(domain) =
-                        store.cell_dimension_domain(&recovery.target.cell(store)?)?
-                    {
-                        domains.push(domain);
-                    }
-                }
-                for (other, entry) in store.all_recovery_names()? {
-                    let CellNameKey::Project(ProjectName::Recovery { binding, .. }) = &other else {
-                        continue;
-                    };
-                    if declarations.contains_key(binding)
-                        || store.cell_declaration_retiring(entry.metadata.owner(), &other)
-                    {
-                        continue;
-                    }
-                    if !store.physical_is_published(binding)? {
-                        pending.insert(other.clone());
-                        continue;
-                    }
-                    let recovery = store.recovery_recipe(&entry.cell)?;
-                    let Some(domain) =
-                        store.cell_dimension_domain(&recovery.target.cell(store)?)?
-                    else {
-                        continue;
-                    };
-                    for known in &domains {
-                        if known.equivalent(&domain)? {
-                            pending.insert(other.clone());
-                            break;
-                        }
-                    }
-                }
-                continue;
-            };
-            let CellNameKey::Project(ProjectName::Recovery { source, binding }) = &name else {
+        let mut catalog_inputs = BTreeMap::new();
+        // Catalogue declarations (targets, views and table names) already
+        // exist. Borrow their proofs for checks before moving each proof
+        // into its automatic record. Publication still follows validation.
+        let (providers, checks): (Vec<_>, Vec<_>) = pending.into_iter().partition(|name| {
+            matches!(name, CellNameKey::Project(ProjectName::Recovery { binding, .. }) if prepared.contains_key(binding))
+        });
+        for name in checks.into_iter().chain(providers) {
+            let CellNameKey::Project(ProjectName::Recovery { binding, .. }) = &name else {
                 unreachable!("only recovery declarations can be scheduled");
             };
             if declarations.contains_key(binding) {
@@ -1168,7 +1316,7 @@ impl Graph {
             };
             let recovery = store.recovery_recipe(&root.cell)?;
             let (root, recovery) =
-                match self.refresh_recovery(&name, root.clone(), recovery.clone()) {
+                match self.refresh_recovery(&name, root.clone(), recovery.clone(), &mut prepared) {
                     Ok(Refresh::Ready(root, recovery)) => (root, recovery),
                     Ok(Refresh::Failed(target, failure)) => {
                         failed_tables.insert(binding.clone(), (target, failure));
@@ -1180,213 +1328,76 @@ impl Graph {
                         (root, recovery)
                     }
                 };
-            declarations.insert(binding.clone(), (name.clone(), root, recovery));
-            // A changed validity can affect anyone who has selected the
-            // source, even if its candidate declaration still looks the same.
-            for user in store.name_users(&Recovery::source_name(source))? {
-                if let CellUser::Cell(cell) = user {
-                    let formula = store.formula(&cell)?.ok_or("missing recovery user")?;
-                    if let Operation::ImplementationRecovery { binding, recovery } =
-                        formula.operation
-                    {
-                        pending.insert(recovery.name(&binding));
-                    }
-                }
-            }
+            // Even a failed proof watches the relevant catalog names, so
+            // publishing a missing table or inverse key repairs it in place.
+            catalog_inputs.insert(binding.clone(), self.take_catalog_dependencies());
+            declarations.insert(binding.clone(), (name, root, recovery));
         }
 
-        let mut candidates = declarations.keys().cloned().collect::<BTreeSet<_>>();
-        let mut rejected = BTreeMap::new();
-        for key in refresh_failures.keys() {
-            candidates.remove(key);
-        }
-        for key in failed_tables.keys() {
-            candidates.remove(key);
-        }
-        // A set has one `from`; several are an error, reported at each of
-        // them, and none is chosen by order (reverse-sources.md
-        // «Восстановление»). A failed one still counts.
-        let mut others = Vec::new();
-        for (key, binding) in
-            store.published_bindings(crate::storage::bindings::BindingKind::Recovery)?
-        {
-            if let Contract::Recovery(recovery) = binding.contract {
-                if !declarations.contains_key(&key) {
-                    others.push((key, recovery.target.cell(store)?));
-                }
-            }
-        }
+        let mut rejected = refresh_failures;
+        let mut candidates = BTreeSet::new();
         for (key, (_, _, recovery)) in &declarations {
-            if !failed_tables.contains_key(key) {
-                others.push((key.clone(), recovery.target.cell(store)?));
-            }
-        }
-        let mut populations = BTreeMap::new();
-        for (key, cell) in others {
-            if let Some(domain) = store.cell_dimension_domain(&cell)? {
-                populations.insert(key, (cell, domain));
-            }
-        }
-        let mut roots = std::collections::HashMap::<_, Vec<_>>::new();
-        let mut derived = Vec::new();
-        for (key, (_, domain)) in &populations {
-            if let Some(root) = domain.declared_root() {
-                roots.entry(root).or_default().push((key, domain));
-            } else {
-                derived.push((key, domain));
-            }
-        }
-        for key in declarations.keys() {
-            let Some((target, domain)) = populations.get(key) else {
-                continue;
-            };
-            let mut duplicate = false;
-            if let Some(root) = domain.declared_root() {
-                duplicate = roots[root].len() > 1;
-                for (_, known) in &derived {
-                    if duplicate || domain.equivalent(known)? {
-                        duplicate = true;
-                        break;
-                    }
-                }
-            } else {
-                for (other_key, (_, known)) in &populations {
-                    if other_key != key && domain.equivalent(known)? {
-                        duplicate = true;
-                        break;
-                    }
-                }
-            }
-            if duplicate {
-                candidates.remove(key);
-                rejected.insert(key.clone(), second_from_error(store, target)?.into());
-            }
-        }
-        // A second `from` and an independent failure of its properties are
-        // both reported.
-        for (key, error) in refresh_failures {
-            match rejected.remove(&key) {
-                Some(second) => {
-                    rejected.insert(key, format!("{second}\n{error}").into());
-                }
-                None => {
-                    rejected.insert(key, error);
-                }
-            }
-        }
-        // Reject invalid inputs and recovery formulas independently of lookup
-        // selection, before they can make another recovery ambiguous.
-        for (key, (_, _, recovery)) in &declarations {
-            if !candidates.contains(key) {
+            if rejected.contains_key(key) || failed_tables.contains_key(key) {
                 continue;
             }
-            if let Err(error) = store.physical_validate_recovery_inputs(recovery) {
-                candidates.remove(key);
-                rejected.insert(key.clone(), error);
+            match store
+                .physical_validate_recovery_inputs(recovery)
+                .and_then(|_| store.physical_validate_columns(recovery))
+            {
+                Ok(()) => {
+                    candidates.insert(key.clone());
+                }
+                Err(error) if error.invalidates_command() => return Err(error),
+                Err(error) => {
+                    rejected.insert(key.clone(), error);
+                }
             }
         }
-        let mut column_failures = BTreeMap::new();
+        // Requirements depend only on automatic implementations. Neither a
+        // successful check nor a failed one changes the set of providers.
+        let mut dependencies = BTreeMap::new();
         for key in &candidates {
-            if let Err(error) = store.physical_validate_columns(&declarations[key].2) {
-                column_failures.insert(key.clone(), error);
+            let recovery = &declarations[key].2;
+            if recovery.is_automatic() {
+                continue;
             }
-        }
-        candidates.retain(|key| !column_failures.contains_key(key));
-        let dependencies = loop {
-            let available = |key: &str| {
-                if declarations.contains_key(key) {
-                    Ok(candidates.contains(key))
-                } else {
-                    store.physical_is_declared(key)
-                }
+            let available = |key: &str| match declarations.get(key) {
+                Some((_, _, candidate)) => Ok(candidate.is_automatic() && candidates.contains(key)),
+                None => store.physical_is_published(key),
             };
-            let mut failures = BTreeMap::new();
-            let mut dependencies = BTreeMap::new();
-            for key in &candidates {
-                match store.physical_validate_recovery(key, &declarations[key].2, available) {
-                    Ok(check) if check.ambiguities.is_empty() => {
-                        dependencies.insert(key.clone(), check.dependencies);
-                    }
-                    Ok(check) => {
-                        failures.insert(key.clone(), check.ambiguities);
-                    }
-                    Err(error) if error.invalidates_command() => return Err(error),
-                    Err(error) => {
-                        failures.insert(key.clone(), vec![error]);
-                    }
+            match store.physical_validate_recovery(key, recovery, available) {
+                Ok(check) => {
+                    dependencies.insert(key.clone(), check.dependencies);
+                }
+                Err(error) if error.invalidates_command() => return Err(error),
+                Err(error) => {
+                    rejected.insert(key.clone(), error);
                 }
             }
-            if failures.is_empty() {
-                break dependencies;
-            }
-            // Missing or cyclic lookup dependencies may eliminate an apparent
-            // ambiguity. Even when all failures are ambiguous, exclude those
-            // whose ambiguity relies on valid candidates before their users.
-            let hard_failure = failures
-                .values()
-                .flatten()
-                .any(|error| inverse_ambiguity(error).is_none());
-            let mut rejected_now = BTreeMap::new();
-            for (key, errors) in &failures {
-                let cause = errors.iter().find(|error| match inverse_ambiguity(error) {
-                    None => true,
-                    Some((binding, ambiguous)) => {
-                        !hard_failure
-                            && binding == key
-                            && ambiguous
-                                .iter()
-                                .filter(|candidate| {
-                                    *candidate == key || !failures.contains_key(*candidate)
-                                })
-                                .count()
-                                >= 2
-                    }
-                });
-                if let Some(cause) = cause {
-                    rejected_now.insert(key.clone(), cause.clone());
-                }
-            }
-            // Mutually ambiguous selections have no unique provider.
-            if rejected_now.is_empty() {
-                rejected_now.extend(failures.into_iter().map(|(key, errors)| {
-                    (
-                        key,
-                        errors
-                            .into_iter()
-                            .next()
-                            .expect("at least one lookup failure"),
-                    )
-                }));
-            }
-            for (key, error) in rejected_now {
-                candidates.remove(&key);
-                rejected.insert(key, error);
-            }
-        };
-        for (key, column_error) in column_failures {
-            let available = |key: &str| {
-                if declarations.contains_key(key) {
-                    Ok(candidates.contains(key))
-                } else {
-                    store.physical_is_declared(key)
-                }
-            };
-            let error =
-                match store.physical_validate_recovery(&key, &declarations[&key].2, available) {
-                    Ok(check) => check.ambiguities.into_iter().next().unwrap_or(column_error),
-                    Err(error) if error.invalidates_command() => return Err(error),
-                    Err(error) => error,
-                };
-            rejected.insert(key, error);
         }
         for (key, (name, mut root, recovery)) in declarations {
             let binding = CellNameKey::Project(ProjectName::Binding(key.clone()));
             let diagnostic = CellNameKey::Diagnostic {
                 module: root.metadata.owner().to_owned(),
-                name: format!("binding_from:{key}"),
+                name: format!("require_storage:{key}"),
             };
             let selected = dependencies.get(&key).into_iter().flatten();
-            save_recovery_dependencies(store, &name, &mut root, &recovery, selected)?;
+            save_recovery_dependencies(
+                store,
+                &name,
+                &mut root,
+                &recovery,
+                selected,
+                catalog_inputs.remove(&key).unwrap_or_default(),
+            )?;
+            if recovery.is_automatic()
+                && (failed_tables.contains_key(&key) || rejected.contains_key(&key))
+            {
+                // Publication checks the table itself. A partial set of
+                // bindings need not be sufficient for a recovery.
+                store.cell_delete_name(&binding)?;
+                continue;
+            }
             if let Some((target, failure)) = failed_tables.remove(&key) {
                 // The failed table reports the cause; the target forwards it.
                 store.cell_delete_name(&diagnostic)?;
@@ -1405,7 +1416,7 @@ impl Graph {
                         metadata: NameMetadata::new(
                             root.metadata.owner_origin(),
                             NameProvenance::PhysicalBinding {
-                                kind: crate::storage::bindings::BindingKind::Recovery,
+                                kind: crate::storage::bindings::BindingKind::Requirement,
                                 definition: None,
                             },
                         ),
@@ -1432,12 +1443,34 @@ impl Graph {
                     });
                 if !current {
                     store.cell_delete_name(&binding)?;
-                    self.physical_publish(&key, target, Contract::Recovery(recovery), origin, None)?;
+                    self.physical_publish(
+                        &key,
+                        target,
+                        Contract::Recovery(recovery),
+                        origin,
+                        None,
+                    )?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Sources in a successful proof describe only the chosen combination.
+/// The declaration separately watches all candidate table names.
+fn selected_bindings(
+    mut bindings: BTreeMap<String, String>,
+    derived: &super::derivation::Derived,
+) -> BTreeMap<String, String> {
+    let used = derived
+        .reads
+        .iter()
+        .map(|read| &read.binding)
+        .chain(derived.parts.iter().map(|part| &part.binding))
+        .collect::<BTreeSet<_>>();
+    bindings.retain(|_, binding| used.contains(&*binding));
+    bindings
 }
 
 fn recovery_parts(
@@ -1473,8 +1506,9 @@ fn stored_formulas(
     let mut fetch = store.fetch();
     let mut stored = Vec::new();
     for (table, binding) in bindings {
-        let Some(Contract::Representation(representation)) =
-            store.physical_binding(binding)?.map(|binding| binding.contract)
+        let Some(Contract::Representation(representation)) = store
+            .physical_binding(binding)?
+            .map(|binding| binding.contract)
         else {
             continue;
         };
@@ -1511,10 +1545,15 @@ fn render_formula(store: &crate::storage::Store, formula: &CellId) -> Result<Str
     let mut fetch = store.fetch();
     let term = crate::recoverability::term(formula, &mut fetch)?;
     let mut names = |cell: &CellId| super::derivation::metric_name(store, cell);
-    crate::recoverability::Deriver { columns: &[], fetch: &mut fetch, names: &mut names }.render_within(&term, &mut { STORED_SUBJECT_NODES })
+    crate::recoverability::Deriver {
+        columns: &[],
+        fetch: &mut fetch,
+        names: &mut names,
+    }
+    .render_within(&term, &mut { STORED_SUBJECT_NODES })
 }
 
-/// The properties `from` promises (semantics §5.4): every declared base
+/// The properties `require_storage` promises (semantics §5.4): every declared base
 /// property visible in the target view; for a fact-valued target (an image
 /// or a grouping) its key projections and the visible fields a selected
 /// table stores directly.
@@ -1528,7 +1567,7 @@ fn promised_fields(
     let mut fetch = store.fetch();
     let crate::semantic_plan::values::StaticType::Set(dtype) = store.require_result(target)?.r#type
     else {
-        return Err("from target must be a dimension".into());
+        return Err("require_storage target must be a dimension".into());
     };
     // A derived set (an image, a grouping, a summary) promises the visible
     // fields stored directly; a set of declared bases only its base
@@ -1575,6 +1614,93 @@ fn promised_fields(
     Ok(promised)
 }
 
+/// Inputs to the solver, including hidden candidates and typed projections.
+#[derive(PartialEq)]
+pub(super) struct RecoveryProperties {
+    pub promised: Vec<(String, CellId)>,
+    pub identifying: Identifying,
+    pub fact_value: Vec<FactProjection>,
+}
+
+pub(super) fn recovery_properties(
+    store: &crate::storage::Store,
+    target: &CellId,
+    visible: &CellId,
+    bindings: &BTreeMap<String, String>,
+) -> Result<RecoveryProperties> {
+    use crate::semantic_plan::domains::Domain;
+    let fields = view_columns(store, visible)?;
+    let mut promised = promised_fields(store, target, &fields, bindings)?;
+    // A view limits the properties to check. The identity can still use
+    // an injective key or a complete set of projections outside it.
+    // Include a scalar image’s empty role path as well as tuple components.
+    let mut hidden = BTreeSet::new();
+    let mut fetch = store.fetch();
+    let target_domain = store
+        .cell_dimension_domain(target)?
+        .ok_or("expected a dimension")?;
+    let null =
+        crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+    let mut known = Vec::new();
+    for (_, cell) in &promised {
+        if store.invertibility(cell)?.is_some() {
+            known.push(crate::recoverability::term(cell, &mut fetch)?);
+        }
+    }
+    for binding in bindings.values() {
+        let Some(Contract::Representation(table)) =
+            store.physical_binding(binding)?.map(|b| b.contract)
+        else {
+            continue;
+        };
+        for (_, cell) in columns(store, &table.selection.cell(store)?)? {
+            if store.invertibility(&cell)?.is_none()
+                && !((target_domain.is_image() || target_domain.upper().has_product_type())
+                    && row_key::projection(target_domain.upper(), &cell, &null, &mut fetch)?
+                        .is_some())
+            {
+                continue;
+            }
+            let term = crate::recoverability::term(&cell, &mut fetch)?;
+            if known.contains(&term) {
+                continue;
+            }
+            let Some(domain) = Domain::metric_cell(&cell, &mut fetch)? else {
+                continue;
+            };
+            if domain.covers(&target_domain)? {
+                let name = format!("(key:{cell})");
+                hidden.insert(name.clone());
+                promised.push((name, cell));
+                known.push(term);
+            }
+        }
+    }
+    // A union without a common key identifies a fact through its branch.
+    if known.is_empty() && union_of_bases(store, target)? {
+        promised.push((FACT.into(), *target));
+    }
+    let (identity, projections) = recovery_identity(store, target, &promised)?;
+    let identity = match identity {
+        // Keep only hidden fields used by the proven identity. In particular,
+        // overlapping projections and unrelated keys are not extra promises.
+        Identifying::All(required) if !hidden.is_empty() => {
+            promised.retain(|(name, _)| !hidden.contains(name) || required.contains(name));
+            Identifying::All(required)
+        }
+        Identifying::OneOf(candidates) if !hidden.is_empty() => {
+            promised.retain(|(name, _)| !hidden.contains(name) || candidates.contains(name));
+            Identifying::Available { candidates, hidden }
+        }
+        other => other,
+    };
+    Ok(RecoveryProperties {
+        promised,
+        identifying: identity,
+        fact_value: projections,
+    })
+}
+
 /// The identity of the recovered fact (semantics §5.4, §5.4.2): the
 /// promised total injective metrics, ranked by cell; the derivation keeps
 /// the first one every table of the record stores. The fact of an image or
@@ -1584,11 +1710,7 @@ fn recovery_identity(
     store: &crate::storage::Store,
     target: &CellId,
     fields: &[(String, CellId)],
-) -> Result<(
-    crate::module_graph::derivation::Identifying,
-    Vec<crate::storage::bindings::FactProjection>,
-)> {
-    use crate::module_graph::derivation::Identifying;
+) -> Result<(Identifying, Vec<crate::storage::bindings::FactProjection>)> {
     if let crate::semantic_plan::values::StaticType::Set(dtype) =
         store.require_result(target)?.r#type
     {
@@ -1610,7 +1732,10 @@ fn recovery_identity(
                     path,
                 })
                 .collect::<Vec<_>>();
-            let identifying = projections.iter().map(|projection| projection.field.clone()).collect();
+            let identifying = projections
+                .iter()
+                .map(|projection| projection.field.clone())
+                .collect();
             return Ok((Identifying::All(identifying), projections));
         }
     }
@@ -1640,25 +1765,15 @@ fn recovery_identity(
     }
     let target = match store.require_result(target)?.r#type {
         crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
-        _ => return Err("from target must be a dimension".into()),
+        _ => return Err("require_storage target must be a dimension".into()),
     };
     Err(format!(
-        "{target}: from не восстанавливает идентичность: среди обещанных свойств нет тотальной инъективной метрики; объявите её с inverse = true"
+        "{target}: require_storage не восстанавливает идентичность: среди обещанных свойств нет тотальной инъективной метрики; объявите её с inverse = true"
     )
     .into())
 }
 
-fn second_from_error(store: &crate::storage::Store, target: &CellId) -> Result<String> {
-    let name = match store.require_result(target)?.r#type {
-        crate::semantic_plan::values::StaticType::Set(dtype) => dtype.presentation()?,
-        _ => return Err("from target must be a dimension".into()),
-    };
-    Ok(format!(
-        "{name}: у множества несколько from; перечислите все его таблицы в одном from"
-    ))
-}
-
-/// The metrics of a target view a `from` can promise: a name selected
+/// The metrics of a target view a requirement can promise: a name selected
 /// ambiguously, on several domains (each base of a union), is no property
 /// of the target.
 fn view_columns(store: &crate::storage::Store, visible: &CellId) -> Result<Vec<(String, CellId)>> {
@@ -1689,17 +1804,27 @@ fn union_of_bases(store: &crate::storage::Store, target: &CellId) -> Result<bool
     Ok(crate::recoverability::bases(&dtype)?.is_some_and(|bases| bases.len() > 1))
 }
 
+/// A lookup remains the same while trying alternative providers.
+struct LookupRequest<'a> {
+    key: &'a str,
+    slot: &'a str,
+    subject: &'a str,
+    metric: CellId,
+    name: &'a str,
+    field: &'a str,
+    set: &'a str,
+}
+
 /// Rule 4 lookups collected for one recovery.
 #[derive(Default)]
 struct Lookups {
+    max_lag: Option<u64>,
     /// By inverse function.
     found: Vec<(CellId, KeyLookup)>,
     slots: Vec<(BindingCell, CellId)>,
     errors: Vec<String>,
-    /// The keys being recovered, outermost first: (from binding, key, name).
+    /// The keys being recovered, outermost first: (binding, key, name).
     chain: Vec<(String, CellId, String)>,
-    /// A failed table of a referenced `from`: its cause is forwarded.
-    failed: Option<CellId>,
 }
 
 /// A recovery after its tables were resolved again.
@@ -1711,7 +1836,7 @@ enum Refresh {
 }
 
 /// Every implementation slot name of a derived recovery.
-fn recovery_slots(recovery: &Recovery, key: &str) -> Vec<BindingCell> {
+pub(super) fn recovery_slots(recovery: &Recovery, key: &str) -> Vec<BindingCell> {
     fn add(recovery: &Recovery, out: &mut Vec<BindingCell>) {
         out.extend([recovery.target.clone(), recovery.target_selection.clone()]);
         out.extend(recovery.parts.iter().map(|part| part.population.clone()));
@@ -1737,7 +1862,7 @@ fn recovery_slots(recovery: &Recovery, key: &str) -> Vec<BindingCell> {
 
 /// Publishes the implementation slots of a recovery and returns the
 /// formula of its declaration cell.
-fn recovery_formula(
+pub(super) fn recovery_formula(
     store: &crate::storage::Store,
     key: &str,
     declaration: Recovery,
@@ -1766,7 +1891,7 @@ fn recovery_formula(
         ))));
         inputs.push(CellInput::Name(Recovery::source_name(source)));
     }
-    // A reference follows the `from` of its set and the tables it names.
+    // A reference follows the implementation of its set and the tables it names.
     fn referenced(recovery: &Recovery, inputs: &mut Vec<CellInput>) {
         for lookup in &recovery.lookups {
             let mut names = lookup.declaration.iter().cloned().collect::<Vec<_>>();
@@ -1803,16 +1928,23 @@ fn save_recovery_dependencies<'a>(
     root: &mut CellName,
     recovery: &Recovery,
     selected: impl Iterator<Item = &'a String>,
+    catalog: Vec<CellNameKey>,
 ) -> Result<()> {
     let mut formula = store
         .formula(&root.cell)?
         .ok_or("missing recovery dependency formula")?;
     formula.inputs.retain(|input| match input {
+        CellInput::Name(CellNameKey::Project(ProjectName::RecoverySource(key))) => {
+            !key.starts_with("catalog:")
+        }
         CellInput::Name(CellNameKey::Project(ProjectName::Binding(key))) => {
             recovery.sources.values().any(|source| source == key)
         }
         _ => true,
     });
+    formula
+        .inputs
+        .extend(catalog.into_iter().map(CellInput::Name));
     formula.inputs.extend(selected.map(|binding| {
         CellInput::Name(CellNameKey::Project(ProjectName::Binding(binding.clone())))
     }));

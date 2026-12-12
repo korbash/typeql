@@ -11,7 +11,7 @@ t.ID = lab.id
 t.K = lab.k
 t.NAME = lab.name
 f.physical.LAB = t
-lab:from{f.physical.LAB}
+lab:require_storage{from = {f.physical.LAB}}
 local x1 = f.fact(p.tag, p.n)
 local l = lab.id:inverse(x1.value):with_namespace(f.n)
 local x2 = f.fact("i", l.k)

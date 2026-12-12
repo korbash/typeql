@@ -15,7 +15,7 @@ t.KIND = ev.kind
 t.V = ev.v
 t.MOMENT = tq.unused
 dwh.LW_EB = t
-ev:from{dwh.LW_EB}
+ev:require_storage{from = {dwh.LW_EB}}
 local out = s.Ev:with_namespace(O)
 out.id = ev.id
 out.listed = ev.kind:is("k", "m", "z")

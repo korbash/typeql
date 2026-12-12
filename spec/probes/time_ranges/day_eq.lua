@@ -13,7 +13,7 @@ m.ID = e.id
 m.TS = e.ts
 m.ZONE = e.zone
 dwh.TR_E = m
-e:from{dwh.TR_E}
+e:require_storage{from = {dwh.TR_E}}
 s.F = s.E:filter(e.ts:to_day():eq(tq.value(tq.Day, "2024-02-29")))
 local out = s.F:with_namespace(O)
 out.id = e.id

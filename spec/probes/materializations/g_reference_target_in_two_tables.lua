@@ -20,13 +20,13 @@ local m = n.User:materialized_as{database = "fixture", table = "MZ_USER_NAMES"}
 m.ID = User.id
 m.NAME = User.name
 w.USER_NAMES = m
-User:from{w.USERS, w.USER_NAMES}
+User:require_storage{from = {w.USERS, w.USER_NAMES}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MZ_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.AMOUNT = Deal.amount
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 -- User is stored in two tables of the whole set; name only in USER_NAMES.
 -- The buyer found by its id reads name from the joined table.
 local o = n.Deal:with_namespace(O)

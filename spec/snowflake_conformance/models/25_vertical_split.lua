@@ -19,7 +19,7 @@ local vips = s.U:filter(U.score:is_not(nil))
 local t2 = tq.catalog{schema = vips, rows = {{ID = 1, SCORE = 5}, {ID = 9007199254740993, SCORE = 7}}}
 t2.ID = vips:with_namespace(s).id; t2.SCORE = vips:with_namespace(s).score
 dwh.T2 = t2
-U:from{dwh.T1, dwh.T2}
+U:require_storage{from = {dwh.T1, dwh.T2}}
 local out = s.U:with_namespace(O)
 out.id = U.id
 out.name = U.name

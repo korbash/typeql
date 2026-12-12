@@ -66,7 +66,7 @@ impl Lsp {
 }
 #[test]
 fn c4_graph_only_invalid_result_is_diagnostic_and_cli_failure() {
-    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('id',tq.Number,{inverse=true})\nItem:declare('a',tq.Number)\nlocal view=p:only{'id','a'};local source=Item:materialized_as{database='main',table='items'};source.id=source.id;source.a=source.a;tq.namespace('dwh').ITEMS=source;Item:with_namespace(view):from{tq.namespace('dwh').ITEMS};return true\n";
+    let provider="\nlocal p=tq.namespace('target');tq.set_default_namespace(p);tq.use(p)\np.Item=tq.dimension();local Item=p.Item\nItem:declare('id',tq.Number,{inverse=true})\nItem:declare('a',tq.Number)\nlocal view=p:only{'id','a'};local source=Item:materialized_as{database='main',table='items'};source.id=source.id;source.a=source.a;tq.namespace('dwh').ITEMS=source;Item:with_namespace(view):require_storage{from={tq.namespace('dwh').ITEMS}};return true\n";
     let consumer="local ns=tq.use('target');ns.Item:with_namespace(ns).total=ns.Item.a+1;return true";
     let entry="return tq.namespace('target').Item:with_namespace(tq.namespace('target'))";
     let mut lsp = project(
@@ -956,7 +956,7 @@ fn c5_bases_are_nominal_and_structural_formulas_share_one_cell() {
 fn c6_physical_binding_changes_sql_but_creates_no_logical_cells() {
     let people="local core=tq.namespace('core');core.User=tq.dimension();local user=core.User:with_namespace(core);user:declare('id',tq.Number,{inverse=true});user:declare('name',tq.String);return core.User";
     let storage = |column: &str| {
-        format!("local User=tq.namespace('core').User;tq.use('core');local t=User:materialized_as{{database='main',table='users'}};t.{column}=t.id;t.name=t.name;tq.namespace('dwh').USERS=t;User:from{{tq.namespace('dwh').USERS}};return true")
+        format!("local User=tq.namespace('core').User;tq.use('core');local t=User:materialized_as{{database='main',table='users'}};t.{column}=t.id;t.name=t.name;tq.namespace('dwh').USERS=t;User:require_storage{{from={{tq.namespace('dwh').USERS}}}};return true")
     };
     let entry="local User=tq.namespace('core').User;return User:with_namespace(tq.namespace('core'):only{'id','name'})";
     let mut lsp = project(

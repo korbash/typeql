@@ -16,7 +16,7 @@ Site:declare('region', tq.String)
 local tables = 'sql.sample.tables'
 local sites = fixture.table(schema.Site, Site, tables, 'Sites', {table='sites'},
   {{'site_key', 'id'}, {'region'}})
-Site:from{sites}
+Site:require_storage{from = {sites}}
 
 local Sensor = schema.Sensor:with_namespace(schema)
 Sensor:declare('id', tq.String, {inverse=true})
@@ -33,7 +33,7 @@ local sensors = fixture.table(schema.Sensor, Sensor, tables, 'Sensors', {table='
   {'score', 'stored_score'},
   {'ingestion', tq.unused},
 })
-Sensor:from{sensors}
+Sensor:require_storage{from = {sensors}}
 
 local Reading = schema.Reading:with_namespace(schema)
 Reading:declare('row_key', tq.Number, {inverse=true})
@@ -41,18 +41,18 @@ Reading:declare('id', tq.Number)
 Reading:declare('sensor', schema.Sensor | nil)
 Reading:declare('value', tq.Number)
 Reading:declare('timestamp', tq.Time)
-Reading:from{fixture.table(schema.Reading, Reading, tables, 'Readings', {table='readings'}, {
+Reading:require_storage{from = {fixture.table(schema.Reading, Reading, tables, 'Readings', {table='readings'}, {
   {'row_key'}, {'id'}, {'sensor', Reading.sensor:with_namespace(schema).id}, {'value'}, {'at', 'timestamp'},
-})}
+})}}
 
 local Empty = schema.Empty:with_namespace(schema)
 Empty:declare('id', tq.String, {inverse=true})
-Empty:from{fixture.rows(schema.Empty, Empty, tables, 'Empty', {}, {{'id'}})}
+Empty:require_storage{from = {fixture.rows(schema.Empty, Empty, tables, 'Empty', {}, {{'id'}})}}
 local Flags = schema.Flags:with_namespace(schema)
 Flags:declare('id', tq.Number, {inverse=true})
 Flags:declare('enabled', tq.Bool | nil)
-Flags:from{fixture.rows(schema.Flags, Flags, tables, 'Flags',
-  {{id=1,enabled=false},{id=2,enabled=true},{id=3}}, {{'id'}, {'enabled'}})}
+Flags:require_storage{from = {fixture.rows(schema.Flags, Flags, tables, 'Flags',
+  {{id=1,enabled=false},{id=2,enabled=true},{id=3}}, {{'id'}, {'enabled'}})}}
 
 local measures = tq.namespace('sql.sample.measures')
 tq.use(measures)

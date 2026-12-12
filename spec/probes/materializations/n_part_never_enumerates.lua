@@ -15,7 +15,7 @@ local u = n.User:materialized_as{database = "fixture", table = "MZ_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local a = n.Deal:filter(Deal.note:is_not(nil)):materialized_as{database = "fixture", table = "MZ_NOTES"}
 a.ID = Deal.id
 a.NOTE = Deal.note
@@ -26,7 +26,7 @@ d.AMOUNT = Deal.amount
 w.DEALS = d
 -- The part A_NOTES stores note (null outside the part by its filter) but
 -- enumerates only its part: DEALS enumerates, A_NOTES is joined on the left.
-Deal:from{w.A_NOTES, w.DEALS}
+Deal:require_storage{from = {w.A_NOTES, w.DEALS}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.note = Deal.note

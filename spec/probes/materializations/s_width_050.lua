@@ -21,7 +21,7 @@ end
 w.A_STORED = t
 -- 50 scalar formulas stored in A_STORED, their input in B_INPUTS: both
 -- cost one read, A_STORED is first by name and every column is read.
-S:from{w.A_STORED, w.B_INPUTS}
+S:require_storage{from = {w.A_STORED, w.B_INPUTS}}
 local o = n.S:with_namespace(O)
 o.id = S.id
 for i = 1, size do

@@ -19,7 +19,7 @@ for i = 1, size do
   t[string.format("L%03d", i)] = f[i]
 end
 w.A_STORED = t
-S:from{w.A_STORED, w.B_INPUTS}
+S:require_storage{from = {w.A_STORED, w.B_INPUTS}}
 local o = n.S:with_namespace(O)
 o.id = S.id
 for i = 1, size do

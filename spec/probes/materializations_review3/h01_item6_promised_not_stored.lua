@@ -28,13 +28,13 @@ u.COUNTRY = User.country
 u.BOT = User.bot
 u.MANAGER_ID = User.manager.id
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local x = n.Deal:materialized_as{database = "fixture", table = "R3_WIDE"}
 x.ID = Deal.id
 x.AMOUNT = Deal.amount
 x.TOTAL = Deal.amount * Deal.qty
 w.WIDE = x
-Deal:from{w.WIDE}
+Deal:require_storage{from = {w.WIDE}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.total = Deal.amount * Deal.qty

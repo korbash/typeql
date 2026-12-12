@@ -16,7 +16,7 @@ t.REGION = s.region
 t.PRICE = s.price
 t.QTY = s.qty
 ns.SALES = t
-s:from{ns.SALES}
+s:require_storage{from = {ns.SALES}}
 local key = s.region:strip():upper()
 local revenue = s.price * s.qty
 local regions = key:image()

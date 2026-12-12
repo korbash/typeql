@@ -18,14 +18,14 @@ m.ID = m.id
 m.UID = m.uid
 m.NAME = m.name
 w.MEMBERS = m
-n.Member:from{w.MEMBERS}
+n.Member:require_storage{from = {w.MEMBERS}}
 local t = n.Order:materialized_as{database = "fixture", table = "MT_ORDERS2"}
 t.ID = t.id
 t.BUYER = t.buyer.uid
 t.SELLER = t.seller.uid
 w.ORDERS = t
-n.Order:from{w.ORDERS}
--- Person.name (Person has no from) read on the members two references
+n.Order:require_storage{from = {w.ORDERS}}
+-- Person.name (Person has no table) read on the members two references
 -- find; a null reference and a uid outside Member give null.
 local o = n.Order:with_namespace(O)
 o.id = Order.id

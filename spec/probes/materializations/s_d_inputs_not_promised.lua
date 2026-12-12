@@ -17,21 +17,14 @@ local u = n.User:materialized_as{database = "fixture", table = "MS_USERS"}
 u.ID = User.id
 u.COUNTRY = User.country
 w.USERS = u
-User:from{w.USERS}
-local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
-d.ID = Deal.id
-d.BUYER_ID = Deal.buyer.id
-d.AMOUNT = Deal.amount
-d.QTY = Deal.qty
-d.PAID = Deal.paid
-w.DEALS = d
+User:require_storage{from = {w.USERS}}
 local x = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS_WIDE"}
 x.ID = Deal.id
 x.TOTAL = Deal.amount * Deal.qty
 w.DEALS_WIDE = x
 -- amount and qty are stored nowhere; the view promises only the identity,
 -- and total is read from its column.
-Deal:with_namespace(n:only{"id"}):from{w.DEALS_WIDE}
+Deal:with_namespace(n:only{"id"}):require_storage{from = {w.DEALS_WIDE}}
 local o = n.Deal:with_namespace(O)
 o.id = Deal.id
 o.total = Deal.amount * Deal.qty

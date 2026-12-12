@@ -15,7 +15,7 @@ m.TS = e.ts
 m.TS2 = e.ts2
 m.ZONE = e.zone
 dwh.Q3E = m
-e:from{dwh.Q3E}
+e:require_storage{from = {dwh.Q3E}}
 local function time(x) return tq.value(tq.Time, x) end
 s.F = s.E:filter(e.ts:to_timezone(e.zone):eq(e.ts2))
 local out = s.F:with_namespace(O)

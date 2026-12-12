@@ -19,7 +19,7 @@ u.ID = User.id
 u.COUNTRY = User.country
 u.LIFETIME = User.lifetime
 w.USERS = u
-User:from{w.USERS}
+User:require_storage{from = {w.USERS}}
 local d = n.Deal:materialized_as{database = "fixture", table = "MS_DEALS"}
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
@@ -27,7 +27,7 @@ d.AMOUNT = Deal.amount
 d.QTY = Deal.qty
 d.PAID = Deal.paid
 w.DEALS = d
-Deal:from{w.DEALS}
+Deal:require_storage{from = {w.DEALS}}
 -- The stored aggregate on the users' own rows: one read, no grouping;
 -- user 4 has no deals.
 local o = n.User:with_namespace(O)

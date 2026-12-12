@@ -571,7 +571,7 @@ data.id = declared.id
 data.email = declared.email
 local tables = tq.namespace('people_tables')
 tables.PEOPLE = data
-User:with_namespace(core:only{{'id', 'email'}}):from{{tables.PEOPLE}}
+User:with_namespace(core:only{{'id', 'email'}}):require_storage{{from={{tables.PEOPLE}}}}
 return true");
     let reader = r#"
 

@@ -14,5 +14,5 @@ e:declare("flag", tq.Bool | nil)
 local t = s.E:materialized_as{database = "db", table = "E"}
 t.ID = e.id; t.TENTHS = (e.amount * 10):with_inverse(function(v) return v / 10 end); t.LABEL = e.label; t.FLAG = tq.unused
 dwh.E = t
-e:from{dwh.E}
+e:require_storage{from = {dwh.E}}
 return s.E
