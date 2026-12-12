@@ -74,6 +74,23 @@ impl<'a> Attempt<'a> {
         }
     }
 
+    /// A retry must come from this trial. Both the reader loop and an
+    /// isolated search probe use this boundary, including the same deadline.
+    pub(super) fn accept_pass<T>(&self, result: super::Result<T>) -> super::Result<Option<T>> {
+        match result {
+            Err(Failure::Error(CoreError::RetryPhysicalChoice {})) => {
+                crate::interrupt::check()?;
+                let Some(trial) = &self.trial else {
+                    return super::defect("a physical retry outside its trial");
+                };
+                trial.borrow_mut().retry()?;
+                self.recoveries.borrow_mut().rebuild();
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
+    }
+
     /// The branch keeps newly discovered readers across passes. Each
     /// translation starts from fresh demand and must confirm its choices.
     pub(super) fn with_readers<T>(
@@ -85,32 +102,23 @@ impl<'a> Attempt<'a> {
         let mut whole = HashSet::new();
         let mut late = BTreeSet::new();
         loop {
-            let miss = match build(&whole, &late) {
-                // A replayed prerequisite changed after a dependent choice
-                // was consumed. Retain the reader facts and shortened prefix.
-                Err(Failure::Error(CoreError::Limit(message)))
-                    if message == search::REBUILD && self.trial.is_some() =>
-                {
-                    interrupt::check()?;
-                    self.recoveries.borrow_mut().rebuild();
-                    self.trial
-                        .as_ref()
-                        .expect("costed replay")
-                        .borrow_mut()
-                        .restart();
-                    continue;
-                }
+            let miss = match self.accept_pass(build(&whole, &late)) {
+                Ok(None) => continue,
+                Ok(Some(value)) => return Ok(value),
                 Err(Failure::LateMeasure(cell)) if late.insert(cell) => {
                     WorkKind::MaterializationMisses
                 }
                 Err(Failure::Uncovered(stage)) if whole.insert(stage.clone()) => {
                     WorkKind::ReaderConditionMisses
                 }
-                result => return result,
+                Err(error) => return Err(error),
             };
             interrupt::count_work(miss);
             interrupt::check()?;
-            self.rebuild();
+            self.recoveries.borrow_mut().rebuild();
+            if let Some(trial) = &self.trial {
+                trial.borrow_mut().readers_grew();
+            }
         }
     }
 
@@ -211,7 +219,7 @@ impl PartialOrd for ChoiceKey {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Alternatives {
     // Binding names, in catalogue order. Logical computation follows them.
     Groups(Vec<String>, bool),

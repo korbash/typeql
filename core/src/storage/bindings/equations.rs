@@ -27,11 +27,10 @@ impl Equation {
 
     /// The metric under a reference is fixed by the logical application.
     /// A similarly named metric on another receiver is not interchangeable.
-    pub(crate) fn reference_key(&self, store: &Store) -> Result<Option<Reference<'_>>> {
+    pub(crate) fn reference_key(&self, store: &Store) -> Result<Option<Reference>> {
         let Term::Apply {
             selected,
             domain: Some(domain),
-            receiver,
             ..
         } = &self.term
         else {
@@ -40,32 +39,13 @@ impl Equation {
         Ok(store.invertibility(selected)?.map(|_| Reference {
             key: *selected,
             domain: *domain,
-            receiver,
         }))
     }
 }
 
-pub(crate) struct Reference<'a> {
+pub(crate) struct Reference {
     pub key: CellId,
     pub domain: CellId,
-    receiver: &'a Term,
-}
-
-impl Reference<'_> {
-    /// The value a lookup by this exact key can supply.
-    pub(crate) fn projected(&self, wanted: &Term) -> Option<(CellId, CellId)> {
-        let Term::Apply {
-            selected,
-            domain: Some(domain),
-            receiver,
-            ..
-        } = wanted
-        else {
-            return None;
-        };
-        (*domain == self.domain && receiver.as_ref() == self.receiver)
-            .then_some((self.key, *selected))
-    }
 }
 
 impl Representation {
@@ -204,33 +184,4 @@ fn shared_expression_inputs_do_not_provide_independent_evidence() {
     );
     assert!(!inputs.is_disjoint(&physical_inputs(&store, status).unwrap()));
     assert!(inputs.is_disjoint(&physical_inputs(&store, column("HAS_RECEIPT")).unwrap()));
-}
-
-#[test]
-fn projected_value_requires_the_same_receiver_and_declaration_domain() {
-    use std::sync::Arc;
-    let receiver = Term::Leaf(CellId::fixture("buyer"));
-    let key = CellId::fixture("id");
-    let domain = CellId::fixture("User");
-    let reference = Reference {
-        receiver: &receiver,
-        key,
-        domain,
-    };
-    let projection = |receiver, domain| Term::Apply {
-        function: Arc::new(Term::Leaf(CellId::fixture("country"))),
-        selected: CellId::fixture("country"),
-        domain: Some(domain),
-        receiver: Arc::new(receiver),
-    };
-    assert_eq!(
-        reference.projected(&projection(receiver.clone(), domain)),
-        Some((key, CellId::fixture("country")))
-    );
-    assert!(reference
-        .projected(&projection(Term::Leaf(CellId::fixture("seller")), domain))
-        .is_none());
-    assert!(reference
-        .projected(&projection(receiver.clone(), CellId::fixture("Provider")))
-        .is_none());
 }

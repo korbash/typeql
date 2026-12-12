@@ -4,8 +4,10 @@
 //! columns a test checks are read without their promise, so that no
 //! simplification can rely on what the test verifies.
 use super::*;
+use crate::sql::relation::RelationRef;
 
 /// What a data test reads differently from an ordinary query.
+#[derive(Clone)]
 pub(crate) struct Untrusted {
     /// The binding of the tested table.
     pub binding: String,
@@ -15,9 +17,70 @@ pub(crate) struct Untrusted {
     pub columns: BTreeMap<String, crate::semantic_plan::Type>,
     /// Read the rows whose whole scalar key is NULL as well (`fact_key`).
     pub null_keys: bool,
+    pub(in crate::sql) links: BTreeMap<CellId, CheckedLookup>,
+}
+
+#[derive(Clone)]
+pub(in crate::sql) struct CheckedLookup {
+    probe: CellId,
+    relation: RelationRef,
+    key: PhysicalType,
+    value: Option<PhysicalType>,
+}
+
+impl Planner<'_> {
+    /// A test can apply ordinary scalar operators to a previously resolved
+    /// value. Request its validity separately, even for NULL-valued results.
+    pub(super) fn linked_scalar(&mut self, id: &CellId, rows: RowsId) -> Result<Option<Value>> {
+        use crate::sql::relation::Lookup;
+        let Some(link) = self.untrusted.and_then(|pin| pin.links.get(id)).cloned() else {
+            return Ok(None);
+        };
+        let probe = self.cell(&link.probe, rows)?.sql;
+        if link.key != probe.physical() {
+            return Err(crate::CoreError::UnavailableReference(
+                "нет совместимого скалярного ключа для обратного поиска".into(),
+            )
+            .into());
+        }
+        let lookup = Lookup::equal(link.relation, probe.clone(), "key_1", false, "ref");
+        let value = match link.value {
+            Some(kind) => Sql::found(&lookup, "stored", kind),
+            None => {
+                let count = Sql::found(&lookup, "multiplicity", PhysicalType::Int);
+                let one = Sql::binary(crate::formula::Operator::Equal, count, Sql::int(1), false);
+                Sql::predicates(false, true, [probe.is_null(false), one])
+            }
+        };
+        Ok(Some(Value::plain(value)))
+    }
 }
 
 impl Untrusted {
+    pub(in crate::sql) fn link(
+        &mut self,
+        probe: CellId,
+        fields: (CellId, CellId),
+        relation: RelationRef,
+        key: PhysicalType,
+        value: PhysicalType,
+    ) {
+        let lookup = CheckedLookup {
+            probe,
+            relation,
+            key,
+            value: Some(value),
+        };
+        self.links.insert(fields.0, lookup.clone());
+        self.links.insert(
+            fields.1,
+            CheckedLookup {
+                value: None,
+                ..lookup
+            },
+        );
+    }
+
     /// A binding check in Planner::read guards the choice. Validate the
     /// resulting physical plan as well, including postponed dependencies.
     pub(super) fn verify(
@@ -129,6 +192,7 @@ fn pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte() {
     use crate::storage::bindings::constraints::ReadConstraint;
     with_interning(|| {
         let test = Untrusted {
+            links: Default::default(),
             binding: "an_alias".into(),
             scan: ReadConstraint::Pinned("dwh.entries".into()),
             columns: BTreeMap::new(),

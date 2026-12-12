@@ -1,13 +1,11 @@
 //! Rebuild a reference on base rows only. A table under test must not
 //! participate in enumeration, key decoding, or a late translation miss.
 use super::*;
-use crate::semantic_plan::subject::Term;
 use crate::sql::relation::{flat, Query};
 use crate::sql::{
     planner::{self, Untrusted},
     ResultColumn,
 };
-use crate::storage::bindings::equations::Equation;
 use crate::storage::{bindings::ReadKind, LocalCells};
 use std::sync::Arc;
 
@@ -43,79 +41,6 @@ impl QueryRecoveries {
         self.reference_inputs
             .as_ref()
             .is_none_or(|inputs| inputs.contains(binding))
-    }
-
-    /// Resolve a scalar at a reference site, with an explicit set of
-    /// eligible enumerators. Only the exact receiver and declaration domain
-    /// determine which metrics to project. Both must be recoverable on the
-    /// same occurrence of the target row, including when contract promises
-    /// fail. Let the lowering report an unavailable row recipe and continue
-    /// with the next probe. Independent enumerators are separate witnesses.
-    pub(crate) fn reference_value<T: Copy, Q>(
-        store: &Store,
-        place: &[Equation],
-        wanted: &Equation,
-        inputs: impl IntoIterator<Item = (CellId, T)>,
-        mut lower: impl FnMut(Option<&Equation>, Option<(T, CellId, CellId)>) -> Core<Q>,
-    ) -> Core<Vec<(Option<T>, Q)>> {
-        let mut unavailable = None;
-        for direct in place.iter().filter(|slot| slot.term == wanted.term) {
-            match lower(Some(direct), None) {
-                Ok(plan) => return Ok(vec![(None, plan)]),
-                Err(error) if error.invalidates_data_test() => return Err(error),
-                Err(error) => unavailable = Some(error),
-            }
-        }
-        // A row-local expression can be reconstructed without an equal
-        // physical slot. The row solver decides which operations it supports.
-        if !matches!(wanted.term, Term::Apply { .. } | Term::Leaf(_)) {
-            match lower(None, None) {
-                Ok(plan) => return Ok(vec![(None, plan)]),
-                Err(error) if error.invalidates_data_test() => return Err(error),
-                // Unrelated publications need no claim about one another.
-                Err(_) => (),
-            }
-        }
-        let mut probes = Vec::new();
-        if matches!(wanted.term, Term::Apply { .. }) {
-            for probe in place {
-                if let Some(reference) = probe.reference_key(store)? {
-                    if let Some((key, value)) = reference.projected(&wanted.term) {
-                        probes.push((probe, reference.domain, key, value));
-                    }
-                }
-            }
-        }
-        let mut plans = Vec::new();
-        if !probes.is_empty() {
-            for (domain, input) in inputs {
-                for &(probe, target, key, value) in &probes {
-                    if domain != target {
-                        continue;
-                    }
-                    crate::interrupt::check()?;
-                    match lower(Some(probe), Some((input, key, value))) {
-                        Ok(plan) => {
-                            plans.push((Some(input), plan));
-                            break;
-                        }
-                        Err(error) if error.invalidates_data_test() => return Err(error),
-                        Err(error) => unavailable = Some(error),
-                    }
-                }
-            }
-        }
-        if plans.is_empty() {
-            if let Some(error) = unavailable {
-                return Err(error);
-            }
-            if matches!(wanted.term, Term::Apply { .. }) && wanted.reference_key(store)?.is_none() {
-                return Err(crate::CoreError::UnavailableReference(
-                    "нет независимой ссылки и полного источника выбранного значения".into(),
-                ));
-            }
-        }
-        Ok(plans)
     }
 
     /// A physical comparison uses the same planning path as a recomputation,
@@ -275,38 +200,4 @@ fn late_key_reads_cannot_escape_the_reference_or_reuse_another_attempt() {
     assert!(!reference.permits_reference("derived"));
     assert!(!reference.permits_reference("copy"));
     assert!(QueryRecoveries::default().permits_reference("derived"));
-}
-
-#[test]
-fn a_failed_projection_does_not_hide_an_equivalent_recoverable_slot() {
-    use crate::semantic_plan::{identity::BuiltinKind, subject::Term, Type};
-    let store = Store::memory().unwrap();
-    let metric = CellId::fixture("metric");
-    let slot = |label: &str| Equation {
-        label: label.into(),
-        target: metric,
-        term: Term::Leaf(metric),
-        expression: None,
-        columns: BTreeSet::from([label.to_owned()]),
-        result: Type::builtin(BuiltinKind::String),
-        column: Some(label.into()),
-    };
-    let place = [slot("first"), slot("second")];
-    let plans = QueryRecoveries::reference_value(
-        &store,
-        &place,
-        &slot("copy"),
-        std::iter::empty::<(CellId, ())>(),
-        |input, _| {
-            let input = input.expect("a direct slot");
-            if input.label == "first" {
-                return Err(crate::CoreError::UnavailableReference(
-                    "unsupported carrier".into(),
-                ));
-            }
-            Ok(input.label.clone())
-        },
-    )
-    .unwrap();
-    assert_eq!(plans, vec![(None, "second".to_owned())]);
 }

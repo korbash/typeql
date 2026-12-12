@@ -28,11 +28,22 @@ p.ID = Deal.id
 dwh.PAID = p
 "#;
 
-fn project(extra: &str) -> Fixture {
+const SECOND_COPY: &str = r#"
+local q = shop.Paid:materialized_as{database="main", table="PAID_B", max_lag=tq.minutes(10)}
+q.ID = Deal.id
+dwh.PAID_B = q
+"#;
+
+fn project(with_status: bool, extra: &str) -> Fixture {
     let fixture = Fixture::new();
+    let model = if with_status {
+        MODEL.to_owned()
+    } else {
+        MODEL.replace("d.STATUS = Deal.status", "")
+    };
     fs::write(
         fixture.0.join("model.lua"),
-        format!("{MODEL}{extra}\nreturn true"),
+        format!("{model}{extra}\nreturn true"),
     )
     .unwrap();
     fs::write(
@@ -92,11 +103,20 @@ fn batch(fixture: &Fixture, slice: &str, extra: &str) -> Value {
     .unwrap();
     db.execute_batch(extra).unwrap();
     let mut sources = json!({});
+    // STATUS exists physically in every scenario. Report only columns requested
+    // by the declared schema, even when the equation for STATUS was removed.
+    let with_status = manifest["checks"].as_array().unwrap().iter().any(|c| {
+        let schema = &c["evidence"];
+        schema["kind"] == "schema"
+            && schema["input"] == "main.DEALS"
+            && schema["columns"].get("STATUS").is_some()
+    });
     let mut results = Vec::new();
     for job in manifest["jobs"].as_array().unwrap() {
         for input in job["inputs"].as_object().unwrap().keys() {
             let columns = match input.as_str() {
-                "main.PAID" => json!({"ID":"integer"}),
+                "main.PAID" | "main.PAID_B" => json!({"ID":"integer"}),
+                "main.DEALS" if !with_status => json!({"ID":"integer"}),
                 "main.DEALS" | "main.DEALS_A" => json!({"ID":"integer","STATUS":"string"}),
                 _ => panic!("unexpected batch input {input}"),
             };
@@ -138,14 +158,14 @@ fn batch(fixture: &Fixture, slice: &str, extra: &str) -> Value {
 
 // A single PAID / reference summary and a single counter per comparison,
 // even if several diagnostics address that obligation.
-fn comparison<'a>(manifest: &'a Value, reference: &str) -> &'a [Value] {
+fn comparison<'a>(manifest: &'a Value, copy: &str, reference: &str) -> &'a [Value] {
     let jobs = manifest["jobs"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|job| {
             let inputs = job["inputs"].as_object().unwrap();
-            inputs.contains_key("main.PAID") && inputs.contains_key(reference)
+            inputs.contains_key(copy) && inputs.contains_key(reference)
         })
         .collect::<Vec<_>>();
     assert_eq!(jobs.len(), 1, "{jobs:?}");
@@ -185,68 +205,114 @@ fn observation<'a>(manifest: &Value, report: &'a Value, input: &str, kind: &str)
     measurements[0]
 }
 
-#[test]
-fn incomplete_copy_blocks_only_the_dependent_population_in_reports_and_costs() {
-    let fixture = project("");
-    for (slice, extra, complete) in [
-        ("complete", "INSERT INTO PAID VALUES (2);", true),
-        ("missing", "", false),
-    ] {
-        let manifest = batch(&fixture, slice, extra);
-        let checks = comparison(&manifest, "main.DEALS");
+fn check_copy(
+    manifest: &Value,
+    report: &Value,
+    table: &str,
+    peer_checks: &[Value],
+    with_status: bool,
+    complete: bool,
+) {
+    let input = format!("main.{table}");
+    let physical = observation(manifest, report, &input, "physical");
+    assert!(physical["rejection"].is_null());
+    assert_eq!(physical["value"], if complete { 2 } else { 1 });
+    let paid = observation(manifest, report, &input, "logical");
+    assert_eq!(paid["value"], physical["value"]);
+    let edge = manifest["coverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| {
+            edge["database"] == "main"
+                && edge["table"] == table
+                && edge["population"] == paid["key"]["population"]
+        })
+        .unwrap_or_else(|| panic!("missing {table} coverage: {}", manifest["coverage"]));
+    let required = edge["prerequisites"].as_array().unwrap();
+    let verdict = |id: &Value| &report["checks"][id.as_str().unwrap()];
+    for id in peer_checks {
+        assert!(required.contains(id), "{edge}");
+        assert_eq!(verdict(id)["status"], "pass", "{report}");
+    }
+    if with_status {
+        let checks = comparison(manifest, &input, "main.DEALS");
         assert_eq!(checks.len(), 2);
         assert_ne!(checks[0], checks[1]);
-        for file in ["raw.json", "archive.json"] {
-            let report = cli(&fixture, &["data-tests", "--report", file], slice);
-            assert!(report["rejection"].is_null(), "{report}");
-            assert_eq!(report["jobs"], json!({}), "{report}");
-            for id in checks {
-                let check = &report["checks"][id.as_str().unwrap()];
-                assert_eq!(
-                    check["status"],
-                    if complete { "pass" } else { "fail" },
-                    "{report}"
-                );
-                assert_eq!(check["violations"], if complete { 0 } else { 1 });
-            }
-            let physical = observation(&manifest, &report, "main.PAID", "physical");
-            assert!(physical["rejection"].is_null());
-            assert_eq!(physical["value"], if complete { 2 } else { 1 });
-            let deals = observation(&manifest, &report, "main.DEALS", "logical");
-            assert!(deals["rejection"].is_null(), "{deals}");
-            assert_eq!(deals["value"], 3);
-            let paid = observation(&manifest, &report, "main.PAID", "logical");
-            assert_eq!(paid["value"], physical["value"]);
-            let edge = manifest["coverage"]
+        for id in checks {
+            assert!(required.contains(id), "{edge}");
+            assert_eq!(
+                verdict(id)["status"],
+                if complete { "pass" } else { "fail" },
+                "{report}"
+            );
+            assert_eq!(verdict(id)["violations"], if complete { 0 } else { 1 });
+        }
+    } else {
+        // Agreement of copies cannot witness the missing derivation.
+        assert!(
+            manifest["checks"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|edge| {
-                    edge["database"] == "main"
-                        && edge["table"] == "PAID"
-                        && edge["population"] == paid["key"]["population"]
-                })
-                .unwrap_or_else(|| panic!("missing PAID coverage: {}", manifest["coverage"]));
-            for check in checks {
-                assert!(
-                    edge["prerequisites"].as_array().unwrap().contains(check),
-                    "{edge}"
-                );
-                assert!(
-                    paid["prerequisites"].as_array().unwrap().contains(check),
-                    "{paid}"
-                );
-            }
-            if complete {
-                assert!(paid["rejection"].is_null(), "{paid}");
-            } else {
-                assert_eq!(paid["rejection"]["kind"], "prerequisite");
-                assert!(checks.contains(&paid["rejection"]["check"]));
-            }
+                .any(|check| check["kind"] == "subset"
+                    && check["unit"] == "keys"
+                    && check["evidence"]["kind"] == "no_evidence"
+                    && required.contains(&check["id"])
+                    && verdict(&check["id"])["status"] == "no_evidence"),
+            "{edge}: {report}"
+        );
+    }
+    for id in required {
+        assert!(
+            paid["prerequisites"].as_array().unwrap().contains(id),
+            "{paid}"
+        );
+    }
+    if complete {
+        assert!(paid["rejection"].is_null(), "{paid}");
+    } else {
+        let blocked = &paid["rejection"]["check"];
+        assert_eq!(paid["rejection"]["kind"], "prerequisite", "{paid}");
+        assert!(required.contains(blocked), "{edge}: {paid}");
+        assert_eq!(
+            verdict(blocked)["status"],
+            if with_status { "fail" } else { "no_evidence" }
+        );
+    }
+}
+
+fn check_slice(fixture: &Fixture, tables: &[&str], with_status: bool, complete: bool) {
+    let slice = if complete { "complete" } else { "missing" };
+    let mut extra = String::new();
+    if complete {
+        extra.push_str("INSERT INTO PAID VALUES (2);");
+    }
+    if tables.len() == 2 {
+        extra.push_str("CREATE TABLE PAID_B AS SELECT * FROM PAID;");
+    }
+    let manifest = batch(fixture, slice, &extra);
+    let peer = if tables.len() == 2 {
+        comparison(&manifest, "main.PAID", "main.PAID_B")
+    } else {
+        &[]
+    };
+    for file in ["raw.json", "archive.json"] {
+        let report = cli(fixture, &["data-tests", "--report", file], slice);
+        assert!(report["rejection"].is_null(), "{report}");
+        assert_eq!(report["jobs"], json!({}), "{report}");
+        let deals = observation(&manifest, &report, "main.DEALS", "logical");
+        assert!(deals["rejection"].is_null(), "{deals}");
+        assert_eq!(deals["value"], 3);
+        let paid = observation(&manifest, &report, "main.PAID", "logical");
+        for table in tables {
+            check_copy(&manifest, &report, table, peer, with_status, complete);
+        }
+        if with_status {
             // Force the alternative that computes Paid from DEALS. The copy
             // remains visible to data-tests and supplies physical statistics.
             let query = cli(
-                &fixture,
+                fixture,
                 &[
                     "sql",
                     "id.lua",
@@ -280,33 +346,46 @@ fn incomplete_copy_blocks_only_the_dependent_population_in_reports_and_costs() {
                 complete,
                 "{query}"
             );
+        }
+        // Without STATUS the scan is the only implementation. Its physical
+        // cost remains known even when it cannot establish a population size.
+        let query = cli(
+            fixture,
+            &[
+                "sql",
+                "id.lua",
+                "--json",
+                "--explain-cost",
+                "--statistics",
+                file,
+            ],
+            slice,
+        );
+        let operations = query["search"]["cost"]["operations"].as_array().unwrap();
+        let read = operations
+            .iter()
+            .find(|op| {
+                op["kind"] == "read" && tables.iter().any(|t| op["table"] == format!("main.{t}"))
+            })
+            .unwrap_or_else(|| panic!("{query}"));
+        assert_eq!(read["left"], if complete { 2 } else { 1 }, "{query}");
+        let basis = read["basis"].as_str().unwrap();
+        assert!(basis.contains("physical_measurement"), "{query}");
+        if !complete {
+            assert!(!basis.contains("logical_measurement"), "{query}");
+        }
+    }
+}
 
-            // Even the incomplete source still costs one physical row to read.
-            let unrestricted = cli(
-                &fixture,
-                &[
-                    "sql",
-                    "id.lua",
-                    "--json",
-                    "--explain-cost",
-                    "--statistics",
-                    file,
-                ],
-                slice,
-            );
-            let reads = unrestricted["search"]["cost"]["operations"]
-                .as_array()
-                .unwrap();
-            assert!(
-                reads.iter().any(|op| op["kind"] == "read"
-                    && op["table"] == "main.PAID"
-                    && op["left"] == physical["value"]
-                    && op["basis"]
-                        .as_str()
-                        .unwrap()
-                        .contains("physical_measurement")),
-                "{unrestricted}"
-            );
+#[test]
+fn incomplete_copy_blocks_only_the_dependent_population_in_reports_and_costs() {
+    for with_status in [true, false] {
+        for (extra, tables) in [("", &["PAID"][..]), (SECOND_COPY, &["PAID", "PAID_B"][..])] {
+            let fixture = project(with_status, extra);
+            if with_status {
+                check_slice(&fixture, tables, with_status, true);
+            }
+            check_slice(&fixture, tables, with_status, false);
         }
     }
 }
@@ -314,6 +393,7 @@ fn incomplete_copy_blocks_only_the_dependent_population_in_reports_and_costs() {
 #[test]
 fn distinct_coverage_sources_retain_independent_verdicts() {
     let fixture = project(
+        true,
         r#"
 local a = Deal:materialized_as{database="main", table="DEALS_A"}
 a.ID = Deal.id
@@ -335,7 +415,7 @@ dwh.DEALS_A = a
         "two-sources",
     );
     for (input, expected) in [("main.DEALS", 1), ("main.DEALS_A", 0)] {
-        for id in comparison(&manifest, input) {
+        for id in comparison(&manifest, "main.PAID", input) {
             assert_eq!(
                 report["checks"][id.as_str().unwrap()]["violations"],
                 expected,

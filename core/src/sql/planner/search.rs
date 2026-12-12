@@ -15,7 +15,7 @@ use crate::statistics::{
 };
 use crate::CoreError;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     mem::size_of,
     rc::Rc,
     time::{Duration, Instant},
@@ -45,6 +45,21 @@ struct Step {
     fixed_at: Option<usize>,
 }
 
+enum Retry {
+    ShorterPrefix(usize),
+    Changed(Conflict),
+}
+
+// The order here is only for exact cycle detection. It does not participate
+// in the queue order or in ranking physical plans.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Conflict {
+    replay_end: usize,
+    key: Rc<ChoiceKey>,
+    previous: Rc<Alternatives>,
+    current: Alternatives,
+}
+
 #[derive(Default)]
 pub(super) struct Trial {
     // A branch constrains an exact ordered list of alternatives. Its
@@ -52,6 +67,11 @@ pub(super) struct Trial {
     replay: BTreeMap<Rc<ChoiceKey>, Step>,
     // A changed prerequisite invalidates its suffix for this reader pass.
     replay_end: usize,
+    // A consumed, invalid suffix stays retired until reader requirements grow.
+    retry_end: usize,
+    pending: Option<Retry>,
+    conflicts: BTreeSet<Conflict>,
+    conflict_bytes: usize,
     // Only choices actually requested in the current pass enter this path.
     path: Vec<Step>,
     by_key: BTreeMap<Rc<ChoiceKey>, usize>,
@@ -65,6 +85,7 @@ impl Trial {
         Self {
             bytes: path_bytes(&path),
             replay_end: path.len(),
+            retry_end: path.len(),
             replay: path
                 .into_iter()
                 .enumerate()
@@ -77,15 +98,68 @@ impl Trial {
         }
     }
 
-    pub(super) fn rebuild(&mut self) {
-        self.replay_end = self.replay.len();
-        self.restart();
+    // Reader requirements only grow, and between reader changes the replay
+    // prefix only shrinks. For a fixed pair, each distinct conflict can
+    // justify a fresh pass once. Remember all of them to catch A -> B -> A.
+    pub(super) fn retry(&mut self) -> std::result::Result<(), CoreError> {
+        match self.pending.take() {
+            Some(Retry::ShorterPrefix(end)) if end < self.replay_end => {
+                self.reset_progress(end);
+            }
+            Some(Retry::Changed(conflict)) => {
+                if self.conflicts.contains(&conflict) {
+                    return Err(CoreError::Internal(format!(
+                        "unstable physical choice {:?} repeatedly requested {:?} then {:?} in one pass",
+                        conflict.key, conflict.previous, conflict.current
+                    )));
+                }
+                self.conflict_bytes = self
+                    .conflict_bytes
+                    .saturating_add(step_bytes(&conflict.key))
+                    .saturating_add(conflict.previous.bytes())
+                    .saturating_add(conflict.current.bytes());
+                self.conflicts.insert(conflict);
+            }
+            _ => {
+                return Err(CoreError::Internal(
+                    "physical retry without progress".into(),
+                ))
+            }
+        }
+        self.clear_path();
+        if self.bytes > MAX_QUEUE_BYTES {
+            return Err(CoreError::Limit(MEMORY.into()));
+        }
+        Ok(())
     }
 
-    pub(super) fn restart(&mut self) {
+    fn reset_progress(&mut self, end: usize) {
+        self.retry_end = end;
+        self.replay_end = end;
+        self.conflicts.clear();
+        self.conflict_bytes = 0;
+    }
+
+    pub(super) fn readers_grew(&mut self) {
+        self.reset_progress(self.replay.len());
+        self.clear_path();
+    }
+
+    pub(super) fn rebuild(&mut self) {
+        // Discarding a draft alone is not progress.
+        self.replay_end = self.retry_end;
+        self.clear_path();
+    }
+
+    fn clear_path(&mut self) {
         self.path = Vec::new();
         self.by_key.clear();
-        self.bytes = self.replay.values().map(Step::bytes).sum();
+        self.bytes = self
+            .replay
+            .values()
+            .map(Step::bytes)
+            .sum::<usize>()
+            .saturating_add(self.conflict_bytes);
     }
 
     pub(super) fn choose(
@@ -104,12 +178,18 @@ impl Trial {
             }
             // A previous decision may already have contributed dependencies.
             // Restart from its prerequisites, never reinterpret its ordinal.
-            if let Some(position) = previous.fixed_at {
-                self.replay_end = self.replay_end.min(position);
-            }
+            self.pending = Some(match previous.fixed_at {
+                Some(position) => Retry::ShorterPrefix(position),
+                None => Retry::Changed(Conflict {
+                    replay_end: self.replay_end,
+                    key: previous.key.clone(),
+                    previous: previous.variants.clone(),
+                    current: variants,
+                }),
+            });
             self.path.truncate(i);
             self.by_key.retain(|_, index| *index < i);
-            return Err(CoreError::Limit(REBUILD.into()));
+            return Err(CoreError::RetryPhysicalChoice {});
         }
         // A provisional pass can ask for [a,b] while the eventual demand
         // needs [b,a]. Keep the branch digit for the latter, but never
@@ -151,7 +231,6 @@ impl Trial {
         if *step.variants == *variants {
             return Ok(Some(step.clone()));
         }
-        self.replay_end = position;
         // A later digit may have been used first. Rebuild under
         // the shorter prefix before consuming its dependencies.
         if self
@@ -159,8 +238,10 @@ impl Trial {
             .iter()
             .any(|entry| entry.fixed_at.is_some_and(|i| i >= position))
         {
-            return Err(CoreError::Limit(REBUILD.into()));
+            self.pending = Some(Retry::ShorterPrefix(position));
+            return Err(CoreError::RetryPhysicalChoice {});
         }
+        self.replay_end = position;
         Ok(None)
     }
 
@@ -172,7 +253,6 @@ impl Trial {
     }
 }
 
-pub(super) const REBUILD: &str = "physical alternatives changed";
 fn step_bytes(key: &ChoiceKey) -> usize {
     key.bytes() + size_of::<Step>() * 2 + size_of::<usize>() * 10
 }
@@ -463,9 +543,11 @@ pub(super) fn plan(
             crate::sql::relation::with_interning(|| {
                 // Normalization includes SQL printer preflight. Never keep
                 // a partially built or unpriced alternative as fallback.
-                let plan = attempt(&context)?;
+                let Some(plan) = context.accept_pass(attempt(&context))? else {
+                    return Ok(None);
+                };
                 let cost = plan.relation.cost(store)?;
-                Ok((plan, cost))
+                Ok(Some((plan, cost)))
             })
         });
         let mut observed = context.into_trial();
@@ -475,13 +557,12 @@ pub(super) fn plan(
         materialization_misses = materialization_misses.saturating_add(observed.misses);
         exclusions.merge(std::mem::take(&mut observed.exclusions));
         match outcome {
-            Err(Failure::Error(CoreError::Limit(message))) if message == REBUILD => {
+            Ok(None) => {
                 observed.misses = 0;
-                observed.restart();
                 trial = observed;
                 continue;
             }
-            Ok((plan, cost)) => {
+            Ok(Some((plan, cost))) => {
                 if feasible == 0 {
                     first_us = elapsed_us(started);
                 }
@@ -580,7 +661,6 @@ pub(super) fn plan(
 mod tests {
     use super::super::Store;
     use super::*;
-    use std::collections::BTreeSet;
     fn key(name: &str) -> ChoiceKey {
         ChoiceKey::Enumerator(name.into())
     }
@@ -651,7 +731,7 @@ mod tests {
                 1
             );
             let mismatch = replay.choose(key("supplier"), Alternatives::Reads(changed));
-            assert!(matches!(mismatch,Err(CoreError::Limit(message)) if message==REBUILD));
+            assert!(matches!(mismatch, Err(CoreError::RetryPhysicalChoice {})));
             assert_eq!(replay.path.len(), 1);
         }
         let mut trial = Trial::default();
@@ -718,6 +798,142 @@ mod tests {
         assert!(matches!(result, Ok((0, 0))));
         assert_eq!(seen, [1, 0]);
         assert_eq!(passes, 4);
+    }
+
+    fn conflicting_choices(attempt: &Attempt<'_>, name: &str) -> Result<Plan> {
+        attempt.choose_read(key(name), &[1, 2])?;
+        attempt.choose_read(key(name), &[2, 1])?;
+        executable()
+    }
+
+    #[test]
+    fn contradictory_choices_do_not_restart_forever_in_either_loop() {
+        let store = Store::memory().unwrap();
+        for with_readers in [false, true] {
+            for alternating in [false, true] {
+                let mut passes = 0;
+                let result = plan(request(&store, 5000), |attempt| {
+                    let mut build = || {
+                        passes += 1;
+                        let name = if alternating && passes % 2 == 0 {
+                            "second"
+                        } else {
+                            "first"
+                        };
+                        conflicting_choices(attempt, name)
+                    };
+                    if with_readers {
+                        attempt.with_readers(|_, _| build())
+                    } else {
+                        build()
+                    }
+                });
+                let error = result
+                    .err()
+                    .expect("contradictory physical choices")
+                    .into_error();
+                assert_eq!(error.code(), "internal");
+                let diagnostic = error.to_string();
+                for part in ["Enumerator", "first", "[1, 2]", "[2, 1]"] {
+                    assert!(diagnostic.contains(part), "{diagnostic}");
+                }
+                assert_eq!(passes, if alternating { 3 } else { 2 });
+            }
+        }
+    }
+
+    #[test]
+    fn dropping_the_draft_does_not_make_a_repeated_conflict_new() {
+        let store = Store::memory().unwrap();
+        let mut passes = 0;
+        let result = plan(request(&store, 5000), |attempt| {
+            passes += 1;
+            attempt.rebuild();
+            conflicting_choices(attempt, "r")
+        });
+        let error = result.err().expect("repeated conflict").into_error();
+        assert_eq!(error.code(), "internal");
+        assert_eq!(passes, 2);
+    }
+
+    #[test]
+    fn resetting_a_draft_does_not_restore_a_rejected_prefix() {
+        let store = Store::memory().unwrap();
+        let mut first = Trial::default();
+        first
+            .choose(key("r"), Alternatives::Reads(vec![1, 2]))
+            .unwrap();
+        first.path[0].selected = 1;
+        let attempt = Attempt::new(request(&store, 5000), Some(Trial::new(first.path)));
+        let mut passes = 0;
+        let result = attempt.with_readers(|_, _| {
+            passes += 1;
+            attempt.rebuild();
+            conflicting_choices(&attempt, "r")
+        });
+        let error = result.err().expect("repeated conflict").into_error();
+        assert_eq!(error.code(), "internal");
+        assert!(error.to_string().contains("[2, 1]"));
+        assert_eq!(passes, 3);
+    }
+
+    #[test]
+    fn a_new_reader_allows_the_same_choices_to_be_reconsidered() {
+        let store = Store::memory().unwrap();
+        let measure = crate::storage::CellId::fixture("extra");
+        let mut passes = 0;
+        let result = plan(request(&store, 5000), |attempt| {
+            attempt.with_readers(|_, late| {
+                passes += 1;
+                match passes {
+                    1 | 3 => conflicting_choices(attempt, "r"),
+                    2 => Err(Failure::LateMeasure(measure)),
+                    _ => {
+                        assert!(late.contains(&measure));
+                        executable()
+                    }
+                }
+            })
+        })
+        .map_err(Failure::into_error)
+        .unwrap();
+        assert_eq!(passes, 4);
+        assert_eq!(result.search.unwrap().feasible, 1);
+    }
+
+    #[test]
+    fn a_contradiction_after_a_successful_plan_is_still_a_defect() {
+        let store = Store::memory().unwrap();
+        let result = plan(request(&store, 5000), |attempt| {
+            if attempt.choose_read(key("source"), &[0, 1])? == 0 {
+                return executable();
+            }
+            conflicting_choices(attempt, "r")
+        });
+        assert_eq!(
+            result
+                .err()
+                .expect("must not return a partial ranking")
+                .into_error()
+                .code(),
+            "internal"
+        );
+    }
+
+    #[test]
+    fn ordinary_limits_cannot_be_interpreted_as_retries() {
+        let store = Store::memory().unwrap();
+        let mut passes = 0;
+        let result = plan(request(&store, 5000), |attempt| {
+            attempt.with_readers(|_, _| {
+                passes += 1;
+                Err(CoreError::Limit("physical alternatives changed".into()).into())
+            })
+        });
+        assert!(
+            matches!(result, Err(Failure::Error(CoreError::Limit(message))) if message == "physical alternatives changed")
+        );
+        assert_eq!(passes, 1);
     }
 
     #[test]

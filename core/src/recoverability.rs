@@ -278,6 +278,16 @@ impl Recipe {
     }
 }
 
+/// The scalar continuation of a recovered fact. Each frame carries the
+/// actual probe over its source row, the inverse metric, and the remaining
+/// selected declarations (in application order). No names are re-resolved.
+pub(crate) struct ReferenceDemand {
+    pub probe: CellId,
+    pub key: CellId,
+    pub domain: CellId,
+    pub path: Vec<CellId>,
+}
+
 /// Construction hooks of implementation cells over the read of a table.
 pub(crate) trait Build {
     /// Completes a formula into a cell.
@@ -290,6 +300,10 @@ pub(crate) trait Build {
     fn read(&self) -> CellId;
     /// `key` restricted to the declared subset `base` (rule 3).
     fn restrict(&mut self, key: CellId, base: &Type) -> Result<CellId>;
+
+    /// Row conditions and single-table proofs must never leave the read.
+    fn follows_references(&self) -> bool { false }
+    fn linked(&mut self, _demand: ReferenceDemand) -> Result<Option<CellId>> { Ok(None) }
 }
 
 /// The implementation cell of a recipe over the read of its table.
@@ -1006,6 +1020,16 @@ impl Deriver<'_, '_> {
         if let Some(found) = values.iter().find(|value| value.term == wanted) {
             return implementation(&found.recipe, build, self.fetch).map(Some);
         }
+        // Only a direct declaration exposes the same term as its body.
+        // Restricted declarations retain their membership guard.
+        if let Term::Other { cell: body, .. } = &wanted {
+            if body != cell {
+                return self.rewrite_at(body, values, build, depth + 1);
+            }
+        }
+        if build.follows_references() && matches!(wanted, Term::Apply { .. }) {
+            return self.continuation(*cell, values, build, depth);
+        }
         let rebuilt = match &formula.operation {
             Operation::Binary { .. } | Operation::Unary(_) => true,
             Operation::Call { method, .. } => matches!(
@@ -1035,6 +1059,52 @@ impl Deriver<'_, '_> {
                 inputs,
             })
             .map(Some)
+    }
+
+    /// Resolve a selected application with the same rule 4 as a requested
+    /// property. Try the longest recoverable receiver first. A shorter one
+    /// leaves more applications for the target row, never a new name search.
+    fn continuation(
+        &mut self,
+        mut cell: CellId,
+        values: &[Unfolded],
+        build: &mut dyn Build,
+        depth: usize,
+    ) -> Result<Option<CellId>> {
+        use crate::semantic_plan::{
+            application::direct_set_metric, subject::application_domain, values::StaticType,
+        };
+        let mut path = Vec::new();
+        for step in depth..=crate::semantic_plan::depth::MAX_FORMULA_DEPTH {
+            let (formula, value) = self.fetch.read(&cell)?;
+            if let Some(body) = direct_set_metric(&value.value, self.fetch)? {
+                if term(&body, self.fetch)? != term(&cell, self.fetch)? {
+                    break;
+                }
+                cell = body;
+                continue;
+            }
+            if !matches!(formula.operation, Operation::Member(_)) {
+                break;
+            }
+            let Some((receiver, selected)) = member_inputs(&formula, self.fetch)? else { break };
+            let StaticType::Metric(dtype) = self.fetch.read(&receiver)?.1.r#type else { break };
+            let target = term(&receiver, self.fetch)?;
+            path.push(selected);
+            if let Some(Ok((Recipe::Reference { value, key, restrict: None }, _))) =
+                self.reference("reference", &target, &dtype.result, values, step)?
+            {
+                if let Some(domain) = application_domain(&key, self.fetch)? {
+                    if application_domain(&selected, self.fetch)? == Some(domain) {
+                        let probe = implementation(&value, build, self.fetch)?;
+                        path.reverse();
+                        return build.linked(ReferenceDemand { probe, key, domain, path });
+                    }
+                }
+            }
+            cell = receiver;
+        }
+        Ok(None)
     }
 
     fn tuple(

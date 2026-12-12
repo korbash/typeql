@@ -7,8 +7,7 @@ use super::{
 };
 use crate::semantic_plan::subject::Term;
 use crate::sql::data_tests::crosschecks::{self as sql, Comparison};
-use crate::sql::planner::QueryRecoveries;
-use crate::statistics::{Check, CheckKind, Counter, CounterSource, Evidence, Job, Unit};
+use crate::statistics::{Check, CheckKind, Evidence, Unit};
 use crate::storage::bindings::{
     constraints::ReadConstraint,
     equations::{Equation, KeySubjects},
@@ -67,14 +66,6 @@ impl<'a> Table<'a> {
         self.key
             .as_ref()
             .is_some_and(|key| key.contains(&slot.term))
-    }
-
-    fn can_compare(&self, other: &Self) -> bool {
-        !other.rows.representation.optional
-            && self.independent(other)
-            && self.key.is_some()
-            && self.key == other.key
-            && (self.domain == other.domain || self.base == other.domain)
     }
 
     // A single unguarded column for each primitive property leaves only
@@ -145,67 +136,70 @@ impl Claim<'_> {
                 .map(|t| format!(" / {}", t.name()))
                 .collect::<String>()
         );
-        let evidence = match query {
-            Ok((sql, summary)) => {
-                // can_compare established identity of the complete key
-                // (including role paths) and of the filter's input domain.
-                if let [other] = partners {
-                    if self.slot.is_none()
-                        && self.kind == CheckKind::Subset
-                        && !self.actual.rows.representation.optional
-                        && self.actual.domain != other.domain
-                        && !self.actual.filters.is_empty()
-                        && other.direct_properties(store)
-                    {
-                        batch.direct_subset(&inputs);
-                    }
-                }
-                batch.add_job(Job {
-                    id: format!("cross-{id}"),
-                    sql: summary,
-                    parameters: vec![],
-                    inputs,
-                    columns: vec![Counter {
-                        column: "C0".into(),
-                        source: CounterSource::Violations {
-                            checks: vec![id.clone()],
-                        },
-                    }],
-                });
+        let (evidence, summary) = match query {
+            Ok((sql, summary)) => (
                 Evidence::Sql {
                     sql,
                     parameters: vec![],
-                }
-            }
-            Err(error) => Evidence::NoEvidence {
-                reason: error.data_test_reason()?,
-            },
+                },
+                Some(summary),
+            ),
+            Err(error) => (
+                Evidence::NoEvidence {
+                    reason: error.data_test_reason()?,
+                },
+                None,
+            ),
         };
         let unit = match self.kind {
             CheckKind::Reference => Unit::Rows,
             CheckKind::StoredFormula => Unit::Facts,
             _ => Unit::Keys,
         };
-        if self.slot.is_none() && !self.actual.rows.representation.optional {
+        let mut direct_subset = None;
+        if self.slot.is_none() && !self.actual.rows.representation.optional && summary.is_some() {
             if let [other] = partners {
-                batch.coverage(store, &self.actual.rows, &id, &evidence)?;
-                // Equal, complete populations are checked once for both
-                // publications. A strict subset cannot disprove its base.
-                if self.actual.domain == other.domain {
-                    batch.coverage(store, &other.rows, &id, &evidence)?;
+                let same = self.actual.domain == other.domain;
+                // Pair selection established matching keys, roles and base.
+                // Only an explicit predicate over independent base facts
+                // can establish completeness, never another copy.
+                let role = if self.kind == CheckKind::Subset
+                    && !same
+                    && !self.actual.filters.is_empty()
+                    && other.direct_properties(store)
+                    && crate::semantic_plan::source::for_cell(
+                        &other.rows.representation.domain.cell(store)?,
+                        &mut store.fetch(),
+                    )?
+                    .nominal_domain()
+                    .is_some()
+                {
+                    direct_subset = Some(self.actual.rows.binding);
+                    batch::Role::Definition
+                } else {
+                    batch::Role::Agreement
+                };
+                batch.coverage(store, &self.actual.rows, role, &id, &evidence)?;
+                if same {
+                    batch.coverage(store, &other.rows, batch::Role::Agreement, &id, &evidence)?;
                 }
             }
         }
-        batch.add_check(Check {
-            id,
-            kind: self.kind,
-            declarations,
-            guarantee,
-            prerequisites: vec![],
-            unit,
-            evidence,
-        });
-        Ok(())
+        batch.comparison(
+            batch::Plan::Pinned,
+            direct_subset,
+            inputs,
+            summary,
+            Check {
+                id,
+                kind: self.kind,
+                declarations,
+                guarantee,
+                prerequisites: vec![],
+                unit,
+                evidence,
+            },
+        )
     }
 
     fn missing(&self, store: &Store, batch: &mut Batch, reason: &str) -> Result<()> {
@@ -218,11 +212,46 @@ impl Claim<'_> {
     }
 }
 
+// Built once in rank order. Only complete enumerators can supply a link.
+#[derive(Default)]
+struct Catalog<'a> {
+    by_domain: BTreeMap<CellId, Vec<&'a Table<'a>>>,
+    by_binding: BTreeMap<&'a str, &'a Table<'a>>,
+}
+
+impl<'a> Catalog<'a> {
+    fn full(&self, domain: CellId) -> impl Iterator<Item = &'a Table<'a>> + '_ {
+        self.by_domain.get(&domain).into_iter().flatten().copied()
+    }
+
+    // Merge the already ranked lists without scanning unrelated domains.
+    fn candidates(&self, domain: CellId, base: CellId) -> impl Iterator<Item = &'a Table<'a>> + '_ {
+        let mut same = self.full(domain).peekable();
+        let mut wider = (domain != base)
+            .then(|| self.full(base))
+            .into_iter()
+            .flatten()
+            .peekable();
+        std::iter::from_fn(move || match (same.peek(), wider.peek()) {
+            (Some(a), Some(b)) if a.rank() <= b.rank() => same.next(),
+            (_, Some(_)) => wider.next(),
+            _ => same.next(),
+        })
+    }
+
+    fn table(&self, name: &str) -> Result<&'a Table<'a>> {
+        self.by_binding
+            .get(name)
+            .copied()
+            .ok_or_else(|| CoreError::Internal(format!("unknown comparison binding {name}")))
+    }
+}
+
 fn references(
     store: &Store,
     batch: &mut Batch,
     actual: &Table<'_>,
-    tables: &[Table<'_>],
+    catalog: &Catalog<'_>,
 ) -> Result<()> {
     for slot in &actual.rows.equations {
         let Some(reference) = slot.reference_key(store)? else {
@@ -236,11 +265,8 @@ fn references(
         };
         let mut found = false;
         let mut unavailable = None;
-        for target in tables {
-            if target.domain != reference.domain
-                || target.rows.representation.optional
-                || !actual.independent(target)
-            {
+        for target in catalog.full(reference.domain) {
+            if !actual.independent(target) {
                 continue;
             }
 
@@ -264,15 +290,16 @@ fn references(
             }
         }
         if !found {
+            let error = unavailable.unwrap_or_else(|| {
+                CoreError::UnavailableReference(
+                    "нет независимого полного перечисления образа выбранного ключа".into(),
+                )
+            });
             check.record(
                 store,
                 batch,
                 &[],
-                Err(unavailable.unwrap_or_else(|| {
-                    CoreError::UnavailableReference(
-                        "нет независимого полного перечисления образа выбранного ключа".into(),
-                    )
-                })),
+                Err(sql::blocked(store, &actual.rows, reference.key, error)?),
             )?;
         }
     }
@@ -283,7 +310,7 @@ fn compare(
     store: &Store,
     batch: &mut Batch,
     actual: &Table<'_>,
-    tables: &[Table<'_>],
+    catalog: &Catalog<'_>,
 ) -> Result<()> {
     let optional = actual.rows.representation.optional;
     let coverage = Claim {
@@ -303,7 +330,12 @@ fn compare(
     let mut matched = false;
     let mut checked = std::collections::BTreeSet::new();
     let mut unavailable = BTreeMap::new();
-    for other in tables.iter().filter(|other| actual.can_compare(other)) {
+    for other in catalog
+        .candidates(actual.domain, actual.base)
+        .filter(|other| {
+            actual.key.is_some() && actual.key == other.key && actual.independent(other)
+        })
+    {
         matched = true;
         let same = actual.domain == other.domain;
         let filters = if same {
@@ -338,37 +370,22 @@ fn compare(
                 checked.insert(&slot.label);
                 continue;
             }
-            let allowed = tables
-                .iter()
-                .filter(|target| {
-                    !target.rows.representation.optional
-                        && actual.independent(target)
-                        && other.independent(target)
-                })
-                .map(|target| (target.domain, target));
-            let plans = QueryRecoveries::reference_value(
-                store,
-                &other.rows.equations,
-                slot,
-                allowed,
-                |probe, link| {
-                    sql::compile(
-                        store,
-                        &actual.rows,
-                        &other.rows,
-                        filters,
-                        Comparison::Stored {
-                            slot,
-                            expected_slot: probe.map(|eq| eq.label.as_str()),
-                            lookup: link.map(|(target, key, value)| (&target.rows, key, value)),
-                        },
-                    )
-                },
-            );
+            let allowed = |domain| {
+                catalog
+                    .full(domain)
+                    .filter(|target| actual.independent(target) && other.independent(target))
+                    .map(|target| &target.rows)
+                    .collect::<Vec<_>>()
+            };
+            let plans = sql::independent(store, &actual.rows, &other.rows, filters, slot, &allowed);
             match plans {
                 Ok(plans) => {
-                    for (target, plan) in plans {
-                        let partners = std::iter::once(other).chain(target).collect::<Vec<_>>();
+                    for (participants, plan) in plans {
+                        let mut partners = participants
+                            .iter()
+                            .map(|name| catalog.table(name))
+                            .collect::<Result<Vec<_>>>()?;
+                        partners.sort_by(|a, b| a.rank().cmp(&b.rank()));
                         claim.record(store, batch, &partners, Ok(plan))?;
                         checked.insert(&slot.label);
                     }
@@ -391,11 +408,7 @@ fn compare(
         if checked.contains(&slot.label) || actual.is_key(slot) {
             continue;
         }
-        if unavailable.contains_key(&slot.label)
-            || (!matched
-                && matches!(&slot.term, Term::Apply { .. })
-                && slot.reference_key(store)?.is_none())
-        {
+        if !matches!(slot.term, Term::Leaf(_)) && slot.reference_key(store)?.is_none() {
             Claim {
                 actual,
                 slot: Some(slot),
@@ -426,10 +439,21 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
         }
     }
     tables.sort_by(|a, b| a.rank().cmp(&b.rank()));
+    let mut catalog = Catalog::default();
+    for table in &tables {
+        catalog.by_binding.insert(table.rows.binding, table);
+        if !table.rows.representation.optional {
+            catalog
+                .by_domain
+                .entry(table.domain)
+                .or_default()
+                .push(table);
+        }
+    }
     for table in &tables {
         crate::interrupt::check()?;
-        references(store, batch, table, &tables)?;
-        compare(store, batch, table, &tables)?;
+        references(store, batch, table, &catalog)?;
+        compare(store, batch, table, &catalog)?;
     }
     Ok(())
 }

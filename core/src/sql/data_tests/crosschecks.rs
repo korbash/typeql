@@ -143,10 +143,32 @@ pub(in crate::sql) fn coverage(
 
 // MIN is read only when COUNT(*) = 1. The count survives even when the
 // sole value is NULL. No duplicate can multiply the other side of a join.
-fn grouped_values(ctes: &mut Ctes, rows: &Rows) -> Result<RelationRef> {
+fn grouped_values(ctes: &mut Ctes, rows: &Rows, guards: &[String]) -> Result<RelationRef> {
     let keys = rows.keys_at("s");
     let mut cols = labeled(&keys);
-    cols.push(count().aliased("multiplicity"));
+    // Do not filter broken links before counting. Even one invalid
+    // sibling makes a group ineligible, including at the next lookup.
+    let multiplicity = if guards.is_empty() {
+        count()
+    } else {
+        let valid = Sql::predicates(
+            true,
+            false,
+            guards
+                .iter()
+                .map(|name| Sql::column("s", name, PhysicalType::Bool, true)),
+        );
+        let bit = Sql::case([(valid, Sql::int(1))], Sql::int(0));
+        let all = Sql::call(Call::Min, [bit]).group_aggregate();
+        Sql::case(
+            [(
+                Sql::binary(Operator::Equal, all, Sql::int(1), false),
+                count(),
+            )],
+            Sql::int(0),
+        )
+    };
+    cols.push(multiplicity.aliased("multiplicity"));
     cols.push(
         Sql::call(Call::Min, [rows.value_at("s")?])
             .group_aggregate()
@@ -180,14 +202,24 @@ pub(in crate::sql) fn values(
     expected: &Rows,
     missing: Option<Sql>,
 ) -> Result<Query> {
+    checked_values(ctes, actual, expected, missing, &[])
+}
+
+fn checked_values(
+    ctes: &mut Ctes,
+    actual: &Rows,
+    expected: &Rows,
+    missing: Option<Sql>,
+    guards: &[String],
+) -> Result<Query> {
     actual.compatible(expected)?;
     let mut found = stored(actual, "a")?;
     let wanted = stored(expected, "e")?;
     if found.physical() != wanted.physical() {
         return Err(absent("разные физические типы значений"));
     }
-    let left = grouped_values(ctes, expected)?;
-    let right = grouped_values(ctes, actual)?;
+    let left = grouped_values(ctes, expected, guards)?;
+    let right = grouped_values(ctes, actual, &[])?;
     let keys = expected
         .keys
         .iter()
@@ -248,16 +280,8 @@ pub(in crate::sql) fn render(ctes: &mut Ctes, violations: Query) -> Result<(Stri
 }
 
 pub(crate) enum Comparison<'a> {
-    Reference {
-        probe: &'a str,
-        target_key: CellId,
-    },
+    Reference { probe: &'a str, target_key: CellId },
     Coverage,
-    Stored {
-        slot: &'a crate::storage::bindings::equations::Equation,
-        expected_slot: Option<&'a str>,
-        lookup: Option<(&'a TestRelation<'a>, CellId, CellId)>,
-    },
 }
 
 fn reference(actual: &Rows, image: &Rows) -> Result<Query> {
@@ -283,46 +307,6 @@ fn reference(actual: &Rows, image: &Rows) -> Result<Query> {
         .clauses
         .push(Clause::Where(vec![probe.is_null(true), id.is_null(false)]));
     Ok(query.query())
-}
-
-/// A missing reference contributes NULL to the composition. An invalid or
-/// ambiguous non-null reference is reported separately, never as a value.
-fn lookup(ctes: &mut Ctes, facts: &Rows, target: &Rows) -> Result<Rows> {
-    let probe = stored(facts, "d")?;
-    if target.keys.len() != 1 || target.keys[0].1 != probe.physical() {
-        return Err(absent(
-            "нет совместимого скалярного ключа для обратного поиска",
-        ));
-    }
-    // Count before rejecting dangling links. A duplicate with one invalid
-    // probe must not turn its surviving sibling into a unique fact.
-    let left = grouped_values(ctes, facts)?;
-    let right = grouped_values(ctes, target)?;
-    let value = stored(target, "t")?;
-    let keys = facts
-        .keys
-        .iter()
-        .enumerate()
-        .map(|(i, (_, kind))| (key_name(i), *kind))
-        .collect::<Vec<_>>();
-    let mut cols = keys
-        .iter()
-        .map(|(name, kind)| Sql::column("d", name, *kind, true).aliased(name))
-        .collect::<Vec<_>>();
-    cols.push(value.clone().aliased("resolved"));
-    let mut query = select(&left, "d", cols);
-    query
-        .joins
-        .push(JoinClause::equal(right, "t", probe.clone(), &key_name(0)));
-    query.clauses.push(Clause::Where(vec![
-        one("d"),
-        Sql::predicates(false, true, [probe.is_null(false), one("t")]),
-    ]));
-    Ok(Rows {
-        source: cte(ctes, query.query()),
-        keys,
-        value: Some(("resolved".into(), value.physical())),
-    })
 }
 
 // Evaluate a purely row-local projection on an absent optional row. Carry
@@ -387,10 +371,22 @@ fn absent_value(ctes: &Ctes, query: &Query) -> Result<Sql> {
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::sql) enum Projection {
-    Local(CellId),
+pub(in crate::sql) enum Projection<'a> {
+    Value {
+        key: Option<CellId>,
+        path: &'a [CellId],
+    },
     Image(CellId),
-    Lookup(CellId, CellId),
+}
+
+struct Input {
+    pin: Untrusted,
+    cells: crate::storage::LocalCells,
+    population: CellId,
+    columns: Vec<(String, Option<CellId>)>,
+    value: bool,
+    optional: bool,
+    links: Vec<Pending>,
 }
 
 pub(in crate::sql) fn read(
@@ -401,6 +397,18 @@ pub(in crate::sql) fn read(
     slot: Option<&str>,
     filters: &[CellId],
 ) -> Result<(Rows, Option<Sql>)> {
+    let input = prepare(store, table, projection, slot, filters)?;
+    let (rows, missing, _) = lower(store, ctes, &input, input.pin.clone())?;
+    Ok((rows, missing))
+}
+
+fn prepare(
+    store: &Store,
+    table: &TestRelation<'_>,
+    projection: Option<Projection<'_>>,
+    slot: Option<&str>,
+    filters: &[CellId],
+) -> Result<Input> {
     use crate::recoverability::Build;
     let mut cells = super::cells_for(store)?;
     let (mut rows, mut untrusted) = super::test_rows(&mut cells, table)?;
@@ -411,14 +419,24 @@ pub(in crate::sql) fn read(
     // selected logical key alongside its value.
     let mut metrics = filters.to_vec();
     match projection {
-        Some(Projection::Lookup(key, value)) => metrics.extend([key, value]),
-        Some(Projection::Image(value) | Projection::Local(value)) => metrics.push(value),
+        Some(Projection::Value { key, path }) => {
+            rows.pending = Some(Vec::new());
+            metrics.extend(key);
+            let (&first, rest) = path
+                .split_first()
+                .ok_or_else(|| crate::CoreError::Internal("missing selected metric".into()))?;
+            let value = rest.iter().try_fold(first, |receiver, &metric| {
+                rows.cells.put(CellFormula::application(receiver, metric))
+            })?;
+            metrics.push(value);
+        }
+        Some(Projection::Image(value)) => metrics.push(value),
         None => (),
     }
     let mut fields = if metrics.is_empty() {
         Vec::new()
     } else {
-        super::equations::independent(store, table, &mut rows, &metrics)?.ok_or_else(|| {
+        super::equations::independent(table, &mut rows, &metrics)?.ok_or_else(|| {
             absent("условие, ключ или значение не выводится из независимых скалярных входов")
         })?
     };
@@ -445,7 +463,7 @@ pub(in crate::sql) fn read(
         }
     }
     let mut projected = Vec::new();
-    if matches!(projection, None | Some(Projection::Local(_))) {
+    if matches!(projection, None | Some(Projection::Value { key: None, .. })) {
         for (i, key) in table.key.iter().enumerate() {
             if untrusted_type(&table.columns[key])?.1 != crate::data_tests::ReadAs::Carrier {
                 return Err(absent(
@@ -467,19 +485,43 @@ pub(in crate::sql) fn read(
         );
         projected.push(("payload".into(), payload));
     }
+    let links = rows.pending.take().unwrap_or_default();
+    projected.extend(
+        links
+            .iter()
+            .enumerate()
+            .map(|(i, link)| (format!("valid_{i}"), link.valid)),
+    );
     let mut columns = Vec::new();
     for (name, metric) in projected {
         let member = super::member(rows.cells, population, &name, metric)?;
         columns.push((name, Some(member)));
     }
+    Ok(Input {
+        pin: untrusted,
+        cells: cells.local,
+        population,
+        columns,
+        value: slot.is_some() || projection.is_some(),
+        optional: table.representation.optional && slot.is_some(),
+        links,
+    })
+}
+
+fn lower(
+    store: &Store,
+    ctes: &mut Ctes,
+    input: &Input,
+    pin: Untrusted,
+) -> Result<(Rows, Option<Sql>, Vec<String>)> {
     let (stages, query, shown) = super::super::planner::QueryRecoveries::pinned(
         store,
-        &cells.local,
-        &population,
-        &columns,
-        &untrusted,
+        &input.cells,
+        &input.population,
+        &input.columns,
+        &pin,
     )?;
-    let missing = if table.representation.optional && slot.is_some() {
+    let missing = if input.optional {
         Some(absent_value(&stages, &query)?)
     } else {
         None
@@ -492,14 +534,20 @@ pub(in crate::sql) fn read(
     let source = cte(ctes, query.map_ctes(&|id| names.get(id).cloned()));
     let mut keys = shown
         .into_iter()
-        .take(columns.len())
+        .take(input.columns.len())
         .map(|c| (c.name, physical(c.kind)))
         .collect::<Vec<_>>();
-    let value = if slot.is_some() || projection.is_some() {
-        keys.pop()
-    } else {
-        None
-    };
+    if keys.len() != input.columns.len() {
+        return Err(CoreError::Internal(
+            "missing projected independent field".into(),
+        ));
+    }
+    let guards = keys
+        .split_off(keys.len() - input.links.len())
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let value = if input.value { keys.pop() } else { None };
     Ok((
         Rows {
             source,
@@ -507,6 +555,7 @@ pub(in crate::sql) fn read(
             value,
         },
         missing,
+        guards,
     ))
 }
 
@@ -538,23 +587,6 @@ pub(crate) fn compile(
                     let (actual, _) = input(actual, None, None, &[])?;
                     let (expected, _) = input(expected, None, None, filters)?;
                     coverage(&mut ctes, &actual, &expected, optional)?
-                }
-                Comparison::Stored {
-                    slot,
-                    expected_slot,
-                    lookup: link,
-                } => {
-                    let (actual, missing) = input(actual, None, Some(&slot.label), &[])?;
-                    let local = expected_slot
-                        .is_none()
-                        .then_some(Projection::Local(slot.target));
-                    let (mut expected, _) = input(expected, local, expected_slot, filters)?;
-                    if let Some((table, key, value)) = link {
-                        let (target, _) =
-                            input(table, Some(Projection::Lookup(key, value)), None, &[])?;
-                        expected = lookup(&mut ctes, &expected, &target)?;
-                    }
-                    values(&mut ctes, &actual, &expected, missing)?
                 }
             };
             render(&mut ctes, violations)
@@ -603,23 +635,40 @@ mod tests {
     }
 
     #[test]
-    fn missing_link_is_a_null_value_and_not_a_missing_fact() -> Result<()> {
+    fn alternative_sources_cover_each_input_without_crossing_siblings() -> Result<()> {
+        let options =
+            [["a", "b"], ["c", "d"], ["e", "f"]].map(|pair| BTreeMap::from(pair.map(|s| (s, s))));
+        let mut plans = std::collections::BTreeSet::new();
+        for source in options.iter().flat_map(|choices| choices.keys()) {
+            let chosen = options
+                .iter()
+                .map(|choices| choose(choices, source).copied())
+                .collect::<Result<Vec<_>>>()?;
+            plans.insert(chosen);
+        }
+        assert_eq!(
+            plans,
+            std::collections::BTreeSet::from([
+                vec!["a", "c", "e"],
+                vec!["b", "c", "e"],
+                vec!["a", "d", "e"],
+                vec!["a", "c", "f"]
+            ])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_links_qualify_the_whole_group() -> Result<()> {
         relation::with_interning(|| {
-            let links = fixture("links", PhysicalType::Int);
-            let image = fixture("users", PhysicalType::Text);
+            let links = fixture("links", PhysicalType::Text);
             let copy = fixture("copy", PhysicalType::Text);
             let mut ctes = Vec::new();
-            let expected = lookup(&mut ctes, &links, &image)?;
-            let bad = values(&mut ctes, &copy, &expected, None)?;
+            let bad = checked_values(&mut ctes, &copy, &links, None, &["valid_0".into()])?;
             let (examples, summary) = render(&mut ctes, bad)?;
             for sql in [examples, summary] {
                 assert!(
-                    sql.contains("LEFT JOIN") && sql.contains("IS NULL"),
-                    "{sql}"
-                );
-                assert!(sql.contains("IS NOT DISTINCT FROM"), "{sql}");
-                assert!(
-                    sql.contains("users") && sql.contains("copy") && sql.contains("links"),
+                    sql.contains("valid_0") && sql.contains("COUNT") && sql.contains("MIN"),
                     "{sql}"
                 );
             }
@@ -645,4 +694,191 @@ mod tests {
             Ok(())
         })
     }
+}
+
+/// A request fixes the declaration path and the exact key. Repeated
+/// probes of the same projection share its derivation and grouped CTE.
+type Request<'a> = (&'a str, CellId, Vec<CellId>);
+type Witness<'a> = std::rc::Rc<Evidence<'a>>;
+type Bindings = std::collections::BTreeSet<String>;
+
+struct Evidence<'a> {
+    input: Input,
+    // At each use, the first complete proof through each possible source.
+    choices: Vec<BTreeMap<&'a str, Witness<'a>>>,
+    sources: std::collections::BTreeSet<&'a str>,
+}
+
+pub(crate) fn blocked(
+    store: &Store,
+    table: &TestRelation<'_>,
+    key: CellId,
+    error: CoreError,
+) -> Result<CoreError> {
+    let reason = error.data_test_reason()?;
+    let key = crate::module_graph::metric_name(store, &key)?;
+    Ok(CoreError::UnavailableReference(format!(
+        "{} → {key} — {reason}",
+        table.representation.name
+    )))
+}
+
+fn resolve<'a>(
+    store: &Store,
+    table: &'a TestRelation<'a>,
+    projection: Projection<'_>,
+    filters: &[CellId],
+    allowed: &impl Fn(CellId) -> Vec<&'a TestRelation<'a>>,
+    memo: &mut BTreeMap<Request<'a>, Result<Witness<'a>>>,
+) -> Result<Witness<'a>> {
+    crate::interrupt::planning_charge(1)?;
+    let input = prepare(store, table, Some(projection), None, filters)?;
+    let mut choices = Vec::new();
+    let mut sources = std::collections::BTreeSet::from([table.binding]);
+    for Pending { demand, .. } in &input.links {
+        let mut options = BTreeMap::new();
+        let mut obstacle = absent("нет независимого перечисления для ссылки");
+        for target in allowed(demand.domain) {
+            let request = (target.binding, demand.key, demand.path.clone());
+            if !memo.contains_key(&request) {
+                memo.insert(
+                    request.clone(),
+                    Err(absent("циклическая зависимость ссылок")),
+                );
+                let value = Projection::Value {
+                    key: Some(demand.key),
+                    path: &demand.path,
+                };
+                let proof = resolve(store, target, value, &[], allowed, memo);
+                memo.insert(request.clone(), proof);
+            }
+            match &memo[&request] {
+                Ok(found) => {
+                    for &source in &found.sources {
+                        options.entry(source).or_insert_with(|| found.clone());
+                    }
+                    options.insert(target.binding, found.clone());
+                }
+                Err(e) if e.invalidates_data_test() => return Err(e.clone()),
+                Err(e) => obstacle = e.clone(),
+            }
+        }
+        if options.is_empty() {
+            return Err(blocked(store, table, demand.key, obstacle)?);
+        }
+        sources.extend(options.keys().copied());
+        choices.push(options);
+    }
+    Ok(std::rc::Rc::new(Evidence {
+        input,
+        choices,
+        sources,
+    }))
+}
+
+struct ComparisonPlan<'a> {
+    preferred: &'a str,
+    inputs: Bindings,
+    grouped: BTreeMap<Request<'a>, (RelationRef, PhysicalType, PhysicalType)>,
+    ctes: Ctes,
+}
+
+fn choose<'a, T>(options: &'a BTreeMap<&str, T>, preferred: &str) -> Result<&'a T> {
+    options
+        .get(preferred)
+        .or_else(|| options.values().next())
+        .ok_or_else(|| CoreError::Internal("missing independent proof".into()))
+}
+
+impl<'a> Evidence<'a> {
+    fn build(
+        &'a self,
+        store: &Store,
+        plan: &mut ComparisonPlan<'a>,
+    ) -> Result<(Rows, Vec<String>)> {
+        let mut pin = self.input.pin.clone();
+        plan.inputs.insert(pin.binding.clone());
+        for (link, options) in self.input.links.iter().zip(&self.choices) {
+            // Cover each available source once. Other inputs take their
+            // default witness, never a Cartesian product of alternatives.
+            let child = choose(options, plan.preferred)?;
+            let request = (
+                child.input.pin.binding.as_str(),
+                link.demand.key,
+                link.demand.path.clone(),
+            );
+            if !plan.grouped.contains_key(&request) {
+                let (rows, guards) = child.build(store, plan)?;
+                let target = grouped_values(&mut plan.ctes, &rows, &guards)?;
+                let [(_, key)] = rows.keys.as_slice() else {
+                    return Err(absent("нет скалярного ключа для обратного поиска"));
+                };
+                plan.grouped.insert(
+                    request.clone(),
+                    (target, *key, rows.value_at("t")?.physical()),
+                );
+            }
+            let (target, key, value) = &plan.grouped[&request];
+            pin.link(
+                link.demand.probe,
+                (link.value, link.valid),
+                target.clone(),
+                *key,
+                *value,
+            );
+        }
+        let (rows, _, guards) = lower(store, &mut plan.ctes, &self.input, pin)?;
+        Ok((rows, guards))
+    }
+}
+
+pub(crate) fn independent<'a>(
+    store: &Store,
+    actual: &TestRelation<'_>,
+    other: &'a TestRelation<'a>,
+    filters: &[CellId],
+    slot: &crate::storage::bindings::equations::Equation,
+    allowed: &impl Fn(CellId) -> Vec<&'a TestRelation<'a>>,
+) -> Result<Vec<(Bindings, (String, String))>> {
+    let value = Projection::Value {
+        key: None,
+        path: &[slot.target],
+    };
+    let proof = resolve(store, other, value, filters, allowed, &mut BTreeMap::new())?;
+    let mut plans = BTreeMap::new();
+    let mut covered = Bindings::new();
+    let mut obstacle = absent("нет независимой опоры для сравнения");
+    for &preferred in &proof.sources {
+        if covered.contains(preferred) {
+            continue;
+        }
+        let mut plan = ComparisonPlan {
+            preferred,
+            inputs: Bindings::new(),
+            grouped: BTreeMap::new(),
+            ctes: Vec::new(),
+        };
+        let query = relation::with_interning(|| {
+            Type::with_proof_memo(|| {
+                let (expected, guards) = proof.build(store, &mut plan)?;
+                let (observed, missing) =
+                    read(store, &mut plan.ctes, actual, None, Some(&slot.label), &[])?;
+                let violations =
+                    checked_values(&mut plan.ctes, &observed, &expected, missing, &guards)?;
+                render(&mut plan.ctes, violations)
+            })
+        });
+        match query {
+            Ok(sql) => {
+                covered.extend(plan.inputs.iter().cloned());
+                plans.entry(plan.inputs).or_insert(sql);
+            }
+            Err(e) if e.invalidates_data_test() => return Err(e),
+            Err(e) => obstacle = e,
+        }
+    }
+    if plans.is_empty() {
+        return Err(obstacle);
+    }
+    Ok(plans.into_iter().collect())
 }

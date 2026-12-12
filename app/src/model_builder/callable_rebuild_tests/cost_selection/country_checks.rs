@@ -3,6 +3,11 @@
 use super::*;
 use typeql_core::statistics::Evidence;
 
+mod paths;
+
+const WITHOUT_USERS: &str =
+    include_str!("../../../../tests/fixtures/data_cost_without_users/model.lua");
+
 fn from_region(source: &str) -> String {
     source
         .replace(
@@ -55,17 +60,21 @@ fn assert_check(db: &Connection, model: &Model, check: &Check, expected: &[Diffe
         .collect();
     assert_eq!(actual, expected);
 
-    let (job, index) = model.manifest.jobs.iter().find_map(|job| {
-        job.columns.iter().position(|column| {
-            matches!(&column.source, CounterSource::Violations { checks } if checks.contains(&check.id))
-        }).map(|i| (job, i))
-    }).expect("summary for the stored formula");
+    let (job, index) = summary(model, check);
     assert!(job.parameters.is_empty());
     let count: i64 = db.query_row(&job.sql, [], |row| row.get(index)).unwrap();
     assert_eq!(count, expected.len() as i64);
 }
 
-fn assert_fresh_lookup(db: &Connection, model: &Model) {
+fn summary<'a>(model: &'a Model, check: &Check) -> (&'a typeql_core::statistics::Job, usize) {
+    model.manifest.jobs.iter().find_map(|job| {
+        job.columns.iter().position(|column| {
+            matches!(&column.source, CounterSource::Violations { checks } if checks.contains(&check.id))
+        }).map(|i| (job, i))
+    }).expect("summary for the stored formula")
+}
+
+fn assert_fresh_lookup(db: &Connection, model: &Model, expected: &[(i64, Option<&str>)]) {
     // At 15 minutes only the lookup qualifies. Removing the wide table also
     // catches any accidental read of the value under test.
     let plan = model.read("paid.lua", Some(15), None).unwrap();
@@ -87,15 +96,8 @@ fn assert_fresh_lookup(db: &Connection, model: &Model) {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     rows.sort();
-    assert_eq!(
-        rows,
-        [
-            (1, Some("de".into())),
-            (2, None),
-            (3, None),
-            (4, Some("de".into()))
-        ]
-    );
+    let actual: Vec<_> = rows.iter().map(|(id, c)| (*id, c.as_deref())).collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -140,7 +142,11 @@ fn direct_and_computed_countries_have_the_same_independent_counterexamples() {
                 (5, Some(""), None),
             ],
         );
-        assert_fresh_lookup(&db, &model);
+        assert_fresh_lookup(
+            &db,
+            &model,
+            &[(1, Some("de")), (2, None), (3, None), (4, Some("de"))],
+        );
     }
 }
 
@@ -180,38 +186,45 @@ fn duplicate_country_inputs_are_reported_before_comparing_values() {
     // Deal 2 remains comparable even though its buyer is absent.
     assert_differences(&db, &model, &[(2, None, Some("wrong"))]);
     for (table, key) in [("USERS", 10), ("EVENTS_WIDE", 3)] {
-        let sql = model
-            .manifest
-            .checks
-            .iter()
-            .filter(|check| check.kind == CheckKind::RowKey)
-            .map(counterexamples)
-            .find(|sql| sql.contains(&format!("\"{table}\"")))
-            .expect("key multiplicity check");
-        let repeats = db
-            .prepare(sql)
-            .unwrap()
-            .query_map([], |r| {
-                Ok((r.get::<_, i64>("ID")?, r.get::<_, i64>("ROWS")?))
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(repeats, [(key, 2)], "{table}");
+        assert_duplicate(&db, &model, table, key);
     }
+}
+
+fn assert_duplicate(db: &Connection, model: &Model, table: &str, key: i64) {
+    let sql = model
+        .manifest
+        .checks
+        .iter()
+        .filter(|check| check.kind == CheckKind::RowKey)
+        .map(counterexamples)
+        .find(|sql| sql.contains(&format!("\"{table}\"")))
+        .expect("key multiplicity check");
+    let repeats = db
+        .prepare(sql)
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get::<_, i64>("ID")?, r.get::<_, i64>("ROWS")?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(repeats, [(key, 2)], "{table}");
 }
 
 #[test]
 fn publishing_the_same_physical_country_again_cannot_replace_users() {
-    let missing = include_str!("../../../../tests/fixtures/data_cost_without_users/model.lua");
-    for source in [missing.to_owned(), from_region(missing)] {
-        let mut project = shop(&source);
-        for copied in [false, true] {
-            if copied {
-                project.write(
-                    "copy.lua",
-                    Some(
-                        r#"
+    for source in [WITHOUT_USERS.to_owned(), from_region(WITHOUT_USERS)] {
+        assert_missing_reference(shop(&source), "Deal.buyer.country");
+    }
+}
+
+fn assert_missing_reference(mut project: Project, expression: &str) {
+    for copied in [false, true] {
+        if copied {
+            project.write(
+                "copy.lua",
+                Some(
+                    &r#"
 local shop = tq.use("shop")
 local dwh = tq.namespace("dwh")
 local t = shop.Deal:materialized_as{database = "dwh", table = "EVENTS_WIDE"}
@@ -220,19 +233,19 @@ t.KIND = shop.Deal.kind
 t.COUNTRY = shop.Deal.buyer.country
 t:with_inverse(function(r) return r:filter(r.KIND:eq("deal")) end)
 dwh.OTHER_NAME = t
-"#,
-                    ),
-                );
-            }
-            let model = Model::new(&mut project);
-            let checks: Vec<_> = countries(&model).collect();
-            assert_eq!(checks.len(), if copied { 2 } else { 1 }, "{checks:?}");
-            for check in checks {
-                assert!(
-                    matches!(&check.evidence, Evidence::NoEvidence { reason } if !reason.trim().is_empty()),
-                    "{check:?}"
-                );
-            }
+"#
+                    .replace("Deal.buyer.country", expression),
+                ),
+            );
+        }
+        let model = Model::new(&mut project);
+        let checks: Vec<_> = countries(&model).collect();
+        assert_eq!(checks.len(), if copied { 2 } else { 1 }, "{checks:?}");
+        for check in checks {
+            assert!(
+                matches!(&check.evidence, Evidence::NoEvidence { reason } if !reason.trim().is_empty()),
+                "{check:?}"
+            );
         }
     }
 }

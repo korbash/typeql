@@ -9,6 +9,11 @@ pub enum CoreError {
     UnavailableReference(String),
     Semantic(SemanticError),
     Internal(String),
+    // Carries control through the shared read interfaces. The reason is
+    // owned and consumed by the requesting physical trial.
+    #[doc(hidden)]
+    #[non_exhaustive]
+    RetryPhysicalChoice {},
     Limit(String),
     LocatedLimit { message: String, location: String },
     Read(ReadFailure),
@@ -56,7 +61,7 @@ impl CoreError {
             | Self::UnavailableReference(_)
             | Self::Semantic(_)
             | Self::Read(_) => "invalid-request",
-            Self::Internal(_) => "internal",
+            Self::Internal(_) | Self::RetryPhysicalChoice {} => "internal",
             Self::Limit(_) | Self::LocatedLimit { .. } => "resource-limit",
         }
     }
@@ -108,6 +113,7 @@ impl fmt::Display for CoreError {
             Self::Semantic(error) => f.write_str(&error.message),
             Self::LocatedLimit { message, location } => write!(f, "{message} ({location})"),
             Self::Read(error) => error.fmt(f),
+            Self::RetryPhysicalChoice {} => f.write_str("unhandled physical planner retry"),
             Self::InputConflict(s)
             | Self::Storage(s)
             | Self::Invalid(s)

@@ -9,7 +9,6 @@ use crate::{
     data_tests::{batch::Batch, equations::AllowedInputs},
     recoverability::{self, Build, Recipe},
     semantic_plan::domains::Domain,
-    semantic_plan::subject::{term, Term},
     statistics::{CheckKind, CounterSource, Evidence, ObservationKey, Origin, Subset},
     storage::bindings::equations::Equation,
     storage::ReadCells,
@@ -27,42 +26,23 @@ fn scalar_inputs<'a>(relation: &'a TestRelation<'_>) -> Result<Vec<&'a Equation>
 }
 
 pub(super) fn independent(
-    store: &Store,
     relation: &TestRelation<'_>,
     rows: &mut TestRows<'_, '_>,
     metrics: &[CellId],
 ) -> Result<Option<Vec<CellId>>> {
     let slots = scalar_inputs(relation)?;
-    reconstruct(
-        store,
-        rows,
-        &slots,
-        AllowedInputs::IndependentTable,
-        metrics,
-    )
+    reconstruct(rows, &slots, AllowedInputs::IndependentTable, metrics)
 }
 
 fn reconstruct(
-    store: &Store,
     rows: &mut TestRows<'_, '_>,
     slots: &[&Equation],
     allowed: AllowedInputs<'_>,
     metrics: &[CellId],
 ) -> Result<Option<Vec<CellId>>> {
-    // A selected member can wrap a published scalar formula. Only unwrap
-    // when the term preserved the direct application (no membership guard).
-    let bodies = metrics
-        .iter()
-        .map(|metric| {
-            Ok(match term(metric, &mut store.fetch())? {
-                Term::Other { cell, .. } => cell,
-                _ => *metric,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
     let candidates = slots.iter().copied().filter(|slot| allowed.allows(slot));
     let Some(values) = rows
-        .rewrite(candidates, &bodies)?
+        .rewrite(candidates, metrics)?
         .into_iter()
         .collect::<Option<Vec<_>>>()
     else {
@@ -435,14 +415,8 @@ pub(super) fn append(
         };
         result_checks(store, relation, rows, summary, equation, actual)?;
         let independent = |rows: &mut TestRows<'_, '_>, metric| {
-            reconstruct(
-                store,
-                rows,
-                &slots,
-                AllowedInputs::Except(equation),
-                &[metric],
-            )
-            .map(|values| values.and_then(|mut values| values.pop()))
+            reconstruct(rows, &slots, AllowedInputs::Except(equation), &[metric])
+                .map(|values| values.and_then(|mut values| values.pop()))
         };
         let compare = |rows: &mut TestRows<'_, '_>,
                        left,

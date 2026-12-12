@@ -54,6 +54,12 @@ impl Cells<'_> {
     }
 }
 
+struct Pending {
+    demand: crate::recoverability::ReferenceDemand,
+    value: CellId,
+    valid: CellId,
+}
+
 /// Temporary implementation of a publication's own row condition. No
 /// recovery or query decision is consulted, even for an optional table.
 struct TestRows<'c, 's> {
@@ -63,9 +69,44 @@ struct TestRows<'c, 's> {
     row: CellId,
     slots: BTreeMap<String, CellId>,
     rewritten: BTreeMap<CellId, CellId>,
+    domain: CellId,
+    pending: Option<Vec<Pending>>,
 }
 
 impl TestRows<'_, '_> {
+    /// Typed intermediate on this read. Only the constrained lookup can
+    /// supply its value. Never add it to the physical table schema.
+    fn intermediate(&mut self, name: String, dtype: &Type) -> Result<CellId> {
+        if let Some(row) = self
+            .cells
+            .local
+            .get(&self.row)
+            .cloned()
+            .or_else(|| self.cells.store.cell(&self.row))
+        {
+            if matches!(&row.formula.operation, Operation::Composition(names) if names.iter().any(|physical|physical.eq_ignore_ascii_case(&name)))
+            {
+                return Err(crate::CoreError::UnavailableReference(
+                    "временная ссылка совпадает с физической колонкой".into(),
+                ));
+            }
+        }
+        let dtype =
+            crate::module_graph::type_cell_for(dtype, &mut |formula| self.cells.put(formula))?;
+        let column = self.cells.put(CellFormula {
+            operation: Operation::RowColumn(name.clone()),
+            inputs: Cells::cells([self.domain, dtype]),
+        })?;
+        let row = self.cells.put(CellFormula {
+            operation: Operation::Composition(vec![name.clone()]),
+            inputs: Cells::cells([column]),
+        })?;
+        self.cells.put(CellFormula {
+            operation: Operation::ImplementationColumn(name),
+            inputs: Cells::cells([self.read, self.selection, row]),
+        })
+    }
+
     fn column_value(&mut self, name: &str) -> Result<CellId> {
         self.cells.put(CellFormula {
             operation: Operation::ImplementationColumn(name.into()),
@@ -96,7 +137,17 @@ impl TestRows<'_, '_> {
         let selection = equations
             .map(|slot| (slot.label.clone(), slot.target))
             .collect::<Vec<_>>();
-        let mut fetch = store.fetch();
+        // A path relative to a recovered fact can include temporary
+        // applications of existing selected declarations.
+        let local = if targets.iter().any(|id| self.cells.local.contains_key(id)) {
+            self.cells.local.clone()
+        } else {
+            BTreeMap::new()
+        };
+        let mut fetch = CellOverlay {
+            store,
+            local: &local,
+        };
         let columns = crate::module_graph::derivation::stored_columns(
             store,
             &selection,
@@ -145,6 +196,57 @@ impl TestRows<'_, '_> {
 }
 
 impl crate::recoverability::Build for TestRows<'_, '_> {
+    fn follows_references(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn linked(&mut self, demand: crate::recoverability::ReferenceDemand) -> Result<Option<CellId>> {
+        let Some(pending) = &self.pending else {
+            return Ok(None);
+        };
+        if let Some(known) = pending.iter().find(|p| {
+            p.demand.probe == demand.probe
+                && p.demand.key == demand.key
+                && p.demand.path == demand.path
+        }) {
+            return Ok(Some(known.value));
+        }
+        let signature = CellId::digest(&crate::storage::canonical_key(&(
+            demand.probe,
+            demand.key,
+            &demand.path,
+        ))?);
+        let metric = demand
+            .path
+            .last()
+            .ok_or_else(|| crate::CoreError::Internal("missing selected metric".into()))?;
+        let crate::semantic_plan::values::StaticType::Metric(dtype) =
+            self.cells.store.require_result(metric)?.r#type
+        else {
+            return Ok(None);
+        };
+        let (carrier, read) = untrusted_type(&dtype.result)?;
+        if read != crate::data_tests::ReadAs::Carrier {
+            return Ok(None);
+        }
+        let value = self.intermediate(format!("__lookup_{signature}"), &carrier)?;
+        let valid = self.intermediate(
+            format!("__valid_{signature}"),
+            &Type::builtin(BuiltinKind::Bool),
+        )?;
+        self.pending
+            .as_mut()
+            .ok_or_else(|| {
+                crate::CoreError::Internal("reference demand outside independent read".into())
+            })?
+            .push(Pending {
+                demand,
+                value,
+                valid,
+            });
+        Ok(Some(value))
+    }
+
     fn complete(&mut self, formula: CellFormula) -> Result<CellId> {
         if matches!(
             formula.operation,
@@ -216,6 +318,7 @@ fn test_rows<'c, 's>(
         inputs: Cells::cells([domain]),
     })?;
     let mut untrusted = Untrusted {
+        links: Default::default(),
         scan: crate::storage::bindings::constraints::ReadConstraint::pinned(representation)?,
         binding: relation.binding.into(),
         columns: BTreeMap::new(),
@@ -254,6 +357,8 @@ fn test_rows<'c, 's>(
         inputs: Cells::cells(declared.into_values()),
     })?;
     let rows = TestRows {
+        domain,
+        pending: None,
         cells,
         read,
         selection,

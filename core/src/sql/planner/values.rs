@@ -97,6 +97,11 @@ impl Planner<'_> {
         cell: &GraphCell,
         rows: RowsId,
     ) -> Result<Value> {
+        if self.untrusted.is_some() {
+            if let Some(value) = self.linked_scalar(id, rows)? {
+                return Ok(value);
+            }
+        }
         let formula = &cell.formula;
         let value = &cell.result;
         if matches!(value.value, Plan::Set { .. }) {
