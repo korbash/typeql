@@ -59,6 +59,7 @@ pub(super) enum Kind {
 impl ResolvedSource {
     pub(super) fn new(kind: Kind) -> Result<Self> {
         crate::interrupt::count_work(crate::interrupt::WorkKind::SourceRecipes);
+        if matches!(kind, Kind::Group { .. }) { crate::interrupt::count_work(crate::interrupt::WorkKind::GroupRecipes); }
         let bytes = match &kind {
             Kind::Unit => crate::storage::canonical_key(&("unit",))?,
             Kind::Read(binding) => crate::storage::canonical_key(&("read", binding))?,

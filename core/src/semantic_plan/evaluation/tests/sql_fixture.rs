@@ -477,3 +477,127 @@ pub(super) fn dimension(
         _ => panic!("expected a dimension or metric for SQL"),
     }
 }
+
+#[test]
+fn live_projection_shares_the_id_receiver_but_resolves_display_in_each_reader() -> Result<()> {
+    use crate::dimension_display::DisplayFormulas;
+    use crate::interrupt::{WorkCounters, WorkKind};
+    use crate::storage::{CellNameKey, LocalCells, ProjectName};
+
+    let (types, item) = setup();
+    let mut cells = Cells::new();
+    let root = domain(&mut cells, &item);
+    let id = application::field(
+        &mut cells,
+        &root,
+        &item,
+        &types["Number"],
+        "id",
+        true,
+        false,
+    );
+    let label = application::field(
+        &mut cells,
+        &root,
+        &item,
+        &types["String"],
+        "label",
+        false,
+        false,
+    );
+    let db = Store::memory()?;
+    stage(&db, &root, &cells)?;
+    bind(
+        &db,
+        &cells,
+        &item,
+        root,
+        serde_json::from_value(json!({
+            "tag": "table", "table": "demo.items", "identity": "id"
+        }))
+        .unwrap(),
+    )?;
+    let publish = |key, cell| {
+        db.cell_put_name(
+            &key,
+            &CellName {
+                cell,
+                source: None,
+                metadata: NameMetadata::fixture("fixture", None, None),
+            },
+        )
+    };
+    let scope = crate::scope::FileScope {
+        imports: vec![crate::scope::Import {
+            namespace: "demo".into(),
+            views: vec![],
+        }],
+    };
+    let view = db.save_cell(
+        CellFormula {
+            operation: Operation::Scope(scope.clone()),
+            inputs: vec![],
+        },
+        Completed::new(Value::Scope(scope), StaticType::Scope)?,
+    )?;
+    publish(CellNameKey::FileScope("report.lua".into()), view)?;
+    publish(CellNameKey::metric("demo", "id", root), id)?;
+    db.commit()?;
+    let first = db.published()?;
+    let query = |snapshot: &crate::PublishedModel, path: &str| -> Result<_> {
+        let store = Store::reader(snapshot)?;
+        let reader = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
+            store.clone(),
+        )));
+        reader.with(|| {
+            let columns = [("_value".to_owned(), None)];
+            let mut local = LocalCells::new();
+            let formulas =
+                DisplayFormulas::prepare(&store, &root, &columns, Some(path), &mut local);
+            crate::sql::planner::compile(
+                &store,
+                &root,
+                &columns,
+                formulas,
+                &[None],
+                None,
+                Some(path),
+                local,
+            )
+        })
+    };
+    let initial = query(&first, "report.lua")?;
+    let counters = WorkCounters::default();
+    let _guard = counters.enter();
+    assert_eq!(query(&first, "report.lua")?.sql, initial.sql);
+    assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 0);
+    assert_eq!(counters.count(WorkKind::TemporaryRetainedHits), 1);
+    assert_eq!(counters.count(WorkKind::SqlPlanHits), 1);
+    assert!(query(&first, "hidden.lua").is_err());
+    assert_eq!(counters.count(WorkKind::SqlPlanHits), 1);
+
+    db.begin()?;
+    let formula = CellFormula {
+        operation: Operation::DisplayFormula,
+        inputs: vec![CellInput::Cell(root), CellInput::Cell(label)],
+    };
+    let display = db.save_cell(
+        formula.clone(),
+        Evaluator::new(&types)?.evaluate(&formula, db.fetch())?,
+    )?;
+    let key = db.cell_dimension_domain(&root)?.unwrap().key()?;
+    publish(
+        CellNameKey::Project(ProjectName::DisplayValue(key)),
+        display,
+    )?;
+    db.commit()?;
+    let next = db.published()?;
+    let changed = query(&next, "hidden.lua")?;
+    assert_ne!(initial.sql, changed.sql);
+    assert!(changed.sql.contains("label"));
+    assert_eq!(query(&next, "hidden.lua")?.sql, changed.sql);
+    assert_eq!(query(&first, "report.lua")?.sql, initial.sql);
+    assert_eq!(counters.count(WorkKind::TemporaryEvaluations), 0);
+    assert_eq!(counters.count(WorkKind::SqlPlanHits), 3);
+    Ok(())
+}

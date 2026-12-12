@@ -36,13 +36,13 @@ fn body(select: &Select) -> Option<Body> {
     let position = aliases.iter().enumerate()
         .map(|(index, alias)| (alias.clone(), format!("#{index}")))
         .collect::<HashMap<_, _>>();
-    let rename = |value: &mut Sql| value.map_columns(&|column| {
+    let mut rename = Sql::column_mapper(|column| {
         position.get(&column.relation).map(|canonical| column.at(canonical, &column.name))
     });
     let renamed = |from: &From| From { relation: from.relation.clone(), alias: None };
     let mut joins = select.joins.clone();
     for join in &mut joins {
-        join.expressions_mut(&mut |value| rename(value));
+        join.expressions_mut(&mut rename);
         match join {
             JoinClause::Cross(target) | JoinClause::Role(target) => *target = renamed(target),
             JoinClause::Equal { target, .. } | JoinClause::Temporal { target, .. } | JoinClause::On { target, .. } => *target = renamed(target),
@@ -191,11 +191,11 @@ fn read_provider(reader: &Query, name: &str, provider: &Query) -> Option<(Query,
         outputs.insert(key, output);
     }
     reader.from = Some(From::aliased(RelationRef::Cte(name.to_owned()), name));
-    reader.expressions_mut(|value| value.map_columns(&|column| {
+    reader.map_columns(|column| {
         let alias = correspond.get(&column.relation)?;
         let output = outputs.get(&(alias.clone(), column.name.clone()))?;
         Some(column.at(name, output))
-    }));
+    });
     Some((reader.query(), provider.query()))
 }
 

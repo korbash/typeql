@@ -212,6 +212,14 @@ impl Type {
     fn subset_metadata(declaration: &NominalDeclKey, parent: &Self) -> (TypeId, usize) {
         (TypeId::of(&("subset", declaration, parent.identity())), 1 + parent.tree_size())
     }
+
+    /// Logical carrier before choosing a dialect or a physical representation.
+    pub(crate) fn scalar_storage(&self) -> Result<(Self, crate::storage_kind::StorageKind)> {
+        let dtype = self.without_null(&Self::builtin(BuiltinKind::Null))?;
+        let kind = dtype.storage_kind()?;
+        Ok((dtype, kind))
+    }
+
     pub(crate) fn storage_kind(&self) -> Result<crate::storage_kind::StorageKind> {
         use crate::storage_kind::StorageKind as Kind;
         if let Some((base, _)) = self.exclusions() {
@@ -1640,6 +1648,7 @@ fn memoized<K: std::hash::Hash + Eq, V: Clone>(
     map: fn(&mut ProofMemo) -> &mut HashMap<K, V>,
     compute: impl FnOnce() -> Result<V>,
 ) -> Result<V> {
+    let _phase = crate::interrupt::Phase::Proof.enter();
     let key = PROOFS.with(|memo| memo.borrow().is_some()).then(key);
     if let Some(key) = &key {
         if let Some(value) =

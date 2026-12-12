@@ -500,15 +500,38 @@ fn print_cast(
     }
 }
 
+#[cfg(test)]
 pub(super) fn print_query(reversed_ctes: &[(String, Query)], query: &Query) -> Result<String> {
-    let mut nodes = HashMap::new();
-    let mut queries = HashMap::new();
+    let summary = preflight(reversed_ctes, query)?;
+    print_validated(reversed_ctes, query, &summary)
+}
+
+pub(super) struct Summary {
+    size: Expanded,
+    pub(super) weight: usize,
+}
+
+/// Charge the unique DAG traversal once at finalization. Each print still
+/// checks the expansion against its own budget and charges actual visits.
+pub(super) fn preflight(reversed_ctes: &[(String, Query)], query: &Query) -> Result<Summary> {
+    let mut walk = Walk::default();
     let mut size = Expanded::default();
     for query in reversed_ctes.iter().map(|(_, query)| query).chain(std::iter::once(query)) {
-        size = size.add(expanded_query(query, &mut nodes, &mut queries)?);
+        size = size.add(expanded_query(query, &mut walk)?);
         size.check()?;
     }
+    Ok(Summary { size, weight: walk.weight })
+}
+
+pub(super) fn print_validated(
+    reversed_ctes: &[(String, Query)],
+    query: &Query,
+    summary: &Summary,
+) -> Result<String> {
+    let size = summary.size;
+    size.check()?;
     let mut sql = String::new();
+    let _phase = crate::interrupt::Phase::Printing.enter();
     if !reversed_ctes.is_empty() {
         sql.push_str("WITH\n");
         for (index, (name, input)) in reversed_ctes.iter().rev().enumerate() {
@@ -557,18 +580,22 @@ impl Expanded {
     }
 }
 
+#[derive(Default)]
+struct Walk {
+    nodes: HashMap<SqlId, Expanded>,
+    queries: HashMap<usize, Expanded>,
+    weight: usize,
+}
+
 /// Count repeated visits using the interned DAG, in the same units as the
 /// printer's work budget. No expanded expression or text is built here.
-fn expanded_query(
-    query: &Query,
-    nodes: &mut HashMap<SqlId, Expanded>,
-    queries: &mut HashMap<usize, Expanded>,
-) -> Result<Expanded> {
-    fn expanded(value: &Sql, nodes: &mut HashMap<SqlId, Expanded>) -> Result<Expanded> {
-        if let Some(&size) = nodes.get(&value.1) {
+fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
+    fn expanded(value: &Sql, walk: &mut Walk) -> Result<Expanded> {
+        if let Some(&size) = walk.nodes.get(&value.1) {
             return Ok(size);
         }
         planning_charge(1)?;
+        walk.weight = walk.weight.saturating_add(super::weight::scalar(value));
         // Quoting can add bytes, and render_query checks the exact length.
         let minimum_bytes = match value.0.as_ref() {
             Expression::GroupAggregate(_) | Expression::Value(ValueOp::Scalar { .. } | ValueOp::WindowResult, _) => 0,
@@ -586,36 +613,37 @@ fn expanded_query(
         };
         let mut size = Expanded { nodes: 1, minimum_bytes };
         for input in share::inputs(value) {
-            size = size.add(expanded(input, nodes)?);
+            size = size.add(expanded(input, walk)?);
         }
         size.check()?;
-        nodes.insert(value.1, size);
+        walk.nodes.insert(value.1, size);
         Ok(size)
     }
 
-    if let Some(&size) = queries.get(&query.1) {
+    if let Some(&size) = walk.queries.get(&query.1) {
         return Ok(size);
     }
     planning_charge(1)?;
     let mut size = Expanded::default();
+    walk.weight = walk.weight.saturating_add(super::weight::query(query));
     match query.0.as_ref() {
         Node::Select(select) => {
             for value in select.expressions() {
-                size = size.add(expanded(value, nodes)?);
+                size = size.add(expanded(value, walk)?);
             }
             for source in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
                 if let RelationRef::Flatten(value) = &source.relation {
-                    size = size.add(expanded(value, nodes)?);
+                    size = size.add(expanded(value, walk)?);
                 }
             }
         }
         Node::Union { inputs, .. } => {
             for input in inputs {
-                size = size.add(expanded_query(input, nodes, queries)?);
+                size = size.add(expanded_query(input, walk)?);
             }
         }
     }
-    queries.insert(query.1, size);
+    walk.queries.insert(query.1, size);
     Ok(size)
 }
 
@@ -667,7 +695,7 @@ fn preflight_counts_on_predicates_and_only_printed_names() {
         Sql::column("", "previous", P::Int, false),
     ]);
     let query = select.clone().query();
-    let size = expanded_query(&query, &mut HashMap::new(), &mut HashMap::new()).unwrap();
+    let size = expanded_query(&query, &mut Walk::default()).unwrap();
     assert_eq!(size.minimum_bytes, r#""a"."payload""previous""#.len());
     for _ in 0..40 {
         left = Sql::binary(Operator::Add, left.clone(), left, false);
@@ -678,6 +706,6 @@ fn preflight_counts_on_predicates_and_only_printed_names() {
         target: From::aliased(RelationRef::Table("b".into()), "b"),
         condition: vec![Sql::binary(Operator::Equal, left, right, false)],
     });
-    let result = expanded_query(&select.query(), &mut HashMap::new(), &mut HashMap::new());
+    let result = expanded_query(&select.query(), &mut Walk::default());
     assert!(matches!(result, Err(crate::CoreError::Limit(_))));
 }

@@ -4,15 +4,15 @@ use crate::dimensions::Ranking;
 use crate::semantic_plan::{
     evaluation::Evaluator,
     identity::{BaseIdentity, BuiltinKind},
-    values::{Completed, StaticType},
+    values::StaticType,
     Type,
 };
 use crate::sets::Node;
 use crate::storage::{
     cell_operation::{AccessScope, Interface, Operation, SetRecipe},
-    CellFormula, CellId, CellInput, CellOverlay, GraphCell, Store,
+    CellFormula, CellId, CellInput, CellOverlay, LocalCells, ReadCells, Store,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct DisplayFormula {
     pub(crate) cell: CellId,
@@ -27,6 +27,10 @@ pub(crate) struct DisplayFormulas {
 }
 
 impl DisplayFormulas {
+    pub(crate) fn bindings(&self) -> impl Iterator<Item = (&Type, &DisplayFormula)> {
+        self.by_type.iter()
+    }
+
     pub(crate) fn for_type(&self, dtype: &Type) -> Option<&DisplayFormula> {
         self.by_type.get(dtype)
     }
@@ -39,58 +43,58 @@ impl DisplayFormulas {
     pub(crate) fn prepare(
         store: &Store,
         root: &CellId,
-        columns: &[(String, Option<(CellFormula, Completed)>)],
+        columns: &[(String, Option<CellId>)],
         path: Option<&str>,
+        local: &mut LocalCells,
     ) -> Result<Self> {
-        Type::with_proof_memo(|| {
-            let mut formulas = Self::default();
-            let mut resolver = Resolver {
-                store,
-                has_settings: store.has_display_values(),
-                evaluator: crate::module_graph::cell_evaluator()?,
-                scope: AccessScope {
-                    key: file_scope_key(store, path),
-                    qualified: false,
+        let mut formulas = Self::default();
+        let mut resolver = Resolver {
+            store,
+            local,
+            has_settings: store.has_display_values(),
+            evaluator: crate::module_graph::cell_evaluator()?,
+            scope: AccessScope {
+                key: file_scope_key(store, path),
+                qualified: false,
+            },
+            visiting: HashSet::new(),
+            visited: HashSet::new(),
+        };
+        for (name, column) in columns {
+            let dtype = match column {
+                Some(id) => match &resolver.fetch().cell(id)?.result.r#type {
+                    StaticType::Metric(metric) => metric.result.clone(),
+                    _ => {
+                        return Err(crate::CoreError::Internal(
+                            "display column is not a metric".into(),
+                        ))
+                    }
                 },
-                visiting: HashSet::new(),
-                visited: HashSet::new(),
-            };
-            for (name, column) in columns {
-                let dtype = match column {
-                    Some((_, value)) => match &value.r#type {
-                        StaticType::Metric(metric) => metric.result.clone(),
+                None => {
+                    let domain = store
+                        .cell_dimension_domain(root)?
+                        .ok_or("missing display domain")?;
+                    if let Some(setting) = store.cell_display_value(&domain)? {
+                        let Some(formula) = resolver.read(setting.cell, true)? else {
+                            return Err(cannot_display(name));
+                        };
+                        resolver.prepare_type(&formula.result, name, &mut formulas)?;
+                        formulas.row = Some(formula);
+                        continue;
+                    }
+                    match store.require_result(root)?.r#type {
+                        StaticType::Set(dtype) => dtype,
                         _ => {
                             return Err(crate::CoreError::Internal(
-                                "display column is not a metric".into(),
+                                "display population is not a set".into(),
                             ))
                         }
-                    },
-                    None => {
-                        let domain = store
-                            .cell_dimension_domain(root)?
-                            .ok_or("missing display domain")?;
-                        if let Some(setting) = store.cell_display_value(&domain)? {
-                            let Some(formula) = resolver.read(setting.cell, true)? else {
-                                return Err(cannot_display(name));
-                            };
-                            resolver.prepare_type(&formula.result, name, &mut formulas)?;
-                            formulas.row = Some(formula);
-                            continue;
-                        }
-                        match store.require_result(root)?.r#type {
-                            StaticType::Set(dtype) => dtype,
-                            _ => {
-                                return Err(crate::CoreError::Internal(
-                                    "display population is not a set".into(),
-                                ))
-                            }
-                        }
                     }
-                };
-                resolver.prepare_type(&dtype, name, &mut formulas)?;
-            }
-            Ok(formulas)
-        })
+                }
+            };
+            resolver.prepare_type(&dtype, name, &mut formulas)?;
+        }
+        Ok(formulas)
     }
 }
 
@@ -100,6 +104,7 @@ fn cannot_display(column: &str) -> crate::CoreError {
 
 struct Resolver<'a> {
     store: &'a Store,
+    local: &'a mut LocalCells,
     has_settings: bool,
     evaluator: Evaluator,
     scope: AccessScope,
@@ -108,6 +113,10 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    fn fetch(&self) -> CellOverlay<'_> {
+        CellOverlay { store: self.store, local: self.local }
+    }
+
     fn prepare_type(
         &mut self,
         dtype: &Type,
@@ -197,9 +206,7 @@ impl Resolver<'_> {
             operation: Operation::Set(SetRecipe::Structural(dtype.clone())),
             inputs: vec![],
         };
-        let cell = receiver.id()?;
-        let completed = self.evaluator.evaluate(&receiver, self.store.fetch())?;
-        let local = BTreeMap::from([(cell, GraphCell::new(receiver, completed))]);
+        let (cell, _) = self.store.temporary_cell(&mut self.evaluator, self.local, receiver)?;
         let mut interface = Interface::new(self.scope.clone());
         interface.name = Some("id".into());
         let lookup = CellFormula {
@@ -211,7 +218,7 @@ impl Resolver<'_> {
             |key| self.store.cell_selector_bindings(key),
             CellOverlay {
                 store: self.store,
-                local: &local,
+                local: self.local,
             },
         )?;
         match selected.response {

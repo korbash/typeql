@@ -296,9 +296,6 @@ impl Evaluator {
                     }
                 }
             }
-            if !defined && plan.properties.nullable {
-                defined = super::support::filter_observes(receiver, selected_id, fetch)?;
-            }
             if defined {
                 result = result.without_null(self.builtins.require("Null")?)?;
             }

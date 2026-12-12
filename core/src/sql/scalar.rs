@@ -36,8 +36,7 @@ impl PhysicalType {
         let kind = match value.into() {
             LogicalScalar::Declared(kind) => kind,
             LogicalScalar::Type(dtype) => {
-                let dtype = dtype.without_null(&Type::builtin(BuiltinKind::Null))?;
-                let kind = dtype.storage_kind()?;
+                let (dtype, kind) = dtype.scalar_storage()?;
                 if kind == StorageKind::Number {
                     let integer =
                         Type::refined(Type::builtin(BuiltinKind::Number), Predicate::Integer);

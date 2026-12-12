@@ -54,10 +54,10 @@ fn known(fallback: Option<&Sql>) -> Option<Known> {
     }
 }
 
-/// `value` without the presence guards that only restate where its own
-/// rows are missing.
-pub(in crate::sql) fn without_presence_guards<R: Rows>(value: &Sql, rows: &R) -> Sql {
-    value.rewrite(&mut |node| {
+/// Remove guards that only restate where the given rows are missing.
+/// All expressions of the select have the same witnesses.
+pub(in crate::sql) fn without_presence_guards<R: Rows>(rows: &R) -> impl FnMut(&mut Sql) + '_ {
+    Sql::rewriter(move |_, node| {
         let (test, then, fallback) = match node.0.as_ref() {
             Expression::Value(ValueOp::Case, parts) => match parts.as_slice() {
                 [test, then, fallback] => (test, then, Some(fallback)),

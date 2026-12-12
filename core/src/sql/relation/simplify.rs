@@ -290,11 +290,9 @@ impl Simplifier {
                 let literals = dropped.iter()
                     .filter_map(|part| Some((part.as_column()?.clone(), (**part.known_literal()?).clone())))
                     .collect::<Vec<_>>();
-                for item in &mut select.projection {
-                    item.map_columns(&|column| {
-                        literals.iter().find(|(known, _)| known == column).map(|(_, literal)| Sql::literal(literal.clone()))
-                    });
-                }
+                select.projection.iter_mut().for_each(Sql::column_mapper(|column| {
+                    literals.iter().find(|(known, _)| known == column).map(|(_, literal)| Sql::literal(literal.clone()))
+                }));
             }
             select
                 .clauses

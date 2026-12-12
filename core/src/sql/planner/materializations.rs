@@ -268,10 +268,10 @@ pub(crate) fn reference_keys(
         let Some(cell) = cell else { continue };
         for function in store.inverse_functions(&cell.cell(store)?)?.iter() {
             planning_charge(1)?;
-            let (formula, value) = crate::storage::ReadCells::read(&mut fetch, function)?;
-            let crate::semantic_plan::values::Value::Metric(plan) = &value.value else { continue };
-            let key = crate::semantic_plan::values::population_key(&plan.source, &formula, &mut fetch as &mut dyn crate::storage::ReadCells)?;
-            let Some((binding, referenced)) = store.selected_recovery(&key)? else { continue };
+            let cell = crate::storage::ReadCells::source_cell(&mut fetch, function)?;
+            let crate::semantic_plan::values::Value::Metric(_) = &cell.result.value else { continue };
+            let Some(source) = crate::semantic_plan::source::cell_source(&cell, &mut fetch)? else { continue };
+            let Some((binding, referenced)) = store.selected_recovery(source.address())? else { continue };
             let index = FieldIndex::build(store, &referenced)?;
             let declared = store.physical_declared_metric(function)?;
             if let Some(name) = index.declared(function).or(index.declared(&declared)) {
@@ -943,15 +943,14 @@ fn scalar_expression(
     match expr {
         Expr::Input(cell) => scalar_cell(record, root, cell, inputs, visited, depth + 1),
         Expr::Apply { function, receiver } => {
-            let (receiver_formula, receiver_value) = record.fetch().read(receiver)?;
-            if !matches!(receiver_value.value, Value::Set { .. }) {
+            let cell = record.fetch().source_cell(receiver)?;
+            if !matches!(cell.result.value, Value::Set { .. }) {
                 return Ok(false);
             }
-            let Some(source) = crate::semantic_plan::values::population_of(receiver_value.value) else {
+            let Some(source) = crate::semantic_plan::source::cell_source(&cell, record.fetch())? else {
                 return Ok(false);
             };
-            let key = crate::semantic_plan::values::population_key(&source, &receiver_formula, record.fetch())?;
-            if !record.own(&key)? {
+            if !record.own(source.address())? {
                 return Ok(false);
             }
             scalar_cell(record, root, function, inputs, visited, depth + 1)
@@ -1246,13 +1245,13 @@ pub(crate) fn declared_on_subset(
     if subset.refinement_parent().is_none() {
         return Ok(None);
     }
-    let (formula, value) = records.fetch().read(function)?;
-    let Value::Metric(plan) = &value.value else { return Ok(None) };
-    let base = population_key(&plan.source, &formula, records.fetch())?;
-    if records.recovered(&base)? {
+    let cell = records.fetch().source_cell(function)?;
+    let Value::Metric(_) = &cell.result.value else { return Ok(None) };
+    let base = crate::semantic_plan::source::for_cell(function, records.fetch())?;
+    if records.recovered(base.address())? {
         return Ok(None);
     }
-    let key = population_key(&Source::Nominal { domain: subset.clone() }, &formula, records.fetch())?;
+    let key = population_key(&Source::Nominal { domain: subset.clone() }, &cell.formula, records.fetch())?;
     let behind = metric_behind(*function, records.fetch())?;
     Ok(records.declared(&key, function, &behind)?.map(|field| (key, field)))
 }
@@ -1339,16 +1338,17 @@ fn measures_behind(
     target: Option<&crate::semantic_plan::Type>,
     fetch: &mut dyn crate::storage::ReadCells,
 ) -> Core<Vec<CellId>> {
-    use crate::semantic_plan::values::{population_key, population_of, resolve_source, Source, Value};
+    use crate::semantic_plan::values::{Source, Value};
     use crate::semantic_plan::Expr;
     let mut current = start;
     let mut seen = std::collections::HashSet::new();
     let mut measures = Vec::new();
     while seen.insert(current) {
         planning_charge(1)?;
-        let (formula, value) = fetch.read(&current)?;
-        let Value::Metric(plan) = value.value else { break };
-        let own = population_key(&plan.source, &formula, &mut *fetch)?;
+        let cell = fetch.source_cell(&current)?;
+        let Value::Metric(plan) = &cell.result.value else { break };
+        let source = crate::semantic_plan::source::for_cell(&current, fetch)?;
+        let own = source.address();
         if matches!(plan.source, Source::Group { .. }) {
             if own != group {
                 break;
@@ -1367,8 +1367,8 @@ fn measures_behind(
         }
         let covering = own == image
             || own == group
-            || match (resolve_source(&plan.source, &formula, &mut *fetch)?, target) {
-                (Source::Nominal { domain }, Some(target)) => holds_facts_of(target, &domain)?,
+            || match (source.nominal_domain(), target) {
+                (Some(domain), Some(target)) => holds_facts_of(target, domain)?,
                 _ => false,
             };
         if !covering {
@@ -1377,9 +1377,10 @@ fn measures_behind(
         current = match plan.expression {
             Expr::Input(inner) => inner,
             Expr::Apply { function, receiver } => {
-                let (receiver_formula, receiver_value) = fetch.read(&receiver)?;
-                let Some(facts) = population_of(receiver_value.value) else { break };
-                if population_key(&facts, &receiver_formula, &mut *fetch)? != own {
+                let receiver = fetch.source_cell(&receiver)?;
+                if !matches!(receiver.result.value, Value::Set { .. }) { break }
+                let Some(facts) = crate::semantic_plan::source::cell_source(&receiver, fetch)? else { break };
+                if facts.address() != own {
                     break;
                 }
                 function

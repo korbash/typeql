@@ -1,7 +1,7 @@
 //! Immutable indexes over the name and physical contract rows of a revision.
 use super::*;
 use crate::semantic_plan::identity::NominalDeclKey;
-use crate::storage::bindings::PhysicalBinding;
+use crate::storage::bindings::IndexedBinding;
 use im::{OrdMap, OrdSet};
 
 type Root = Option<NominalDeclKey>;
@@ -13,7 +13,7 @@ pub(super) type RecoverySelector = (String, bool);
 pub(crate) struct RevisionIndex {
     pub(super) names: NameIndex,
     pub(in crate::storage) sdk_types: crate::temporal::Types,
-    pub(in crate::storage) physical: OrdMap<String, PhysicalBinding>,
+    pub(in crate::storage) physical: OrdMap<String, Arc<IndexedBinding>>,
 }
 
 #[derive(Clone, Default)]
@@ -127,6 +127,26 @@ impl NameIndex {
             .get(selector)
             .into_iter()
             .flat_map(OrdSet::iter)
+    }
+
+    pub(super) fn binding_inputs<'a>(
+        &'a self,
+        binding: &'a str,
+    ) -> impl Iterator<Item = (&'a str, CellId)> + 'a {
+        let first = NameKey::Project(ProjectName::BindingInput {
+            binding: binding.into(),
+            slot: String::new(),
+        });
+        self.rows
+            .range(first..)
+            .map_while(move |(key, row)| match key {
+                NameKey::Project(ProjectName::BindingInput {
+                    binding: owner,
+                    slot,
+                }) if owner == binding => Some((slot.as_str(), row.0.as_ref())),
+                _ => None,
+            })
+            .filter_map(|(slot, name)| Some((slot, name?.cell)))
     }
 
     pub(super) fn failed_recovery(&self, key: &NameKey) -> bool {

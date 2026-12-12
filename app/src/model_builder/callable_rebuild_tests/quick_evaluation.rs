@@ -118,7 +118,7 @@ for i=1,8 do item:declare('field'..i, tq.String) end
 }
 
 fn measure(n: usize) {
-    let work = WorkCounters::with_cells();
+    let work = WorkCounters::with_cells().with_timings();
     let _scope = work.enter();
     let mut project = fixture(n);
     let path = crate::platform::normalized(&project.root.join("project.lua"));
@@ -128,15 +128,25 @@ fn measure(n: usize) {
             selector: DisplayTarget::File { path: path.clone() },
             scope: None,
         })));
-        let kinds = [
-            WorkKind::EngineSteps,
-            WorkKind::SqlPlanSteps,
-            WorkKind::CellWaveVisits,
-            WorkKind::SourceRecipes,
-            WorkKind::RecoveryTerms,
-            WorkKind::ModuleSchedule,
-        ];
-        let before = kinds.map(|kind| work.count(kind));
+        let before = [
+            ("engine_steps", WorkKind::EngineSteps),
+            ("sql_plan_steps", WorkKind::SqlPlanSteps),
+            ("wave_visits", WorkKind::CellWaveVisits),
+            ("source_recipes", WorkKind::SourceRecipes),
+            ("recovery_terms", WorkKind::RecoveryTerms),
+            ("modules_scheduled", WorkKind::ModuleSchedule),
+            ("sql_plan_hits", WorkKind::SqlPlanHits),
+            ("sql_plan_stores", WorkKind::SqlPlanStores),
+            ("sql_plan_bytes", WorkKind::SqlPlanBytes),
+            ("sql_translations", WorkKind::SqlTranslations),
+            ("sql_nodes", WorkKind::SqlNodes),
+            ("sql_printed_nodes", WorkKind::SqlPrintedNodes),
+            ("temporary_evaluations", WorkKind::TemporaryEvaluations),
+            ("temporary_stored_hits", WorkKind::TemporaryStoredHits),
+            ("temporary_local_hits", WorkKind::TemporaryLocalHits),
+            ("temporary_retained_hits", WorkKind::TemporaryRetainedHits),
+        ]
+        .map(|(key, kind)| (key, kind, work.count(kind)));
         let parses = project
             .model
             .as_ref()
@@ -148,12 +158,15 @@ fn measure(n: usize) {
         let model = project.model();
         let reply = model.execute_saved(request, || false);
         let elapsed = start.elapsed();
+        let phase_ns = work.take_timings();
         let cells = work.take_cells();
         let vm_hwm = owner_vm_hwm_kib();
         peak = peak.max(vm_hwm);
         assert_eq!(work.take_cells(), Default::default());
-        let [engine, plan, wave, recipes, terms, scheduled] =
-            std::array::from_fn(|i| work.count(kinds[i]) - before[i]);
+        let counts = before
+            .into_iter()
+            .map(|(key, kind, prior)| (key, work.count(kind) - prior))
+            .collect::<BTreeMap<_, _>>();
         let SavedReply::Explorer(result) = reply.unwrap() else {
             panic!("expected compiled SQL")
         };
@@ -181,23 +194,36 @@ fn measure(n: usize) {
             assert_eq!(attempt["status"], "noop");
             assert_eq!(repeated, 0);
         }
-        eprintln!(
-            "{}",
-            json!({
-                "size": n, "phase": name, "owner_response_us": elapsed.as_micros(),
-                "owner_vm_hwm_kib": vm_hwm, "owner_peak_rss_kib": peak,
-                "sql_bytes": sql.len(), "columns": columns.len(), "table": physical,
-                "graph_before": cells.graph_before, "touched_before": cells.touched_before,
-                "touched_fraction": fraction, "evaluations": cells.evaluations,
-                "unique_evaluations": cells.unique_evaluations,
-                "repeated_evaluations": repeated, "cell_cache_hits": cells.cache_hits,
-                "factory_memo_hits": attempt["memo_hits"], "new_cells": attempt["new_cells"],
-                "modules_executed": attempt["modules_executed"], "modules_scheduled": scheduled,
-                "parser_runs": model.host.parse_work().parser_runs() - parses,
-                "engine_steps": engine, "sql_plan_steps": plan, "wave_visits": wave,
-                "source_recipes": recipes, "recovery_terms": terms
-            })
-        );
+        if name == "unrelated" {
+            assert_eq!(attempt["status"], "success");
+        }
+        assert!(counts["sql_printed_nodes"] > 0, "{name}");
+        if matches!(name, "noop" | "unrelated") {
+            assert!(counts["sql_plan_hits"] > 0, "{name}");
+            for key in ["sql_plan_stores", "sql_translations", "sql_nodes"] {
+                assert_eq!(counts[key], 0, "{name}: {key}");
+            }
+        } else {
+            assert!(counts["sql_plan_stores"] > 0, "{name}");
+            assert!(counts["sql_translations"] > 0, "{name}");
+        }
+        let mut sample = json!({
+            "size": n, "phase": name, "owner_response_us": elapsed.as_micros(),
+            "owner_vm_hwm_kib": vm_hwm, "owner_peak_rss_kib": peak,
+            "sql_bytes": sql.len(), "columns": columns.len(), "table": physical,
+            "graph_before": cells.graph_before, "touched_before": cells.touched_before,
+            "touched_fraction": fraction, "evaluations": cells.evaluations,
+            "unique_evaluations": cells.unique_evaluations,
+            "repeated_evaluations": repeated, "cell_cache_hits": cells.cache_hits,
+            "factory_memo_hits": attempt["memo_hits"], "new_cells": attempt["new_cells"],
+            "modules_executed": attempt["modules_executed"],
+            "parser_runs": model.host.parse_work().parser_runs() - parses,
+            "phase_ns": phase_ns
+        });
+        for (key, count) in counts {
+            sample[key] = count.into();
+        }
+        eprintln!("{sample}");
         sql.to_owned()
     };
     let cold = phase("cold", None, "QUICK_A");
@@ -205,5 +231,10 @@ fn measure(n: usize) {
     let formula = FORMULA.replace("* 2", "* 3");
     let changed = phase("formula", Some(("formula.lua", &formula)), "QUICK_A");
     assert_ne!(changed, cold);
-    phase("binding", Some(("storage.lua", &storage(true))), "QUICK_B");
+    let rebound = phase("binding", Some(("storage.lua", &storage(true))), "QUICK_B");
+    let extra = "local ns = tq.namespace('aside')\nns.Other = tq.dimension()";
+    assert_eq!(
+        phase("unrelated", Some(("aside.lua", extra)), "QUICK_B"),
+        rebound
+    );
 }

@@ -5,7 +5,7 @@ use super::scope::{Binding, RowsId, StageKey, TranslationKey, TranslationRows};
 use super::layout::{ReadKind, Access, Value};
 use super::{defect, guard, unsupported, Planner, Result};
 use crate::formula::{ExpressionKind, Operator};
-use crate::semantic_plan::values::{Completed, Value as Plan};
+use crate::semantic_plan::values::{Completed, ScalarAccess, Value as Plan, ValueProperty};
 use crate::semantic_plan::{identity::BuiltinKind, Expr, Type};
 use crate::sql::relation::{Binary, Call, Expression, Literal, NativeOp, Unary, ValueOp};
 use crate::sql::{scalar, scalar::PhysicalType, ParameterRole, Sql};
@@ -16,27 +16,6 @@ pub(super) type Node = crate::formula::Expression<
     crate::semantic_plan::values::Source,
     crate::semantic_plan::values::Source,
 >;
-
-/// Which context a scalar can observe. Operations that consult narrowing
-/// (for example membership, a case or a lookup on another fact) keep the
-/// entire context. Pointwise expressions over a single physical binding
-/// inherit just that input when their type already has a scalar carrier.
-#[derive(Clone, PartialEq, Eq)]
-pub(super) enum CellRows {
-    Constant,
-    Read(String),
-    Context,
-}
-
-impl CellRows {
-    fn with(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Constant, value) | (value, Self::Constant) => value,
-            (Self::Read(left), Self::Read(right)) if left == right => Self::Read(left),
-            _ => Self::Context,
-        }
-    }
-}
 
 impl Planner<'_> {
     /// The value of a metric cell on `rows`.
@@ -71,11 +50,11 @@ impl Planner<'_> {
         crate::interrupt::planning_charge(1)?;
         let (base, inputs) = self.reading_rows(*id, rows)?;
         let cell = self.fetch().cell(id)?;
-        let access = self.cell_access(id, &cell.result)?;
+        let access = ScalarAccess::derive(id, self.fetch())?;
         // A constant metric may be read from a column. Two lookups of
         // the same table can find different rows, including a missing one.
         // Literals and constants on rows without a record still share SQL.
-        let stored_constant = access == CellRows::Constant
+        let stored_constant = access == ScalarAccess::Constant
             && matches!(cell.result.value, Plan::Metric(_))
             && self.rows(base).bindings.iter().any(|(_, binding)| matches!(binding, Binding::Recovered { .. }));
         let context = if inputs.is_empty() && !stored_constant {
@@ -97,11 +76,11 @@ impl Planner<'_> {
         Ok(value)
     }
 
-    fn translation_rows(&self, access: &CellRows, rows: RowsId) -> TranslationRows {
+    fn translation_rows(&self, access: &ScalarAccess, rows: RowsId) -> TranslationRows {
         let current = self.rows(rows);
         match access {
-            CellRows::Constant => TranslationRows::Constant,
-            CellRows::Read(key) if !current.pending_population_guard
+            ScalarAccess::Constant => TranslationRows::Constant,
+            ScalarAccess::Read(key) if !current.pending_population_guard
                 && current.premises.is_empty() && current.branch_start.is_none()
                 && current.alias().is_some()
                 && matches!(current.binding(key), Some(Binding::Read { .. })) =>
@@ -109,84 +88,6 @@ impl Planner<'_> {
                 TranslationRows::Input(current.origin.expect("interned rows"))
             }
             _ => TranslationRows::Bound(rows),
-        }
-    }
-
-    fn cell_access(&mut self, cell: &CellId, value: &Completed) -> Result<CellRows> {
-        if let Some(known) = self.cell_rows.get(cell) {
-            return Ok(known.clone());
-        }
-        let access = self.value_access(value)?;
-        self.cell_rows.insert(*cell, access.clone());
-        Ok(access)
-    }
-
-    fn value_access(&mut self, value: &Completed) -> Result<CellRows> {
-        use crate::semantic_plan::values::StaticType;
-        let expression = match &value.value {
-            Plan::Metric(plan)
-                if !matches!(plan.source, crate::semantic_plan::values::Source::Group { .. }) =>
-            {
-                &plan.expression
-            }
-            Plan::Literal { expression } => expression,
-            _ => return Ok(CellRows::Context),
-        };
-        let access = self.expression_access(expression)?;
-        if matches!(access, CellRows::Read(_)) {
-            let StaticType::Metric(dtype) = &value.r#type else {
-                return Ok(CellRows::Context);
-            };
-            if !PhysicalType::logical(&dtype.result).is_ok_and(|kind| kind != PhysicalType::Variant) {
-                return Ok(CellRows::Context);
-            }
-        }
-        Ok(access)
-    }
-
-    fn expression_access(&mut self, expression: &Expr) -> Result<CellRows> {
-        match expression {
-            Expr::Input(id) => {
-                if let Some(known) = self.cell_rows.get(id) {
-                    return Ok(known.clone());
-                }
-                let (_, value) = self.fetch().read(id)?;
-                self.cell_access(id, &value)
-            }
-            Expr::Node(node) => {
-                use ExpressionKind::*;
-                match &node.kind {
-                    Literal { .. } | Null {} | Unit {} => Ok(CellRows::Constant),
-                    Field { plan: plan @ crate::semantic_plan::values::Source::Read { .. }, name }
-                        if name != crate::model::FACT_IDENTITY =>
-                    {
-                        Ok(CellRows::Read(plan.population_key()?))
-                    }
-                    Binary { left, right, .. } | Compare { left, right, .. }
-                    | Boolean { left, right, .. } => {
-                        let left = self.expression_access(left)?;
-                        if left == CellRows::Context {
-                            return Ok(left);
-                        }
-                        Ok(left.with(self.expression_access(right)?))
-                    }
-                    Unary { operand, .. } | NullCheck { value: operand } => {
-                        self.expression_access(operand)
-                    }
-                    Call { arguments, .. } | Coalesce { arguments } => {
-                        let mut access = CellRows::Constant;
-                        for argument in arguments {
-                            access = access.with(self.expression_access(argument)?);
-                            if access == CellRows::Context {
-                                break;
-                            }
-                        }
-                        Ok(access)
-                    }
-                    _ => Ok(CellRows::Context),
-                }
-            }
-            _ => Ok(CellRows::Context),
         }
     }
 
@@ -233,9 +134,9 @@ impl Planner<'_> {
         // from that stage, on the current fact.
         if let Plan::Metric(plan) = &value.value {
             let mut own_stage = false;
-            if let crate::semantic_plan::values::Source::Group { input, group_key } = &plan.source {
+            if let crate::semantic_plan::values::Source::Group { .. } = &plan.source {
                 let key = StageKey {
-                    input: super::scope::StageInput::group(input, group_key.as_ref(), formula, self.fetch())?,
+                    input: super::scope::StageInput::grouped_cell(id, self.fetch())?,
                     level: self.aggregate_depth(id)?,
                 };
                 own_stage = self.rows(rows).stage.is_some_and(|stage| {

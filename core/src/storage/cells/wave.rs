@@ -471,7 +471,7 @@ impl Store {
         &self,
         keys: &BTreeSet<NameKey>,
         select: &mut impl FnMut(&Formula) -> Result<Formula>,
-        evaluate: &mut impl FnMut(&Formula) -> Result<(Formula, CellResult)>,
+        complete: &mut impl FnMut(Formula) -> Result<CellId>,
     ) -> Result<BTreeSet<NameKey>> {
         let mut keys = self.cell_name_dependents(keys.iter().cloned())?;
         let mut changed = BTreeSet::new();
@@ -555,10 +555,7 @@ impl Store {
                 };
                 let new = match new {
                     Some(cell) => cell,
-                    None => {
-                        let (formula, result) = evaluate(&formula)?;
-                        self.save_cell(formula, result)?
-                    }
+                    None => complete(formula)?,
                 };
                 if candidate.cell != new
                     && self.cell_retarget_candidate(
@@ -660,7 +657,7 @@ impl Store {
         replacements: BTreeMap<CellId, CellId>,
         changed_names: &BTreeSet<NameKey>,
         mut select: impl FnMut(&Formula, Option<&Wave>) -> Result<Formula>,
-        mut evaluate: impl FnMut(&Formula, Option<&CellId>) -> Result<(Formula, CellResult)>,
+        mut complete: impl FnMut(Formula, Option<&CellId>) -> Result<CellId>,
     ) -> Result<Wave> {
         let mut updated_names = changed_names.clone();
         // Namespace range readers subscribe in the same names.users index.
@@ -669,7 +666,7 @@ impl Store {
         let aliases = self.cell_reselect_aliases(
             changed_names,
             &mut |formula| select(formula, None),
-            &mut |formula| evaluate(formula, None),
+            &mut |formula| complete(formula, None),
         )?;
         updated_names.extend(aliases);
         extend_subscriptions(&mut updated_names);
@@ -692,7 +689,7 @@ impl Store {
             let mut aliases = self.cell_reselect_aliases(
                 &retargeted.roots,
                 &mut |formula| select(formula, None),
-                &mut |formula| evaluate(formula, None),
+                &mut |formula| complete(formula, None),
             )?;
             extend_subscriptions(&mut aliases);
             self.cell_sync_wave_roots(&aliases)?;
@@ -827,9 +824,8 @@ impl Store {
                 let new = if reselect && !substituted && selected == formula {
                     old
                 } else {
-                    let (formula, result) = evaluate(&selected, Some(&old))
-                        .map_err(|error| self.cell_wave_error(error, &old))?;
-                    self.save_cell(formula, result)?
+                    complete(selected, Some(&old))
+                        .map_err(|error| self.cell_wave_error(error, &old))?
                 };
                 selected_at.insert(new, revision);
                 if old != new {
@@ -844,7 +840,7 @@ impl Store {
                 let mut aliases = self.cell_reselect_aliases(
                     &late_names.roots,
                     &mut |formula| select(formula, None),
-                    &mut |formula| evaluate(formula, None),
+                    &mut |formula| complete(formula, None),
                 )?;
                 // Retarget the existing users edges in the same transaction
                 // before a late subscriber can revisit a newly produced Cell.
@@ -961,7 +957,7 @@ mod tests {
                         } else {
                             super::test_result(json!(value))
                         };
-                        Ok((formula.clone(), result))
+                        db.save_cell(formula, result)
                     },
                 )
                 .unwrap();
@@ -1041,7 +1037,7 @@ mod tests {
                                 .unwrap();
                         }
                     }
-                    Ok((formula.clone(), super::test_result(json!(sum))))
+                    db.save_cell(formula, super::test_result(json!(sum)))
                 },
             )
             .unwrap();
@@ -1081,10 +1077,9 @@ mod tests {
                 BTreeMap::new(),
                 &BTreeSet::from([key]),
                 |formula, _| Ok(formula.clone()),
-                |formula, _| {
-                    let mut formula = formula.clone();
+                |mut formula, _| {
                     formula.inputs.push(Input::Cell(candidate.clone()));
-                    Ok((formula, super::test_result(json!(9))))
+                    db.save_cell(formula, super::test_result(json!(9)))
                 },
             )
             .unwrap();
@@ -1145,15 +1140,14 @@ mod tests {
                 BTreeMap::new(),
                 &BTreeSet::from([key_a]),
                 |formula, _| Ok(formula.clone()),
-                |formula, _| {
+                |mut formula, _| {
                     calls += 1;
-                    let mut formula = formula.clone();
                     for input in &mut formula.inputs {
                         if let Input::Cell(id) = input {
                             *id = new.clone();
                         }
                     }
-                    Ok((formula, super::test_result(json!(2))))
+                    db.save_cell(formula, super::test_result(json!(2)))
                 },
             )
             .unwrap();

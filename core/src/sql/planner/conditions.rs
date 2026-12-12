@@ -57,7 +57,7 @@ pub(super) struct Known {
 /// constant component (a rolled cube role) is absent: a condition on it
 /// never reaches the input. A key naming facts of a population with a
 /// selected identity has the roles of that identity (`identity_parts`).
-pub(super) fn components(store: &Store, fetch: &mut dyn ReadCells, key: &Expr) -> Result<Vec<(String, CellId)>> {
+pub(super) fn components(store: &Store, fetch: &mut CellOverlay<'_>, key: &Expr) -> Result<Vec<(String, CellId)>> {
     let Expr::Input(cell) = key else { return Ok(Vec::new()) };
     let (formula, _) = fetch.read(cell)?;
     let mut components = Vec::new();
@@ -137,7 +137,7 @@ fn inverse_lookup(fetch: &mut dyn ReadCells, mut cell: CellId) -> Result<Option<
 /// (`id(id⁻¹(t)) = t` wherever the fact is found; elsewhere the value is
 /// NULL and has no group). Otherwise a role is the identity of the value
 /// projected, whose cells `prepare_identity_roles` adds.
-fn identity_parts(store: &Store, fetch: &mut dyn ReadCells, cell: &CellId) -> Result<Option<Vec<(String, CellId)>>> {
+fn identity_parts(store: &Store, fetch: &mut CellOverlay<'_>, cell: &CellId) -> Result<Option<Vec<(String, CellId)>>> {
     let Some(dtype) = declared(fetch, cell)? else { return Ok(None) };
     let Some(identity) = identity_of(store, &dtype)? else { return Ok(None) };
     if let Some(parts) = identity_tuple(fetch, &identity, *cell)? {
@@ -145,8 +145,9 @@ fn identity_parts(store: &Store, fetch: &mut dyn ReadCells, cell: &CellId) -> Re
     }
     let mut parts = Vec::new();
     for (role, formula) in identity_role_formulas(&identity, *cell)? {
+        crate::interrupt::check()?;
         let id = formula.id()?;
-        if fetch.read(&id).is_err() {
+        if !fetch.get(&id).is_some_and(|cell| matches!(cell.result.value, Plan::Metric(_))) {
             return Ok(None);
         }
         if !role.is_empty() {
@@ -179,10 +180,7 @@ fn identity_tuple(fetch: &mut dyn ReadCells, identity: &Identity, cell: CellId) 
 /// of the identity.
 fn identity_role_formulas(identity: &Identity, value: CellId) -> Result<Vec<(String, CellFormula)>> {
     use crate::storage::cell_operation::Member;
-    let applied = CellFormula {
-        operation: Operation::Member(Member::default()),
-        inputs: vec![CellInput::Cell(value), CellInput::Cell(identity.metric)],
-    };
+    let applied = CellFormula::application(value, identity.metric);
     let applied_id = applied.id()?;
     let mut formulas = vec![(String::new(), applied)];
     for role in &identity.roles {
@@ -212,15 +210,10 @@ pub(super) fn prepare_identity_roles(
             return Ok(());
         }
         for (_, formula) in identity_role_formulas(&identity, *cell)? {
-            let id = formula.id()?;
-            if cells.contains_key(&id) || store.cell(&id).is_some() {
-                continue;
-            }
-            let value = evaluator.evaluate(&formula, CellOverlay { store, local: &*cells })?;
-            if !matches!(value.value, Plan::Metric(_)) {
+            let (_, role) = store.temporary_cell(evaluator, cells, formula)?;
+            if !matches!(role.result.value, Plan::Metric(_)) {
                 return Ok(());
             }
-            cells.insert(id, GraphCell::new(formula, value));
         }
     }
     Ok(())
@@ -395,7 +388,7 @@ pub(super) fn conjunction(
 pub(super) fn partition_reader(
     store: &Store,
     evaluator: &mut Evaluator,
-    fetch: &mut dyn ReadCells,
+    fetch: &mut CellOverlay<'_>,
     partition_by: &[Expr],
     facts: &FilterAssumptions,
 ) -> Result<Option<Conjunction>> {
@@ -523,16 +516,8 @@ struct Synthesis<'a> {
 
 impl Synthesis<'_> {
     fn cell(&mut self, formula: CellFormula) -> Result<Option<CellId>> {
-        let id = formula.id()?;
-        if self.cells.contains_key(&id) || self.store.cell(&id).is_some() {
-            return Ok(Some(id));
-        }
-        let value = self.evaluator.evaluate(&formula, CellOverlay { store: self.store, local: self.cells })?;
-        if matches!(value.value, Plan::Error(_)) {
-            return Ok(None);
-        }
-        self.cells.insert(id, GraphCell::new(formula, value));
-        Ok(Some(id))
+        let (id, cell) = self.store.temporary_cell(self.evaluator, self.cells, formula)?;
+        Ok((!matches!(cell.result.value, Plan::Error(_))).then_some(id))
     }
 
     /// The scalar type a literal compared with `component` is written in:

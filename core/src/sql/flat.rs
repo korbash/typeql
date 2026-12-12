@@ -1,6 +1,6 @@
 //! Lower logical records and sums to ordinary SQL columns.
 use super::{
-    Binary, Call, Clause, ColumnRef, Expression, From, JoinClause, JoinKey, Literal, NativeOp,
+    Binary, Call, Clause, Expression, From, JoinClause, JoinKey, Literal, NativeOp,
     Node, Query, RelationRef, Select, Shape, Sql, Unary, ValueOp,
 };
 use crate::{
@@ -1229,10 +1229,6 @@ impl Value {
             Self::Scalar(value, _) => rewrite(value),
             Self::Flat(slots) => slots.expressions.values_mut().for_each(rewrite),
         }
-    }
-
-    fn map_columns(&mut self, map: &impl Fn(&ColumnRef) -> Option<Sql>) {
-        self.rewrite_scalars(|value| value.map_columns(map));
     }
 
     fn layout(&self) -> Layout {
@@ -2853,13 +2849,14 @@ impl LookupStages {
         })
     }
 
-    fn project_probes(&mut self, select: &mut Select, values: &mut [(String, Value)]) {
+    fn project_probes(&mut self, select: &mut Select, values: &mut [(String, Value)]) -> Result<()> {
         let staged = |probe: &Sql| probe.as_column().is_none();
         while let Some(position) = select.joins.iter_mut().position(|join| {
             join.equality_keys()
                 .iter()
                 .any(|key| staged(&key.probe))
         }) {
+            crate::interrupt::planning_charge(1)?;
             let mut stage_alias = "p".to_owned();
             let mut following = select.joins.split_off(position);
             let scope = select
@@ -2907,41 +2904,43 @@ impl LookupStages {
                 conditions =
                     select.take_input_conditions(&|column| scope.contains(&column.relation));
             }
-            let reuse_probe = |value: &mut Sql| {
-                *value = value.rewrite(&mut |node| {
-                    operands
-                        .get(node)
-                        .map(|name| Sql::column_like(&stage_alias, name, node))
-                });
-            };
+            // Projected leaves, remaining joins and filters share this
+            // stage's substitutions, never those of the next stage.
+            let mut reuse_probe = Sql::rewriter(|_, node| {
+                operands
+                    .get(node)
+                    .map(|name| Sql::column_like(&stage_alias, name, node))
+            });
             for (_, value) in values.iter_mut() {
-                value.rewrite_scalars(reuse_probe);
+                value.rewrite_scalars(&mut reuse_probe);
             }
             select.expressions_mut(reuse_probe);
             conditions
                 .extend(select.take_input_conditions(&|column| scope.contains(&column.relation)));
             let mut read = Vec::new();
-            let mut carry = |column: &ColumnRef| {
-                if scope.contains(&column.relation) {
-                    read.push(column.clone());
+            {
+                let mut carry = Sql::column_visitor(|column| {
+                    if scope.contains(&column.relation) {
+                        read.push(column.clone());
+                    }
+                });
+                for (_, value) in values.iter_mut() {
+                    value.rewrite_scalars(|value| carry(value));
                 }
-            };
-            for (_, value) in values.iter_mut() {
-                value.rewrite_scalars(|value| value.visit_columns(&mut carry));
+                select.expressions().for_each(carry);
             }
-            select.expressions_mut(|value| value.visit_columns(&mut carry));
             let reserved = operands.values().cloned().collect::<HashSet<_>>();
             let carried = super::carried_names(read, &reserved);
 
-            let map = |column: &ColumnRef| {
+            let mut map = Sql::column_mapper(|column| {
                 carried
                     .get(column)
                     .map(|name| column.at(&stage_alias, name))
-            };
+            });
             for (_, value) in values.iter_mut() {
-                value.map_columns(&map);
+                value.rewrite_scalars(&mut map);
             }
-            select.expressions_mut(|value| value.map_columns(&map));
+            select.expressions_mut(map);
 
             let mut projection = carried
                 .into_iter()
@@ -2963,6 +2962,7 @@ impl LookupStages {
                 &stage_alias,
             ));
         }
+        Ok(())
     }
 }
 
@@ -3054,7 +3054,7 @@ fn lower(
                 .clauses
                 .retain(|clause| !matches!(clause, Clause::Where(terms) if terms.is_empty()));
             output.projection.clear();
-            stages.project_probes(&mut output, &mut values);
+            stages.project_probes(&mut output, &mut values)?;
             let layout = values
                 .iter()
                 .map(|(name, value)| (name.clone(), value.layout()))
@@ -3123,6 +3123,53 @@ pub(super) fn normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staged_probes_rewrite_each_shared_leaf_once_per_stage() {
+        use crate::interrupt::{WorkCounters, WorkKind};
+
+        fn requests(width: usize) -> u64 {
+            let mut select = Select::new(vec![]);
+            select.from = Some(From::aliased(RelationRef::Cte("input".into()), "a"));
+            let column = |alias| Sql::column(alias, "key", PhysicalType::Int, true);
+            let probe = |alias| Sql::binary(Operator::Add, column(alias), Sql::int(1), true);
+            let first = probe("a");
+            let second = probe("b");
+            select.joins.push(JoinClause::equal(RelationRef::Cte("one".into()), "b", first.clone(), "id"));
+            select.joins.push(JoinClause::equal(RelationRef::Cte("two".into()), "c", second.clone(), "id"));
+            let both = Sql::binary(Operator::Add, first, second, true);
+            let shared = Sql::binary(Operator::Add, both, column("a"), true);
+            let mut values = (0..width).map(|i| {
+                (format!("v{i}"), Value::Scalar(shared.clone(), None))
+            }).collect::<Vec<_>>();
+            let mut stages = LookupStages::default();
+            let exhausted = crate::interrupt::with_test_plan_budget(0, || {
+                stages.project_probes(&mut select, &mut values)
+            });
+            assert!(matches!(exhausted, Err(error) if crate::interrupt::exhausted(&error)));
+            assert!(stages.ctes.is_empty());
+            let work = WorkCounters::default();
+            {
+                let _guard = work.enter();
+                stages.project_probes(&mut select, &mut values).unwrap();
+            }
+            assert_eq!(stages.ctes.len(), 2);
+            let alias = select.from.unwrap().alias.unwrap();
+            for (_, value) in values {
+                let Value::Scalar(expr, _) = value else { panic!() };
+                let mut columns = HashSet::new();
+                expr.visit_columns(&mut |column| {
+                    assert_eq!(column.relation, alias);
+                    columns.insert(column.name.clone());
+                });
+                assert_eq!(columns.len(), 3);
+            }
+            work.count(WorkKind::SqlInternRequests)
+        }
+        let narrow = requests(8);
+        assert!(narrow > 0);
+        assert_eq!(narrow, requests(64));
+    }
 
     #[test]
     fn cte_and_projection_context_preserve_budget_errors() {

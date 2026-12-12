@@ -22,14 +22,13 @@ mod application;
 mod basic;
 mod case;
 mod premises;
-pub(crate) use premises::Interval;
-pub(crate) use premises::BranchType;
+pub(crate) use premises::{FilterAssumptions, Interval, Refinement};
 pub(crate) use premises::{truncation_preimage, TruncationTest};
 #[cfg(test)]
 pub(crate) use premises::End;
 pub(crate) use case::{
-    current_fact_input, projection_relative_to, same_fact_population, Assumption, FilterAssumptions, FilterBound, PartPopulation,
-    PredicateBound, PredicateProof,
+    current_fact_input, projection_relative_to, same_fact_population, Assumption, FilterBound, PartPopulation,
+    PredicateProof,
 };
 mod declarations;
 mod images;
@@ -106,6 +105,7 @@ impl Evaluator {
         formula: &CellFormula,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Completed> {
+        let _phase = crate::interrupt::Phase::Evaluation.enter();
         crate::interrupt::check()?;
         use crate::storage::{GraphCell, ReadCells};
         struct DepthReader<'a> {

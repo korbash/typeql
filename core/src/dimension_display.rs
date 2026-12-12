@@ -2,14 +2,14 @@
 //! scope selects columns, and never enters its CellId or changes its source.
 use crate::read_model::{Applicability, BindingView, DisplayRequest, DisplayTarget, PresentedType};
 use crate::semantic_plan::{
-    values::{Completed, SetPlan, Source, StaticType, Value as OwnedValue},
+    values::{SetPlan, Source, StaticType, Value as OwnedValue},
     Expr, Type,
 };
 use crate::{
     lua_boundary::DisplayScope,
     storage::{
-        cell_operation::{AccessScope, Interface, Member, Operation},
-        CellFormula, CellId, CellInput, CellNameKey, Store,
+        cell_operation::{AccessScope, Interface, Operation},
+        CellFormula, CellId, CellInput, CellNameKey, LocalCells, Store,
     },
     CoreError, Engine,
 };
@@ -25,6 +25,8 @@ pub struct Projection {
     dimension: ProjectedDimension,
     scope: DisplayScope,
     pub(crate) columns: Vec<ProjectedColumn>,
+    #[serde(skip)]
+    local: LocalCells,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -52,7 +54,7 @@ pub(crate) struct ProjectedColumn {
     expression: Expr,
     value: ColumnType,
     #[serde(skip)]
-    application: Option<(CellFormula, Completed)>,
+    application: Option<CellId>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -127,14 +129,17 @@ pub(crate) fn compile(
     engine: &Engine,
     request: DisplayRequest,
 ) -> Result<CompiledProjection> {
+    let _phase = crate::interrupt::Phase::Projection.enter();
     let returned_place = match &request.selector {
         DisplayTarget::File { path } => Some(store.returned_view_location(path)?),
         _ => None,
     };
     let location = returned_place.as_ref().and_then(|place| store.diagnostic_place(place));
     crate::interrupt::with_planning_budget(|| {
-        let display = read(store, engine, request)?;
-        compile_projection(store, display, location.clone())
+        Type::with_proof_memo(|| {
+            let display = read(store, engine, request)?;
+            compile_projection(store, display, location.clone())
+        })
     })
     .map_err(|mut error| {
         if crate::interrupt::exhausted(&error) {
@@ -160,8 +165,8 @@ pub(crate) fn compile(
 }
 
 /// A check prepares the saved returned view through the ordinary compiler.
-/// The result is deliberately transient: neither SQL nor a readiness bit is
-/// part of the immutable semantic graph.
+/// A published reader can reuse a validated physical plan. The semantic
+/// graph stores neither SQL text nor a readiness bit.
 pub(crate) fn check_returned(
     store: &Store,
     engine: &Engine,
@@ -303,8 +308,8 @@ fn compile_projection(
 ) -> Result<CompiledProjection> {
     let columns: Vec<_> = display
         .columns
-        .iter_mut()
-        .map(|column| (column.name.clone(), column.application.take()))
+        .iter()
+        .map(|column| (column.name.clone(), column.application))
         .collect();
     // Where each column is declared, for an error of the query.
     let places = display
@@ -354,8 +359,13 @@ fn compile_projection(
             definition: place.clone(),
             location: returned_location.unwrap_or(place),
         });
-    let formulas =
-        DisplayFormulas::prepare(store, &display.dimension.cell, &columns, display.scope.path.as_deref());
+    let formulas = DisplayFormulas::prepare(
+        store,
+        &display.dimension.cell,
+        &columns,
+        display.scope.path.as_deref(),
+        &mut display.local,
+    );
     let query = crate::sql::planner::compile(
         store,
         &display.dimension.cell,
@@ -364,6 +374,7 @@ fn compile_projection(
         &places,
         population_place.as_ref(),
         display.scope.path.as_deref(),
+        std::mem::take(&mut display.local),
     )?;
     Ok(CompiledProjection {
         query,
@@ -394,6 +405,7 @@ pub(crate) fn project(
         scope.path.as_deref().unwrap_or(""),
     )?;
     let mut evaluator = crate::module_graph::cell_evaluator()?;
+    let mut local = LocalCells::new();
     let mut columns = Vec::new();
     for (name, entry) in selection.response.entries().into_iter().flatten() {
         let best = &entry.best;
@@ -415,14 +427,9 @@ pub(crate) fn project(
             .candidates
             .get(index)
             .ok_or("missing selected display metric")?;
-        let application = CellFormula {
-            operation: Operation::Member(Member::default()),
-            inputs: vec![
-                CellInput::Cell(cell.clone()),
-                CellInput::Cell(metric.clone()),
-            ],
-        };
-        let selected = evaluator.evaluate(&application, store.fetch())?;
+        let application = CellFormula::application(*cell, *metric);
+        let (id, application) = store.temporary_cell(&mut evaluator, &mut local, application)?;
+        let selected = &application.result;
         if let OwnedValue::Error(cause) = &selected.value {
             return Err(CoreError::Semantic(cause.clone()));
         }
@@ -456,7 +463,7 @@ pub(crate) fn project(
             } else {
                 ColumnType::Scalar(metric_type.result.clone())
             },
-            application: Some((application, selected)),
+            application: Some(id),
         });
     }
     if columns.is_empty() {
@@ -498,6 +505,7 @@ pub(crate) fn project(
         kind: ProjectionKind::Dimension,
         scope: scope.clone(),
         columns,
+        local,
         dimension: ProjectedDimension {
             cell: cell.clone(),
             r#type: presentation.owned(engine, store, dtype)?,
@@ -534,49 +542,24 @@ pub(crate) fn select(
     scope: &DisplayScope,
 ) -> Result<crate::semantic_plan::evaluation::Selection> {
     let key = file_scope_key(store, scope.path.as_deref());
-    let qualified = scope
-        .namespace
-        .as_deref()
-        .map(|namespace| -> Result<_> {
-            let scope = crate::scope::FileScope {
-                imports: vec![crate::scope::Import {
-                    namespace: namespace.into(),
-                    views: scope.views.clone().unwrap_or_default(),
-                }],
-            };
-            let formula = CellFormula {
-                operation: Operation::Scope(scope.clone()),
-                inputs: vec![],
-            };
-            Ok((
-                formula.id()?,
-                formula,
-                Completed::new(OwnedValue::Scope(scope), StaticType::Scope)?,
-            ))
-        })
-        .transpose()?;
-    let mut inputs = vec![CellInput::Cell(cell.clone())];
-    if let Some((id, ..)) = &qualified {
-        inputs.push(CellInput::Cell(id.clone()));
-    }
+    let context = scope.namespace.as_ref().map(|namespace| crate::scope::FileScope {
+        imports: vec![crate::scope::Import {
+            namespace: namespace.into(),
+            views: scope.views.clone().unwrap_or_default(),
+        }],
+    });
     let formula = CellFormula {
         operation: Operation::Interface(Interface::new(AccessScope {
             key,
-            qualified: qualified.is_some(),
+            qualified: context.is_some(),
         })),
-        inputs,
+        inputs: vec![CellInput::Cell(*cell)],
     };
-    let local = qualified
-        .into_iter()
-        .map(|(id, formula, result)| (id, crate::storage::GraphCell::new(formula, result)))
-        .collect();
-    crate::module_graph::cell_evaluator()?.select_decision(
+    crate::module_graph::cell_evaluator()?.select_in_scope(
         &formula,
+        context.as_ref(),
         |key| store.cell_selector_bindings(key),
-        crate::storage::CellOverlay {
-            store,
-            local: &local,
-        },
+        store.fetch(),
     )
 }
 

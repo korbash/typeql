@@ -158,21 +158,17 @@ pub(in crate::sql) fn finish_select(
         let conditions =
             select.take_input_conditions(&|column| scope.contains(column.relation.as_str()));
         let mut read = Vec::new();
-        select.expressions_mut(|expression| {
-            expression.visit_columns(&mut |column| {
-                if scope.contains(column.relation.as_str()) {
-                    read.push(column.clone());
-                }
-            });
-        });
+        select.expressions().for_each(Sql::column_visitor(|column| {
+            if scope.contains(column.relation.as_str()) {
+                read.push(column.clone());
+            }
+        }));
         let reserved = operands.values().cloned().collect::<HashSet<_>>();
         let carried = carried_names(read, &reserved);
-        select.expressions_mut(|expression| {
-            expression.map_columns(&|column| {
-                carried
-                    .get(column)
-                    .map(|name| column.at(&stage_alias, name))
-            });
+        select.map_columns(|column| {
+            carried
+                .get(column)
+                .map(|name| column.at(&stage_alias, name))
         });
 
         let mut projection = carried
@@ -343,18 +339,14 @@ fn split_roles(
     for (role, stage_alias, input, joins, conditions) in stages {
         let in_role = |column: &ColumnRef| owner.get(&column.relation) == Some(&Some(role));
         let mut read = Vec::new();
-        select.expressions_mut(|expression| {
-            expression.visit_columns(&mut |column| {
-                if in_role(column) {
-                    read.push(column.clone());
-                }
-            });
-        });
+        select.expressions().for_each(Sql::column_visitor(|column| {
+            if in_role(column) {
+                read.push(column.clone());
+            }
+        }));
         let carried = carried_names(read, &HashSet::new());
-        select.expressions_mut(|expression| {
-            expression.map_columns(&|column| {
-                carried.get(column).map(|name| column.at(&stage_alias, name))
-            });
+        select.map_columns(|column| {
+            carried.get(column).map(|name| column.at(&stage_alias, name))
         });
         let mut projection = carried
             .into_iter()
@@ -690,25 +682,7 @@ fn replace_inputs(
         Expression::Column(_) | Expression::FlattenValue => alias
             .and_then(|alias| Some(Sql::column_like(alias, &renames.get(&value.1)?.1, value)))
             .unwrap_or_else(|| value.clone()),
-        Expression::Alias { value, name } => {
-            replace_inputs(value, named, renames, alias, memo).aliased(name)
-        }
-        Expression::GroupAggregate(value) => {
-            replace_inputs(value, named, renames, alias, memo).group_aggregate()
-        }
-        Expression::Native(op, parts) => Sql::native(
-            *op,
-            parts
-                .iter()
-                .map(|part| replace_inputs(part, named, renames, alias, memo)),
-        ),
-        Expression::Value(op, parts) => Sql::value(
-            *op,
-            parts
-                .iter()
-                .map(|part| replace_inputs(part, named, renames, alias, memo)),
-        ),
-        _ => value.clone(),
+        _ => value.map_inputs(|part| replace_inputs(part, named, renames, alias, memo)),
     };
     memo.insert(value.1, result.clone());
     result

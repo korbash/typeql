@@ -796,8 +796,8 @@ impl Planner<'_> {
         }
         let cell = self.fetch().cell(function)?;
         let Plan::Metric(plan) = &cell.result.value else { return Ok(None) };
-        let Source::Group { input, group_key: Some(key) } = &plan.source else { return Ok(None) };
-        let stage = super::scope::StageInput::group(input, Some(key), &cell.formula, self.fetch())?;
+        let Source::Group { group_key: Some(_), .. } = &plan.source else { return Ok(None) };
+        let stage = super::scope::StageInput::grouped_cell(function, self.fetch())?;
         let Some(served) = self.served_stage(stage.population()) else { return Ok(None) };
         let (Some(want), image) = (served.measures.get(function).cloned(), served.image.clone()) else {
             return Ok(None);

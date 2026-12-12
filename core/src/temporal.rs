@@ -1,6 +1,6 @@
 //! UTC validation and temporal operator typing.
 use crate::{
-    semantic_plan::{dates::Unit, Type},
+    semantic_plan::{dates::Unit, Type, TypeId},
     storage::cell_operation::{Datum, Method},
 };
 
@@ -27,19 +27,36 @@ pub(crate) struct Info {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Types(std::collections::BTreeMap<String, Type>);
+pub(crate) struct Types {
+    entries: std::collections::BTreeMap<String, Type>,
+    identity: std::sync::Arc<std::sync::OnceLock<TypeId>>,
+}
 
 impl Types {
+    /// Builtins are an implicit input to both evaluation and physical planning.
+    /// Clones of the same index share the digest until one is edited.
+    pub(crate) fn identity(&self) -> TypeId {
+        *self.identity.get_or_init(|| {
+            TypeId::of(
+                &self
+                    .iter()
+                    .map(|(name, ty)| (name, ty.identity()))
+                    .collect::<Vec<_>>(),
+            )
+        })
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &Type)> {
-        self.0.iter()
+        self.entries.iter()
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&Type> {
-        self.0.get(name)
+        self.entries.get(name)
     }
 
     pub(crate) fn insert(&mut self, name: String, dtype: Type) {
-        self.0.insert(name, dtype);
+        std::sync::Arc::make_mut(&mut self.identity).take();
+        self.entries.insert(name, dtype);
     }
 
     pub(crate) fn require(&self, name: &str) -> Result<&Type, crate::CoreError> {
@@ -50,7 +67,10 @@ impl Types {
 
 impl FromIterator<(String, Type)> for Types {
     fn from_iter<T: IntoIterator<Item = (String, Type)>>(entries: T) -> Self {
-        Self(entries.into_iter().collect())
+        Self {
+            entries: entries.into_iter().collect(),
+            identity: Default::default(),
+        }
     }
 }
 
@@ -59,7 +79,7 @@ impl std::ops::Index<&str> for Types {
     type Output = Type;
 
     fn index(&self, name: &str) -> &Type {
-        &self.0[name]
+        &self.entries[name]
     }
 }
 

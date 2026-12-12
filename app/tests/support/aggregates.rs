@@ -141,8 +141,10 @@ fn aggregate_saved_provider_key_value_changes_and_repair_preserve_consumer_execu
     // Namespace reads also subscribe to a function appearing at the same key.
     // The final wave bypasses transient recipes before providers settle.
     // NonZeroNumber is registered on the cold build; text targets are literals.
-    counters(&first, 3, 133, 665, 0);
-    counters(&changed, 1, 30, 376, 29);
+    // The first two builds bind core.Key to core.User without a temporary
+    // NamedValue. The later builds use tq.String as the key.
+    counters(&first, 3, 132, 665, 0);
+    counters(&changed, 1, 29, 376, 29);
     counters(&changed_key, 1, 39, 509, 36);
     counters(&failed, 1, 30, 411, 30);
     counters(&repaired, 1, 30, 411, 30);

@@ -1464,9 +1464,9 @@ fn lookup_checks_domains_and_unselected_body_edits_keep_identity() {
             |formula, _| Ok(formula.clone()),
             |formula, _| {
                 let formula =
-                    evaluator.select(formula, |key| db.cell_selector_bindings(key), db.fetch())?;
+                    evaluator.select(&formula, |key| db.cell_selector_bindings(key), db.fetch())?;
                 let value = evaluator.evaluate(&formula, db.fetch())?;
-                Ok((formula, value))
+                db.save_cell(formula, value)
             },
         )
         .unwrap()

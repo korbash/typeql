@@ -211,12 +211,13 @@ impl Planner<'_> {
         receiver: Option<&GraphCell>,
         rows: RowsId,
     ) -> Result<Value> {
-        let (function_formula, value) = self.fetch().read(function)?;
+        let cell = self.fetch().cell(function)?;
+        let value = &cell.result;
         let Plan::Metric(plan) = &value.value else {
             return defect("aggregate of a non-metric");
         };
         let Source::Group {
-            input, group_key: group,
+            group_key: group, ..
         } = &plan.source
         else {
             return defect("aggregate of an ungrouped metric");
@@ -230,7 +231,7 @@ impl Planner<'_> {
         }
         let reader = match group {
             Some(key) => {
-                let stage = StageInput::group(input, Some(key), &function_formula, self.fetch())?;
+                let stage = StageInput::grouped_cell(function, self.fetch())?;
                 self.group_reader(&stage, key, receiver, rows)?
             }
             None => None,
@@ -312,7 +313,7 @@ impl Planner<'_> {
         let Source::Group { input, group_key } = &plan.source else {
             return defect("metric of groups without a grouped source");
         };
-        let input_key = StageInput::group(input, group_key.as_ref(), &formula, self.fetch())?;
+        let input_key = StageInput::grouped_cell(function, self.fetch())?;
         let population = input_key.population().to_owned();
         if let Some(position) = self.served_column(function, &input_key, group_key.is_some())? {
             self.measures.insert(*function, position);
@@ -440,8 +441,8 @@ impl Planner<'_> {
                 _ => None,
             };
             let earlier = match source {
-                Some(source @ Source::Group { .. }) if self.depths[&id] < level => {
-                    self.population_key(source, &formula)? == *population
+                Some(Source::Group { .. }) if self.aggregate_depth(&id)? < level => {
+                    StageInput::grouped_cell(&id, self.fetch())?.population() == population.as_str()
                 }
                 Some(Source::Image { input, key }) => {
                     StageInput::group(input, Some(key), &formula, self.fetch())?.population() == population.as_str()
@@ -459,38 +460,9 @@ impl Planner<'_> {
         Ok(false)
     }
 
-    /// The dependency depth is a property of the formula DAG, before SQL
-    /// translation. Publications and applications preserve it; each aggregate
-    /// adds a level after every aggregate its operands read.
     pub(super) fn aggregate_depth(&mut self, cell: &CellId) -> Result<usize> {
-        // Analyze each reachable cell once, in dependency order. The table is
-        // the result of this analysis, never a cache of SQL translations.
-        let mut pending = vec![(*cell, false)];
-        while let Some((id, ready)) = pending.pop() {
-            if self.depths.contains_key(&id) {
-                continue;
-            }
-            let (_, value) = self.fetch().read(&id)?;
-            let mut inputs = Vec::new();
-            value.value.visit_inputs(&mut |input| {
-                inputs.push(*input);
-                Ok(())
-            })?;
-            if !ready {
-                pending.push((id, true));
-                pending.extend(inputs.into_iter().map(|input| (input, false)));
-                continue;
-            }
-            let depth = inputs.iter().map(|input| self.depths[input]).max().unwrap_or(0);
-            let expression = match &value.value {
-                Plan::Metric(plan) => Some(&plan.expression),
-                Plan::Literal { expression } => Some(expression),
-                _ => None,
-            };
-            let aggregate = matches!(expression, Some(Expr::Node(node)) if matches!(node.kind, ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }));
-            self.depths.insert(id, depth + usize::from(aggregate));
-        }
-        Ok(self.depths[cell])
+        use crate::semantic_plan::values::{StageDepth, ValueProperty};
+        Ok(StageDepth::derive(cell, self.fetch())?.0 as usize)
     }
 
     fn stage_add(&mut self, index: usize, column: Sql) -> usize {
@@ -1388,4 +1360,103 @@ fn stored_key(group: Value, scope: &mut Scope) -> Value {
         *condition = condition.rewrite(&mut |node| (*node == replaced).then(|| probe.clone()));
     }
     super::layout::reshaped(&group, probe)
+}
+
+#[test]
+fn shared_group_projections() -> std::result::Result<(), crate::CoreError> {
+    use crate::interrupt::{WorkCounters, WorkKind::*};
+    use crate::semantic_plan::{identity::BuiltinKind, values::{metric_behind, Completed, MetricPlan, MetricType, ScalarAccess, StageDepth, StaticType, ValueProperty}, Type};
+    use crate::storage::{Store, CellName, CellInput, NameMetadata, cell_operation::Operation};
+    let path = std::env::temp_dir().join(format!("typeql-shared-group-{}-{}.redb",
+        std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let db = Store::open(&path)?;
+    let dtype = Type::builtin(BuiltinKind::Number);
+    let work = WorkCounters::default();
+    let _guard = work.enter();
+    eprintln!("Cell={} input={}", std::mem::size_of::<GraphCell>(), std::mem::size_of::<CellInput>());
+    let counts = || [StageDepths, MetricOrigins, GroupRecipes, CellAccesses].map(|kind| work.count(kind));
+    let save = |label: &str, input: Option<CellId>, expression: Expr, source| {
+        db.save_cell(
+            CellFormula {
+                operation: Operation::fixture(label.into(), Default::default()),
+                inputs: input.into_iter().map(CellInput::Cell).collect(),
+            },
+            Completed::new(
+                Plan::Metric(MetricPlan {
+                    shape: crate::model::MetricShape::Scalar,
+                    source, expression,
+                    properties: crate::metric_properties::Properties { nullable: false },
+                    unique: false,
+                }),
+                StaticType::Metric(MetricType { domain: dtype.clone(), result: dtype.clone() }),
+            )?,
+        )
+    };
+    let node = |kind| Expr::Node(Box::new(crate::formula::Expression { meta: Default::default(), kind }));
+    let body = save("body", None, node(ExpressionKind::Unit {}), Source::Unit)?;
+    let mut shared = body;
+    for _ in 0..32 {
+        shared = save("alias", Some(shared), Expr::Input(shared), Source::Input(shared))?;
+    }
+    let mut projections = Vec::new();
+    for label in ["first", "second"] {
+        let publication = save(label, Some(shared), Expr::Input(shared), Source::Input(shared))?;
+        let source = Source::Group { input: Box::new(Source::Input(publication)), group_key: None };
+        let aggregate = save("sum", Some(publication), node(ExpressionKind::Aggregate {
+            name: crate::formula::Aggregate::Sum, metric: Expr::Input(publication),
+            group_key: None, metric_source: None,
+        }), source)?;
+        db.cell_bind("fixtures", label, &CellName {
+            cell: aggregate, source: None, metadata: NameMetadata::fixture("fixture", None, None),
+        })?;
+        projections.push((publication, aggregate));
+    }
+    assert_eq!(counts(), [0, 0, 2, 0]);
+    let run = |db: &Store, (publication, aggregate): (CellId, CellId)| -> std::result::Result<[u64; 4], crate::CoreError> {
+        let tmp = Default::default();
+        let formulas = Default::default();
+        let conditions = Default::default();
+        let decisions = Default::default();
+        let mut planner = super::planner(db, &tmp, &formulas, &conditions, &decisions, None)
+            .map_err(super::Failure::into_error)?;
+        let before = counts();
+        for _ in 0..3 {
+            assert_eq!(planner.aggregate_depth(&aggregate).map_err(super::Failure::into_error)?, 1);
+            assert_eq!(metric_behind(publication, planner.fetch())?, body);
+            assert!(matches!(ScalarAccess::derive(&publication, planner.fetch())?, ScalarAccess::Constant));
+            StageInput::grouped_cell(&aggregate, planner.fetch())?;
+        }
+        let after = counts();
+        let delta = std::array::from_fn(|i| after[i] - before[i]);
+        eprintln!("depth, origin, group, access = {delta:?}");
+        Ok(delta)
+    };
+    // The builder has already resolved both group recipes. Each projection
+    // uses a fresh planner. Only the two new cells need depth analysis.
+    assert_eq!(run(&db, projections[0])?, [35, 34, 0, 34]);
+    assert_eq!(run(&db, projections[0])?, [0; 4]);
+    assert_eq!(run(&db, projections[1])?, [2, 1, 0, 1]);
+
+    // A changed formula has its own depth. Its old input is still shared.
+    let aggregate = projections[0].1;
+    let window = save("lag", Some(aggregate), node(ExpressionKind::Window {
+        name: crate::formula::Window::Lag, metric: Expr::Input(aggregate),
+        arguments: vec![], partition_by: vec![], order_by: vec![],
+    }), Source::Input(aggregate))?;
+    {
+        let before = work.count(StageDepths);
+        assert_eq!(StageDepth::derive(&window, &mut db.fetch())?.0, 2);
+        assert_eq!(StageDepth::derive(&aggregate, &mut db.fetch())?.0, 1);
+        assert_eq!(work.count(StageDepths) - before, 1);
+    }
+    db.commit()?;
+    drop(db);
+    let db = Store::open(&path)?;
+    // Reopening reconstructs empty slots, including the source recipes.
+    assert_eq!(run(&db, projections[0])?, [35, 34, 1, 34]);
+    assert_eq!(run(&db, projections[0])?, [0; 4]);
+    assert_eq!(run(&db, projections[1])?, [2, 1, 1, 1]);
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+    Ok(())
 }

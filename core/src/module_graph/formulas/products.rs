@@ -236,12 +236,11 @@ impl Graph {
                         .chain(guards.iter().map(|(condition, _)| Cell(*condition)))
                         .collect(),
                 };
-                let refined = cell_evaluator()?.evaluate(&refinement, fetch)?;
-                if matches!(refined.r#type, StaticType::Metric(_))
-                    && refined.type_hash != value.type_hash
-                {
-                    result = complete(refinement)?;
-                }
+                result = complete_if(refinement, None, |refined| {
+                    matches!(refined.r#type, StaticType::Metric(_))
+                        && refined.type_hash != value.type_hash
+                })?
+                .unwrap_or(result);
             }
             memo.insert(cell, result);
             Ok(result)

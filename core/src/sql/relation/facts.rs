@@ -271,7 +271,7 @@ fn apply(select: &mut Select, inputs: &HashMap<String, Facts>, scope: Scope) {
             Sql::column_in_range(&column.relation, &column.name, column.physical, nullable, literal)
         })
     };
-    let mut rewrite = |value: &mut Sql| value.map_columns(&map);
+    let mut rewrite = Sql::column_mapper(map);
     for item in &mut select.projection {
         rewrite(item);
     }
@@ -538,7 +538,7 @@ fn without_presence_guards(mut select: Select, known: &HashMap<String, Facts>, r
         return select;
     }
     let rows = JoinRows { groups };
-    select.expressions_mut(|value| *value = super::presence::without_presence_guards(value, &rows));
+    select.expressions_mut(super::presence::without_presence_guards(&rows));
     select
 }
 

@@ -28,6 +28,8 @@ pub struct PublishedModel {
     pub(crate) index: crate::storage::RevisionIndex,
     pub(crate) database: Arc<redb::Database>,
     pub(crate) snapshot: Arc<redb::ReadTransaction>,
+    pub(crate) plans: Arc<crate::sql::planner::Plans>,
+    pub(crate) publication: Arc<()>,
     pub(crate) configuration: Option<(String, String)>,
 }
 mod request;

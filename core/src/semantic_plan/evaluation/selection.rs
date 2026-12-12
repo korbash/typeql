@@ -182,6 +182,18 @@ impl Evaluator {
     pub(crate) fn select_decision(
         &mut self,
         formula: &CellFormula,
+        name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
+        fetch: impl crate::storage::ReadCells,
+    ) -> Result<Selection> {
+        self.select_in_scope(formula, None, name, fetch)
+    }
+
+    /// A qualified display supplies its literal view for this lookup only.
+    /// Saved declarations still carry a scope input and name subscriptions.
+    pub(crate) fn select_in_scope(
+        &mut self,
+        formula: &CellFormula,
+        display: Option<&crate::scope::FileScope>,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
@@ -214,6 +226,7 @@ impl Evaluator {
         }
         let mut decision = self.select_candidates(
             &base,
+            display,
             &mut name,
             &mut fetch as &mut dyn crate::storage::ReadCells,
         )?;
@@ -437,6 +450,7 @@ impl Evaluator {
     pub(super) fn select_candidates(
         &mut self,
         formula: &CellFormula,
+        display: Option<&crate::scope::FileScope>,
         mut name: impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         mut fetch: impl crate::storage::ReadCells,
     ) -> Result<Selection> {
@@ -589,7 +603,7 @@ impl Evaluator {
                 break;
             }
         }
-        if scope_cell.is_none() {
+        if scope_cell.is_none() && display.is_none() {
             for input in &formula.inputs {
                 if let CellInput::Cell(cell) = input {
                     if let Some(context) = Self::scope_context(&fetch.read(cell)?.0) {
@@ -602,7 +616,7 @@ impl Evaluator {
         }
         let roots = exact_receiver.nominal_roots();
         let (visible, mut checked, other_domain) =
-            self.visible_metrics(&scope, wanted, roots.as_deref(), &mut name, &mut fetch)?;
+            self.visible_metrics(display.unwrap_or(&scope), wanted, roots.as_deref(), &mut name, &mut fetch)?;
         if !access.qualified {
             checked.insert(scope_key.clone());
         }

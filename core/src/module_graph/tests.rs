@@ -408,6 +408,47 @@ fn hidden_specific_declaration_cannot_shadow_visible_general_declaration() {
 }
 
 #[test]
+fn projections_share_exact_applications_across_aliases_and_read_saved_prefixes() -> Result<()> {
+    use crate::interrupt::{WorkCounters, WorkKind};
+
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    append_fixture(&engine, json!({"records":[
+        {"kind":"sdk","name":"tuple","ref":"@typeql:tuple","values":[
+            {"kind":"table","entries":{"s:note":{"value":"hello"},"s:flag":{"value":true}}}]},
+        {"kind":"member","ref":"@typeql:note","receiver":"@typeql:tuple","name":"note"},
+        {"kind":"member","ref":"@typeql:flag","receiver":"@typeql:tuple","name":"flag"}
+    ]}))?;
+    engine.with(|| {
+        crate::context::with(|c| -> Result<()> {
+            let graph = c.module_graph.borrow();
+            let root = reference(&graph, &json!({"$typeql_builtin":"Unit"}))?;
+            let note = reference(&graph, &json!("@typeql:note"))?;
+            let flag = reference(&graph, &json!("@typeql:flag"))?;
+            let application = CellFormula::application(root, note);
+            let id = application.id()?;
+            let compile = |columns| crate::sql::planner::compile_metrics(&c.store, &root, columns);
+            let work = WorkCounters::default();
+            let _guard = work.enter();
+            let query = compile(vec![("a".into(), note), ("b".into(), note)])?;
+            assert!(query.sql.contains("AS \"a\"") && query.sql.contains("AS \"b\""));
+            assert_eq!(work.count(WorkKind::TemporaryEvaluations), 1);
+            assert_eq!(work.count(WorkKind::TemporaryLocalHits), 1);
+            assert!(c.store.cell(&id).is_none());
+
+            // A declaration now owns the common prefix. Distinct requests
+            // reuse that exact cell and compute only their unsaved columns.
+            assert_eq!(complete(application)?, id);
+            compile(vec![("a".into(), note)])?;
+            compile(vec![("alias".into(), note), ("other".into(), flag)])?;
+            assert_eq!(work.count(WorkKind::TemporaryStoredHits), 2);
+            assert_eq!(work.count(WorkKind::TemporaryEvaluations), 2);
+            Ok(())
+        })
+    })
+}
+
+#[test]
 fn cold_product_construction_retains_owned_cells_across_commit() {
     use crate::formula::Expression;
     use crate::model::MetricShape;
@@ -733,4 +774,99 @@ fn name_cycle_visits_follow_draft_lookups_and_drop_failed_searches() {
     });
     engine.saved_names_finish().unwrap();
     engine.command(crate::Transaction::Commit).unwrap();
+}
+
+#[test]
+fn pending_aliases_share_the_missing_name_and_recover_together() -> Result<()> {
+    use crate::interrupt::WorkCounters;
+    use crate::storage::CellNameKey;
+
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("fixture")?;
+    let source = CellNameKey::object("exports", "Source");
+    let missing = json!({"$typeql_name":{"kind":"object","value":{"namespace":"exports","name":"Source"}}});
+    append_fixture(&engine, json!({"records":[
+        {"kind":"namespace","ref":"@typeql:ns","name":"exports","location":{"path":"fixture.lua","line":1}},
+        {"kind":"export","ref":"@typeql:a","namespace":"@typeql:ns","name":"A",
+            "value":missing,"location":{"path":"fixture.lua","line":2}},
+        {"kind":"export","ref":"@typeql:b","namespace":"@typeql:ns","name":"B",
+            "value":missing,"location":{"path":"fixture.lua","line":3}}
+    ]}))?;
+    let store = engine.with(|| crate::context::current().store.clone());
+    let alias = |name| -> Result<_> {
+        let binding = store.cell_name("exports", name)?.unwrap();
+        assert_eq!(binding.source.as_ref(), Some(&source));
+        Ok(binding.cell)
+    };
+    let pending = alias("A")?;
+    assert_eq!(pending, alias("B")?);
+    assert!(matches!(store.require_result(&pending)?.value, crate::semantic_plan::values::Value::Error(_)));
+    let work = WorkCounters::with_cells();
+    let _guard = work.enter();
+    engine.with(stage_saved_bindings)?;
+    let staged = work.take_cells();
+    assert_eq!(staged.evaluations, 0, "{staged:?}");
+    assert_eq!(staged.cache_hits, 2);
+    assert!(store.cell_errors(None)?.iter().any(|error| error.message.contains("Source")));
+    append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
+        {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+        {"kind":"export","ref":"@typeql:source","namespace":"@typeql:ns","name":"Source",
+            "value":"@typeql:row","location":{"path":"fixture.lua","line":4}}
+    ]})))?;
+    engine.with(stage_saved_bindings)?;
+    let resolved = store.cell_get_name(&source)?.unwrap().cell;
+    assert_ne!(resolved, pending);
+    assert_eq!(alias("A")?, resolved);
+    assert_eq!(alias("B")?, resolved);
+    engine.saved_names_finish()?;
+    assert!(store.cell(&pending).is_none());
+    assert!(store.cell_errors(Some("fixture.lua"))?.is_empty());
+    engine.command(crate::Transaction::Commit)
+}
+
+#[test]
+fn resolved_object_aliases_do_not_build_a_temporary_reader_before_repair() -> Result<()> {
+    use crate::interrupt::WorkCounters;
+
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("fixture")?;
+    let source = json!({"$typeql_name":{"kind":"object","value":{"namespace":"exports","name":"Source"}}});
+    append_fixture(&engine, super::identity_tests::proven_fixture(json!({"records":[
+        {"kind":"namespace","ref":"@typeql:ns","name":"exports","location":{"path":"fixture.lua","line":1}},
+        {"kind":"member","ref":"@typeql:reader","receiver":source,"name":"value",
+            "scope":{"namespace":"fixture"},"location":{"path":"fixture.lua","line":2}},
+        {"kind":"dimension","ref":"@typeql:row","name":"Row","arguments":0},
+        {"kind":"field","ref":"@typeql:value","domain":"@typeql:row","name":"value","returns":"number"},
+        {"kind":"export","ref":"@typeql:source","namespace":"@typeql:ns","name":"Source",
+            "value":"@typeql:row","location":{"path":"fixture.lua","line":4}}
+    ]})))?;
+    engine.with(stage_saved_bindings)?;
+    let store = engine.with(|| crate::context::current().store.clone());
+    let work = WorkCounters::with_cells();
+    let _guard = work.enter();
+    let created = store.stats().cells_created;
+    append_fixture(&engine, json!({"records":[
+        {"kind":"export","ref":"@typeql:a","namespace":"@typeql:ns","name":"A",
+            "value":source,"location":{"path":"fixture.lua","line":5}},
+        {"kind":"export","ref":"@typeql:b","namespace":"@typeql:ns","name":"B",
+            "value":source,"location":{"path":"fixture.lua","line":6}}
+    ]}))?;
+    engine.with(stage_saved_bindings)?;
+    let wrappers = store.stats().cells_created - created;
+    engine.with(advance_saved_wave)?;
+    let observed = work.take_cells();
+    let target = store.cell_name("exports", "Source")?.unwrap().cell;
+    for name in ["A", "B"] {
+        let alias = store.cell_name("exports", name)?.unwrap();
+        assert_eq!(alias.cell, target);
+        assert_eq!(alias.source, Some(crate::storage::CellNameKey::object("exports", "Source")));
+    }
+    engine.saved_names_finish()?;
+    assert!(store.cell_errors(Some("fixture.lua"))?.is_empty());
+    assert!(observed.evaluations > 0);
+    assert_eq!(observed.evaluations, observed.unique_evaluations, "{observed:?}, wrappers={wrappers}");
+    assert_eq!(wrappers, 0);
+    engine.command(crate::Transaction::Commit)
 }

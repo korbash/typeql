@@ -771,6 +771,9 @@ impl Store {
         &self,
         population: &str,
     ) -> Result<Option<(String, super::super::bindings::Recovery)>> {
+        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
+            reads.population(population);
+        }
         for failed in [false, true] {
             let selector = (population.into(), failed);
             let candidates = {
@@ -2300,6 +2303,9 @@ impl Store {
     /// replacing and has not declared again in this execution is not
     /// current: the re-executed module reads what a cold build would.
     pub(crate) fn cell_get_name(&self, key: &NameKey) -> Result<Option<Name>> {
+        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
+            reads.name(key);
+        }
         Ok(self
             .cell_stored_name(key)?
             .filter(|value| !self.cell_declaration_retiring(owner(value), key)))

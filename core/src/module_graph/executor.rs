@@ -33,17 +33,7 @@ pub(crate) fn stage_saved_bindings() -> Result<()> {
                     crate::storage::CURRENT_CELLS,
                 )
             },
-            &mut |formula| {
-                let result = evaluator
-                    .borrow_mut()
-                    .evaluate(formula, crate::storage::CURRENT_CELLS)?;
-                crate::interrupt::observe_cells(|trace| {
-                    if let Ok(id) = formula.id() {
-                        trace.evaluated(id);
-                    }
-                });
-                Ok((formula.clone(), result))
-            },
+            &mut |formula| complete_with(formula, Some(&mut evaluator.borrow_mut())),
         )?;
         c.store.cell_sync_draft_roots()?;
         let mut graph = c.module_graph.borrow_mut();
@@ -154,33 +144,22 @@ impl Graph {
                         evaluator.borrow_mut().select(formula, name, crate::storage::CURRENT_CELLS)
                     }
                 },
-                |formula, previous| {
+                |mut formula, previous| {
                     if let Operation::ImplementationRecovery { binding, recovery } =
                         &formula.operation
                     {
                         self.affected_recoveries.insert(recovery.name(binding));
                     }
-                    let mut formula = formula.clone();
                     let repairs = if matches!(formula.operation, Operation::Case) {
                         Self::scope_case_values(&mut formula.inputs, None)?
                     } else {
                         BTreeSet::new()
                     };
-                    let id = formula.id()?;
-                    let value = if let Some(cell) = c.store.cell(&id) {
-                        crate::interrupt::observe_cells(|trace| trace.hit());
-                        cell.result.clone()
-                    } else {
-                        let value = evaluator
-                            .borrow_mut()
-                            .evaluate(&formula, crate::storage::CURRENT_CELLS)?;
-                        crate::interrupt::observe_cells(|trace| trace.evaluated(id));
-                        value
-                    };
-                    if let Some(previous) = previous.filter(|_| {
-                        !repairs.is_empty()
-                            && !matches!(value.value, crate::semantic_plan::values::Value::Error(_))
-                    }) {
+                    let id = complete_with(formula, Some(&mut evaluator.borrow_mut()))?;
+                    if let Some(previous) = previous.filter(|_| !repairs.is_empty()) {
+                        if matches!(c.store.require_cell(&id)?.result.value, crate::semantic_plan::values::Value::Error(_)) {
+                            return Ok(id);
+                        }
                         // The case and the branch diagnostics share an owner
                         // even when a qualified lookup has no FileScope input.
                         let mut paths = BTreeSet::new();
@@ -200,7 +179,7 @@ impl Graph {
                             case_repairs.push((id, repairs, paths));
                         }
                     }
-                    Ok((formula, value))
+                    Ok(id)
                 },
             ))?;
             if !case_repairs.is_empty() {

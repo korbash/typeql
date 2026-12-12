@@ -271,65 +271,13 @@ impl Planner<'_> {
         let dtype = self.type_on_rows(cell, declared, rows)?;
         if dtype.is_empty()? { return Ok(dtype); }
         let (_, completed) = self.fetch().read(cell)?;
-        let range = match &completed.value {
-            Plan::Metric(metric) => self.probe_expression_range(&metric.expression, dtype, rows)?,
-            Plan::Literal { expression } => self.probe_expression_range(expression, dtype, rows)?,
-            _ => dtype,
-        };
         let term = crate::recoverability::term(cell, &mut self.fetch)?;
-        let range = self.probe_term_range(&term, range, rows)?;
+        let facts = self.rows(rows).branch_types.clone();
+        let range = facts.probe_range(&term, &completed.value, dtype, |input| {
+            self.inverse_key_range(input, rows)
+        })?;
         self.key_ranges.insert((*cell, rows), range.clone());
         Ok(range)
-    }
-
-    fn probe_term_range(
-        &self,
-        term: &crate::recoverability::Term,
-        dtype: crate::semantic_plan::Type,
-        rows: RowsId,
-    ) -> Result<crate::semantic_plan::Type> {
-        use crate::recoverability::Term;
-        use crate::semantic_plan::{identity::BuiltinKind, Type};
-        let null = Type::builtin(BuiltinKind::Null);
-        let mut dtype = self.type_in_branch(term, dtype, rows, true)?;
-        if let Term::Tuple(fields) = term {
-            for (name, field) in fields {
-                let Some(projected) = dtype.role_projection(name, &null)? else { continue; };
-                let range = self.probe_term_range(field, projected.dtype, rows)?;
-                dtype = dtype.restrict_projection(std::slice::from_ref(name), &range, &null)?;
-            }
-        }
-        Ok(dtype)
-    }
-
-    fn probe_expression_range(
-        &mut self,
-        expression: &Expr,
-        mut dtype: crate::semantic_plan::Type,
-        rows: RowsId,
-    ) -> Result<crate::semantic_plan::Type> {
-        use crate::semantic_plan::{identity::BuiltinKind, Type};
-        let null = Type::builtin(BuiltinKind::Null);
-        match expression {
-            Expr::Input(cell) => Ok(dtype.restrict(&self.inverse_key_range(cell, rows)?)?),
-            Expr::Node(node) => {
-                match &node.kind {
-                    ExpressionKind::Literal { value } => Ok(dtype.literal(value)?),
-                    ExpressionKind::Null {} => Ok(null),
-                    _ => {
-                        if let Some(fields) = &node.meta.named_fields {
-                            for field in fields {
-                                let Some(projected) = dtype.role_projection(&field.name, &null)? else { continue; };
-                                let range = self.probe_expression_range(&field.value, projected.dtype, rows)?;
-                                dtype = dtype.restrict_projection(std::slice::from_ref(&field.name), &range, &null)?;
-                            }
-                        }
-                        Ok(dtype)
-                    }
-                }
-            }
-            _ => Ok(dtype),
-        }
     }
 
     /// The rows with a marker of a matched row: TRUE on every row, under a

@@ -562,22 +562,32 @@ impl Graph {
             .value
             .ok_or("namespace object has no logical declaration")?;
         let input = self.returned_reference(value.clone())?;
-        let value_cell = self.syntax_cell(value)?;
-        let local = self.local_dimension(value_cell, false)?;
+        let (mut cell, mut source, unresolved, local) = match input {
+            CellInput::Name(source) => {
+                let binding = crate::context::with(|c| c.store.cell_get_name(&source))?;
+                // An explicit object name denotes a published receiver. The
+                // alias subscribes to that Name directly, so it needs no
+                // temporary NamedValue cell to discover its locality.
+                let (cell, local) = match (&binding, &value) {
+                    (Some(binding), DimensionInput::Name { key: Key::Object { .. } }) => {
+                        (binding.cell, false)
+                    }
+                    _ => {
+                        // An unresolved name needs a diagnostic cell. Local
+                        // addresses can still carry fields for publication.
+                        let syntax = self.syntax_cell(value)?;
+                        (binding.as_ref().map_or(syntax, |binding| binding.cell),
+                         self.local_dimension(syntax, false)?)
+                    }
+                };
+                let owner = (source != key).then_some(source);
+                (cell, owner, binding.is_none(), local)
+            }
+            CellInput::Cell(cell) => (cell, None, false, self.local_dimension(cell, false)?),
+        };
         if declaration.qualified && local {
             return Err("cannot export a qualified local dimension".into());
         }
-        let (mut cell, mut source, unresolved) = match input {
-            CellInput::Name(source) => {
-                let binding = crate::context::with(|c| c.store.cell_get_name(&source))?;
-                // Keep the source Name even before its file has published it.
-                // The ordinary name wave reselects this binding when it appears.
-                let cell = binding.as_ref().map_or(value_cell, |binding| binding.cell);
-                let owner = (source != key).then_some(source);
-                (cell, owner, binding.is_none())
-            }
-            CellInput::Cell(cell) => (cell, None, false),
-        };
         if matches!(
             crate::context::with(|c| c.store.require_result(&cell))?.r#type,
             crate::semantic_plan::values::StaticType::Metric(_)

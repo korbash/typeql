@@ -2,6 +2,7 @@
 //! interrupts execution (semantics §3.3), including Rust evaluation: the engine
 //! installs its flag on its own thread and long evaluations check it.
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
@@ -69,6 +70,72 @@ thread_local! {
     static PLAN_REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
     static FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static WORK_COUNTERS: RefCell<Option<WorkCounters>> = const { RefCell::new(None) };
+    static TIMING: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE: Cell<Option<(Phase, Instant)>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Phase {
+    Projection,
+    Planning,
+    Demand,
+    Choice,
+    Translation,
+    Stages,
+    LowerRows,
+    Flatten,
+    Relational,
+    Printing,
+    Evaluation,
+    Proof,
+    PlanLookup,
+}
+
+const PHASE_COUNT: usize = Phase::PlanLookup as usize + 1;
+type Timings = [AtomicU64; PHASE_COUNT];
+
+impl Phase {
+    const NAMES: [(Self, &'static str); PHASE_COUNT] = [
+        (Self::Projection, "projection"),
+        (Self::Planning, "planning"),
+        (Self::Demand, "demand"),
+        (Self::Choice, "choice"),
+        (Self::Translation, "translation"),
+        (Self::Stages, "stages"),
+        (Self::LowerRows, "lower_rows"),
+        (Self::Flatten, "flatten"),
+        (Self::Relational, "relational"),
+        (Self::Printing, "printing"),
+        (Self::Evaluation, "evaluation"),
+        (Self::Proof, "proof"),
+        (Self::PlanLookup, "plan_lookup"),
+    ];
+
+    /// One clock per engine thread. A nested phase suspends its caller,
+    /// including across early returns. Direct recursion needs no clock read.
+    #[inline]
+    pub(crate) fn enter(self) -> Option<impl Drop> {
+        struct Resume(Option<Phase>, std::marker::PhantomData<*const ()>);
+        impl Drop for Resume {
+            fn drop(&mut self) {
+                switch_phase(self.0);
+            }
+        }
+        let change = TIMING.get() && ACTIVE.get().map(|(phase, _)| phase) != Some(self);
+        change.then(|| Resume(switch_phase(Some(self)), std::marker::PhantomData))
+    }
+}
+
+fn switch_phase(next: Option<Phase>) -> Option<Phase> {
+    let now = Instant::now();
+    let (phase, start) = ACTIVE.replace(next.map(|phase| (phase, now)))?;
+    let ns = now.duration_since(start).as_nanos() as u64;
+    WORK_COUNTERS.with(|current| {
+        if let Some(timings) = current.borrow().as_ref().and_then(|work| work.timings.as_ref()) {
+            timings[phase as usize].fetch_add(ns, Ordering::Relaxed);
+        }
+    });
+    Some(phase)
 }
 
 /// Work that a structural regression probe can attribute to one saved model.
@@ -80,6 +147,12 @@ pub enum WorkKind {
     SqlRegionSteps,
     SqlReadinessSteps,
     SqlPlanSteps,
+    /// Successful fresh prints from a previously normalized plan.
+    SqlPlanHits,
+    /// Completed plans admitted to the live model's bounded pool.
+    SqlPlanStores,
+    /// Estimated retained bytes of completed plans before admission.
+    SqlPlanBytes,
     SqlPrintedNodes,
     SqlTranslations,
     SqlTypeRestrictions,
@@ -96,8 +169,18 @@ pub enum WorkKind {
     TypeIdentities,
     SqlTypeIdentities,
     InvertibilityProofs,
+    /// Local formulas including synthetic predicates and discarded refinements.
+    TemporaryEvaluations,
+    TemporaryStoredHits,
+    TemporaryLocalHits,
+    /// Exact immutable roots still owned by another live projection.
+    TemporaryRetainedHits,
     RecoveryTerms,
     SourceRecipes,
+    StageDepths,
+    MetricOrigins,
+    GroupRecipes,
+    CellAccesses,
     /// Reads of a restricted stage input that the restriction did not
     /// cover; each replans the query with that stage whole.
     ReaderConditionMisses,
@@ -157,9 +240,10 @@ pub(crate) fn observe_cells(observe: impl FnOnce(&mut CellTrace)) {
     });
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct WorkCounters {
     cells: Option<Arc<std::sync::Mutex<CellTrace>>>,
+    timings: Option<Arc<Timings>>,
     counters: Arc<[AtomicU64; WorkKind::MaterializationMisses as usize + 1]>,
     /// The check mode of a probe: every record with alternatives takes its
     /// k-th minimal covering set of tables instead of the cheapest.
@@ -169,7 +253,37 @@ pub struct WorkCounters {
     every_choice: bool,
 }
 
+impl Default for WorkCounters {
+    fn default() -> Self {
+        Self {
+            cells: None,
+            timings: None,
+            counters: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
+            forced_choice: None,
+            every_choice: false,
+        }
+    }
+}
+
 impl WorkCounters {
+    /// Opt in before sharing the counters with the engine thread.
+    pub fn with_timings(mut self) -> Self {
+        self.timings = Some(Default::default());
+        self
+    }
+
+    /// Drain exclusive elapsed nanoseconds after a request. Uninstrumented
+    /// work outside a phase is excluded. Parallel threads contribute separately.
+    pub fn take_timings(&self) -> std::collections::BTreeMap<&'static str, u64> {
+        let Some(timings) = &self.timings else {
+            return Default::default();
+        };
+        Phase::NAMES
+            .into_iter()
+            .map(|(phase, name)| (name, timings[phase as usize].swap(0, Ordering::Relaxed)))
+            .collect()
+    }
+
     /// Opt in before starting the owner of one project. The probe shares
     /// the first immutable graph of each phase until take_cells releases it.
     pub fn with_cells() -> Self {
@@ -221,14 +335,24 @@ impl WorkCounters {
     pub fn enter(&self) -> impl Drop {
         struct Restore {
             previous: Option<WorkCounters>,
+            phase: Option<Phase>,
             _thread: std::marker::PhantomData<*const ()>,
         }
         impl Drop for Restore {
             fn drop(&mut self) {
+                TIMING.set(self.previous.as_ref().is_some_and(|work| work.timings.is_some()));
                 WORK_COUNTERS.with(|current| *current.borrow_mut() = self.previous.take());
+                if self.phase.is_some() {
+                    switch_phase(self.phase);
+                }
             }
         }
         Restore {
+            phase: if TIMING.replace(self.timings.is_some()) {
+                switch_phase(None)
+            } else {
+                None
+            },
             previous: WORK_COUNTERS.with(|current| current.replace(Some(self.clone()))),
             _thread: std::marker::PhantomData,
         }
@@ -399,6 +523,46 @@ fn spend(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase_time_is_exclusive_and_drained_even_after_an_error() {
+        let work = WorkCounters::default().with_timings();
+        let _scope = work.enter();
+        let outer = Phase::Demand.enter();
+        let start = ACTIVE.get().unwrap().1;
+        let failure = || -> Result<(), crate::CoreError> {
+            let _inner = Phase::Evaluation.enter();
+            assert!(matches!(ACTIVE.get(), Some((Phase::Evaluation, _))));
+            assert!(Phase::Evaluation.enter().is_none());
+            with_test_plan_budget(0, || planning_charge(1))
+        };
+        assert!(failure().is_err());
+        let (phase, resumed) = ACTIVE.get().unwrap();
+        assert!(phase == Phase::Demand);
+        drop(outer);
+        let end = Instant::now();
+        assert!(ACTIVE.get().is_none());
+        let ns = work.clone().take_timings();
+        assert_eq!(ns.len(), PHASE_COUNT);
+        assert!(ns["evaluation"] <= (resumed - start).as_nanos() as u64);
+        assert!(ns["evaluation"] + ns["demand"] <= (end - start).as_nanos() as u64);
+        assert!(work.take_timings().values().all(|&n| n == 0));
+    }
+
+    #[test]
+    fn timing_is_opt_in_and_restored_across_counter_scopes() {
+        let work = WorkCounters::default().with_timings();
+        let _scope = work.enter();
+        let _outer = Phase::Translation.enter();
+        {
+            let plain = WorkCounters::default();
+            let _scope = plain.enter();
+            assert!(ACTIVE.get().is_none());
+            assert!(Phase::Proof.enter().is_none());
+            assert!(plain.take_timings().is_empty());
+        }
+        assert!(matches!(ACTIVE.get(), Some((Phase::Translation, _))));
+    }
 
     #[test]
     fn translation_owns_its_proof_work_and_preserves_the_declaration_allowance() {

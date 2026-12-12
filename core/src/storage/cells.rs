@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 mod index;
 pub(crate) use index::RevisionIndex;
+pub(super) mod manifest;
 mod name_key;
 mod names;
 pub use name_key::{NameKey, NameNamespace, ProjectName};
@@ -115,6 +116,15 @@ pub struct Formula {
     pub(crate) inputs: Vec<Input>,
 }
 impl Formula {
+    /// An already selected metric applied to the receiver. The lookup
+    /// that selected it keeps its own scope and name subscriptions.
+    pub(crate) fn application(receiver: CellId, metric: CellId) -> Self {
+        Self {
+            operation: operation::Operation::Member(Default::default()),
+            inputs: vec![Input::Cell(receiver), Input::Cell(metric)],
+        }
+    }
+
     pub(crate) fn id(&self) -> Result<CellId> {
         Ok(CellId::digest(&canonical_key(&(
             &self.operation,
@@ -139,7 +149,10 @@ pub(crate) struct Cell {
     pub static_test: OnceLock<crate::semantic_plan::evaluation::PredicateProof>,
     pub set_premises: OnceLock<Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
     pub population_identity: OnceLock<CellId>,
-    pub stored_key: OnceLock<CellId>,
+    pub stored_key: OnceLock<Option<Arc<CellId>>>,
+    pub metric_behind: OnceLock<Option<Arc<CellId>>>,
+    pub stage_depth: OnceLock<crate::semantic_plan::values::StageDepth>,
+    pub scalar_access: OnceLock<crate::semantic_plan::values::ScalarAccess>,
 }
 
 impl Cell {
@@ -159,6 +172,9 @@ impl Cell {
             set_premises: OnceLock::new(),
             population_identity: OnceLock::new(),
             stored_key: OnceLock::new(),
+            metric_behind: OnceLock::new(),
+            stage_depth: OnceLock::new(),
+            scalar_access: OnceLock::new(),
         })
     }
 }
@@ -257,9 +273,19 @@ impl ReadCells for CellReader<'_> {
     }
 }
 
+pub(crate) type LocalCells = std::collections::BTreeMap<CellId, Arc<Cell>>;
+
 pub(crate) struct CellOverlay<'a> {
     pub store: &'a Store,
-    pub local: &'a std::collections::BTreeMap<CellId, Arc<Cell>>,
+    pub local: &'a LocalCells,
+}
+
+impl CellOverlay<'_> {
+    /// An optional synthesized formula need not be present. Ordinary graph
+    /// edges must use ReadCells::cell, which reports a missing dependency.
+    pub(crate) fn get(&self, id: &CellId) -> Option<Arc<Cell>> {
+        self.local.get(id).cloned().or_else(|| self.store.cell(id))
+    }
 }
 
 impl ReadCells for CellOverlay<'_> {
@@ -267,10 +293,7 @@ impl ReadCells for CellOverlay<'_> {
         Some(self.store.sdk_types().clone())
     }
     fn cell(&mut self, id: &CellId) -> Result<Arc<Cell>> {
-        self.local
-            .get(id)
-            .cloned()
-            .map_or_else(|| self.store.require_cell(id), Ok)
+        self.get(id).ok_or_else(|| missing_result(id))
     }
 }
 
@@ -280,6 +303,43 @@ impl Store {
     pub(crate) fn fetch(&self) -> CellReader<'_> {
         CellReader(Some(self))
     }
+
+    /// Resolve a request formula in the immutable graph before extending its
+    /// local overlay. Only ordinary inputs are valid here. CASE substitutions
+    /// under assumptions can change the meaning of an input and stay separate.
+    pub(crate) fn temporary_cell(
+        &self,
+        evaluator: &mut crate::semantic_plan::evaluation::Evaluator,
+        local: &mut LocalCells,
+        formula: Formula,
+    ) -> Result<(CellId, Arc<Cell>)> {
+        use crate::interrupt::{count_work, WorkKind};
+        let id = formula.id()?;
+        if let Some(cell) = self.cell(&id) {
+            crate::interrupt::check()?;
+            count_work(WorkKind::TemporaryStoredHits);
+            return Ok((id, cell));
+        }
+        if let Some(cell) = local.get(&id) {
+            crate::interrupt::check()?;
+            count_work(WorkKind::TemporaryLocalHits);
+            return Ok((id, cell.clone()));
+        }
+        if self.publication.is_some() {
+            if let Some(cell) = self.plans.root(self.sdk_types().identity(), id) {
+                crate::interrupt::check()?;
+                count_work(WorkKind::TemporaryRetainedHits);
+                local.insert(id, cell.clone());
+                return Ok((id, cell));
+            }
+        }
+        let result = evaluator.evaluate(&formula, CellOverlay { store: self, local })?;
+        count_work(WorkKind::TemporaryEvaluations);
+        let cell = Cell::new(formula, result);
+        local.insert(id, cell.clone());
+        Ok((id, cell))
+    }
+
     /// Publish one complete immutable vertex and register its forward inputs.
     pub(crate) fn save_cell(&self, formula: Formula, result: CellResult) -> Result<CellId> {
         let id = formula.id()?;

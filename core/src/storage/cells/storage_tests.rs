@@ -760,3 +760,191 @@ fn file_scope_is_one_canonical_row_and_keeps_name_subscriptions_on_reopen() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Result<()> {
+    use crate::semantic_plan::{
+        identity::BuiltinKind,
+        values::{Completed, SetPlan, Source, StaticType, Value},
+        Type,
+    };
+    use crate::storage::bindings::{BindingCell, Contract, Recovery, Representation, Storage};
+
+    let db = Store::memory()?;
+    let origin = NameOwner::from_module("fixture");
+    let dtype = Type::builtin(BuiltinKind::Number);
+    let population = Source::Nominal {
+        domain: dtype.clone(),
+    }
+    .population_key()?;
+    let capture = |reader: &Store| -> Result<_> {
+        let (choice, manifest) =
+            Manifest::capture(reader, || reader.selected_recovery(&population))?;
+        Ok((choice.map(|(key, _)| key), manifest.unwrap()))
+    };
+    let publish = || -> Result<_> {
+        db.commit()?;
+        db.begin()?;
+        Store::reader(&db.published()?)
+    };
+    let before = publish()?;
+    let (choice, empty) = capture(&before)?;
+    assert_eq!(choice, None);
+    assert!(empty.weight() > 0);
+    assert!(!empty.valid(&db)?);
+    let target = db.save_cell(
+        Formula {
+            operation: operation::Operation::fixture("target".into(), operation::Datum::Null),
+            inputs: Vec::new(),
+        },
+        Completed::new(
+            Value::Set {
+                plan: SetPlan::Static(dtype.clone()),
+                source: None,
+            },
+            StaticType::Set(dtype),
+        )?,
+    )?;
+    let recovery = |key: &str, table: &str| -> Result<()> {
+        let slot = db.physical_input(key, "target", target, origin.clone())?;
+        db.stage_physical_binding(
+            key,
+            target,
+            Contract::Recovery(Recovery {
+                target: slot.clone(),
+                target_selection: slot,
+                target_view: Default::default(),
+                identity: "id".into(),
+                fact_value: vec![],
+                reads: vec![],
+                parts: vec![],
+                discriminator: None,
+                sources: BTreeMap::from([(table.into(), table.into())]),
+                tables: vec![],
+                lookups: vec![],
+                stored: vec![],
+            }),
+            origin.clone(),
+            None,
+        )
+    };
+    let table = |key: &str, physical: &str| -> Result<()> {
+        let slot = db.physical_input(key, "domain", target, origin.clone())?;
+        db.stage_physical_binding(
+            key,
+            target,
+            Contract::Representation(Representation {
+                domain: slot.clone(),
+                selection: slot,
+                row: None,
+                slots: None,
+                optional: false,
+                scope: Default::default(),
+                storage: Storage::Table {
+                    database: "db".into(),
+                    table: physical.into(),
+                    key: None,
+                },
+                name: key.into(),
+                unused: vec![],
+                row_inverse: vec![],
+            }),
+            origin.clone(),
+            None,
+        )
+    };
+    table("selected", "a")?;
+    recovery("first", "selected")?;
+    let first = publish()?;
+    assert!(!empty.valid(&first)?);
+    assert!(empty.valid(&before)?);
+    let (choice, single) = capture(&first)?;
+    assert_eq!(choice.as_deref(), Some("first"));
+
+    table("alternative", "b")?;
+    recovery("second", "alternative")?;
+    let second = publish()?;
+    assert!(!single.valid(&second)?);
+    let (choice, both) = capture(&second)?;
+    assert_eq!(choice.as_deref(), Some("first"));
+
+    table("alternative-unrelated", "c")?;
+    let unrelated = publish()?;
+    assert!(both.valid(&unrelated)?);
+    let (_, by_key) = Manifest::capture(&unrelated, || {
+        unrelated.checked_physical_binding("alternative")
+    })?;
+    let (_, selected) = Manifest::capture(&unrelated, || {
+        unrelated.checked_physical_binding("selected")
+    })?;
+    table("alternative", "new_b")?;
+    let changed = publish()?;
+    assert!(!both.valid(&changed)?);
+    assert!(!by_key.unwrap().valid(&changed)?);
+    assert!(selected.unwrap().valid(&changed)?);
+    let (_, after) = capture(&changed)?;
+    db.physical_input("alternative", "domain", literal(&db, 10), origin.clone())?;
+    let rebound = publish()?;
+    assert!(!after.valid(&rebound)?);
+    assert!(after.valid(&changed)?);
+
+    let input = BindingCell::named("selected", "domain");
+    let (_, exact) = Manifest::capture(&rebound, || input.cell(&rebound))?;
+    db.physical_input("selected", "domain", literal(&db, 11), origin)?;
+    let next = publish()?;
+    assert!(!exact.unwrap().valid(&next)?);
+    Ok(())
+}
+
+#[test]
+fn manifest_discards_failed_work_and_checks_budget() -> Result<()> {
+    use crate::interrupt::with_test_plan_budget;
+    let db = Store::memory()?;
+    db.commit()?;
+    let reader = Store::reader(&db.published()?)?;
+    assert!(Manifest::capture(&reader, || -> Result<()> {
+        reader.selected_recovery("missing")?;
+        Err("failed plan".into())
+    })
+    .is_err());
+    let compile = || Manifest::capture(&reader, || reader.selected_recovery("missing"));
+    assert!(with_test_plan_budget(0, compile).is_err());
+    with_test_plan_budget(1, || -> Result<()> {
+        let (choice, manifest) = compile()?;
+        assert!(choice.is_none());
+        assert!(manifest.is_none());
+        crate::interrupt::planning_charge(1)
+    })?;
+    let manifest = compile()?.1.unwrap();
+    // Same publication needs no index walk. A fresh publication must
+    // validate even if all its inputs happen to be unchanged.
+    assert!(with_test_plan_budget(0, || manifest.valid(&reader))?);
+    let second = db.published()?;
+    let next = Store::reader(&second)?;
+    assert!(with_test_plan_budget(0, || manifest.valid(&next)).is_err());
+    assert!(!with_test_plan_budget(1, || manifest.valid(&next))?);
+    assert!(manifest.valid(&next)?);
+    let same = Store::reader(&second)?;
+    assert!(with_test_plan_budget(0, || manifest.valid(&same))?);
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::interrupt::install(flag.clone());
+    let cancelled = manifest.valid(&same);
+    flag.store(false, std::sync::atomic::Ordering::Release);
+    assert!(matches!(cancelled, Err(crate::CoreError::Limit(_))));
+    // Type classification can read the SDK directly through ReadCells,
+    // without going through a table or an exact name.
+    let mut changed = db.published()?;
+    changed.index.sdk_types.insert(
+        "Number".into(),
+        crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Bool),
+    );
+    let other = Store::reader(&changed)?;
+    assert!(!manifest.valid(&other)?);
+    // Rejection cannot replace the last successful token. A reader of
+    // the original snapshot can still validate against the same manifest.
+    assert!(with_test_plan_budget(0, || manifest.valid(&next))?);
+    assert!(manifest.valid(&reader)?);
+    assert!(with_test_plan_budget(0, || manifest.valid(&reader))?);
+    assert!(!manifest.valid(&other)?);
+    Ok(())
+}

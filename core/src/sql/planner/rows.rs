@@ -497,15 +497,13 @@ impl Planner<'_> {
         let alias = self.alias("q");
         rows.origin = None;
         rows.access = super::scope::Access::Alias(alias.clone());
-        let rename = |value: &mut Sql| {
-            value.map_columns(&|column| {
+        scope.conditions.iter_mut()
+            .chain(scope.first_fallible_filter.iter_mut())
+            .chain(scope.read_conditions.iter_mut())
+            .chain(scope.local_read_conditions.iter_mut())
+            .for_each(Sql::column_mapper(|column| {
                 (column.relation == old).then(|| column.at(&alias, &column.name))
-            })
-        };
-        scope.conditions.iter_mut().for_each(rename);
-        scope.first_fallible_filter.iter_mut().for_each(rename);
-        scope.read_conditions.iter_mut().for_each(rename);
-        scope.local_read_conditions.iter_mut().for_each(rename);
+            }));
         scope.rows = self.add_rows(rows);
         scope
     }
@@ -1491,10 +1489,11 @@ impl Planner<'_> {
         };
         let raw = crate::sql::table_alias(table);
         let mut predicates = base;
+        let mut rename = Sql::column_mapper(|column| {
+            (column.relation == alias).then(|| column.at(&raw, &column.name))
+        });
         for mut predicate in pushed {
-            predicate.map_columns(&|column| {
-                (column.relation == alias).then(|| column.at(&raw, &column.name))
-            });
+            rename(&mut predicate);
             if !predicates.contains(&predicate) {
                 predicates.push(predicate);
             }
@@ -1668,11 +1667,9 @@ impl Reads {
                             .filter(|term| !common.contains(term))
                             .cloned()
                             .collect::<Vec<_>>();
-                        for term in &mut residual {
-                            term.map_columns(&|column| {
-                                (column.relation == raw).then(|| column.at(alias, &column.name))
-                            });
-                        }
+                        residual.iter_mut().for_each(Sql::column_mapper(|column| {
+                            (column.relation == raw).then(|| column.at(alias, &column.name))
+                        }));
                         let mut select = Select::new(forwarded.clone());
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));

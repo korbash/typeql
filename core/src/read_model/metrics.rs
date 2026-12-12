@@ -260,10 +260,7 @@ pub(crate) fn metric_ambiguity(
 struct Reader<'a> {
     store: &'a Store,
     evaluator: crate::semantic_plan::evaluation::Evaluator,
-    views: std::collections::BTreeMap<
-        crate::storage::CellId,
-        std::sync::Arc<crate::storage::GraphCell>,
-    >,
+    views: crate::storage::LocalCells,
     path: &'a str,
 }
 impl Reader<'_> {
@@ -287,19 +284,8 @@ impl Reader<'_> {
         &mut self,
         formula: crate::storage::CellFormula,
     ) -> Result<crate::storage::CellId, CoreError> {
-        let store = self.store;
-        let views = &self.views;
-        let completed = self.evaluator.evaluate(
-            &formula,
-            crate::storage::CellOverlay {
-                store,
-                local: views,
-            },
-        )?;
-        let cell = formula.id()?;
-        self.views
-            .insert(cell, crate::storage::GraphCell::new(formula, completed));
-        Ok(cell)
+        let (id, _) = self.store.temporary_cell(&mut self.evaluator, &mut self.views, formula)?;
+        Ok(id)
     }
     fn scope(
         &mut self,

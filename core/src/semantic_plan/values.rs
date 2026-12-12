@@ -90,7 +90,7 @@ pub(crate) enum StaticType {
 /// Largest result type, in nodes written out as a tree.
 pub(crate) const MAX_TYPE_NODES: usize = 1 << 16;
 impl StaticType {
-    fn tree_size(&self) -> usize {
+    pub(crate) fn tree_size(&self) -> usize {
         match self {
             Self::Metric(metric) => metric.domain.tree_size().saturating_add(metric.result.tree_size()),
             Self::Set(dtype) | Self::Literal(dtype) => dtype.tree_size(),
@@ -351,71 +351,298 @@ fn metric_link(
 /// A property can be read on a filter of its declaration population.
 /// This lookup does not prove that the two expressions are interchangeable.
 pub(crate) fn metric_behind(start: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
-    let mut current = start;
-    let mut seen = std::collections::HashSet::new();
-    while seen.insert(current) {
-        crate::interrupt::check()?;
-        let cell = fetch.source_cell(&current)?;
-        let Some((inner, facts)) = metric_link(&cell, fetch)? else { break };
-        if let Some(facts) = facts {
-            let selected = fetch.source_cell(&inner)?;
-            if !matches!(selected.result.value, Value::Metric(_)) {
-                break;
-            }
-            let Some(target) = cell_source(&selected, fetch)? else { break };
-            if !facts.filters_from(&target)? {
-                break;
-            }
-        }
-        current = inner;
-    }
-    Ok(current)
+    MetricOrigin::Property.find(start, fetch)
 }
 
 /// Stored formula identity requires the exact population on both sides
 /// of each link. A publication restricted to Bot may be Null on User
 /// even if its body is total. No table or planning context enters the key.
 pub(crate) fn stored_key(start: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
-    crate::interrupt::charge(0)?;
-    let mut current = start;
-    let mut cell = fetch.source_cell(&current)?;
-    let mut seen = std::collections::HashSet::new();
-    let mut path = Vec::new();
-    let key = loop {
-        if let Some(key) = cell.stored_key.get() {
-            break *key;
+    MetricOrigin::Stored.find(start, fetch)
+}
+
+#[derive(Clone, Copy)]
+enum MetricOrigin {
+    Property,
+    Stored,
+}
+
+impl MetricOrigin {
+    fn slot(self, cell: &GraphCell) -> &std::sync::OnceLock<Option<std::sync::Arc<CellId>>> {
+        match self {
+            Self::Property => &cell.metric_behind,
+            Self::Stored => &cell.stored_key,
         }
-        crate::interrupt::check()?;
-        if !seen.insert(current) {
-            return Err(crate::CoreError::Internal("cycle in stored formula inputs".into()));
-        }
-        if !matches!(cell.result.value, Value::Metric(_)) {
-            return Ok(current);
-        }
-        path.push(cell.clone());
-        let Some((inner, facts)) = metric_link(&cell, fetch)? else { break current };
-        let Some(own) = cell_source(&cell, fetch)? else { break current };
-        if facts.is_some_and(|facts| facts.id() != own.id()) {
-            break current;
-        }
-        let next = fetch.source_cell(&inner)?;
-        if !matches!(next.result.value, Value::Metric(_)) {
-            break current;
-        }
-        let Some(target) = cell_source(&next, fetch)? else { break current };
-        if target.id() != own.id() {
-            break current;
-        }
-        current = inner;
-        cell = next;
-    };
-    // Only fully proved paths populate the slots. An overlay owns its
-    // synthetic cells, so their slots have the same lifetime as the overlay.
-    crate::interrupt::charge(0)?;
-    for cell in path {
-        let _ = cell.stored_key.set(key);
     }
-    Ok(key)
+
+    fn find(self, mut id: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+        crate::interrupt::charge(0)?;
+        let mut cell = fetch.source_cell(&id)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut path = Vec::new();
+        let known = loop {
+            if let Some(target) = self.slot(&cell).get() {
+                if path.is_empty() {
+                    return Ok(target.as_deref().copied().unwrap_or(id));
+                }
+                break target.as_ref();
+            }
+            crate::interrupt::check()?;
+            if !matches!(cell.result.value, Value::Metric(_)) {
+                break None;
+            }
+            if matches!(self, Self::Property) {
+                crate::interrupt::count_work(crate::interrupt::WorkKind::MetricOrigins);
+            }
+            let Some((inner, facts)) = metric_link(&cell, fetch)? else { break None };
+            if !seen.insert(id) {
+                return Err(crate::CoreError::Internal("cycle in metric origins".into()));
+            }
+            let next = fetch.source_cell(&inner)?;
+            match self {
+                Self::Property => {
+                    if let Some(facts) = facts {
+                        if !matches!(next.result.value, Value::Metric(_)) {
+                            break None;
+                        }
+                        let Some(target) = cell_source(&next, fetch)? else { break None };
+                        if !facts.filters_from(&target)? {
+                            break None;
+                        }
+                    }
+                }
+                Self::Stored => {
+                    if !matches!(next.result.value, Value::Metric(_)) {
+                        break None;
+                    }
+                    let Some(own) = cell_source(&cell, fetch)? else { break None };
+                    if facts.is_some_and(|facts| facts.id() != own.id()) {
+                        break None;
+                    }
+                    let Some(target) = cell_source(&next, fetch)? else { break None };
+                    if target.id() != own.id() {
+                        break None;
+                    }
+                }
+            }
+            path.push(cell);
+            id = inner;
+            cell = next;
+        };
+        // None means the cell is its own origin. Terminal reads need no
+        // allocation. All links share one ID without owning any graph cells.
+        crate::interrupt::charge(0)?;
+        if self.slot(&cell).get().is_none() {
+            let _ = self.slot(&cell).set(None);
+        }
+        let result = known.map_or(id, |key| **key);
+        if !path.is_empty() {
+            let target = known.cloned().unwrap_or_else(|| std::sync::Arc::new(id));
+            for link in path {
+                let _ = self.slot(&link).set(Some(target.clone()));
+            }
+        }
+        Ok(result)
+    }
+}
+
+/// Dependencies of a completed value, interpreted independently of any
+/// reader's assumptions. A property selects its own inputs and combines
+/// their answers. No slot is locked while reading another cell.
+pub(crate) trait ValueProperty: Clone {
+    fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self>;
+    fn inputs(value: &Value, pending: &mut Vec<CellId>) -> Result<Self>;
+    fn combine(&mut self, input: Self);
+    fn finish(self, value: &Completed) -> Result<Self>;
+    fn complete(&self) -> bool { false }
+
+    fn derive(root: &CellId, fetch: &mut dyn ReadCells) -> Result<Self> {
+        let mut id = *root;
+        let mut active = std::collections::HashSet::new();
+        let mut pending = Vec::new();
+        struct Frame<T> {
+            id: CellId,
+            cell: std::sync::Arc<GraphCell>,
+            base: usize,
+            partial: T,
+        }
+        let mut path = Vec::<Frame<Self>>::new();
+        loop {
+            crate::interrupt::charge(0)?;
+            let cell = fetch.source_cell(&id)?;
+            if let Some(known) = Self::slot(&cell).get() {
+                if let Some(parent) = path.last_mut() {
+                    parent.partial.combine(known.clone());
+                } else {
+                    return Ok(known.clone());
+                }
+            } else {
+                crate::interrupt::check()?;
+                if !active.insert(id) {
+                    return Err(crate::CoreError::Internal("cycle in immutable value inputs".into()));
+                }
+                let base = pending.len();
+                let partial = Self::inputs(&cell.result.value, &mut pending)?;
+                path.push(Frame { id, cell, base, partial });
+            }
+            // Finish all frames whose direct inputs have now been consumed.
+            while let Some(Frame { base, partial, .. }) = path.last() {
+                if partial.complete() {
+                    pending.truncate(*base);
+                }
+                if pending.len() > *base {
+                    break;
+                }
+                let Frame { id: done, cell, partial, .. } = path.pop().unwrap();
+                let answer = partial.finish(&cell.result)?;
+                crate::interrupt::charge(0)?;
+                let _ = Self::slot(&cell).set(answer.clone());
+                active.remove(&done);
+                let Some(parent) = path.last_mut() else { return Ok(answer) };
+                parent.partial.combine(answer);
+            }
+            id = pending.pop().expect("unvisited input");
+        }
+    }
+}
+
+/// Maximum number of aggregate/window operations on an input path.
+/// Follow the completed value's actual dependencies, not all formula edges
+/// (which include name resolution). Physical stage placement remains local.
+#[derive(Clone, Copy)]
+pub(crate) struct StageDepth(pub u32);
+
+impl ValueProperty for StageDepth {
+    fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
+        &cell.stage_depth
+    }
+
+    fn inputs(value: &Value, pending: &mut Vec<CellId>) -> Result<Self> {
+        value.visit_inputs(&mut |input| {
+            pending.push(*input);
+            Ok(())
+        })?;
+        Ok(Self(0))
+    }
+
+    fn combine(&mut self, input: Self) {
+        self.0 = self.0.max(input.0);
+    }
+
+    fn finish(self, value: &Completed) -> Result<Self> {
+        let expression = match &value.value {
+            Value::Metric(plan) => Some(&plan.expression),
+            Value::Literal { expression } => Some(expression),
+            _ => None,
+        };
+        let stage = matches!(expression, Some(Expr::Node(node)) if matches!(node.kind,
+            ExpressionKind::Aggregate { .. } | ExpressionKind::Window { .. }));
+        crate::interrupt::count_work(crate::interrupt::WorkKind::StageDepths);
+        Ok(Self(self.0 + u32::from(stage)))
+    }
+}
+
+/// Which input a pointwise scalar can observe. The choice of actual
+/// rows, including missing records and branch guards, is query-local.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ScalarAccess {
+    Constant,
+    Read(std::sync::Arc<str>),
+    Context,
+}
+
+impl ScalarAccess {
+    fn expression(expression: &Expr, pending: &mut Vec<CellId>) -> Result<Self> {
+        use ExpressionKind::*;
+        match expression {
+            Expr::Input(id) => {
+                pending.push(*id);
+                Ok(Self::Constant)
+            }
+            Expr::Node(node) => match &node.kind {
+                Literal { .. } | Null {} | Unit {} => Ok(Self::Constant),
+                Field { plan: plan @ Source::Read { .. }, name }
+                    if name != crate::model::FACT_IDENTITY =>
+                {
+                    Ok(Self::Read(plan.population_key()?.into()))
+                }
+                Binary { left, right, .. } | Compare { left, right, .. }
+                | Boolean { left, right, .. } => {
+                    let mut access = Self::expression(left, pending)?;
+                    if access != Self::Context {
+                        access.combine(Self::expression(right, pending)?);
+                    }
+                    Ok(access)
+                }
+                Unary { operand, .. } | NullCheck { value: operand } => Self::expression(operand, pending),
+                Call { arguments, .. } | Coalesce { arguments } => {
+                    let mut access = Self::Constant;
+                    for argument in arguments {
+                        access.combine(Self::expression(argument, pending)?);
+                        if access == Self::Context {
+                            break;
+                        }
+                    }
+                    Ok(access)
+                }
+                _ => Ok(Self::Context),
+            },
+            _ => Ok(Self::Context),
+        }
+    }
+}
+
+impl ValueProperty for ScalarAccess {
+    fn slot(cell: &GraphCell) -> &std::sync::OnceLock<Self> {
+        &cell.scalar_access
+    }
+
+    fn inputs(value: &Value, pending: &mut Vec<CellId>) -> Result<Self> {
+        let expression = match value {
+            Value::Metric(plan) if !matches!(plan.source, Source::Group { .. }) => &plan.expression,
+            Value::Literal { expression } => expression,
+            _ => return Ok(Self::Context),
+        };
+        let base = pending.len();
+        let access = Self::expression(expression, pending)?;
+        if access == Self::Context {
+            pending.truncate(base);
+        } else {
+            pending[base..].reverse();
+        }
+        Ok(access)
+    }
+
+    fn combine(&mut self, input: Self) {
+        match (&*self, input) {
+            (Self::Constant, value) => *self = value,
+            (_, Self::Constant) => (),
+            (Self::Read(left), Self::Read(right)) if *left == right => (),
+            _ => *self = Self::Context,
+        }
+    }
+
+    fn complete(&self) -> bool {
+        *self == Self::Context
+    }
+
+    fn finish(self, value: &Completed) -> Result<Self> {
+        use crate::storage_kind::StorageKind;
+        crate::interrupt::count_work(crate::interrupt::WorkKind::CellAccesses);
+        if matches!(self, Self::Read(_)) {
+            let StaticType::Metric(dtype) = &value.r#type else { return Ok(Self::Context) };
+            if matches!(dtype.result, Type::Absent) {
+                return Ok(Self::Context);
+            }
+            // A uniform scalar kind is required at every step. A variant
+            // may observe the part selected by the current reader.
+            let (_, kind) = dtype.result.scalar_storage()?;
+            if matches!(kind, StorageKind::Any | StorageKind::Unknown | StorageKind::Record) {
+                return Ok(Self::Context);
+            }
+        }
+        Ok(self)
+    }
 }
 
 pub(crate) fn population_of(value: Value) -> Option<Source> {
@@ -549,6 +776,98 @@ mod tests {
         assert_eq!(key("read", &mut fetch)?, id("read"));
         assert_eq!(metric_behind(id("read"), &mut fetch)?, id("body"));
         assert_eq!(key("relation", &mut fetch)?, id("relation"));
+        Ok(())
+    }
+
+    #[test]
+    fn properties_follow_original_inputs_and_retry_after_failed_reads() -> Result<()> {
+        use crate::storage::{CellOverlay, Store};
+        use crate::interrupt::{with_test_plan_budget, WorkCounters, WorkKind};
+        use std::sync::Arc;
+        let id = CellId::fixture;
+        let store = Store::memory()?;
+        let domain = scalar_type("User");
+        let dtype = StaticType::Metric(MetricType {
+            domain: domain.clone(), result: scalar_type("Number"),
+        });
+        let cell = |name: &str, inputs: &[&str], expression, dtype| {
+            let formula = formula(name, inputs);
+            let result = Completed::new(metric(Source::Unit, expression), dtype)?;
+            result.validate_inputs(&formula)?;
+            Ok::<_, crate::CoreError>(GraphCell::new(formula, result))
+        };
+        let alias = cell("alias", &["input"], Expr::Input(id("input")), dtype.clone())?;
+        let mut cells = BTreeMap::from([(id("alias"), alias.clone())]);
+        let derive = |cells: &BTreeMap<CellId, Arc<GraphCell>>| {
+            let mut fetch = CellOverlay { store: &store, local: cells };
+            [
+                metric_behind(id("alias"), &mut fetch).map(drop),
+                StageDepth::derive(&id("alias"), &mut fetch).map(drop),
+                ScalarAccess::derive(&id("alias"), &mut fetch).map(drop),
+            ]
+        };
+        let empty = || {
+            assert!(alias.metric_behind.get().is_none());
+            assert!(alias.stage_depth.get().is_none());
+            assert!(alias.scalar_access.get().is_none());
+        };
+        assert!(derive(&cells).iter().all(Result::is_err));
+        empty();
+        cells.insert(id("input"), cell("back", &["alias"], Expr::Input(id("alias")), dtype.clone())?);
+        assert!(derive(&cells).iter().all(|result| matches!(result, Err(crate::CoreError::Internal(_)))));
+        empty();
+
+        let field = Expr::Node(Box::new(Expression {
+            meta: Metadata::default(),
+            kind: ExpressionKind::Field { plan: Source::Read { binding: "events".into() }, name: "cost".into() },
+        }));
+        let original = cell("field", &[], field.clone(), dtype.clone())?;
+        cells.insert(id("input"), original.clone());
+        assert!(with_test_plan_budget(1, || derive(&cells)).iter().all(Result::is_err));
+        empty();
+        // An evaluator narrowing types for one branch must not change the
+        // scalar classification of a shared dependency.
+        struct Narrowed<'a> {
+            base: CellOverlay<'a>,
+            narrowed: Arc<GraphCell>,
+        }
+        impl ReadCells for Narrowed<'_> {
+            fn cell(&mut self, _: &CellId) -> Result<Arc<GraphCell>> {
+                Ok(self.narrowed.clone())
+            }
+            fn source_cell(&mut self, id: &CellId) -> Result<Arc<GraphCell>> {
+                self.base.cell(id)
+            }
+        }
+        let narrowed = cell("field", &[], field, StaticType::Metric(MetricType {
+            domain: domain.clone(), result: domain,
+        }))?;
+        let mut fetch = Narrowed {
+            base: CellOverlay { store: &store, local: &cells },
+            narrowed: narrowed.clone(),
+        };
+        let work = WorkCounters::default();
+        let _guard = work.enter();
+        assert_eq!(metric_behind(id("alias"), &mut fetch)?, id("input"));
+        assert_eq!(StageDepth::derive(&id("alias"), &mut fetch)?.0, 0);
+        assert!(matches!(ScalarAccess::derive(&id("alias"), &mut fetch)?, ScalarAccess::Read(_)));
+        assert!(narrowed.scalar_access.get().is_none());
+        assert!(original.scalar_access.get().is_some());
+        assert!(with_test_plan_budget(0, || derive(&cells)).iter().all(Result::is_ok));
+        for kind in [WorkKind::StageDepths, WorkKind::MetricOrigins, WorkKind::CellAccesses] {
+            assert_eq!(work.count(kind), 2);
+        }
+        // The same expression with a variant type requires all row context.
+        let variant = BTreeMap::from([(id("variant"), narrowed)]);
+        let mut variant = CellOverlay { store: &store, local: &variant };
+        assert!(matches!(ScalarAccess::derive(&id("variant"), &mut variant)?, ScalarAccess::Context));
+
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::interrupt::install(flag.clone());
+        let cancelled = derive(&cells);
+        flag.store(false, std::sync::atomic::Ordering::Release);
+        assert!(cancelled.iter().all(|result| matches!(result,
+            Err(crate::CoreError::Limit(message)) if message == crate::interrupt::CANCELLED)));
         Ok(())
     }
 

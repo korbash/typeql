@@ -263,7 +263,7 @@ pub struct RejectedTables {
 }
 
 /// The output schema after all display conversions and set operations.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ResultColumn {
     pub name: String,
     #[serde(rename = "type")]

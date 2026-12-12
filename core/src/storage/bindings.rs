@@ -859,6 +859,20 @@ pub(crate) struct PhysicalBinding {
     pub factory: bool,
     pub contract: Contract,
 }
+
+/// Keep the content identity with the row in the persistent revision index.
+/// The same root cell can be rebound to a different physical table.
+pub(super) struct IndexedBinding {
+    pub(super) binding: PhysicalBinding,
+    pub(super) digest: [u8; 32],
+}
+
+impl IndexedBinding {
+    fn new(binding: PhysicalBinding, bytes: &[u8]) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self { binding, digest: Sha256::digest(bytes).into() })
+    }
+}
+
 /// The technical label of the slot of a full binding `t[expression] =
 /// formula`: it names the slot in the representation, never a physical
 /// column, and decides no semantics (the name pass gives readable names).
@@ -1046,7 +1060,8 @@ impl Store {
                 .map_err(storage_error)?
                 .map(|row| {
                     let (key, value) = row.map_err(storage_error)?;
-                    Ok((key.value().to_owned(), decode(value.value())?))
+                    let row = IndexedBinding::new(decode(value.value())?, value.value());
+                    Ok((key.value().to_owned(), row))
                 })
                 .collect()
         })?;
@@ -1055,10 +1070,18 @@ impl Store {
     }
 
     pub(crate) fn physical_binding(&self, key: &str) -> Result<Option<PhysicalBinding>> {
+        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
+            reads.binding(key);
+        }
         if let Some(binding) = self.draft_physical_binding(key) {
             return Ok(binding);
         }
-        Ok(self.revision_index.borrow().physical.get(key).cloned())
+        Ok(self
+            .revision_index
+            .borrow()
+            .physical
+            .get(key)
+            .map(|row| row.binding.clone()))
     }
     pub(crate) fn published_bindings(
         &self,
@@ -1099,7 +1122,7 @@ impl Store {
             .borrow()
             .physical
             .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .map(|(key, row)| (key.clone(), row.binding.clone()))
             .collect())
     }
     pub(crate) fn physical_input(
@@ -1146,7 +1169,7 @@ impl Store {
         self.revision_index
             .borrow_mut()
             .physical
-            .insert(key.to_owned(), value.clone());
+            .insert(key.to_owned(), IndexedBinding::new(value.clone(), &bytes));
         Ok(())
     }
     pub(in crate::storage) fn physical_remove(&self, key: &str) -> Result<()> {

@@ -4,10 +4,10 @@
 use std::sync::Arc;
 use super::{scope::RowsId, Planner, Result};
 use crate::formula::ExpressionKind;
+use crate::semantic_plan::evaluation::Refinement;
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
 use crate::storage::{CellFormula, CellId};
-pub(super) use crate::semantic_plan::evaluation::{BranchType, PredicateBound};
 
 /// A fixed scalar carrier can represent an open range after literal exclusions.
 /// A variant or a value proof still needs the exact logical range.
@@ -25,12 +25,12 @@ impl Planner<'_> {
         if self.rows(rows).premises.contains(predicate, accepted) {
             return Ok(rows);
         }
-        let proof = self.evaluator.predicate_proof(predicate, &mut self.fetch)?;
-        let Some((term, bound)) = proof.restriction(accepted)? else {
-            return Ok(rows);
-        };
         let mut premises = self.rows(rows).premises.clone();
-        premises.insert(predicate, accepted, term, bound)?;
+        let implication = self.evaluator.assume_predicate(
+            predicate, accepted, premises.facts_mut(), &mut self.fetch, |_| false,
+        )?;
+        if implication == Refinement::Same { return Ok(rows); }
+        premises.record(predicate, accepted);
         Ok(self.derive(rows, super::RowChange::Assume { predicate, accepted, premises }))
     }
 
@@ -46,28 +46,17 @@ impl Planner<'_> {
         if self.rows(rows).premises.contains(predicate, accepted) {
             return Ok(rows);
         }
-        let decision = (predicate, accepted);
-        let proof = if let Some(&known) = self.branch_bounds.get(&decision) {
-            known
-        } else {
-            let test = self.evaluator.predicate_proof(predicate, &mut self.fetch)?;
-            let proof = test.branch_bound(accepted, &mut self.fetch)?.map(|proof| {
-                let index = self.branch_proofs.len();
-                self.branch_proofs.push(proof);
-                index
-            });
-            self.branch_bounds.insert(decision, proof);
-            proof
-        };
-        let Some(proof) = proof else { return Ok(rows); };
-        let key = (rows, proof);
+        let key = (rows, predicate, accepted);
         if let Some(&known) = self.branch_rows.get(&key) { return Ok(known); }
-
         let mut context = self.rows(rows).clone();
-        let mut types = context.branch_types.to_vec();
-        context.impossible |= BranchType::add(&mut types, self.branch_proofs[proof].clone(), fixed_carrier)?;
+        let implication = self.evaluator.assume_predicate(
+            predicate, accepted, Arc::make_mut(&mut context.branch_types), &mut self.fetch, fixed_carrier,
+        )?;
+        if implication == Refinement::Same { return Ok(rows); }
+        // A missing LEFT JOIN row can reject the condition even when
+        // every present fact satisfies it.
+        context.impossible |= implication == Refinement::Unreachable && (accepted || !context.optional);
         context.branch_start = Some(context.branch_start.unwrap_or(rows));
-        context.branch_types = types.into();
         let next = self.add_rows(context);
         self.branch_rows.insert(key, next);
         Ok(next)
@@ -183,13 +172,11 @@ impl Planner<'_> {
         {
             return Ok(true);
         }
-        if branch.branch_types.is_empty() {
+        if !branch.branch_types.has_type_bounds() {
             return Ok(false);
         }
         let term = crate::recoverability::term(&cell, &mut self.fetch)?;
-        Ok(self.rows(rows).branch_types.iter().any(|entry| {
-            entry.applies_to(&term)
-        }))
+        Ok(self.rows(rows).branch_types.affects(&term))
     }
 
     pub(super) fn declared_value_type(&mut self, cell: &CellId) -> Result<Option<Type>> {
@@ -215,9 +202,9 @@ impl Planner<'_> {
         match rows.filter(|_| actual_rows) {
             Some(rows) => {
                 let dtype = self.type_on_rows(cell, dtype, rows)?;
-                if self.rows(rows).branch_types.iter().any(|entry| entry.has_exclusions()) {
+                if !self.rows(rows).optional && self.rows(rows).branch_types.has_exclusions() {
                     let term = crate::recoverability::term(cell, &mut self.fetch)?;
-                    Ok(Some(self.type_in_branch(&term, dtype, rows, true)?))
+                    Ok(Some(self.rows(rows).branch_types.narrow(&term, dtype, |_| false)?))
                 } else {
                     Ok(Some(dtype))
                 }
@@ -271,44 +258,23 @@ impl Planner<'_> {
         let (part, optional) = (context.part.clone(), context.optional);
         let premises = context.premises.clone();
         let branch_types = context.branch_types.clone();
-        let mut dtype = if let Some(start) = shared {
-            self.type_on_rows(cell, declared, start)?
+        let (base, filtered) = if let Some(start) = shared {
+            (self.type_on_rows(cell, declared, start)?, None)
+        } else if !premises.is_empty() {
+            (declared, Some((premises.facts(), part.as_ref().map(|p| p.assumption()))))
+        } else if let Some(part) = &part {
+            (self.assuming(&[*cell], part)?.pop().flatten().unwrap_or(declared), None)
         } else {
-            let mut dtype = match &part {
-                Some(part) => self.assuming(&[*cell], part)?.pop().flatten().unwrap_or(declared),
-                None => declared,
-            };
-            if !premises.is_empty() {
-                let part = part.as_ref().and_then(|part| part.population.clone());
-                let inferred = self.evaluator
-                    .types_on_filter(&[*cell], premises.facts(), part, &mut self.fetch)?
-                    .pop().flatten();
-                if let Some(inferred) = inferred {
-                    dtype = dtype.restrict(&inferred)?;
-                }
-            }
-            dtype
+            (declared, None)
         };
-        if !branch_types.is_empty() {
-            let term = crate::recoverability::term(cell, &mut self.fetch)?;
-            dtype = self.type_in_branch(&term, dtype, rows, false)?;
-        }
+        let mut dtype = self.evaluator.type_at_read(
+            *cell, base, filtered, &branch_types, &mut self.fetch, fixed_carrier,
+        )?;
         if optional {
             dtype = dtype.union(&Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))?;
         }
         self.types_on_rows.insert(key, dtype.clone());
         Ok(dtype)
-    }
-    pub(super) fn type_in_branch(
-        &self,
-        term: &crate::recoverability::Term,
-        dtype: Type,
-        rows: super::scope::RowsId,
-        exact: bool,
-    ) -> Result<Type> {
-        Ok(BranchType::narrow(&self.rows(rows).branch_types, term, dtype, |clean| {
-            !exact && fixed_carrier(clean)
-        })?)
     }
 
     /// The branches of a `case` that the facts of `part` can take, and the

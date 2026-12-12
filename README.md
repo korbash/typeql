@@ -187,12 +187,27 @@ The test emits one JSON line per phase on stderr. Each size (8, 16, 32) runs
 in a fresh process with that many formulas sharing one metric and that many
 unrelated modules. Compare a phase across sizes on the same machine and build.
 The cold timer starts after fixture creation and includes owner startup and
-the first SQL response. The unchanged request repeats the same compilation.
-Even when no cells need evaluation, the request still plans and prints SQL.
-The two edit timers start before writing a file, include `did_save` and end
-when the owner returns compiled SQL. The first edit changes the shared formula.
-The second moves the fee binding, switching the selected table from QUICK_A
-to QUICK_B. Query execution and Cargo time are outside these measurements.
+the first SQL response. The unchanged request (`noop`) resolves the projection
+again and prints the retained plan. Each edit timer starts before writing a file,
+includes `did_save` and ends when the owner returns compiled SQL. The first edit
+changes the shared formula. The second moves the fee binding, switching the
+selected table from QUICK_A to QUICK_B. The final edit (`unrelated`) adds an
+independent module. The test checks that the new publication can reuse the
+previous plan and produce the same SQL. Query execution and Cargo time are
+outside these measurements.
+
+`sql_plan_hits` counts successful reprints and `sql_plan_stores` counts admissions.
+`sql_plan_bytes` estimates the weight of plans considered for admission during
+the phase. A hit still incurs printing work (`sql_printed_nodes`) while skipping
+translation and SQL node construction. The `temporary_*` counters distinguish
+new evaluations from reads of saved cells, request-local cells and projection
+cells retained by live plans (`temporary_retained_hits`). The latter require
+matching formula and built-in type identities. A physical binding change can
+reuse a projection cell while requiring a new plan. A fresh owner starts with
+no retained plans, even when it opens an existing model.
+`phase_ns` reports exclusive elapsed nanoseconds per instrumented operation.
+Nested operations suspend their callers. Time outside those operations is
+excluded and concurrent threads contribute independently.
 
 `touched_fraction` counts distinct cells of the pre-edit graph reached by
 the wave, reclamation or evaluation, divided by its original cell count.

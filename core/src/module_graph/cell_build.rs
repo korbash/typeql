@@ -37,15 +37,45 @@ pub(super) fn compose_current_names(
     })
 }
 pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
+    complete_with(formula, None)
+}
+
+/// Constructors and the saved wave complete the same selected formula.
+pub(super) fn complete_with(
+    formula: CellFormula,
+    evaluator: Option<&mut crate::semantic_plan::evaluation::Evaluator>,
+) -> Result<CellId> {
+    complete_if(formula, evaluator, |_| true)?
+        .ok_or_else(|| CoreError::Internal("unconditional cell was rejected".into()))
+}
+
+/// A speculative refinement is an ordinary formula. Test its completed
+/// result before publishing, so a rejected candidate leaves no graph entry.
+pub(super) fn complete_if(
+    formula: CellFormula,
+    evaluator: Option<&mut crate::semantic_plan::evaluation::Evaluator>,
+    keep: impl FnOnce(&crate::semantic_plan::values::Completed) -> bool,
+) -> Result<Option<CellId>> {
     let id = formula.id()?;
-    if crate::context::with(|c| c.store.cell(&id).is_some()) {
+    if let Some(cell) = crate::context::with(|c| c.store.cell(&id)) {
         crate::interrupt::observe_cells(|trace| trace.hit());
-        return Ok(id);
+        return Ok(keep(&cell.result).then_some(id));
     }
-    let mut evaluator = cell_evaluator()?;
+    let mut fresh;
+    let evaluator = match evaluator {
+        Some(existing) => existing,
+        None => {
+            fresh = cell_evaluator()?;
+            &mut fresh
+        }
+    };
     let result = evaluator.evaluate(&formula, crate::storage::CURRENT_CELLS)?;
+    if !keep(&result) {
+        crate::interrupt::count_work(crate::interrupt::WorkKind::TemporaryEvaluations);
+        return Ok(None);
+    }
     crate::interrupt::observe_cells(|trace| trace.evaluated(id));
-    crate::context::with(|c| c.store.save_cell(formula, result))
+    crate::context::with(|c| c.store.save_cell(formula, result)).map(Some)
 }
 /// A constructor publishes its own result directly. Restoring a transport
 /// reference does not compute a cell and cannot create a diagnostic from an

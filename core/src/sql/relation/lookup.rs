@@ -122,24 +122,25 @@ impl Lookup {
     }
 
     /// The same lookup with every key probe rewritten.
-    pub(in crate::sql) fn map_probes(&self, map: &mut dyn FnMut(&Sql) -> Sql) -> Arc<Self> {
+    pub(in crate::sql) fn map_probes(self: &Arc<Self>, map: &mut dyn FnMut(&Sql) -> Sql) -> Arc<Self> {
         let kind = match &self.kind {
-            LookupKind::Keys { keys, inner } => LookupKind::Keys {
-                keys: keys
-                    .iter()
-                    .map(|key| JoinKey {
-                        probe: map(&key.probe),
-                        column: key.column.clone(),
-                        null_safe: key.null_safe,
-                    })
-                    .collect(),
-                inner: *inner,
-            },
-            LookupKind::Single => LookupKind::Single,
-            LookupKind::Temporal { probe, next } => LookupKind::Temporal {
-                probe: map(probe),
-                next: *next,
-            },
+            LookupKind::Keys { keys, inner } => {
+                let mut updated = None;
+                for (i, key) in keys.iter().enumerate() {
+                    let probe = map(&key.probe);
+                    if probe != key.probe {
+                        updated.get_or_insert_with(|| keys.clone())[i].probe = probe;
+                    }
+                }
+                let Some(keys) = updated else { return self.clone() };
+                LookupKind::Keys { keys, inner: *inner }
+            }
+            LookupKind::Single => return self.clone(),
+            LookupKind::Temporal { probe, next } => {
+                let updated = map(probe);
+                if updated == *probe { return self.clone(); }
+                LookupKind::Temporal { probe: updated, next: *next }
+            }
         };
         Arc::new(Self {
             relation: self.relation.clone(),
@@ -180,30 +181,11 @@ impl Sql {
         &self,
         visit: &mut dyn FnMut(&Arc<Lookup>, &ColumnRef),
     ) {
-        fn walk(
-            value: &Sql,
-            visit: &mut dyn FnMut(&Arc<Lookup>, &ColumnRef),
-            seen: &mut HashSet<SqlId>,
-        ) {
-            if !seen.insert(value.1) {
-                return;
+        self.visit_nodes(true, &mut HashSet::new(), &mut |node| {
+            if let Expression::Found(lookup, column) = node.0.as_ref() {
+                visit(lookup, column);
             }
-            match value.0.as_ref() {
-                Expression::Found(lookup, column) => {
-                    lookup.visit_probes(&mut |probe| walk(probe, visit, seen));
-                    visit(lookup, column);
-                }
-                Expression::Alias { value, .. }
-                | Expression::GroupAggregate(value) => walk(value, visit, seen),
-                Expression::Value(_, parts) | Expression::Native(_, parts) => {
-                    for part in parts {
-                        walk(part, visit, seen);
-                    }
-                }
-                _ => {}
-            }
-        }
-        walk(self, visit, &mut HashSet::new());
+        });
     }
 
     /// The value with the work its literals decide removed and without
@@ -253,20 +235,34 @@ impl Sql {
         found
     }
 
+    /// One pure substitution over all roots of one scope. The traversal
+    /// table cannot outlive or be rebound to a different substitution.
+    /// Callers with effects per occurrence must keep separate walks.
+    pub(in crate::sql) fn rewriter(
+        map: impl Fn(&Sql, &Sql) -> Option<Sql>,
+    ) -> impl FnMut(&mut Sql) {
+        Self::scoped_rewriter(true, map)
+    }
+
+    pub(super) fn local_rewriter(map: impl Fn(&Sql, &Sql) -> Option<Sql>) -> impl FnMut(&mut Sql) {
+        Self::scoped_rewriter(false, map)
+    }
+
+    fn scoped_rewriter(
+        probes: bool,
+        mut map: impl Fn(&Sql, &Sql) -> Option<Sql>,
+    ) -> impl FnMut(&mut Sql) {
+        let mut memo = HashMap::new();
+        move |value| *value = value.rewrite_memo(probes, false, &mut map, &mut memo)
+    }
+
     /// The value with every node rewritten bottom up by `map` (which returns
     /// `None` to keep a node), the probes of lookups included.
     pub(in crate::sql) fn rewrite(&self, map: &mut dyn FnMut(&Sql) -> Option<Sql>) -> Sql {
-        self.rewrite_original(&mut |_, rebuilt| map(rebuilt))
+        self.rewrite_memo(true, false, &mut |_, rebuilt| map(rebuilt), &mut HashMap::new())
     }
 
-    pub(in crate::sql) fn rewrite_original(
-        &self,
-        map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
-    ) -> Sql {
-        self.rewrite_memo(true, false, map, &mut HashMap::new())
-    }
-
-    /// `rewrite_in_scope` whose `map` also sees each original node.
+    /// The pipeline owns the traversal table for the duration of a substitution.
     pub(in crate::sql) fn rewrite_original_in_scope(
         &self,
         memo: &mut HashMap<SqlId, Sql>,
@@ -275,11 +271,37 @@ impl Sql {
         self.rewrite_memo(true, false, map, memo)
     }
 
-    pub(in crate::sql) fn rewrite_local(
-        &self,
-        map: &mut dyn FnMut(&Sql, &Sql) -> Option<Sql>,
-    ) -> Sql {
-        self.rewrite_memo(false, false, map, &mut HashMap::new())
+    /// Ordinary scalar inputs, excluding lookup probes. Reuse an unchanged
+    /// node directly. Allocate operands only from the first changed edge.
+    pub(super) fn map_inputs(&self, mut child: impl FnMut(&Sql) -> Sql) -> Sql {
+        match self.0.as_ref() {
+            Expression::Alias { name, value } => {
+                let input = child(value);
+                if input == *value { self.clone() } else { input.aliased(name) }
+            }
+            Expression::GroupAggregate(value) => {
+                let input = child(value);
+                if input == *value { self.clone() } else { input.group_aggregate() }
+            }
+            Expression::Native(_, parts) | Expression::Value(_, parts) => {
+                for (index, part) in parts.iter().enumerate() {
+                    let input = child(part);
+                    if input != *part {
+                        let mut updated = Vec::with_capacity(parts.len());
+                        updated.extend_from_slice(&parts[..index]);
+                        updated.push(input);
+                        updated.extend(parts[index + 1..].iter().map(child));
+                        return match self.0.as_ref() {
+                            Expression::Native(op, _) => Sql::native(*op, updated),
+                            Expression::Value(op, _) => Sql::value(*op, updated),
+                            _ => unreachable!(),
+                        };
+                    }
+                }
+                self.clone()
+            }
+            _ => self.clone(),
+        }
     }
 
     fn rewrite_memo(
@@ -303,20 +325,15 @@ impl Sql {
             let mut child = |value: &Sql| walk(value, probes, strip_demand, map, memo);
             let rebuilt = match value.0.as_ref() {
                 Expression::Found(lookup, column) if probes => {
-                    let lookup = lookup.map_probes(&mut child);
-                    Sql::new(Expression::Found(lookup, column.clone()))
+                    let updated = lookup.map_probes(&mut child);
+                    if Arc::ptr_eq(lookup, &updated) {
+                        value.clone()
+                    } else {
+                        Sql::new(Expression::Found(updated, column.clone()))
+                    }
                 }
-                Expression::Alias { name, value } => child(value).aliased(name),
-                Expression::GroupAggregate(value) => child(value).group_aggregate(),
                 Expression::Value(ValueOp::LookupDemand, parts) if strip_demand => child(&parts[0]),
-                Expression::Value(op, parts) => Sql::value(*op, parts.iter().map(child)),
-                Expression::Native(op, parts) => Sql::native(*op, parts.iter().map(child)),
-                _ => value.clone(),
-            };
-            let rebuilt = if rebuilt == *value {
-                value.clone()
-            } else {
-                rebuilt
+                _ => value.map_inputs(child),
             };
             let result = map(value, &rebuilt).unwrap_or(rebuilt);
             memo.insert(identity, result.clone());
@@ -1471,9 +1488,10 @@ pub(in crate::sql) fn hoist_lookups(
     alias: &mut dyn FnMut(&str) -> String,
 ) -> Result<Select> {
     let mut expressions = Vec::new();
+    let mut remove_guards = super::presence::without_presence_guards(&LookupRows);
     select.expressions_mut(|value| {
         if value.reads_lookup() {
-            *value = super::presence::without_presence_guards(value, &LookupRows);
+            remove_guards(value);
             expressions.push(value.clone());
         }
     });

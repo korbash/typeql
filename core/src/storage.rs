@@ -17,9 +17,10 @@ mod tables;
 pub(crate) mod bindings;
 mod calls;
 mod cells;
+pub(crate) use cells::manifest::Manifest;
 pub(crate) use cells::operation as cell_operation;
 pub(crate) use cells::{
-    Cell as GraphCell, CellGraph, CellOverlay, Formula as CellFormula, ReadCells, RevisionIndex,
+    Cell as GraphCell, CellGraph, CellOverlay, Formula as CellFormula, LocalCells, ReadCells, RevisionIndex,
     Wave as CellWave, CURRENT_CELLS,
 };
 pub use cells::{CellId, Input as CellInput, NameKey as CellNameKey, NameNamespace, ProjectName};
@@ -110,7 +111,7 @@ impl Store {
 /// Bump when a persisted row codec or index meaning changes.
 const SCHEMA_VERSION: u32 = 76; // Recovery records hold every read, recipe and stored formula.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
-pub(crate) const SEMANTICS_VERSION: u32 = 55; // Table publication depends on the explicit row inverse.
+pub(crate) const SEMANTICS_VERSION: u32 = 56; // CASE and filters share predicate implications and conditional read types.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const FILE_PENDING: TableDefinition<&str, &[u8]> = TableDefinition::new("files.pending");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
@@ -187,6 +188,7 @@ pub(crate) struct Store {
     graph_at_begin: RefCell<Option<(CellGraph, RevisionIndex)>>,
     revision_index: RefCell<RevisionIndex>,
     name_revisions: RefCell<NameRevisions>,
+    plan_reads: RefCell<Option<cells::manifest::Reads>>,
     name_draft: RefCell<Option<cells::NameDraft>>,
     // Transaction-local candidates, never an additional persisted reverse index.
     cell_garbage: RefCell<BTreeSet<CellId>>,
@@ -197,6 +199,8 @@ pub(crate) struct Store {
     pub(crate) explicit_inputs: RefCell<Option<crate::EngineInputs>>,
     database: RefCell<Option<std::sync::Arc<Database>>>,
     read_only: bool,
+    pub(crate) plans: std::sync::Arc<crate::sql::planner::Plans>,
+    pub(crate) publication: Option<std::sync::Arc<()>>,
     pub(crate) cache_epoch: std::cell::Cell<u64>,
     pub(crate) saved_rebuild: std::cell::Cell<bool>,
     completed_pending: RefCell<std::collections::BTreeMap<String, Option<String>>>,
@@ -297,7 +301,7 @@ impl Store {
             .map_err(|e| crate::CoreError::Storage(format!("{}: {e}", path.display())))
     }
     fn new_owner(database: Database) -> Result<Rc<Self>> {
-        let store = Self::state(std::sync::Arc::new(database), false);
+        let store = Self::state(std::sync::Arc::new(database), None);
         store.begin()?;
         store.initialize_schema()?;
         store.load_cells()?;
@@ -329,11 +333,13 @@ impl Store {
                 |(_, index)| index.clone(),
             ),
             snapshot,
+            plans: self.plans.clone(),
+            publication: Default::default(),
             configuration: self.configuration.borrow().clone(),
         })
     }
     pub(crate) fn reader(model: &crate::PublishedModel) -> Result<Rc<Self>> {
-        let store = Self::state(model.database.clone(), true);
+        let store = Self::state(model.database.clone(), Some(model));
         *store.configuration.borrow_mut() = model.configuration.clone();
         *store.read_transaction.borrow_mut() = Some(ReadTransaction(model.snapshot.clone()));
         *store.graph.borrow_mut() = model.cells.clone();
@@ -348,7 +354,7 @@ impl Store {
             .as_ref()
             .ok_or("database closed")?
             .clone();
-        let store = Self::state(database, false);
+        let store = Self::state(database, None);
         if let Some((graph, index)) = self.graph_at_begin.borrow().as_ref() {
             *store.graph.borrow_mut() = graph.clone();
             *store.revision_index.borrow_mut() = index.clone();
@@ -361,12 +367,13 @@ impl Store {
         *store.input_snapshot.borrow_mut() = self.input_snapshot.borrow().clone();
         Ok(store)
     }
-    fn state(database: std::sync::Arc<Database>, read_only: bool) -> Rc<Self> {
+    fn state(database: std::sync::Arc<Database>, reader: Option<&crate::PublishedModel>) -> Rc<Self> {
         let store = Rc::new(Self {
             graph: Default::default(),
             graph_at_begin: Default::default(),
             revision_index: Default::default(),
             name_revisions: Default::default(),
+            plan_reads: Default::default(),
             name_draft: Default::default(),
             cell_garbage: Default::default(),
             saved_name_owner: Default::default(),
@@ -374,7 +381,9 @@ impl Store {
             call_frames: Default::default(),
             explicit_inputs: RefCell::new(None),
             database: RefCell::new(Some(database)),
-            read_only,
+            read_only: reader.is_some(),
+            plans: reader.map(|model| model.plans.clone()).unwrap_or_default(),
+            publication: reader.map(|model| model.publication.clone()),
             cache_epoch: Default::default(),
             saved_rebuild: Default::default(),
             completed_pending: Default::default(),

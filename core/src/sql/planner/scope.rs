@@ -136,7 +136,17 @@ pub(in crate::sql) enum StageInput {
 }
 
 impl StageInput {
-    /// The groups of `input` by `key` read in the context of `formula`.
+    /// An unchanged grouped source has its address on the owning cell.
+    pub fn grouped_cell(
+        id: &CellId,
+        fetch: &mut dyn crate::storage::ReadCells,
+    ) -> std::result::Result<Self, crate::CoreError> {
+        let source = crate::semantic_plan::source::for_cell(id, fetch)?;
+        debug_assert!(source.is_group());
+        Ok(Self::Group(source.address().to_owned()))
+    }
+
+    /// A synthetic grouping (e.g. the groups corresponding to an image).
     pub fn group(
         input: &crate::semantic_plan::values::Source,
         key: Option<&crate::semantic_plan::Expr>,
@@ -253,7 +263,7 @@ pub(super) struct Rows {
     pub premises: Premises,
     /// The same bound rows before the current chain of CASE decisions.
     pub branch_start: Option<RowsId>,
-    pub branch_types: Arc<[super::parts::BranchType]>,
+    pub branch_types: Arc<crate::semantic_plan::evaluation::FilterAssumptions>,
     pub impossible: bool,
     /// The groups whose aggregates are computed on these rows (a stage).
     pub stage: Option<usize>,
@@ -341,16 +351,12 @@ impl Premises {
         self.decisions.contains(&(predicate, accepted))
     }
 
-    pub fn insert(
-        &mut self,
-        predicate: CellId,
-        accepted: bool,
-        term: crate::recoverability::Term,
-        bound: crate::semantic_plan::Type,
-    ) -> super::Result<()> {
-        Arc::make_mut(&mut self.facts).insert(term, bound)?;
+    pub fn record(&mut self, predicate: CellId, accepted: bool) {
         self.decisions.insert((predicate, accepted));
-        Ok(())
+    }
+
+    pub fn facts_mut(&mut self) -> &mut crate::semantic_plan::evaluation::FilterAssumptions {
+        Arc::make_mut(&mut self.facts)
     }
 
     pub fn facts(&self) -> &crate::semantic_plan::evaluation::FilterAssumptions { &self.facts }
@@ -412,7 +418,7 @@ impl Rows {
 
     pub fn clear_branch(&mut self) {
         self.branch_start = None;
-        self.branch_types = Arc::from([]);
+        self.branch_types = Arc::default();
         self.impossible = false;
     }
 
@@ -434,7 +440,7 @@ impl Rows {
             part: None,
             premises: Premises::default(),
             branch_start: None,
-            branch_types: Arc::from([]),
+            branch_types: Arc::default(),
             impossible: false,
             stage: None,
             image_stage: None,

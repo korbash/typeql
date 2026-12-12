@@ -471,16 +471,15 @@ fn one_literal_type_through_case_choose_coalesce_and_filter() {
     );
     let mut fetch = |id: &CellId| Ok(cells[id].clone());
     let proof = e.predicate_proof(is_one, &mut fetch).unwrap();
-    let (subject, actual_filter) = e.filter_premise(is_one, &mut fetch).unwrap().exact.unwrap();
-    let yes = proof.branch_bound(true, &mut fetch).unwrap().unwrap();
-    assert_eq!(yes.term, subject);
+    let mut facts = FilterAssumptions::default();
+    e.add_predicate_premises(is_one, &mut facts, &mut fetch).unwrap();
+    let yes = proof.decision(true).unwrap().unwrap();
+    let actual_filter = facts.bound_of(&yes.term).unwrap().unwrap();
     assert_eq!(yes.bound, actual_filter);
-    let no = proof.branch_bound(false, &mut fetch).unwrap().unwrap();
-    assert_eq!(no.term, subject);
+    let no = proof.decision(false).unwrap().unwrap();
+    assert_eq!(no.term, yes.term);
     assert_eq!(no.excluded, vec![actual_filter.clone()]);
-    let (_, remainder) = proof.restriction(false).unwrap().unwrap();
-    assert!(remainder.disjoint(&actual_filter).unwrap());
-    assert_eq!(no.bound.restrict(&actual_filter.negate()).unwrap(), remainder);
+    assert!(no.bound.disjoint(&actual_filter).unwrap());
     let expected = types["Number"].literal(&Datum::Integer(1)).unwrap();
     for (path, actual) in [
         ("case", result_type(&actual_case)),
@@ -528,4 +527,175 @@ fn existing_case_guard_assumptions_and_unknown_default_feed_coalesce() {
             "{actual:?} differs from {expected:?}"
         );
     }
+}
+
+#[test]
+fn opposite_outcomes_share_the_live_proof_without_changing_the_subject() -> Result<()> {
+    use crate::storage::{GraphCell, ReadCells};
+    use std::sync::Arc;
+    struct Reader(BTreeMap<CellId, Arc<GraphCell>>);
+    impl ReadCells for Reader {
+        fn cell(&mut self, id: &CellId) -> Result<Arc<GraphCell>> {
+            Ok(self.0[id].clone())
+        }
+    }
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let optional = types["Number"].union(&types["Null"])?;
+    let x = super::application::field(&mut cells, &rows, &item, &optional, "x", false, true);
+    let formula = CellFormula {
+        operation: Operation::Call {
+            method: Method::Ne,
+            arguments: vec![Syntax::Scalar(1.into())],
+        },
+        inputs: vec![CellInput::Cell(x)],
+    };
+    let value = evaluate(&mut e, &formula, &cells);
+    let test = insert(&mut cells, formula, value);
+    let one = literal(&mut e, &mut cells, json!(1));
+    let expected = types["Number"].literal(&1.into())?.union(&types["Null"])?;
+    let actual = evaluate(&mut e, &case(&rows, &[(test, one)], &x), &cells);
+    assert!(result_type(&actual).subtype(&expected)? && expected.subtype(result_type(&actual))?);
+
+    let set = subset(&mut cells, rows, &item, test);
+    let mut reader = Reader(cells.into_iter().map(|(id, (formula, value))| {
+        (id, GraphCell::new(formula, value))
+    }).collect());
+    let positive = e.set_premises(set, &mut reader)?;
+    let proof = e.predicate_proof(test, &mut reader)?;
+    let subject = crate::recoverability::term(&x, &mut reader)?;
+    assert!(positive.bound_of(&subject)?.unwrap().disjoint(&expected)?);
+    // A cold rejected proof may be retried after a budget failure.
+    assert!(matches!(crate::interrupt::with_test_plan_budget(0, || proof.decision(false)),
+        Err(crate::CoreError::Limit(_))));
+    let mut other = Evaluator::new(&types)?;
+    let mut negative = FilterAssumptions::default();
+    assert_eq!(other.assume_predicate(test, false, &mut negative, &mut reader, |_| false)?, Refinement::Narrower);
+    let rejected = negative.bound_of(&subject)?.unwrap();
+    assert!(rejected.subtype(&expected)? && expected.subtype(&rejected)?);
+    assert!(Arc::ptr_eq(&positive, &other.filter_constraints(&set, &mut reader)?));
+    let again = other.predicate_proof(test, &mut reader)?;
+    assert!(Arc::ptr_eq(&proof, &again));
+    for accepted in [true, false] {
+        assert!(matches!(crate::interrupt::with_test_plan_budget(0, || proof.decision(accepted)),
+            Err(crate::CoreError::Limit(_))));
+        assert!(std::ptr::eq(
+            proof.decision(accepted)?.unwrap(),
+            again.decision(accepted)?.unwrap(),
+        ));
+    }
+    assert_eq!(result_type(&reader.cell(&x)?.result), &optional);
+    Ok(())
+}
+
+#[test]
+fn rejected_ordering_requires_a_total_condition_and_conjunction_does_not_invert_each_operand() -> Result<()> {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let number = &types["Number"];
+    let optional = number.union(&types["Null"])?;
+    let x = super::application::field(&mut cells, &rows, &item, number, "x", false, false);
+    let y = super::application::field(&mut cells, &rows, &item, &optional, "y", false, true);
+    let mut make = |method, inputs: Vec<CellId>, argument| {
+        let formula = CellFormula {
+            operation: Operation::Call { method, arguments: vec![argument] },
+            inputs: inputs.into_iter().map(CellInput::Cell).collect(),
+        };
+        let value = evaluate(&mut e, &formula, &cells);
+        insert(&mut cells, formula, value)
+    };
+    let below = make(Method::Lt, vec![x], Syntax::Scalar(2.into()));
+    let maybe = make(Method::Lt, vec![y], Syntax::Scalar(2.into()));
+    let both = make(Method::And, vec![below, maybe], Syntax::Input(1));
+    let one = number.literal(&1.into())?;
+    let two = number.literal(&2.into())?;
+    let mut fetch = |id: &CellId| Ok(cells[id].clone());
+    let x = crate::recoverability::term(&x, &mut fetch)?;
+    let y = crate::recoverability::term(&y, &mut fetch)?;
+    let mut facts = FilterAssumptions::default();
+    for test in [both, maybe] {
+        assert_eq!(e.assume_predicate(test, false, &mut facts, &mut fetch, |_| false)?, Refinement::Same);
+        assert!(facts.is_empty());
+    }
+    assert_eq!(e.assume_predicate(below, false, &mut facts, &mut fetch, |_| false)?, Refinement::Narrower);
+    let range = facts.range(&x).unwrap();
+    assert_eq!(range.contains(&one), Some(false));
+    assert_eq!(range.contains(&two), Some(true));
+    assert!(facts.range(&y).is_none());
+    assert_eq!(e.assume_predicate(both, true, &mut facts, &mut fetch, |_| false)?, Refinement::Unreachable);
+    assert_eq!(facts.range(&y).unwrap().contains(&two), Some(false));
+    Ok(())
+}
+
+#[test]
+fn filter_case_and_key_read_keep_correlated_roles_on_the_same_parent() -> Result<()> {
+    let (types, item) = temporal_types();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let rows = domain(&mut cells, &item);
+    let one = types["Number"].literal(&1.into())?;
+    let two = types["Number"].literal(&2.into())?;
+    let pair = |tag: &Type, code: &Type| Type::named_product(&[
+        ("tag".into(), tag.clone()), ("code".into(), code.clone()),
+    ]);
+    let domain = pair(&one, &two)?.union(&pair(&two, &one)?)?.union(&types["Null"])?;
+    let buyer = super::application::field(&mut cells, &rows, &item, &domain, "buyer", false, true);
+    let seller = super::application::field(&mut cells, &rows, &item, &domain, "seller", false, true);
+    let mut role = |parent, name: &str| {
+        let formula = CellFormula {
+            operation: Operation::Member(Member { projection: true, name: Some(name.into()), ..Default::default() }),
+            inputs: vec![CellInput::Cell(parent)],
+        };
+        let value = evaluate(&mut e, &formula, &cells);
+        insert(&mut cells, formula, value)
+    };
+    let tag = role(buyer, "tag");
+    let code = role(buyer, "code");
+    let other = role(seller, "code");
+    let test = membership(&mut e, &mut cells, tag, Syntax::Scalar(1.into()), None);
+    let fallback = literal(&mut e, &mut cells, json!(2));
+    let actual = evaluate(&mut e, &case(&rows, &[(test, code)], &fallback), &cells);
+    assert_eq!(result_type(&actual), &two);
+    let filtered = subset(&mut cells, rows, &item, test);
+    let mut fetch = |id: &CellId| Ok(cells[id].clone());
+    let dtype = result_type(&cells[&code].1).clone();
+    assert_eq!(e.filtered_value_type(&filtered, &code, dtype.clone(), &mut fetch)?, two);
+    assert_eq!(e.filtered_value_type(&filtered, &other, dtype.clone(), &mut fetch)?, dtype);
+    let key = crate::recoverability::term(&code, &mut fetch)?;
+    for (selected, expected) in [(true, two), (false, one.union(&types["Null"])?) ] {
+        let mut branch = FilterAssumptions::default();
+        e.assume_predicate(test, selected, &mut branch, &mut fetch, |_| true)?;
+        for actual in [
+            branch.key_range(&key, dtype.clone())?,
+            e.type_at_read(code, dtype.clone(), None, &branch, &mut fetch, |_| true)?,
+        ] {
+            assert!(actual.subtype(&expected)? && expected.subtype(&actual)?);
+        }
+        assert_eq!(e.type_at_read(other, dtype.clone(), None, &branch, &mut fetch, |_| true)?, dtype);
+    }
+    Ok(())
+}
+
+#[test]
+fn rejection_outside_a_predicates_population_does_not_exclude_the_default() -> Result<()> {
+    let (types, user_type) = temporal_types();
+    let mut e = Evaluator::new(&types)?;
+    let mut cells = Cells::new();
+    let user = domain(&mut cells, &user_type);
+    let flag = flag(&mut cells, user, &user_type, &types["Bool"], "is_bot");
+    let bot = subset(&mut cells, user, &user_type, flag);
+    let one = types["Number"].literal(&1.into())?;
+    let tag = super::application::field(&mut cells, &bot, &user_type, &one, "tag", false, false);
+    let test = membership(&mut e, &mut cells, tag, Syntax::Scalar(1.into()), None);
+    let yes = literal(&mut e, &mut cells, json!("bot"));
+    let no = literal(&mut e, &mut cells, json!("user"));
+    let actual = evaluate(&mut e, &case(&user, &[(test, yes)], &no), &cells);
+    for id in [yes, no] {
+        assert!(result_type_for_literal(&cells, &id).subtype(result_type(&actual))?);
+    }
+    Ok(())
 }

@@ -408,13 +408,11 @@ fn rename_outputs(query: &Query, own: &HashMap<String, String>) -> Query {
                 *item = item.unaliased().clone().aliased(display);
             }
         }
-        select.expressions_mut(|value| {
-            value.map_columns(&|column| {
-                if !column.relation.is_empty() {
-                    return None;
-                }
-                branch.get(&column.name).filter(|name| **name != column.name).map(|name| column.at("", name))
-            })
+        select.map_columns(|column| {
+            if !column.relation.is_empty() {
+                return None;
+            }
+            branch.get(&column.name).filter(|name| **name != column.name).map(|name| column.at("", name))
         });
         select
     })
@@ -460,13 +458,11 @@ fn relation_aliases(query: &Query, tables: &HashMap<String, String>) -> Query {
                 | JoinClause::On { target: from, .. } => rename(from),
             }
         }
-        select.expressions_mut(|value| {
-            value.map_columns(&|column| {
-                renames
-                    .get(&column.relation)
-                    .filter(|alias| **alias != column.relation)
-                    .map(|alias| column.at(alias, &column.name))
-            })
+        select.map_columns(|column| {
+            renames
+                .get(&column.relation)
+                .filter(|alias| **alias != column.relation)
+                .map(|alias| column.at(alias, &column.name))
         });
         select
     })
@@ -521,4 +517,3 @@ pub(super) fn star_projections(ctes: Vec<(String, Query)>, output: Query) -> (Ve
     }).collect();
     (ctes, starred(&output))
 }
-

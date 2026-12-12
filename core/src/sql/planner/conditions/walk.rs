@@ -21,7 +21,7 @@ use crate::sql::planner::materializations::{Demand, Want};
 use super::Conjunction;
 use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions};
-use crate::semantic_plan::values::{Completed, Source, Value as Plan};
+use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
 use crate::sql::planner::scope::StageInput;
 use crate::storage::{CellFormula, CellId, CellOverlay, GraphCell, ReadCells, Store};
@@ -236,7 +236,7 @@ pub(in crate::sql::planner) fn collect(
     cells: &mut BTreeMap<CellId, Arc<GraphCell>>,
     evaluator: &mut Evaluator,
     root: &CellId,
-    columns: &[(String, Option<(CellFormula, Completed)>)],
+    columns: &[(String, Option<CellId>)],
     display: &DisplayFormulas,
     whole: &HashSet<StageInput>,
 ) -> super::Result<(HashMap<StageInput, super::Restricted>, BTreeMap<String, Demand>)> {
@@ -300,7 +300,7 @@ impl Walk<'_> {
     fn result(
         &mut self,
         root: &CellId,
-        columns: &[(String, Option<(CellFormula, Completed)>)],
+        columns: &[(String, Option<CellId>)],
         display: &DisplayFormulas,
     ) -> Result<()> {
         let (formula, value) = fetch!(self).read(root)?;
@@ -308,8 +308,10 @@ impl Walk<'_> {
             return Ok(());
         };
         let context = self.population(&formula, &source, &Above::default())?;
-        for (formula, value) in columns.iter().filter_map(|(_, column)| column.as_ref()) {
-            match &value.value {
+        for id in columns.iter().filter_map(|(_, column)| column.as_ref()) {
+            let cell = fetch!(self).cell(id)?;
+            let formula = &cell.formula;
+            match &cell.result.value {
                 Plan::Metric(plan) => self.expression(formula, &plan.expression, Some(context))?,
                 Plan::Literal { expression } => self.expression(formula, expression, Some(context))?,
                 _ => {}
@@ -435,7 +437,10 @@ impl Walk<'_> {
                 (self.contexts[id].keys.clone(), self.contexts[id].image.clone())
             }
             Source::Image { input, key: group } | Source::Group { input, group_key: Some(group) } => {
-                let stage = StageInput::group(input, Some(group), formula, fetch!(self) as &mut dyn ReadCells)?;
+                let stage = match source {
+                    Source::Group { .. } => StageInput::Group(key.clone()),
+                    _ => StageInput::group(input, Some(group), formula, fetch!(self) as &mut dyn ReadCells)?,
+                };
                 self.stage(&stage, formula, input, Some(group))?;
                 // Groups enumerated as rows are built from the input.
                 self.withdraw(&stage);
@@ -662,7 +667,7 @@ impl Walk<'_> {
         match &value.value {
             Plan::Metric(plan) => match &plan.source {
                 Source::Group { input, group_key } => {
-                    let stage = StageInput::group(input, group_key.as_ref(), &formula, fetch!(self) as &mut dyn ReadCells)?;
+                    let stage = StageInput::grouped_cell(cell, fetch!(self))?;
                     self.stage(&stage, &formula, input, group_key.as_ref())?;
                     // The group of the current fact: known on an image, or
                     // by the identity of the current fact.
@@ -797,7 +802,7 @@ impl Walk<'_> {
                 match &value.value {
                     Plan::Metric(plan) => match &plan.source {
                         Source::Group { input, group_key: Some(key) } => {
-                            let stage = StageInput::group(input, Some(key), &formula, fetch!(self) as &mut dyn ReadCells)?;
+                            let stage = StageInput::grouped_cell(function, fetch!(self))?;
                             self.stage(&stage, &formula, input, Some(key))?;
                             let reader = match context {
                                 Some(id) => {

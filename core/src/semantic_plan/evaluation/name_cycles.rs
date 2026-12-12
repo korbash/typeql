@@ -187,7 +187,7 @@ impl Evaluator {
                         }
                     }
                     if !fixed_member {
-                        let selected = self.select_candidates(&formula, &mut *name, &mut *fetch)?;
+                        let selected = self.select_candidates(&formula, None, &mut *name, &mut *fetch)?;
                         watched.extend(selected.formula.inputs.iter().filter_map(|input| {
                             match input {
                                 CellInput::Name(key) => Some(key.clone()),

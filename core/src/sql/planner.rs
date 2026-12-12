@@ -21,6 +21,8 @@ mod lookups;
 mod parts;
 mod pipeline;
 mod reads;
+mod reuse;
+pub(crate) use reuse::Plans;
 mod rows;
 mod scope;
 mod stages;
@@ -32,8 +34,9 @@ mod values;
 use super::relation::{From, Query, Select};
 use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
 use crate::dimension_display::DisplayFormulas;
+use crate::interrupt::Phase;
 use crate::semantic_plan::values::Completed;
-use crate::storage::{CellFormula, CellId, CellOverlay, ReadCells, Store};
+use crate::storage::{CellFormula, CellId, CellOverlay, LocalCells, ReadCells, Store};
 use crate::lua_boundary::DeclarationLocation;
 use scope::{RowChange, CteRows, LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -122,29 +125,24 @@ impl Failure {
 pub(crate) fn compile(
     store: &Store,
     root: &CellId,
-    columns: &[(String, Option<(CellFormula, Completed)>)],
+    columns: &[(String, Option<CellId>)],
     formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     places: &[Option<DeclarationLocation>],
     population_place: Option<&DisplayedPopulation>,
     diagnostic_path: Option<&str>,
+    temporary: LocalCells,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
-    super::relation::with_interning(|| {
-        crate::semantic_plan::Type::with_proof_memo(|| {
-            compile_view(store, root, columns, formulas, places, population_place, diagnostic_path)
-                .map_err(Failure::into_error)
-        })
-    })
+    let _planning = Phase::Planning.enter();
+    let view = View { root, columns, places, population_place, diagnostic_path };
+    reuse::compile(store, &view, formulas, temporary).map_err(Failure::into_error)
 }
 
 fn compile_view(
     store: &Store,
-    root: &CellId,
-    columns: &[(String, Option<(CellFormula, Completed)>)],
+    view: &View<'_>,
     formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
-    places: &[Option<DeclarationLocation>],
-    population_place: Option<&DisplayedPopulation>,
-    diagnostic_path: Option<&str>,
-) -> Result<CompiledQuery> {
+    temporary: &mut LocalCells,
+) -> Result<reuse::Plan> {
     let (formulas, display_error) = match formulas {
         Ok(formulas) => (formulas, None),
         Err(error) => (DisplayFormulas::default(), Some(error)),
@@ -152,25 +150,19 @@ fn compile_view(
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
     // makes one more stage whole, so the retries are bounded.
-    let view = View { root, columns, places, population_place, diagnostic_path };
+    let View { root, columns, .. } = *view;
     let mut whole = HashSet::new();
+    // Only immutable formulas survive another attempt in `temporary`.
+    // Recompute reader restrictions, demand and physical choices below.
     loop {
-        let mut temporary = BTreeMap::new();
-        for (_, column) in columns {
-            if let Some((formula, value)) = column {
-                temporary.insert(
-                    formula.id()?,
-                    crate::storage::GraphCell::new(formula.clone(), value.clone()),
-                );
-            }
-        }
+        let demand_phase = Phase::Demand.enter();
         let mut evaluator = crate::module_graph::cell_evaluator()?;
         // The restricted source may have its own recovery. Removing that
         // filter changes which record must supply the stage's operands.
         // An unsupported optional proof can fall back to the full input. Keep
         // resource, cancellation and engine failures visible to the request.
         let (reader_conditions, demand) = match conditions::collect(
-            store, &mut temporary, &mut evaluator, root, columns, &formulas, &whole,
+            store, temporary, &mut evaluator, root, columns, &formulas, &whole,
         ) {
             Ok(collected) => collected,
             Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
@@ -179,9 +171,12 @@ fn compile_view(
             }
             Err(error) => return Err(error.into()),
         };
+        drop(demand_phase);
+        let choice_phase = Phase::Choice.enter();
         let (forced, every) = crate::interrupt::choice_mode();
         let decisions = materializations::decide_all(store, &demand, materializations::Mode { forced, every })?;
-        match plan(store, &temporary, &formulas, &reader_conditions, &decisions, &view, display_error.clone()) {
+        drop(choice_phase);
+        match plan(store, temporary, &formulas, &reader_conditions, &decisions, view, display_error.clone()) {
             Err(Failure::Uncovered(stage)) if whole.insert(stage.clone()) => {
                 crate::interrupt::count_work(crate::interrupt::WorkKind::ReaderConditionMisses);
             }
@@ -193,7 +188,7 @@ fn compile_view(
 /// The request a view is planned for.
 struct View<'a> {
     root: &'a CellId,
-    columns: &'a [(String, Option<(CellFormula, Completed)>)],
+    columns: &'a [(String, Option<CellId>)],
     places: &'a [Option<DeclarationLocation>],
     population_place: Option<&'a DisplayedPopulation>,
     diagnostic_path: Option<&'a str>,
@@ -237,7 +232,6 @@ fn planner<'a>(
         served_stages: HashMap::new(),
         pending_images: HashMap::new(),
         group_key_reads: HashMap::new(),
-        depths: HashMap::new(),
         measures: HashMap::new(),
         window_columns: HashMap::new(),
         display_windows: HashMap::new(),
@@ -270,10 +264,7 @@ fn planner<'a>(
         cell_types: HashMap::new(),
         types_on_rows: HashMap::new(),
         key_ranges: HashMap::new(),
-        cell_rows: HashMap::new(),
         assumed_types: HashMap::new(),
-        branch_bounds: HashMap::new(),
-        branch_proofs: Vec::new(),
         read_kinds: HashMap::new(),
         type_slots: HashMap::new(),
         logical_layouts: HashMap::new(),
@@ -290,7 +281,8 @@ fn plan(
     decisions: &materializations::Decisions,
     view: &View<'_>,
     display_error: Option<crate::CoreError>,
-) -> Result<CompiledQuery> {
+) -> Result<reuse::Plan> {
+    let _phase = Phase::Translation.enter();
     let View { root, columns, places, population_place, diagnostic_path } = *view;
     let mut planner = planner(store, temporary, formulas, reader_conditions, decisions, diagnostic_path)?;
     let (mut query, result_columns) = planner.display(root, columns, places, population_place, display_error)?;
@@ -329,9 +321,8 @@ fn plan(
         }
     }
     roles.names = planner.role_names;
-    Ok(CompiledQuery {
-        dialect: "snowflake".into(),
-        sql: super::relation::print_with_roles(&ctes, &query, &roles, &planner.layouts)?,
+    Ok(reuse::Plan {
+        relation: super::relation::normalize(&ctes, &query, &roles, &planner.layouts)?,
         parameters: std::mem::take(&mut planner.parameters),
         result_columns,
         materializations: decisions.explained.clone(),
@@ -345,20 +336,19 @@ pub(crate) fn compile_metrics(
     root: &CellId,
     metrics: Vec<(String, CellId)>,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
-    use crate::storage::{cell_operation::Operation, CellInput};
-    let mut evaluator = crate::module_graph::cell_evaluator()?;
-    let mut columns = Vec::new();
-    for (name, metric) in metrics {
-        let formula = CellFormula {
-            operation: Operation::Member(Default::default()),
-            inputs: vec![CellInput::Cell(*root), CellInput::Cell(metric)],
-        };
-        let value = evaluator.evaluate(&formula, store.fetch())?;
-        columns.push((name, Some((formula, value))));
-    }
-    let places = vec![None; columns.len()];
-    let formulas = DisplayFormulas::prepare(store, root, &columns, None);
-    compile(store, root, &columns, formulas, &places, None, None)
+    crate::semantic_plan::Type::with_proof_memo(|| {
+        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        let mut columns = Vec::new();
+        let mut temporary = LocalCells::new();
+        for (name, metric) in metrics {
+            let formula = CellFormula::application(*root, metric);
+            let (id, _) = store.temporary_cell(&mut evaluator, &mut temporary, formula)?;
+            columns.push((name, Some(id)));
+        }
+        let places = vec![None; columns.len()];
+        let formulas = DisplayFormulas::prepare(store, root, &columns, None, &mut temporary);
+        compile(store, root, &columns, formulas, &places, None, None, temporary)
+    })
 }
 
 pub(super) struct Planner<'a> {
@@ -405,7 +395,6 @@ pub(super) struct Planner<'a> {
     /// Key reads supplied by the row operator, indexed by the expression
     /// node and row origin that produced them.
     group_key_reads: HashMap<(RowsId, super::relation::SqlId), usize>,
-    depths: HashMap<CellId, usize>,
     measures: HashMap<CellId, (usize, usize)>,
     /// Window values already placed on their population by another reader.
     window_columns: HashMap<(RowsId, String), HashMap<Sql, stages::WindowColumn>>,
@@ -455,15 +444,12 @@ pub(super) struct Planner<'a> {
     values: HashMap<TranslationKey, Value>,
     translation_keys: HashMap<(CellId, RowsId), TranslationKey>,
     narrowed_inputs: HashMap<(CellId, RowsId), Option<scope::NarrowedRead>>,
-    branch_rows: HashMap<(RowsId, usize), RowsId>,
+    branch_rows: HashMap<(RowsId, CellId, bool), RowsId>,
     direct_inputs: HashMap<CellId, std::sync::Arc<[CellId]>>,
     cell_types: HashMap<CellId, Option<crate::semantic_plan::Type>>,
     types_on_rows: HashMap<(CellId, RowsId), crate::semantic_plan::Type>,
     key_ranges: HashMap<(CellId, RowsId), crate::semantic_plan::Type>,
-    cell_rows: HashMap<CellId, values::CellRows>,
     assumed_types: HashMap<(CellId, *const scope::Part), Option<crate::semantic_plan::Type>>,
-    branch_bounds: HashMap<(CellId, bool), Option<usize>>,
-    branch_proofs: Vec<parts::PredicateBound>,
     read_kinds: HashMap<crate::semantic_plan::Type, Option<layout::ReadKind>>,
     type_slots: HashMap<crate::semantic_plan::Type, usize>,
     logical_layouts: HashMap<std::sync::Arc<super::relation::TypeLayout>, usize>,
@@ -711,7 +697,7 @@ impl Planner<'_> {
     fn display(
         &mut self,
         root: &CellId,
-        columns: &[(String, Option<(CellFormula, Completed)>)],
+        columns: &[(String, Option<CellId>)],
         places: &[Option<DeclarationLocation>],
         population_place: Option<&DisplayedPopulation>,
         display_error: Option<crate::CoreError>,
@@ -944,13 +930,16 @@ impl Planner<'_> {
     fn shown(
         &mut self,
         root: &CellId,
-        column: &Option<(CellFormula, Completed)>,
+        column: &Option<CellId>,
         scope: &Scope,
     ) -> Result<Sql> {
         let rows = scope.rows;
         let shown = match column {
             None => self.displayed_fact(root, rows),
-            Some((formula, value)) => {
+            Some(id) => {
+                let cell = self.fetch.cell(id)?;
+                let formula = &cell.formula;
+                let value = &cell.result;
                 let declared = value_type(value)?;
                 let mut dtype = declared.clone();
                 // Only a choice between alternatives is shown by the one the
@@ -973,7 +962,7 @@ impl Planner<'_> {
                             function: *metric,
                             receiver: *receiver,
                         },
-                        _ => crate::semantic_plan::Expr::Input(formula.id()?),
+                        _ => crate::semantic_plan::Expr::Input(*id),
                     };
                     let narrowed = self
                         .evaluator
@@ -1122,9 +1111,12 @@ impl Planner<'_> {
         &mut self,
         root: &mut Query,
     ) -> Result<Vec<(String, Query)>> {
+        let stages_phase = Phase::Stages.enter();
         self.finish_metric_parts()?;
         self.finish_stages(root)?;
         self.use_live_windows(root);
+        drop(stages_phase);
+        let _phase = Phase::LowerRows.enter();
         let raw = dependency_order(std::mem::take(&mut self.ctes))?;
         *root = self.lower_rows(raw, root)?;
         let stages = dependency_order(std::mem::take(&mut self.ctes))?;
@@ -1181,13 +1173,14 @@ impl Planner<'_> {
         // inline window may use an existing stage, never make a dead one live.
         let live = self.ctes.iter().map(|(name, _)| name.clone()).collect::<HashSet<_>>();
         let mut rewrite = |mut select: Select| {
+            let mut replace = Sql::rewriter(|_, node| {
+                self.display_windows.get(node)
+                    .filter(|column| live.contains(&column.stage))
+                    .map(|column| column.read.clone())
+            });
             select.expressions_mut(|value| {
                 if value.contains_window() {
-                    *value = value.rewrite(&mut |node| {
-                        self.display_windows.get(node)
-                            .filter(|column| live.contains(&column.stage))
-                            .map(|column| column.read.clone())
-                    });
+                    replace(value);
                 }
             });
             select

@@ -4,23 +4,23 @@
 //! a literal. Ranges are knowledge about rows, not types: the type algebra
 //! does not see them. The premises of a set are a property of its cell,
 //! computed once and kept beside it like the static test of a predicate.
-use super::case::{FilterAssumptions, Fetch};
+use super::case::{projection_bucket, projection_relative_to, Fetch, PredicateBound};
 use super::*;
 use crate::datum::Datum;
 use crate::sets::Node;
-use crate::recoverability::Term;
+use crate::recoverability::{Term, TermBucket};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 /// One end of a range: a literal of an ordered scalar.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct End {
     pub(crate) literal: Type,
     pub(crate) inclusive: bool,
 }
 
 /// The values of an ordered scalar between two optional ends.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize)]
 pub(crate) struct Interval {
     pub(crate) lower: Option<End>,
     pub(crate) upper: Option<End>,
@@ -75,6 +75,15 @@ impl End {
 }
 
 impl Interval {
+    pub(super) fn is_empty(&self) -> bool {
+        let (Some(lower), Some(upper)) = (&self.lower, &self.upper) else { return false };
+        match literal_order(&lower.literal, &upper.literal) {
+            Some(Ordering::Greater) => true,
+            Some(Ordering::Equal) => !(lower.inclusive && upper.inclusive),
+            _ => false,
+        }
+    }
+
     pub(crate) fn intersect(&self, other: &Self) -> Self {
         let side = |a: &Option<End>, b: &Option<End>, lower| match (a, b) {
             (Some(a), Some(b)) => Some(a.tighter(b, lower)),
@@ -184,96 +193,240 @@ pub(crate) fn truncation_preimage(
     })
 }
 
-/// What a filter predicate proves about every fact that passes it.
-#[derive(Default)]
-pub(crate) struct Premise {
-    pub(crate) exact: Option<(Term, Type)>,
-    pub(crate) range: Option<(Term, Interval)>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refinement {
+    Same,
+    Narrower,
+    Unreachable,
 }
 
 impl Evaluator {
-    /// The premise of one accepted filter conjunct: the exact bound of its
-    /// static test, or the range of a comparison of a value with a literal.
-    pub(crate) fn filter_premise(&mut self, predicate: CellId, fetch: &mut Fetch<'_>) -> Result<Premise> {
-        let proof = self.predicate_proof(predicate, fetch)?;
-        let exact = proof.restriction(true)?;
-        let mut premise = Premise { exact, range: None };
-        if premise.exact.is_none() {
-            if let Some((subject, literal, below, inclusive)) = proof.filter.literal_comparison() {
-                if literal_order(literal, literal).is_some() {
-                    let end = Some(End { literal: literal.clone(), inclusive });
-                    let range = match below {
-                        true => Interval { lower: None, upper: end },
-                        false => Interval { lower: end, upper: None },
-                    };
-                    premise.range = Some((subject.clone(), range));
+    /// Retype only the same-fact inputs. A CASE decision additionally
+    /// constrains direct reads, never the input population of a window
+    /// or aggregate. The caller determines where the premises hold.
+    pub(crate) fn type_at_read(
+        &mut self,
+        cell: CellId,
+        mut dtype: Type,
+        filtered: Option<(&FilterAssumptions, Option<Assumption>)>,
+        branch: &FilterAssumptions,
+        fetch: &mut Fetch<'_>,
+        may_keep_open: impl Fn(&Type) -> bool,
+    ) -> Result<Type> {
+        if let Some((facts, part)) = filtered.filter(|(facts, part)| facts.has_type_bounds() || part.is_some()) {
+            let mut context = facts.clone();
+            let population = if let Some(part) = part {
+                for (term, bound) in part.facts {
+                    context.insert(term, bound)?;
                 }
+                part.part
+            } else {
+                None
+            };
+            if let Some(inferred) = self.types_on_filter(&[cell], &context, population, fetch)?.pop().flatten() {
+                dtype = dtype.restrict(&inferred)?;
             }
         }
-        Ok(premise)
+        if !branch.has_type_bounds() {
+            return Ok(dtype);
+        }
+        branch.narrow(&crate::recoverability::term(&cell, fetch)?, dtype, may_keep_open)
     }
 
-    /// The premises of every conjunct of an accepted predicate.
     pub(crate) fn add_predicate_premises(
         &mut self,
         predicate: CellId,
         facts: &mut FilterAssumptions,
         fetch: &mut Fetch<'_>,
     ) -> Result<()> {
-        let mut pending = vec![predicate];
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(cell) = pending.pop() {
-            if !seen.insert(cell) {
-                continue;
-            }
-            let vertex = fetch.cell(&cell)?;
-            if let (Operation::Call { method: Method::And, .. }, [CellInput::Cell(left), CellInput::Cell(right)]) =
-                (&vertex.formula.operation, vertex.formula.inputs.as_slice())
-            {
-                pending.extend([*left, *right]);
-                continue;
-            }
-            let premise = self.filter_premise(cell, fetch)?;
-            if let Some((subject, bound)) = premise.exact {
-                facts.insert(subject, bound)?;
-            }
-            if let Some((subject, range)) = premise.range {
-                facts.insert_range(subject, range);
-            }
-        }
+        self.assume_predicate(predicate, true, facts, fetch, |_| false)?;
         Ok(())
+    }
+
+    /// Apply a decision at one reading position.
+    pub(crate) fn assume_predicate(
+        &mut self,
+        predicate: CellId,
+        accepted: bool,
+        facts: &mut FilterAssumptions,
+        fetch: &mut Fetch<'_>,
+        may_keep_open: impl Fn(&Type) -> bool,
+    ) -> Result<Refinement> {
+        let mut changed = false;
+        let mut impossible = false;
+        self.for_each_test(predicate, accepted, fetch, |proof| {
+            if let Some(bound) = proof.decision(accepted)? {
+                let (_, entire, _) = proof.subject().expect("decision subject");
+                if bound.bound != *entire || !bound.excluded.is_empty() {
+                    impossible |= facts.add_bound(bound, entire, &may_keep_open)?;
+                    changed = true;
+                }
+            }
+            if let Some((_, subject, range)) = proof.interval(accepted, false) {
+                facts.insert_range(subject.clone(), range.clone());
+                impossible |= facts.range(subject).is_some_and(|range| range.is_empty());
+                changed = true;
+            }
+            Ok(())
+        })?;
+        Ok(if impossible { Refinement::Unreachable }
+            else if changed { Refinement::Narrower }
+            else { Refinement::Same })
     }
 
     /// What every fact of a set satisfies by the filters of its own chain
     /// (through the sets it filters), once per set cell. A union, a product,
     /// an image or a read contributes nothing.
     pub(crate) fn set_premises(&mut self, set: CellId, fetch: &mut Fetch<'_>) -> Result<Arc<FilterAssumptions>> {
-        let vertex = fetch.cell(&set)?;
-        if let Some(known) = vertex.set_premises.get() {
-            return Ok(known.clone());
-        }
-        let facts = match &vertex.result.value {
-            Value::Set { source: Some(source), .. } => self.source_premises(source, fetch)?,
-            _ => Arc::default(),
-        };
-        let _ = vertex.set_premises.set(facts.clone());
-        Ok(facts)
+        self.source_premises(&Source::Input(set), fetch)
     }
 
-    /// The premises of a population written as a source: a set read is its
-    /// set's premises, a filter adds its predicate's. The assumptions are
-    /// persistent, so a chain of filters shares its prefix.
+    /// Follow the source spine iteratively. Saved prefixes belong to the
+    /// defining sets and never contain assumptions from an enclosing read.
     pub(crate) fn source_premises(&mut self, source: &Source, fetch: &mut Fetch<'_>) -> Result<Arc<FilterAssumptions>> {
-        match source {
-            Source::Input(cell) => self.set_premises(*cell, fetch),
-            Source::Filter { input, predicate: Expr::Input(cell), .. } => {
-                let mut facts = (*self.source_premises(input, fetch)?).clone();
-                self.add_predicate_premises(*cell, &mut facts, fetch)?;
-                Ok(Arc::new(facts))
-            }
-            Source::Filter { input, .. } => self.source_premises(input, fetch),
-            _ => Ok(Arc::default()),
+        enum Step {
+            Apply(CellId),
+            Save(Arc<crate::storage::GraphCell>),
         }
+        fn parent(mut source: &Source, pending: &mut Vec<Step>) -> Result<Option<CellId>> {
+            while let Source::Filter { input, predicate, .. } = source {
+                crate::interrupt::check()?;
+                if let Expr::Input(id) = predicate {
+                    pending.push(Step::Apply(*id));
+                }
+                source = input;
+            }
+            Ok(match source {
+                Source::Input(id) => Some(*id),
+                _ => None,
+            })
+        }
+        let mut pending = Vec::new();
+        let mut current = parent(source, &mut pending)?;
+        let mut facts = Arc::<FilterAssumptions>::default();
+        while let Some(set) = current {
+            crate::interrupt::check()?;
+            let vertex = fetch.cell(&set)?;
+            if let Some(known) = vertex.set_premises.get() {
+                facts = known.clone();
+                break;
+            }
+            pending.push(Step::Save(vertex.clone()));
+            current = match &vertex.result.value {
+                Value::Set { source: Some(source), .. } => parent(source, &mut pending)?,
+                _ => None,
+            };
+        }
+        for step in pending.into_iter().rev() {
+            match step {
+                Step::Apply(id) => self.add_predicate_premises(id, Arc::make_mut(&mut facts), fetch)?,
+                Step::Save(vertex) => {
+                    let _ = vertex.set_premises.set(facts.clone());
+                }
+            }
+        }
+        Ok(facts)
+    }
+}
+
+/// A persistent prefix of decisions on one fact. Literal exclusions are
+/// kept separate so long CASE chains need not rebuild open type differences.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct FilterAssumptions {
+    exact: im::HashMap<TermBucket, Vec<SubjectBounds>>,
+    ranges: im::HashMap<TermBucket, im::Vector<(Term, Interval)>>,
+}
+
+impl FilterAssumptions {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.ranges.is_empty()
+    }
+
+    pub(crate) fn has_type_bounds(&self) -> bool {
+        !self.exact.is_empty()
+    }
+
+    pub(crate) fn has_exclusions(&self) -> bool {
+        self.exact.values().flatten().any(|entry| !entry.excluded.is_empty())
+    }
+
+    pub(crate) fn affects(&self, subject: &Term) -> bool {
+        self.candidates(subject).any(|entry| entry.applies_to(subject)
+            || projection_relative_to(&entry.subject, subject, &mut Vec::new()))
+    }
+
+    fn candidates(&self, subject: &Term) -> impl Iterator<Item = &SubjectBounds> {
+        self.exact.get(&projection_bucket(subject)).into_iter().flatten()
+    }
+
+    pub(crate) fn narrow(&self, subject: &Term, dtype: Type, may_keep_open: impl Fn(&Type) -> bool) -> Result<Type> {
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let mut dtype = dtype;
+        // An applied metric may project a parent that is implicit in
+        // the expression. Its restrictions also hold on the whole value.
+        for fact in self.candidates(subject) {
+            if let Some(bound) = &fact.bound {
+                let mut path = Vec::new();
+                if projection_relative_to(&fact.subject, subject, &mut path) && !path.is_empty() {
+                    dtype = dtype.restrict_projection(&path, bound, &null)?;
+                }
+            }
+        }
+        SubjectBounds::narrow(self.candidates(subject), subject, dtype, may_keep_open)
+    }
+
+    pub(crate) fn insert_range(&mut self, subject: Term, range: Interval) {
+        let terms = self.ranges.entry(subject.bucket()).or_default();
+        if let Some((_, known)) = terms.iter_mut().find(|(term, _)| term == &subject) {
+            *known = known.intersect(&range);
+        } else {
+            terms.push_back((subject, range));
+        }
+    }
+
+    pub(crate) fn range(&self, subject: &Term) -> Option<Interval> {
+        self.ranges.get(&subject.bucket())
+            .and_then(|terms| terms.iter().find(|(term, _)| term == subject))
+            .map(|(_, range)| range.clone())
+    }
+
+    pub(crate) fn subjects(&self) -> impl Iterator<Item = &Term> {
+        self.exact.values().flatten().map(|fact| &fact.subject)
+            .chain(self.ranges.values().flat_map(|terms| terms.iter().map(|(term, _)| term)))
+    }
+
+    pub(crate) fn extend(&mut self, other: &Self) -> Result<()> {
+        for fact in other.exact.values().flatten() {
+            let entry = self.entry(&fact.subject);
+            entry.include(fact.bound.as_ref())?;
+            entry.excluded.extend(fact.excluded.iter().cloned());
+        }
+        for (subject, range) in other.ranges.values().flatten() {
+            self.insert_range(subject.clone(), range.clone());
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, subject: &Term) -> &mut SubjectBounds {
+        let terms = self.exact.entry(projection_bucket(subject)).or_default();
+        let index = terms.iter().position(|fact| &fact.subject == subject);
+        let index = index.unwrap_or_else(|| {
+            terms.push(SubjectBounds { subject: subject.clone(), bound: None, excluded: Default::default() });
+            terms.len() - 1
+        });
+        &mut terms[index]
+    }
+
+    pub(crate) fn insert(&mut self, subject: Term, bound: Type) -> Result<()> {
+        self.entry(&subject).include(Some(&bound))
+    }
+
+    pub(crate) fn bound_of(&self, subject: &Term) -> Result<Option<Type>> {
+        self.bound(subject, &Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null))
+    }
+
+    pub(super) fn bound(&self, subject: &Term, null: &Type) -> Result<Option<Type>> {
+        SubjectBounds::intersection(self.candidates(subject), subject, null, None, |_| false)
     }
 }
 
@@ -293,8 +446,8 @@ fn intersect_bounds<'a>(
     subject: &Term,
     null: &Type,
     mut current: Option<Type>,
-    facts: impl Iterator<Item = (&'a Term, Option<&'a Type>, Option<&'a BranchType>)>,
-    direct: &mut Vec<&'a BranchType>,
+    facts: impl Iterator<Item = (&'a Term, Option<&'a Type>, Option<&'a SubjectBounds>)>,
+    direct: &mut Vec<&'a SubjectBounds>,
 ) -> Result<Option<Type>> {
     fn include(current: &mut Option<Type>, bound: &Type) -> Result<()> {
         *current = Some(match current.as_ref() {
@@ -314,7 +467,7 @@ fn intersect_bounds<'a>(
             continue;
         }
         if path.is_empty() {
-            if let Some(fact) = fact.filter(|fact| fact.has_exclusions()) {
+            if let Some(fact) = fact.filter(|fact| !fact.excluded.is_empty()) {
                 direct.push(fact);
             }
             if let Some(bound) = bound {
@@ -353,70 +506,133 @@ fn intersect_bounds<'a>(
 /// Restrictions of one subject. Finite exclusions share their prefix
 /// between sibling decisions and never enlarge the accumulated bound.
 #[derive(Clone, PartialEq)]
-pub(crate) struct BranchType {
+pub(super) struct SubjectBounds {
     pub(super) subject: Term,
     pub(super) bound: Option<Type>,
     pub(super) excluded: im::HashSet<Type>,
 }
 
-impl BranchType {
-    pub(crate) fn applies_to(&self, term: &Term) -> bool {
+impl FilterAssumptions {
+    /// A typed literal denotes one value even if its annotation is wider.
+    /// The caller resolves the input at the same reading position.
+    pub(crate) fn probe_range<E: From<crate::CoreError>>(
+        &self,
+        term: &Term,
+        value: &Value,
+        dtype: Type,
+        mut input: impl FnMut(&CellId) -> std::result::Result<Type, E>,
+    ) -> std::result::Result<Type, E> {
+        fn expression_range<E: From<crate::CoreError>>(
+            expr: &Expr,
+            mut dtype: Type,
+            input: &mut impl FnMut(&CellId) -> std::result::Result<Type, E>,
+        ) -> std::result::Result<Type, E> {
+            use crate::formula::ExpressionKind;
+            let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+            match expr {
+                Expr::Input(id) => Ok(dtype.restrict(&input(id)?)?),
+                Expr::Node(node) => match &node.kind {
+                    ExpressionKind::Literal { value } => Ok(dtype.literal(value)?),
+                    ExpressionKind::Null {} => Ok(null),
+                    _ => {
+                        if let Some(fields) = &node.meta.named_fields {
+                            for field in fields {
+                                let Some(projected) = dtype.role_projection(&field.name, &null)? else { continue; };
+                                let range = expression_range(&field.value, projected.dtype, input)?;
+                                dtype = dtype.restrict_projection(std::slice::from_ref(&field.name), &range, &null)?;
+                            }
+                        }
+                        Ok(dtype)
+                    }
+                },
+                _ => Ok(dtype),
+            }
+        }
+        let range = match value {
+            Value::Metric(metric) => expression_range(&metric.expression, dtype, &mut input)?,
+            Value::Literal { expression } => expression_range(expression, dtype, &mut input)?,
+            _ => dtype,
+        };
+        Ok(self.key_range(term, range)?)
+    }
+
+    /// A probe reads every field at the same fact. An exclusion on
+    /// the whole tuple never excludes either individual component.
+    pub(super) fn key_range(&self, term: &Term, dtype: Type) -> Result<Type> {
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let mut dtype = self.narrow(term, dtype, |_| false)?;
+        if let Term::Tuple(fields) = term {
+            for (name, field) in fields {
+                let Some(projected) = dtype.role_projection(name, &null)? else { continue; };
+                let range = self.key_range(field, projected.dtype)?;
+                dtype = dtype.restrict_projection(std::slice::from_ref(name), &range, &null)?;
+            }
+        }
+        Ok(dtype)
+    }
+
+    pub(super) fn add_bound(
+        &mut self,
+        proof: &PredicateBound,
+        entire: &Type,
+        may_keep_open: &impl Fn(&Type) -> bool,
+    ) -> Result<bool> {
+        for (subject, bound) in &proof.ancestors {
+            self.insert(subject.clone(), bound.clone())?;
+        }
+        let entry = self.entry(&proof.term);
+        if proof.excluded.is_empty() {
+            entry.include(Some(&proof.bound))?;
+        } else {
+            entry.include(Some(entire))?;
+            entry.excluded.extend(proof.excluded.iter().cloned());
+        }
+        Ok(self.narrow(&proof.term, entire.clone(), may_keep_open)?.is_empty()?)
+    }
+}
+
+impl SubjectBounds {
+    fn applies_to(&self, term: &Term) -> bool {
         super::projection_relative_to(term, &self.subject, &mut Vec::new())
     }
 
-    pub(crate) fn has_exclusions(&self) -> bool {
-        !self.excluded.is_empty()
-    }
-
-    /// Keep a persistent prefix of rejected literals. Test contradictions
-    /// on the subject affected by this decision without replaying the prefix.
-    pub(crate) fn add(
-        types: &mut Vec<Self>,
-        proof: PredicateBound,
-        may_keep_open: impl Fn(&Type) -> bool,
-    ) -> Result<bool> {
-        let PredicateBound { term, bound, mut ancestors, excluded } = proof;
-        let mut impossible = false;
-        ancestors.push((term, bound));
-        let last = ancestors.len() - 1;
-        for (index, (subject, bound)) in ancestors.into_iter().enumerate() {
-            let entry = match types.iter().position(|entry| entry.subject == subject) {
-                Some(index) => &mut types[index],
-                None => {
-                    types.push(BranchType { subject, bound: None, excluded: im::HashSet::new() });
-                    types.last_mut().expect("new branch subject")
-                }
-            };
-            if index == last && !excluded.is_empty() {
-                entry.excluded.extend(excluded.iter().cloned());
-            } else {
-                entry.bound = Some(match &entry.bound {
-                    Some(current) => current.restrict(&bound)?,
-                    None => bound,
-                });
-            }
-            if let Some(bound) = &entry.bound {
-                impossible |= entry.remove_excluded(bound.clone(), &may_keep_open)?.is_empty()?;
-            }
+    fn include(&mut self, bound: Option<&Type>) -> Result<()> {
+        if let Some(bound) = bound {
+            self.bound = Some(match &self.bound {
+                Some(current) => current.restrict(bound)?,
+                None => bound.clone(),
+            });
         }
-        Ok(impossible)
+        Ok(())
     }
 
-    pub(crate) fn narrow(
-        facts: &[Self],
+    pub(super) fn narrow<'a>(
+        facts: impl IntoIterator<Item = &'a Self>,
         subject: &Term,
         dtype: Type,
         may_keep_open: impl Fn(&Type) -> bool,
     ) -> Result<Type> {
         let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        Ok(Self::intersection(facts, subject, &null, Some(dtype), may_keep_open)?
+            .expect("declared type supplied"))
+    }
+
+    fn intersection<'a>(
+        facts: impl IntoIterator<Item = &'a Self>,
+        subject: &Term,
+        null: &Type,
+        dtype: Option<Type>,
+        may_keep_open: impl Fn(&Type) -> bool,
+    ) -> Result<Option<Type>> {
         let mut direct = Vec::new();
-        let bounds = facts.iter().map(|fact| (&fact.subject, fact.bound.as_ref(), Some(fact)));
-        let mut result = intersect_bounds(subject, &null, Some(dtype), bounds, &mut direct)?
-            .expect("declared type supplied");
+        let bounds = facts.into_iter().map(|fact| (&fact.subject, fact.bound.as_ref(), Some(fact)));
+        let Some(mut result) = intersect_bounds(subject, null, dtype, bounds, &mut direct)? else {
+            return Ok(None);
+        };
         for fact in direct {
             result = fact.remove_excluded(result, &may_keep_open)?;
         }
-        Ok(result)
+        Ok(Some(result))
     }
 
     fn remove_excluded(&self, dtype: Type, may_keep_open: &impl Fn(&Type) -> bool) -> Result<Type> {
@@ -467,6 +683,31 @@ mod tests {
 
     fn end(value: i64, inclusive: bool) -> Option<End> {
         Some(End { literal: integer(value), inclusive })
+    }
+
+    #[test]
+    fn long_rejection_prefix_stays_open_until_a_finite_read() -> Result<()> {
+        let subject = Term::Leaf(CellId::digest(b"amount"));
+        let number = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Number);
+        let mut facts = FilterAssumptions::default();
+        let mut prefix = None;
+        for i in 0..512 {
+            let literal = integer(i);
+            let decision = PredicateBound {
+                term: subject.clone(),
+                bound: number.restrict(&literal.negate())?,
+                ancestors: Vec::new(),
+                excluded: vec![literal],
+            };
+            assert!(!facts.add_bound(&decision, &number, &|_| true)?);
+            if i == 255 { prefix = Some(facts.clone()); }
+        }
+        assert_eq!(facts.narrow(&subject, number.clone(), |_| true)?, number);
+        let finite = integer(0).union(&integer(511))?.union(&integer(512))?;
+        let early = prefix.unwrap().narrow(&subject, finite.clone(), |_| true)?;
+        assert!(integer(511).subtype(&early)? && early.disjoint(&integer(0))?);
+        assert_eq!(facts.narrow(&subject, finite, |_| true)?, integer(512));
+        Ok(())
     }
 
     #[test]
