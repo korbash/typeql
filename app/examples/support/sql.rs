@@ -2810,12 +2810,29 @@ fn read_rows(statement: &mut rusqlite::Statement<'_>, named: bool) -> rusqlite::
 #[cfg(feature = "sql-check")]
 pub const PROBE_SQL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[cfg(all(feature = "sql-check", target_os = "linux"))]
+fn probe_thread_time() -> Option<std::time::Duration> {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes one timespec to this live stack slot.
+    (unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } == 0)
+        .then(|| std::time::Duration::new(time.tv_sec as u64, time.tv_nsec as u32))
+}
+
 #[cfg(feature = "sql-check")]
 fn install_probe_timeout(db: &Connection, timeout: std::time::Duration) -> rusqlite::Result<()> {
-    // The interval controls how often SQLite polls the clock. Only elapsed
-    // time can interrupt the query here.
-    let start = std::time::Instant::now();
-    db.progress_handler(1_000, Some(move || start.elapsed() >= timeout))
+    // Preparation, stepping and the callback run synchronously on the same
+    // worker. Exclude time waiting for a CPU and work done by other probes.
+    let wall_start = std::time::Instant::now();
+    #[cfg(target_os = "linux")]
+    let cpu_start = probe_thread_time();
+    // The interval controls only how often SQLite polls the clock.
+    db.progress_handler(1_000, Some(move || {
+        #[cfg(target_os = "linux")]
+        if let Some(elapsed) = cpu_start.and_then(|start| probe_thread_time()?.checked_sub(start)) {
+            return elapsed >= timeout;
+        }
+        wall_start.elapsed() >= timeout
+    }))
 }
 
 #[cfg(feature = "sql-check")]
