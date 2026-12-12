@@ -139,6 +139,7 @@ pub(crate) struct Cell {
     pub static_test: OnceLock<crate::semantic_plan::evaluation::PredicateProof>,
     pub set_premises: OnceLock<Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
     pub population_identity: OnceLock<CellId>,
+    pub stored_key: OnceLock<CellId>,
 }
 
 impl Cell {
@@ -157,6 +158,7 @@ impl Cell {
             static_test: OnceLock::new(),
             set_premises: OnceLock::new(),
             population_identity: OnceLock::new(),
+            stored_key: OnceLock::new(),
         })
     }
 }

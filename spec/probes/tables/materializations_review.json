@@ -1,0 +1,230 @@
+[
+ {
+  "database": "fixture",
+  "name": "MR_USERS",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "UID", "kind": "string"},
+   {"name": "COUNTRY", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 1, "UID": "u1", "COUNTRY": "ru"},
+   {"ID": 2, "UID": "u2", "COUNTRY": null},
+   {"ID": 3, "UID": "u3", "COUNTRY": "us"},
+   {"ID": 4, "UID": "u4", "COUNTRY": "de"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_USER_NAMES",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "UID", "kind": "string"},
+   {"name": "NAME", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 1, "UID": "u1", "NAME": "ann"},
+   {"ID": 2, "UID": "u2", "NAME": "bob"},
+   {"ID": 3, "UID": "u3", "NAME": null},
+   {"ID": 4, "UID": "u4", "NAME": "dan"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_USERS_DIRTY",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "COUNTRY", "kind": "string"},
+   {"name": "NAME", "kind": "string"},
+   {"name": "LIVE", "kind": "integer"}
+  ],
+  "rows": [
+   {"ID": 1, "COUNTRY": "ru", "NAME": "ann", "LIVE": 1},
+   {"ID": 2, "COUNTRY": null, "NAME": "bob", "LIVE": 1},
+   {"ID": 3, "COUNTRY": "us", "NAME": null, "LIVE": 1},
+   {"ID": 4, "COUNTRY": "de", "NAME": "dan", "LIVE": 1},
+   {"ID": 1, "COUNTRY": "zz", "NAME": "ghost", "LIVE": 0},
+   {"ID": 9, "COUNTRY": "xx", "NAME": "nine", "LIVE": 0}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "CODE", "kind": "string"},
+   {"name": "BUYER_ID", "kind": "integer"},
+   {"name": "BUYER_UID", "kind": "string"},
+   {"name": "VIP_ID", "kind": "integer"},
+   {"name": "AMOUNT", "kind": "number"},
+   {"name": "NOTE", "kind": "string"},
+   {"name": "PAID", "kind": "boolean"},
+   {"name": "KIND", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 1, "CODE": "d1", "BUYER_ID": 1, "BUYER_UID": "u1", "VIP_ID": 1, "AMOUNT": 10, "NOTE": "a", "PAID": true, "KIND": "a"},
+   {"ID": 2, "CODE": "d2", "BUYER_ID": 2, "BUYER_UID": "u2", "VIP_ID": 3, "AMOUNT": 20, "NOTE": null, "PAID": false, "KIND": "b"},
+   {"ID": 3, "CODE": "d3", "BUYER_ID": null, "BUYER_UID": null, "VIP_ID": null, "AMOUNT": 30, "NOTE": "c", "PAID": null, "KIND": "a"},
+   {"ID": 4, "CODE": "d4", "BUYER_ID": 1, "BUYER_UID": "u1", "VIP_ID": 3, "AMOUNT": 40, "NOTE": null, "PAID": true, "KIND": "b"},
+   {"ID": 5, "CODE": "d5", "BUYER_ID": 3, "BUYER_UID": "u3", "VIP_ID": 1, "AMOUNT": 50, "NOTE": "e", "PAID": false, "KIND": "a"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_DIRTY",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "BUYER_ID", "kind": "integer"},
+   {"name": "AMOUNT", "kind": "number"},
+   {"name": "NOTE", "kind": "string"},
+   {"name": "LIVE", "kind": "integer"}
+  ],
+  "rows": [
+   {"ID": 1, "BUYER_ID": 1, "AMOUNT": 10, "NOTE": "a", "LIVE": 1},
+   {"ID": 2, "BUYER_ID": 2, "AMOUNT": 20, "NOTE": null, "LIVE": 1},
+   {"ID": 3, "BUYER_ID": null, "AMOUNT": 30, "NOTE": "c", "LIVE": 1},
+   {"ID": 4, "BUYER_ID": 1, "AMOUNT": 40, "NOTE": null, "LIVE": 1},
+   {"ID": 5, "BUYER_ID": 3, "AMOUNT": 50, "NOTE": "e", "LIVE": 1},
+   {"ID": 1, "BUYER_ID": 4, "AMOUNT": 999, "NOTE": "ghost", "LIVE": 0},
+   {"ID": 6, "BUYER_ID": 2, "AMOUNT": 60, "NOTE": "six", "LIVE": 0}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_CODES",
+  "fields": [
+   {"name": "CODE", "kind": "string"},
+   {"name": "ID", "kind": "integer"},
+   {"name": "NOTE", "kind": "string"}
+  ],
+  "rows": [
+   {"CODE": "d1", "ID": 1, "NOTE": "a"},
+   {"CODE": "d2", "ID": 2, "NOTE": null},
+   {"CODE": "d3", "ID": 3, "NOTE": "c"},
+   {"CODE": "d4", "ID": 4, "NOTE": null},
+   {"CODE": "d5", "ID": 5, "NOTE": "e"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_OPT",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "NOTE", "kind": "string"},
+   {"name": "BONUS", "kind": "number"}
+  ],
+  "rows": [
+   {"ID": 1, "NOTE": "a", "BONUS": 5},
+   {"ID": 3, "NOTE": "c", "BONUS": 7},
+   {"ID": 5, "NOTE": "e", "BONUS": null}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_NOTES",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "NOTE", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 1, "NOTE": "a"},
+   {"ID": 3, "NOTE": "c"},
+   {"ID": 5, "NOTE": "e"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_BIG",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "AMOUNT", "kind": "number"},
+   {"name": "NOTE", "kind": "string"},
+   {"name": "TAG", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 3, "AMOUNT": 30, "NOTE": "c", "TAG": "t3"},
+   {"ID": 4, "AMOUNT": 40, "NOTE": null, "TAG": "t4"},
+   {"ID": 5, "AMOUNT": 50, "NOTE": "e", "TAG": "t5"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_RAW",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "AMT", "kind": "number"},
+   {"name": "N", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 1, "AMT": 10, "N": "a"},
+   {"ID": 2, "AMT": 20, "N": null},
+   {"ID": 3, "AMT": 30, "N": "c"},
+   {"ID": 4, "AMT": 40, "N": null},
+   {"ID": 5, "AMT": 50, "N": "e"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_KA",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "AMOUNT", "kind": "number"},
+   {"name": "NOTE", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 1, "AMOUNT": 10, "NOTE": "a"},
+   {"ID": 3, "AMOUNT": 30, "NOTE": "c"},
+   {"ID": 5, "AMOUNT": 50, "NOTE": "e"}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_DEALS_KB",
+  "fields": [
+   {"name": "ID", "kind": "integer"},
+   {"name": "AMOUNT", "kind": "number"},
+   {"name": "NOTE", "kind": "string"}
+  ],
+  "rows": [
+   {"ID": 2, "AMOUNT": 20, "NOTE": null},
+   {"ID": 4, "AMOUNT": 40, "NOTE": null}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_KIND_TOTALS",
+  "fields": [
+   {"name": "KIND", "kind": "string"},
+   {"name": "TOTAL", "kind": "number"}
+  ],
+  "rows": [
+   {"KIND": "a", "TOTAL": 90},
+   {"KIND": "b", "TOTAL": 60}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_KIND_COUNTS",
+  "fields": [
+   {"name": "KIND", "kind": "string"},
+   {"name": "CNT", "kind": "integer"}
+  ],
+  "rows": [
+   {"KIND": "a", "CNT": 3},
+   {"KIND": "b", "CNT": 2}
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MR_KINDS_BOTH",
+  "fields": [
+   {"name": "KIND", "kind": "string"},
+   {"name": "TOTAL", "kind": "number"},
+   {"name": "CNT", "kind": "integer"}
+  ],
+  "rows": [
+   {"KIND": "a", "TOTAL": 90, "CNT": 3},
+   {"KIND": "b", "TOTAL": 60, "CNT": 2}
+  ]
+ }
+]

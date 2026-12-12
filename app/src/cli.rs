@@ -255,12 +255,19 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
     if command == "sql" {
-        let (file, as_json) = match args {
-            [] => ("project.lua", false),
-            [option] if option == "--json" => ("project.lua", true),
-            [file] if file.ends_with(".lua") => (file.as_str(), false),
-            [file, option] if file.ends_with(".lua") && option == "--json" => (file.as_str(), true),
-            _ => return Err("usage: typeql sql [FILE.lua] [--json]".into()),
+        const USAGE: &str = "usage: typeql sql [FILE.lua] [--json|--explain]";
+        let (file, option) = match args {
+            [] => ("project.lua", None),
+            [file] if file.ends_with(".lua") => (file.as_str(), None),
+            [option] => ("project.lua", Some(option.as_str())),
+            [file, option] if file.ends_with(".lua") => (file.as_str(), Some(option.as_str())),
+            _ => return Err(USAGE.into()),
+        };
+        let (as_json, explain) = match option {
+            None => (false, false),
+            Some("--json") => (true, false),
+            Some("--explain") => (false, true),
+            Some(_) => return Err(USAGE.into()),
         };
         let path = w.root.join(file);
         let request = DisplayRequest {
@@ -276,6 +283,16 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
             println!("{}", saved::wire(compiled)?);
         } else {
             println!("{}", compiled.query.sql);
+            if explain {
+                // Why the query reads these tables of each stored set
+                // (semantics §5.4.2), as SQL comments after the query.
+                for choice in &compiled.query.materializations {
+                    let text = serde_json::to_string_pretty(choice).map_err(|error| error.to_string())?;
+                    for line in text.lines() {
+                        println!("-- {line}");
+                    }
+                }
+            }
         }
         return Ok(0);
     }

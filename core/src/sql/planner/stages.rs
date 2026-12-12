@@ -36,6 +36,9 @@ pub(super) struct Stage {
     /// What the stage is computed over; its reads are checked against the
     /// restriction of this input.
     input: StageInput,
+    /// Whether the rows are grouped by the key; `false` for a stage read
+    /// from a table of its image, whose rows are its groups already.
+    grouped: bool,
 }
 
 #[derive(Clone)]
@@ -218,6 +221,13 @@ impl Planner<'_> {
         else {
             return defect("aggregate of an ungrouped metric");
         };
+        // On the current fact of rows that hold the record serving its
+        // stage (the image's own rows), the measure is read on the rows.
+        if receiver.is_none_or(|cell| matches!(cell.result.value, Plan::Set { .. })) {
+            if let Some(served) = self.own_served(function, rows)? {
+                return Ok(served);
+            }
+        }
         let reader = match group {
             Some(key) => {
                 let stage = StageInput::group(input, Some(key), &function_formula, self.fetch())?;
@@ -273,6 +283,11 @@ impl Planner<'_> {
                 let probe = self.lookup_key(&fact, &group)?;
                 Lookup::equal(relation, probe, "value", false, "metric_")
             }
+            // A total read from a table of `Unit` is found by its constant
+            // key: a table without its row reads null, rows stay.
+            None if !self.stages[index].grouped => {
+                Lookup::equal(relation, Sql::bool(true), "value", false, "metric_")
+            }
             None => Arc::new(Lookup {
                 relation,
                 kind: LookupKind::Single,
@@ -299,6 +314,10 @@ impl Planner<'_> {
         };
         let input_key = StageInput::group(input, group_key.as_ref(), &formula, self.fetch())?;
         let population = input_key.population().to_owned();
+        if let Some(position) = self.served_column(function, &input_key, group_key.is_some())? {
+            self.measures.insert(*function, position);
+            return Ok(position);
+        }
         let key = StageKey { input: input_key.clone(), level: self.aggregate_depth(function)? };
         let mut existing = self.stage_indices.get(&key).copied();
         if existing.is_none()
@@ -323,6 +342,7 @@ impl Planner<'_> {
                     name,
                     union,
                     input: input_key.clone(),
+                    grouped: true,
                 });
                 self.stages.len() - 1
             }
@@ -334,6 +354,66 @@ impl Planner<'_> {
         let position = (index, self.stage_add(index, aggregated));
         self.measures.insert(*function, position);
         Ok(position)
+    }
+
+    /// The column of the measure `function` of a stage whose rows the
+    /// decision reads from a table of its image (semantics §5.4.2, item 4):
+    /// one stage per serving record (every stage input it serves, whatever
+    /// the level of their measures, shares one read of its rows), whose rows
+    /// are the recovered facts of the image (its groups, no grouping) keyed
+    /// by the image fact (`true` for the one fact of `Unit`), and whose
+    /// columns are the stored measures.
+    /// Readers find a group by its key as in any stage; a key without a row
+    /// reads null. A measure the pass did not see read is a miss: its stage
+    /// is built from the input beside this one. `None`: not served.
+    fn served_column(&mut self, function: &CellId, input: &StageInput, keyed: bool) -> Result<Option<(usize, usize)>> {
+        let Some(served) = self.served_stage(input.population()) else {
+            return Ok(None);
+        };
+        let Some(want) = served.measures.get(function).cloned() else {
+            self.materialization_misses += 1;
+            return Ok(None);
+        };
+        let image = served.image.clone();
+        let Some(record) = self.record(&image)? else {
+            return defect("a served stage without the record of its image");
+        };
+        let index = match self.served_stages.get(&image) {
+            Some(&index) => index,
+            None => {
+                let rows = self.recovered_rows(&image)?;
+                let group = match keyed {
+                    true => self.fact_of(&image, rows)?,
+                    false => Value::plain(Sql::bool(true)),
+                };
+                let name = self.cte_name("aggregate");
+                self.stages.push(Stage {
+                    scope: Scope::new(rows),
+                    group: Some(group),
+                    group_cell: None,
+                    identity: None,
+                    columns: Vec::new(),
+                    column_positions: Default::default(),
+                    name,
+                    union: None,
+                    input: input.clone(),
+                    grouped: false,
+                });
+                let index = self.stages.len() - 1;
+                self.served_stages.insert(image, index);
+                index
+            }
+        };
+        let rows = self.stages[index].scope.rows;
+        let value = self.record_want(&record, &want, rows)?;
+        Ok(Some((index, self.stage_add(index, value.sql))))
+    }
+
+    /// Stored measures and the image supplying them, for both a lookup by
+    /// key and a read on the image's own rows.
+    pub(super) fn served_stage(&self, population: &str) -> Option<&super::materializations::StageDemand> {
+        let binding = self.decisions.stages.get(population)?;
+        Some(&self.decisions.records[binding].stages[population])
     }
 
     /// An image can supply a measure unless that measure reads the image's
@@ -724,6 +804,7 @@ impl Planner<'_> {
             name,
             union,
             input: input_key,
+            grouped: true,
         });
         let rows = self.add_rows(rows);
         Ok(Scope::new(rows))
@@ -887,6 +968,7 @@ impl Planner<'_> {
                     name,
                     union,
                     input: input_key.clone(),
+                    grouped: true,
                 });
                 let index = self.stages.len() - 1;
                 self.stage_indices.insert(stage_key, index);
@@ -1191,6 +1273,7 @@ impl Planner<'_> {
             // Groups by the whole row key of one read are its rows: each
             // group is one row, and an aggregate of one value is that value.
             let single = match &group {
+                _ if !stage.grouped => Some(projection.clone()),
                 Some(group) if self.groups_rows(group, &scope) => projection
                     .iter()
                     .map(single_row_value)

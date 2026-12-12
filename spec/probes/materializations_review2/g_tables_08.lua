@@ -1,0 +1,60 @@
+local n = tq.namespace("n")
+local w = tq.namespace("w")
+local O = tq.file_namespace("output")
+tq.use(n)
+n.S = tq.dimension()
+local S = n.S:with_namespace(n)
+S:declare("id", tq.Integer, {inverse = true})
+S:declare("p1", tq.Integer)
+S:declare("p2", tq.Integer)
+S:declare("p3", tq.Integer)
+S:declare("p4", tq.Integer)
+S:declare("p5", tq.Integer)
+S:declare("p6", tq.Integer)
+S:declare("p7", tq.Integer)
+S:declare("p8", tq.Integer)
+local t0 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t0.ID = S.id
+t0.C1 = S.p1
+w.T01 = t0
+local t1 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t1.ID = S.id
+t1.C2 = S.p2
+w.T02 = t1
+local t2 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t2.ID = S.id
+t2.C3 = S.p3
+w.T03 = t2
+local t3 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t3.ID = S.id
+t3.C4 = S.p4
+w.T04 = t3
+local t4 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t4.ID = S.id
+t4.C5 = S.p5
+w.T05 = t4
+local t5 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t5.ID = S.id
+t5.C6 = S.p6
+w.T06 = t5
+local t6 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t6.ID = S.id
+t6.C7 = S.p7
+w.T07 = t6
+local t7 = n.S:materialized_as{database = "fixture", table = "RV2_WIDE"}
+t7.ID = S.id
+t7.C8 = S.p8
+w.T08 = t7
+S:from{w.T01, w.T02, w.T03, w.T04, w.T05, w.T06, w.T07, w.T08}
+-- 8 tables, each the only one storing its property: all 8 are read.
+local o = n.S:with_namespace(O)
+o.id = S.id
+o.p1 = S.p1
+o.p2 = S.p2
+o.p3 = S.p3
+o.p4 = S.p4
+o.p5 = S.p5
+o.p6 = S.p6
+o.p7 = S.p7
+o.p8 = S.p8
+return o

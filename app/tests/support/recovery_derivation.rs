@@ -225,6 +225,11 @@ fn a_daily_image_is_recovered_by_its_key_without_an_identity() {
         daily["recoveries"],
         json!([{"target":"{ country: String, day: Day }","identity":"(country, day)",
             "sources":{"dwh.DAILY":"dwh.DAILY_REVENUE"},
-            "fields":[field("country","COUNTRY"),field("day","DAY"),field("revenue","REVENUE")]}])
+            "enumerators":["dwh.DAILY"],
+            "fields":[field("country","COUNTRY"),field("day","DAY"),field("revenue","REVENUE")],
+            "stored":[
+                {"formula":"формула на { country: String, day: Day }","kind":"whole","slot":"COUNTRY","table":"dwh.DAILY"},
+                {"formula":"формула на { country: String, day: Day }","kind":"whole","slot":"DAY","table":"dwh.DAILY"},
+                {"formula":"sum(amount, {country = country, day = to_day(created_at)})","kind":"whole","slot":"REVENUE","table":"dwh.DAILY"}]}])
     );
 }

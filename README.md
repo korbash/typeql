@@ -95,7 +95,8 @@ There is no separate result or select-column entity in the target API.
 Physical tables describe existing storage by forward column formulas; `D:from{tables}`
 lists the tables of `D` itself, references use the referenced set's own `from`, and
 recovery is inferred, with `:with_inverse` where no rule applies.
-Codecs and automatic source selection are future work. See the
+The compiler chooses which tables to read from each `from` list for the query.
+Codecs are planned for a later release. See the
 [full binding contract](docs/reverse-sources.md) and [migration goals](docs/migration-plan.md#0-что-хотим-получить).
 
 
@@ -171,6 +172,38 @@ extension, then runs nextest (one retry), parallel Lua syntax checks and the
 Lua/SQL suites. Its summary includes step durations, failures and flaky tests.
 `make check` also runs doctests, cold-start and ignored release scaling
 checks. See [verification and temporary artifact retention](docs/merge-gate.md).
+
+### Quick saved-model evaluation
+
+With the matching debug worker (`app/target/debug/typeql-lsp`) already built,
+run this optional measurement from the checkout. It needs no database,
+consumer project or release build.
+
+```sh
+cargo test --manifest-path app/Cargo.toml --lib quick_evaluation::profile -- --ignored --nocapture --test-threads=1
+```
+
+The test emits one JSON line per phase on stderr. Each size (8, 16, 32) runs
+in a fresh process with that many formulas sharing one metric and that many
+unrelated modules. Compare a phase across sizes on the same machine and build.
+The cold timer starts after fixture creation and includes owner startup and
+the first SQL response. The unchanged request repeats the same compilation.
+Even when no cells need evaluation, the request still plans and prints SQL.
+The two edit timers start before writing a file, include `did_save` and end
+when the owner returns compiled SQL. The first edit changes the shared formula.
+The second moves the fee binding, switching the selected table from QUICK_A
+to QUICK_B. Query execution and Cargo time are outside these measurements.
+
+`touched_fraction` counts distinct cells of the pre-edit graph reached by
+the wave, reclamation or evaluation, divided by its original cell count.
+It is null without a prior graph snapshot. Repeated evaluations count
+evaluations beyond the first per cell in the global context. Cell cache
+hits and Lua factory memo hits are separate. Counts and timings include
+instrumentation, including retention of the previous graph snapshot.
+`owner_vm_hwm_kib` is the raw Linux VmHWM sample for the test process hosting
+the engine. Samples can fluctuate, so `owner_peak_rss_kib` reports the maximum
+observed for that size through the current phase. Both include the test
+harness and exclude the Lua worker and Cargo. Missing data is null.
 
 Run Snowflake conformance after building the SDK with
 `cargo run --manifest-path tools/typeql-dev/Cargo.toml -- snowflake REVISION`.
@@ -289,6 +322,7 @@ content type and body size. The CLI compiles SQL but does not execute it.
 ```sh
 typeql sql
 typeql sql dimensions/main.lua --json
+typeql sql dimensions/main.lua --explain
 typeql inspect project.lua
 typeql inspect core.Item --json
 typeql preview core.Item --inspect
@@ -433,6 +467,8 @@ excluded. Model files have a global `tq`. Publish a Lua helper as
 namespace at file scope with `local helpers = tq.use('acme.helpers')` and call
 `helpers.build(...)`. Use `typeql sql FILE.lua` to compile the returned view
 from a particular file. With the path omitted, SQL displays `project.lua`.
+Use `--explain` to append SQL comments describing table choices. Each explanation
+shows the requested values, selected tables and rejected alternatives.
 
 Lua API: [values, constants and source dimensions](docs/lua-values.md).
 

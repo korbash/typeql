@@ -1,0 +1,8795 @@
+{
+ "a_common_properties_one_read": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "DEALS and DEALS_WIDE both store all of Deal with id and amount: the query of the common properties reads the first enumerator by name alone, without a join.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1
+   ],
+   [
+    20.0,
+    2
+   ],
+   [
+    30.0,
+    3
+   ],
+   [
+    40.0,
+    4
+   ],
+   [
+    50.0,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "b_property_only_in_second": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "note is stored only in DEALS_WIDE, which also stores amount: DEALS_WIDE enumerates alone (M1; DEALS first by name is not read); deals 2 and 4 have a null note.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "c_three_whole_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Three tables of the whole set; the query reads amount, note and paid. Covering sets of two tables: {DEALS, DEALS_X} (amount from DEALS, note and paid from DEALS_X) and {DEALS_WIDE, DEALS_X}; the first by ordered table names wins: one inner join, DEALS_WIDE is not read. Deal 3 has a null paid.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "paid",
+    "nullable": true,
+    "type": "Bool"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a",
+    true
+   ],
+   [
+    20.0,
+    2,
+    null,
+    false
+   ],
+   [
+    30.0,
+    3,
+    "c",
+    null
+   ],
+   [
+    40.0,
+    4,
+    null,
+    true
+   ],
+   [
+    50.0,
+    5,
+    "e",
+    false
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_DEALS_X\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "d_whole_and_part": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "note is stored in the table of the whole set and in the table of its non-null part: the enumerating DEALS stores it, NOTES is not read.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "e_whole_and_optional": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "note is stored in DEALS and in an optional table first by name: the optional table lists no facts, DEALS enumerates and stores note, nothing is joined.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "f_reference_in_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Deal.buyer is stored through BUYER_ID in both tables: the buyer is read from the enumerating DEALS and the country through one join with USERS; deal 3 has no buyer, user 2 no country.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1
+   ],
+   [
+    "ru",
+    4
+   ],
+   [
+    "us",
+    5
+   ],
+   [
+    null,
+    2
+   ],
+   [
+    null,
+    3
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "g2_target_own_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The rows of User itself: USERS enumerates the four users and USER_NAMES is joined by identity for name.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "de",
+    4,
+    "dan"
+   ],
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "us",
+    3,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_USERS\"": 1,
+    "\"fixture\".\"MZ_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "g_reference_target_in_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "User is stored in two tables of the whole set: the buyer found by id reads country from USERS and name from the joined USER_NAMES; deal 3 has no buyer, user 3 no name.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "ru",
+    4,
+    "ann"
+   ],
+   [
+    "us",
+    5,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ],
+   [
+    null,
+    3,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1,
+    "\"fixture\".\"MZ_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "h_aggregate_and_filter": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "An aggregate and a filtered aggregate over a set stored in two tables read DEALS once: amount and buyer are both there. Totals 50, 20, 50 and null for user 4; over amounts above 15: 40, 20, 50.",
+  "columns": [
+   {
+    "name": "big",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    20.0,
+    2,
+    20.0
+   ],
+   [
+    40.0,
+    1,
+    50.0
+   ],
+   [
+    50.0,
+    3,
+    50.0
+   ],
+   [
+    null,
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 2,
+   "windows": 0
+  }
+ },
+ "i_property_without_recipe": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "note is stored in no table of from: the error names the property at from; the returned set reports no storage.",
+  "diagnostics": [
+   {
+    "line": 30,
+    "message": "Deal.note: ни одна колонка выбранных таблиц не хранит это свойство; добавьте колонку с его формулой",
+    "path": "project.lua"
+   },
+   {
+    "line": 33,
+    "message": "no storage is selected for set Deal (project.lua:9)",
+    "path": "project.lua"
+   }
+  ]
+ },
+ "j1_wide_covers_query": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "DEALS is first by name; DEALS_WIDE stores amount and note and enumerates alone: one read, no join.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "j2_deals_covers_query": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "A_WIDE is first by name; amount and the buyer are both in Z_DEALS only together: Deal is read from MZ_DEALS alone, USERS for the buyer's id; deal 3 has no buyer.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "buyer_id",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    1
+   ],
+   [
+    20.0,
+    2,
+    2
+   ],
+   [
+    30.0,
+    null,
+    3
+   ],
+   [
+    40.0,
+    1,
+    4
+   ],
+   [
+    50.0,
+    3,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "k_buyer_beside_wide": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "note only in DEALS_WIDE, the buyer only in DEALS: both tables of Deal joined once by identity, plus the users of the buyer.",
+  "columns": [
+   {
+    "name": "buyer_id",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    1,
+    "a"
+   ],
+   [
+    1,
+    4,
+    null
+   ],
+   [
+    2,
+    2,
+    null
+   ],
+   [
+    3,
+    5,
+    "e"
+   ],
+   [
+    null,
+    3,
+    "c"
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_DEALS_WIDE\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_aggregate_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Same as l_aggregate_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    50.0
+   ],
+   [
+    2,
+    20.0
+   ],
+   [
+    3,
+    50.0
+   ],
+   [
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "l_aggregate_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Sum of amount by buyer at each user: 1 -> 10+40, 2 -> 20, 3 -> 50, 4 has no deals (null).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    50.0
+   ],
+   [
+    2,
+    20.0
+   ],
+   [
+    3,
+    50.0
+   ],
+   [
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "l_filter_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Same as l_filter_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    30.0,
+    3
+   ],
+   [
+    40.0,
+    4
+   ],
+   [
+    50.0,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_filter_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Deals with amount > 25 from DEALS.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    30.0,
+    3
+   ],
+   [
+    40.0,
+    4
+   ],
+   [
+    50.0,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_list_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Same as l_list_one_table with A_EXTRA first by name in from: no read of it, the same reads and joins.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1
+   ],
+   [
+    20.0,
+    2
+   ],
+   [
+    30.0,
+    3
+   ],
+   [
+    40.0,
+    4
+   ],
+   [
+    50.0,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_list_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The list of deals from DEALS.",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1
+   ],
+   [
+    20.0,
+    2
+   ],
+   [
+    30.0,
+    3
+   ],
+   [
+    40.0,
+    4
+   ],
+   [
+    50.0,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_product_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Same as l_product_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "columns": [
+   {
+    "name": "amt",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "d",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "u",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    40.0,
+    4,
+    1
+   ],
+   [
+    40.0,
+    4,
+    3
+   ],
+   [
+    40.0,
+    4,
+    4
+   ],
+   [
+    50.0,
+    5,
+    1
+   ],
+   [
+    50.0,
+    5,
+    3
+   ],
+   [
+    50.0,
+    5,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_product_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Deals over 35 (4, 5) times users with a country (1, 3, 4): six pairs.",
+  "columns": [
+   {
+    "name": "amt",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "d",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "u",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    40.0,
+    4,
+    1
+   ],
+   [
+    40.0,
+    4,
+    3
+   ],
+   [
+    40.0,
+    4,
+    4
+   ],
+   [
+    50.0,
+    5,
+    1
+   ],
+   [
+    50.0,
+    5,
+    3
+   ],
+   [
+    50.0,
+    5,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_reference_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Same as l_reference_one_table with USERS first by name in User's from: the demand on User comes through the reference (name only), USERS is not read.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "ann"
+   ],
+   [
+    2,
+    "bob"
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    "ann"
+   ],
+   [
+    5,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_reference_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The buyer's name through Deal.buyer, User stored in USER_NAMES only; deals 3 (no buyer) and 5 (buyer 3 without a name) give null.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "ann"
+   ],
+   [
+    2,
+    "bob"
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    "ann"
+   ],
+   [
+    5,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "l_window_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Same as l_window_one_table with A_EXTRA first by name in from: the same reads and joins.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    null
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    10.0
+   ],
+   [
+    5,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 1
+  }
+ },
+ "l_window_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "lag of amount by buyer ordered by id: only deal 4 has a previous deal of buyer 1 (10); deal 3 has no buyer.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    null
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    10.0
+   ],
+   [
+    5,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 1
+  }
+ },
+ "m_filter_and_column_demand": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "paid is read in the filter predicate and note in a column: C_BOTH stores both and enumerates alone (one read) while A_PAID + B_NOTES would cost two; paid deals 1 (a) and 4 (null).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS_X\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "n_optional_never_enumerates": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "A_OPT (optional, first by name) stores note, all the query reads, but lists no facts: DEALS enumerates, A_OPT joins on the left.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "n_part_never_enumerates": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The part A_NOTES (note is not nil, first by name) stores note but enumerates only its part: DEALS enumerates, A_NOTES joins on the left; deals 2 and 4 have a null note.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_NOTES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "o_property_only_optional": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "note only in the optional OPT, which has no row for deals 2 and 4: DEALS enumerates, OPT joins on the left and every deal stays.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_OPT_NOTES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "p_subset_own_from": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Big has its own from of BIG_A (amount) and BIG_B (amount, note) over tables with rows outside Big, dropped by the condition derived from the stored amount: BIG_B alone covers note; deals 3, 4, 5.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "p_subset_without_from": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Big (amount > 25) has no from: its facts are read from Deal's from, whose demand is amount (the filter) and note; DEALS_WIDE covers both alone.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "q_display_value_second_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The buyer is shown by User._value = name, stored only in USER_NAMES: the display formula is demand on User, USERS is not read; deal 3 has no buyer, buyer 3 of deal 5 has no name.",
+  "columns": [
+   {
+    "name": "buyer",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ann",
+    1
+   ],
+   [
+    "ann",
+    4
+   ],
+   [
+    "bob",
+    2
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    null,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS\"": 1,
+    "\"fixture\".\"MZ_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "r_tie_by_name": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "B_NOTES and C_NOTES each cover note alone at equal cost: the tie goes to the first by name, B_NOTES (MZ_DEALS_X).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "a"
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MZ_DEALS_X\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_a_country_one_read": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Deal.buyer.country is stored in DEALS_WIDE: one read of it, no join with users, DEALS not read. Deals 2 (buyer without a country) and 3 (no buyer) read null.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1
+   ],
+   [
+    null,
+    2
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    "ru",
+    4
+   ],
+   [
+    "us",
+    5
+   ],
+   [
+    "ru",
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_b1_window_stored": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The previous amount of the buyer (lag by buyer, by id) is stored in DEALS_WIDE: one read, no window. Buyer 1 has deals 1, 4, 6 (10, 40, 60): 4 -> 10, 6 -> 40; the others have no previous deal.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    null
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    10
+   ],
+   [
+    5,
+    null
+   ],
+   [
+    6,
+    40
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_b2_window_other_cell": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The previous amount among paid deals is another cell: its window is built over DEALS (paid deals 1, 3, 5, 6; buyer 1: 1, 6 -> 6 reads 10; unpaid deals are outside it), the stored previous amount is read from DEALS_WIDE. The window partitioned by a reference reads users for its carrier, as every window by buyer does (l_window_one_table).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "prev_paid",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    null,
+    null
+   ],
+   [
+    2,
+    null,
+    null
+   ],
+   [
+    3,
+    null,
+    null
+   ],
+   [
+    4,
+    10,
+    null
+   ],
+   [
+    5,
+    null,
+    null
+   ],
+   [
+    6,
+    40,
+    10
+   ]
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 1
+  }
+ },
+ "s_c1_scalar_alone": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "total = amount * qty is a pure scalar formula stored in DEALS_WIDE; DEALS stores its inputs. Both sets cost one read and DEALS is first by name: total is computed from DEALS.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    20
+   ],
+   [
+    2,
+    20
+   ],
+   [
+    3,
+    90
+   ],
+   [
+    4,
+    40
+   ],
+   [
+    5,
+    100
+   ],
+   [
+    6,
+    60
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_c2_scalar_beside_deals": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "paid is stored only in DEALS: DEALS alone, total computed from amount and qty.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "paid",
+    "nullable": false,
+    "type": "Bool"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    true,
+    20
+   ],
+   [
+    2,
+    false,
+    20
+   ],
+   [
+    3,
+    true,
+    90
+   ],
+   [
+    4,
+    false,
+    40
+   ],
+   [
+    5,
+    true,
+    100
+   ],
+   [
+    6,
+    true,
+    60
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_c3_scalar_beside_wide": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The country is only in DEALS_WIDE, which also stores total: DEALS_WIDE alone, total read from its column, DEALS not read.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    20
+   ],
+   [
+    null,
+    2,
+    20
+   ],
+   [
+    null,
+    3,
+    90
+   ],
+   [
+    "ru",
+    4,
+    40
+   ],
+   [
+    "us",
+    5,
+    100
+   ],
+   [
+    "ru",
+    6,
+    60
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_d_inputs_not_promised": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "amount and qty are stored nowhere and the view promises only id: total is read from DEALS_WIDE.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    20
+   ],
+   [
+    2,
+    20
+   ],
+   [
+    3,
+    90
+   ],
+   [
+    4,
+    40
+   ],
+   [
+    5,
+    100
+   ],
+   [
+    6,
+    60
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_e1_optional_stores_leaf": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The country is stored in an optional table: deals 2 and 3 have no row and read null, which the equation on a missing row promises (buyer 2 has no country, deal 3 no buyer). DEALS enumerates, the optional table is joined on the left; users are not read.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1
+   ],
+   [
+    null,
+    2
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    "ru",
+    4
+   ],
+   [
+    "us",
+    5
+   ],
+   [
+    "ru",
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_DEALS_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_f1_lifetime_through_buyer": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "User.lifetime (sum of amounts by buyer) is stored in USERS: read on the buyer the reference finds, no grouping. Buyer 1: 10 + 40 + 60; deal 3 has no buyer.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "lifetime",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    110
+   ],
+   [
+    2,
+    20
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    110
+   ],
+   [
+    5,
+    50
+   ],
+   [
+    6,
+    110
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_f2_lifetime_own_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The stored aggregate on the users' own rows: one read of USERS, no grouping; user 4 has no deals.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "lifetime",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    110
+   ],
+   [
+    2,
+    20
+   ],
+   [
+    3,
+    50
+   ],
+   [
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_g1_inside_measure": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "A stored window inside a measure: the stage reads PREV and the buyer from DEALS_WIDE, no window. User 1: previous amounts null, 10, 40 -> 50; users 2 and 3 have only nulls, user 4 no deals.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev_sum",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    50
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_USERS\"": 1,
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "s_g2_inside_key": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The stored country as a by key: the image of the buyers' countries groups DEALS_WIDE by its column (null keys dropped), users are not read. ru: 10 + 40 + 60, us: 50.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    110
+   ],
+   [
+    "us",
+    50
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "s_g3_inside_filter": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The stored country in a filter: deals 1, 4, 6 of buyer 1 from ru; DEALS_WIDE alone.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ],
+   [
+    4
+   ],
+   [
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_g4_window_operand": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The stored previous amount as the operand of another lag: one window over DEALS_WIDE. Buyer 1: deals 1, 4, 6 with previous amounts null, 10, 40 -> deal 6 reads 10. The window partitioned by the buyer reads users for its carrier (l_window_one_table).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev_prev",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    null
+   ],
+   [
+    2,
+    null
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    null
+   ],
+   [
+    6,
+    10
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 1
+  }
+ },
+ "s_g5_display_value": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "User._value is the manager's country, stored in USERS: the buyer is shown with one read of users and no second one for the manager. Buyers 1 and 2 have manager 3 (us), buyer 3 none, deal 3 no buyer.",
+  "columns": [
+   {
+    "name": "buyer",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "us",
+    1
+   ],
+   [
+    "us",
+    2
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    "us",
+    4
+   ],
+   [
+    null,
+    5
+   ],
+   [
+    "us",
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_h_swapped_operands": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "qty * amount is another cell than the stored amount * qty: it is computed, qty is only in DEALS, the country only in DEALS_WIDE: both tables, one join.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "swapped",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    20
+   ],
+   [
+    null,
+    2,
+    20
+   ],
+   [
+    null,
+    3,
+    90
+   ],
+   [
+    "ru",
+    4,
+    40
+   ],
+   [
+    "us",
+    5,
+    100
+   ],
+   [
+    "ru",
+    6,
+    60
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_i_part_table_not_used": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The country is stored only in PAID, a table over Deal:filter(paid): it serves its part only (stage M5), so the country is computed through users and PAID is not read.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1
+   ],
+   [
+    null,
+    2
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    "ru",
+    4
+   ],
+   [
+    "us",
+    5
+   ],
+   [
+    "ru",
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_j_decoded_manager": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "Deal.buyer.manager is stored by its key in DEALS_WIDE (rule 4): decoded there, its country read through the users' record; DEALS is not read. Buyers 1 and 2 have manager 3 (us), buyer 3 none.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "manager_country",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    "us"
+   ],
+   [
+    2,
+    "us"
+   ],
+   [
+    3,
+    null
+   ],
+   [
+    4,
+    "us"
+   ],
+   [
+    5,
+    null
+   ],
+   [
+    6,
+    "us"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_k1_two_tables_tie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The country is stored in two tables of the whole set: two alternatives of one read, DEALS_WIDE first by name.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1
+   ],
+   [
+    null,
+    2
+   ],
+   [
+    null,
+    3
+   ],
+   [
+    "ru",
+    4
+   ],
+   [
+    "us",
+    5
+   ],
+   [
+    "ru",
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_k2_stored_input": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "total + 1 is stored in DEALS_WIDE2, its input total in DEALS_WIDE, which the country needs anyway: DEALS_WIDE alone, total + 1 computed from TOTAL.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total2",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    21
+   ],
+   [
+    null,
+    2,
+    21
+   ],
+   [
+    null,
+    3,
+    91
+   ],
+   [
+    "ru",
+    4,
+    41
+   ],
+   [
+    "us",
+    5,
+    101
+   ],
+   [
+    "ru",
+    6,
+    61
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_DEALS_WIDE\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_l1_narrower_publications": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "USERS stores lifetime and score10 = id * 10 for every user. total and score publish the same bodies on Bot (users 2 and 4): other cells, null outside Bot. total is grouped (user 4 has no deals); score reads SCORE10 where the user is a bot.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "lifetime",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "score",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "score10",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    110,
+    null,
+    10,
+    null
+   ],
+   [
+    2,
+    20,
+    20,
+    20,
+    20
+   ],
+   [
+    3,
+    50,
+    null,
+    30,
+    null
+   ],
+   [
+    4,
+    null,
+    40,
+    40,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "s_l2_narrower_column": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "BOT_TOTAL stores the publication on Bot (null for users 1 and 3): it serves total, never lifetime, which is grouped.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "lifetime",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    110,
+    null
+   ],
+   [
+    2,
+    20,
+    20
+   ],
+   [
+    3,
+    50,
+    null
+   ],
+   [
+    4,
+    null,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "s_m_leaf_and_restricted_reader": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The stored lifetime is read from USERS; the same aggregate read directly on users 1 and 2 restricts its stage to them and is computed: both give 110 and 20.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "lifetime",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    110,
+    110
+   ],
+   [
+    2,
+    20,
+    20
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_DEALS\"": 1,
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  }
+ },
+ "s_n_two_roles": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "The stored lifetime on the users' own rows and on their managers found by the reference: no grouping. Users 1 and 2 have manager 3 (50), user 4 manager 1 (110).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "lifetime",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "manager_lifetime",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    110,
+    50
+   ],
+   [
+    2,
+    20,
+    50
+   ],
+   [
+    3,
+    50,
+    null
+   ],
+   [
+    4,
+    null,
+    110
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MS_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_e2_optional_mandatory_formula": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "amount * qty has no null, but a missing row of an optional table reads NULL: a check error on the binding.",
+  "diagnostics": [
+   {
+    "path": "project.lua",
+    "line": 31
+   },
+   {
+    "path": "project.lua",
+    "line": 38
+   }
+  ]
+ },
+ "s_width_050": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "50 scalar formulas a + i stored in A_STORED, their input a in B_INPUTS: both sets cost one read, A_STORED is first by name and every formula is read from its column. Rows: f_i = a + i, a = 10 * id.",
+  "columns": [
+   {
+    "name": "f001",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f002",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f003",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f004",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f005",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f006",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f007",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f008",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f009",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f010",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f011",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f012",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f013",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f014",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f015",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f016",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f017",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f018",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f019",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f020",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f021",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f022",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f023",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f024",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f025",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f026",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f027",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f028",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f029",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f030",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f031",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f032",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f033",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f034",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f035",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f036",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f037",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f038",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f039",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f040",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f041",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f042",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f043",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f044",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f045",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f046",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f047",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f048",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f049",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f050",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    1
+   ],
+   [
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_GROWTH\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_width_100": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "100 scalar formulas a + i stored in A_STORED, their input a in B_INPUTS: both sets cost one read, A_STORED is first by name and every formula is read from its column. Rows: f_i = a + i, a = 10 * id.",
+  "columns": [
+   {
+    "name": "f001",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f002",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f003",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f004",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f005",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f006",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f007",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f008",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f009",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f010",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f011",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f012",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f013",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f014",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f015",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f016",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f017",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f018",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f019",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f020",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f021",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f022",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f023",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f024",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f025",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f026",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f027",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f028",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f029",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f030",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f031",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f032",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f033",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f034",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f035",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f036",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f037",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f038",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f039",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f040",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f041",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f042",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f043",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f044",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f045",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f046",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f047",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f048",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f049",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f050",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f051",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f052",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f053",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f054",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f055",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f056",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f057",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f058",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f059",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f060",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f061",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f062",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f063",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f064",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f065",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f066",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f067",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f068",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f069",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f070",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f071",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f072",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f073",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f074",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f075",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f076",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f077",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f078",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f079",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f080",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f081",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f082",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f083",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f084",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f085",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f086",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f087",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f088",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f089",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f090",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f091",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f092",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f093",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f094",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f095",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f096",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f097",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f098",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f099",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f100",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    1
+   ],
+   [
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_GROWTH\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_width_200": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "200 scalar formulas a + i stored in A_STORED, their input a in B_INPUTS: both sets cost one read, A_STORED is first by name and every formula is read from its column. Rows: f_i = a + i, a = 10 * id.",
+  "columns": [
+   {
+    "name": "f001",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f002",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f003",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f004",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f005",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f006",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f007",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f008",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f009",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f010",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f011",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f012",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f013",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f014",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f015",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f016",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f017",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f018",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f019",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f020",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f021",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f022",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f023",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f024",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f025",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f026",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f027",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f028",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f029",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f030",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f031",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f032",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f033",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f034",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f035",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f036",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f037",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f038",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f039",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f040",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f041",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f042",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f043",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f044",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f045",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f046",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f047",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f048",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f049",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f050",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f051",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f052",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f053",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f054",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f055",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f056",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f057",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f058",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f059",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f060",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f061",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f062",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f063",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f064",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f065",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f066",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f067",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f068",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f069",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f070",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f071",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f072",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f073",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f074",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f075",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f076",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f077",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f078",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f079",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f080",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f081",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f082",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f083",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f084",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f085",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f086",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f087",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f088",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f089",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f090",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f091",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f092",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f093",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f094",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f095",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f096",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f097",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f098",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f099",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f100",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f101",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f102",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f103",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f104",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f105",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f106",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f107",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f108",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f109",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f110",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f111",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f112",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f113",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f114",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f115",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f116",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f117",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f118",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f119",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f120",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f121",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f122",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f123",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f124",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f125",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f126",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f127",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f128",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f129",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f130",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f131",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f132",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f133",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f134",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f135",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f136",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f137",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f138",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f139",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f140",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f141",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f142",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f143",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f144",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f145",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f146",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f147",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f148",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f149",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f150",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f151",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f152",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f153",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f154",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f155",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f156",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f157",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f158",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f159",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f160",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f161",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f162",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f163",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f164",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f165",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f166",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f167",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f168",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f169",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f170",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f171",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f172",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f173",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f174",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f175",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f176",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f177",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f178",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f179",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f180",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f181",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f182",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f183",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f184",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f185",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f186",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f187",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f188",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f189",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f190",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f191",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f192",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f193",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f194",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f195",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f196",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f197",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f198",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f199",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "f200",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137,
+    138,
+    139,
+    140,
+    141,
+    142,
+    143,
+    144,
+    145,
+    146,
+    147,
+    148,
+    149,
+    150,
+    151,
+    152,
+    153,
+    154,
+    155,
+    156,
+    157,
+    158,
+    159,
+    160,
+    161,
+    162,
+    163,
+    164,
+    165,
+    166,
+    167,
+    168,
+    169,
+    170,
+    171,
+    172,
+    173,
+    174,
+    175,
+    176,
+    177,
+    178,
+    179,
+    180,
+    181,
+    182,
+    183,
+    184,
+    185,
+    186,
+    187,
+    188,
+    189,
+    190,
+    191,
+    192,
+    193,
+    194,
+    195,
+    196,
+    197,
+    198,
+    199,
+    200,
+    201,
+    202,
+    203,
+    204,
+    205,
+    206,
+    207,
+    208,
+    209,
+    210,
+    1
+   ],
+   [
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    133,
+    134,
+    135,
+    136,
+    137,
+    138,
+    139,
+    140,
+    141,
+    142,
+    143,
+    144,
+    145,
+    146,
+    147,
+    148,
+    149,
+    150,
+    151,
+    152,
+    153,
+    154,
+    155,
+    156,
+    157,
+    158,
+    159,
+    160,
+    161,
+    162,
+    163,
+    164,
+    165,
+    166,
+    167,
+    168,
+    169,
+    170,
+    171,
+    172,
+    173,
+    174,
+    175,
+    176,
+    177,
+    178,
+    179,
+    180,
+    181,
+    182,
+    183,
+    184,
+    185,
+    186,
+    187,
+    188,
+    189,
+    190,
+    191,
+    192,
+    193,
+    194,
+    195,
+    196,
+    197,
+    198,
+    199,
+    200,
+    201,
+    202,
+    203,
+    204,
+    205,
+    206,
+    207,
+    208,
+    209,
+    210,
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218,
+    219,
+    220,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_GROWTH\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_chain_025": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "A chain of 25 stored scalar formulas, c_1 = a + 1, c_(i+1) = c_i + 1, each the input of the next, stored in A_STORED: the last is read from its column (A_STORED first by name). Rows: a + 25, a = 10 * id.",
+  "columns": [
+   {
+    "name": "chain",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    35,
+    1
+   ],
+   [
+    45,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_GROWTH\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_chain_050": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "A chain of 50 stored scalar formulas, c_1 = a + 1, c_(i+1) = c_i + 1, each the input of the next, stored in A_STORED: the last is read from its column (A_STORED first by name). Rows: a + 50, a = 10 * id.",
+  "columns": [
+   {
+    "name": "chain",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    60,
+    1
+   ],
+   [
+    70,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_GROWTH\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_chain_100": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "A chain of 100 stored scalar formulas, c_1 = a + 1, c_(i+1) = c_i + 1, each the input of the next, stored in A_STORED: the last is read from its column (A_STORED first by name). Rows: a + 100, a = 10 * id.",
+  "columns": [
+   {
+    "name": "chain",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    110,
+    1
+   ],
+   [
+    120,
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_GROWTH\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_o1_full_form_table_inverse": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "total is stored by a full-form binding T10 / 10 (T10 = 10 * amount * qty); FORMS alone (the country forces it), its row (1, LIVE = 0) is no fact by the table inverse. Totals 20, 20, 90, 40, 100, 60.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    20
+   ],
+   [
+    null,
+    2,
+    20
+   ],
+   [
+    null,
+    3,
+    90
+   ],
+   [
+    "ru",
+    4,
+    40
+   ],
+   [
+    "us",
+    5,
+    100
+   ],
+   [
+    "ru",
+    6,
+    60
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_FORMS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_o2_short_form_value_inverse": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "amount * 2 is stored in D2 with an attached inverse (consistent: D2 = 2 * amount); FORMS alone, D2 read; the ghost row (LIVE = 0) is no fact.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "double",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    20,
+    1
+   ],
+   [
+    null,
+    40,
+    2
+   ],
+   [
+    null,
+    60,
+    3
+   ],
+   [
+    "ru",
+    80,
+    4
+   ],
+   [
+    "us",
+    100,
+    5
+   ],
+   [
+    "ru",
+    120,
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_FORMS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "s_o3_full_form_value_inverse": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations",
+  "reason": "A full form A20 / 10 with an attached inverse stores amount * 2 (A20 = 20 * amount); FORMS alone, the row expression read; the ghost row (LIVE = 0) is no fact.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "double",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    20,
+    1
+   ],
+   [
+    null,
+    40,
+    2
+   ],
+   [
+    null,
+    60,
+    3
+   ],
+   [
+    "ru",
+    80,
+    4
+   ],
+   [
+    "us",
+    100,
+    5
+   ],
+   [
+    "ru",
+    120,
+    6
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MS_FORMS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  }
+ },
+ "t_a_sum_from_daily": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Sum and count of deals by (day, country) read on reports from DAILY by the report's key; no grouping, no read of deals. Hand: (d1,ru) deals 1+2 = 30, 2 deals; (d1,us) 30, 1; (d2,null) is a fact: 50, 1; (d9,ru) no row: null; (d2,us) amount null: sum null, 1 deal.",
+  "columns": [
+   {
+    "name": "deals",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "deals": 2
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "deals": 1
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "deals": 1
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "deals": null
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "deals": 1
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_b_max_not_stored": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "max is stored nowhere: the stage (sum and max) is grouped over deals, DAILY not read. Max: (d1,ru) 20, (d1,us) 30, (d2,null) 50, (d9,ru) null, (d2,us) null.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "top",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "top": 20
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "top": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "top": 50
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "top": null
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "top": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "t_c_paid_other_stage": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The sum over paid deals is another stage: grouped over deals. Paid: 1 (d1,ru,10), 3 (d1,us,30), 4 (d2,ru,40), 6 (d2,us,null).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "paid",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "paid": 10
+   },
+   {
+    "id": 2,
+    "paid": 30
+   },
+   {
+    "id": 3,
+    "paid": null
+   },
+   {
+    "id": 4,
+    "paid": null
+   },
+   {
+    "id": 5,
+    "paid": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "t_d_other_keys": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Another key (country) and a coarser one (day) are other stages: two groupings over deals, DAILY not read. Country: ru 10+20+40 = 70, us 30+70 = 100 (deal 6 null), null country dropped. Day: d1 60, d2 40+50 = 90, d9 none.",
+  "columns": [
+   {
+    "name": "by_country",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "by_day",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "by_country": 70,
+    "by_day": 60
+   },
+   {
+    "id": 2,
+    "by_country": 100,
+    "by_day": 60
+   },
+   {
+    "id": 3,
+    "by_country": null,
+    "by_day": 90
+   },
+   {
+    "id": 4,
+    "by_country": 70,
+    "by_day": null
+   },
+   {
+    "id": 5,
+    "by_country": 100,
+    "by_day": 90
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 2
+  }
+ },
+ "t_e_user_without_deals": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "User.revenue (sum by buyer) read on users from BUYERS, the table of the buyers' image; no grouping. User 1: 10+20+70; user 2: 30+40; user 3's only amount is null; user 4 has no deals and no row: null, and stays a row.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 100
+   },
+   {
+    "id": 2,
+    "revenue": 70
+   },
+   {
+    "id": 3,
+    "revenue": null
+   },
+   {
+    "id": 4,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_USERS\"": 1,
+    "\"fixture\".\"MT_BUYERS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_f1_stats_stored": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "count of amounts, avg, min and uniq of buyers stored in STATS, each read as itself. (d1,ru): 2 amounts, avg 15, min 10, 1 buyer; (d2,null): buyer null so uniq null; (d2,us): no amount, count/avg/min null, 1 buyer.",
+  "columns": [
+   {
+    "name": "avg_amount",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "buyers",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "min_amount",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "n_amount",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "n_amount": 2,
+    "avg_amount": 15,
+    "min_amount": 10,
+    "buyers": 1
+   },
+   {
+    "id": 2,
+    "n_amount": 1,
+    "avg_amount": 30,
+    "min_amount": 30,
+    "buyers": 1
+   },
+   {
+    "id": 3,
+    "n_amount": 1,
+    "avg_amount": 50,
+    "min_amount": 50,
+    "buyers": null
+   },
+   {
+    "id": 4,
+    "n_amount": null,
+    "avg_amount": null,
+    "min_amount": null,
+    "buyers": null
+   },
+   {
+    "id": 5,
+    "n_amount": null,
+    "avg_amount": null,
+    "min_amount": null,
+    "buyers": 1
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DAILY_STATS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_f2_count_facts_not_values": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "STATS stores the count of amounts, not the count of deals: the stage is grouped. (d2,us): 1 deal, no amount.",
+  "columns": [
+   {
+    "name": "deals",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "n_amount",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "deals": 2,
+    "n_amount": 2
+   },
+   {
+    "id": 2,
+    "deals": 1,
+    "n_amount": 1
+   },
+   {
+    "id": 3,
+    "deals": 1,
+    "n_amount": 1
+   },
+   {
+    "id": 4,
+    "deals": null,
+    "n_amount": null
+   },
+   {
+    "id": 5,
+    "deals": 1,
+    "n_amount": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "t_f3_count_values_not_facts": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "DAILY stores the count of deals, not the count of amounts: grouped.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "n_amount",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "n_amount": 2
+   },
+   {
+    "id": 2,
+    "n_amount": 1
+   },
+   {
+    "id": 3,
+    "n_amount": 1
+   },
+   {
+    "id": 4,
+    "n_amount": null
+   },
+   {
+    "id": 5,
+    "n_amount": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "t_g1_at_on_deals": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The daily sum on the deals' own key, from DAILY. Deal 6 (d2,us) and deal 8 (d3,kz) have no amount in their group: null.",
+  "columns": [
+   {
+    "name": "daily",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "daily": 30
+   },
+   {
+    "id": 2,
+    "daily": 30
+   },
+   {
+    "id": 3,
+    "daily": 30
+   },
+   {
+    "id": 4,
+    "daily": 40
+   },
+   {
+    "id": 5,
+    "daily": 50
+   },
+   {
+    "id": 6,
+    "daily": null
+   },
+   {
+    "id": 7,
+    "daily": 70
+   },
+   {
+    "id": 8,
+    "daily": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_g2_inside_measure": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The daily sum inside the max by buyer: deals grouped by buyer, the daily sums read from DAILY. User 1: days 30, 30, 70; user 2: 30, 40; user 3: null; user 4: no deals.",
+  "columns": [
+   {
+    "name": "best",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "best": 70
+   },
+   {
+    "id": 2,
+    "best": 40
+   },
+   {
+    "id": 3,
+    "best": null
+   },
+   {
+    "id": 4,
+    "best": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MT_USERS\"": 1,
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "t_g3_in_filter": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Deals whose daily sum exceeds 35, read from DAILY: 4 (40), 5 (50), 7 (70).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 4
+   },
+   {
+    "id": 5
+   },
+   {
+    "id": 7
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_g4_window_operand": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The daily sum read from DAILY as the operand of lag by buyer ordered by id. Buyer 1: 1 (30), 2 (30), 7 (70); buyer 2: 3 (30), 4 (40); buyer 3: 6; deals 5 and 8 have no buyer. The window partitioned by a reference reads users for its carrier (M6, as s_g4).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "previous",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "previous": null
+   },
+   {
+    "id": 2,
+    "previous": 30
+   },
+   {
+    "id": 3,
+    "previous": null
+   },
+   {
+    "id": 4,
+    "previous": 30
+   },
+   {
+    "id": 5,
+    "previous": null
+   },
+   {
+    "id": 6,
+    "previous": null
+   },
+   {
+    "id": 7,
+    "previous": 30
+   },
+   {
+    "id": 8,
+    "previous": null
+   }
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1,
+    "\"fixture\".\"MT_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0,
+   "windows": 1
+  }
+ },
+ "t_g5_display_value": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "A buyer is shown by _value, the sum of their deals, read from BUYERS by the buyer: no grouping. Buyer 1: 100, buyer 2: 70, buyer 3 null (no amount); deals 5 and 8 have no buyer. Users are read to find the buyer by its key (rule 4), as in s_g5.",
+  "columns": [
+   {
+    "name": "buyer",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "buyer": 100
+   },
+   {
+    "id": 2,
+    "buyer": 100
+   },
+   {
+    "id": 3,
+    "buyer": 70
+   },
+   {
+    "id": 4,
+    "buyer": 70
+   },
+   {
+    "id": 5,
+    "buyer": null
+   },
+   {
+    "id": 6,
+    "buyer": null
+   },
+   {
+    "id": 7,
+    "buyer": 100
+   },
+   {
+    "id": 8,
+    "buyer": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_USERS\"": 1,
+    "\"fixture\".\"MT_BUYERS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_r1_cell_bound_to_aggregate": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The image of days declares no measure; its table binds REVENUE straight to the sum by day (a stored formula, not a prepared field): the stage is read from BY_DAY. d1: 10+20+30 = 60; d2: 40+50 = 90 (deal 6 null); d9: no row, null.",
+  "columns": [
+   {
+    "name": "by_day",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "by_day": 60
+   },
+   {
+    "id": 2,
+    "by_day": 60
+   },
+   {
+    "id": 3,
+    "by_day": 90
+   },
+   {
+    "id": 4,
+    "by_day": null
+   },
+   {
+    "id": 5,
+    "by_day": 90
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_BY_DAY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_r2_window_keys": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The daily sum read from DAILY as a window partition (deals 1, 2, 3 share 30; 6 and 8 have a null sum and no partition) and inside an order key (by buyer, daily sum * 1000 + id: buyer 1 orders 1, 2, 7; buyer 2 orders 3, 4). The window partitioned by a reference reads users (M6, as s_g4).",
+  "columns": [
+   {
+    "name": "by_revenue",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "same_revenue",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "same_revenue": null,
+    "by_revenue": null
+   },
+   {
+    "id": 2,
+    "same_revenue": 1,
+    "by_revenue": 1
+   },
+   {
+    "id": 3,
+    "same_revenue": 2,
+    "by_revenue": null
+   },
+   {
+    "id": 4,
+    "same_revenue": null,
+    "by_revenue": 3
+   },
+   {
+    "id": 5,
+    "same_revenue": null,
+    "by_revenue": null
+   },
+   {
+    "id": 6,
+    "same_revenue": null,
+    "by_revenue": null
+   },
+   {
+    "id": 7,
+    "same_revenue": null,
+    "by_revenue": 2
+   },
+   {
+    "id": 8,
+    "same_revenue": null,
+    "by_revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1,
+    "\"fixture\".\"MT_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0,
+   "windows": 2
+  }
+ },
+ "t_q2_two_references": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Person.name (Person has no from) read on the members two references find, through MEMBERS. Order 10: buyer a is no member, seller b = Bob; 11: Bob, Eve; 12: Eve, no seller; 13: no buyer, Bob.",
+  "columns": [
+   {
+    "name": "buyer_name",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "seller_name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   {
+    "id": 10,
+    "buyer_name": null,
+    "seller_name": "Bob"
+   },
+   {
+    "id": 11,
+    "buyer_name": "Bob",
+    "seller_name": "Eve"
+   },
+   {
+    "id": 12,
+    "buyer_name": "Eve",
+    "seller_name": null
+   },
+   {
+    "id": 13,
+    "buyer_name": null,
+    "seller_name": "Bob"
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MT_ORDERS2\"": 1,
+    "\"fixture\".\"MT_MEMBERS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_h_reader_condition": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Reports of day d2: the reader knows the day; the stage read from DAILY gives the same rows. (d2,null): 50, 1 deal; (d2,us): null, 1 deal.",
+  "columns": [
+   {
+    "name": "deals",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 3,
+    "revenue": 50,
+    "deals": 1
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "deals": 1
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_i1_two_tables_two_measures": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Sum in DAILY, count of amounts in STATS: both tables of the image joined by its identity, (d2,null) included.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "n_amount",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "n_amount": 2
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "n_amount": 1
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "n_amount": 1
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "n_amount": null
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "n_amount": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1,
+    "\"fixture\".\"MT_DAILY_STATS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_i2_one_table_suffices": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The sum is stored in DAILY and DAILY_B (and STATS stores other measures): one read, DAILY first by name.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30
+   },
+   {
+    "id": 2,
+    "revenue": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_j_optional_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Sum by country in COUNTRIES, max in the optional TOPS (kz has no row: its only amount is null): both tables of the image serve the stage. ru: 70, max 40; us: 100, max 70; deal 5 has no country.",
+  "columns": [
+   {
+    "name": "country_revenue",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "country_top",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "country_revenue": 70,
+    "country_top": 40
+   },
+   {
+    "id": 2,
+    "country_revenue": 70,
+    "country_top": 40
+   },
+   {
+    "id": 3,
+    "country_revenue": 100,
+    "country_top": 70
+   },
+   {
+    "id": 4,
+    "country_revenue": 70,
+    "country_top": 40
+   },
+   {
+    "id": 5,
+    "country_revenue": null,
+    "country_top": null
+   },
+   {
+    "id": 6,
+    "country_revenue": 100,
+    "country_top": 70
+   },
+   {
+    "id": 7,
+    "country_revenue": 100,
+    "country_top": 70
+   },
+   {
+    "id": 8,
+    "country_revenue": null,
+    "country_top": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_COUNTRY\"": 1,
+    "\"fixture\".\"MT_COUNTRY_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_k_scalar_key": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "A scalar key: the sum by country from COUNTRY. Deal 5's country is null: its key is dropped, null; kz's only amount is null.",
+  "columns": [
+   {
+    "name": "country_revenue",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "country_revenue": 70
+   },
+   {
+    "id": 2,
+    "country_revenue": 70
+   },
+   {
+    "id": 3,
+    "country_revenue": 100
+   },
+   {
+    "id": 4,
+    "country_revenue": 70
+   },
+   {
+    "id": 5,
+    "country_revenue": null
+   },
+   {
+    "id": 6,
+    "country_revenue": 100
+   },
+   {
+    "id": 7,
+    "country_revenue": 100
+   },
+   {
+    "id": 8,
+    "country_revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_COUNTRY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_l1_grand_total": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The total without a key, 10+20+30+40+50+70 = 220, read from the one row of the table of Unit on every user; no grouping.",
+  "columns": [
+   {
+    "name": "all",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": 220
+   },
+   {
+    "id": 2,
+    "all": 220
+   },
+   {
+    "id": 3,
+    "all": 220
+   },
+   {
+    "id": 4,
+    "all": 220
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_USERS\"": 1,
+    "\"fixture\".\"MT_TOTAL\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_l2_grand_total_empty": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "No deals: the stored total row is null, every user stays a row with null.",
+  "columns": [
+   {
+    "name": "all",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": null
+   },
+   {
+    "id": 2,
+    "all": null
+   },
+   {
+    "id": 3,
+    "all": null
+   },
+   {
+    "id": 4,
+    "all": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_USERS\"": 1,
+    "\"fixture\".\"MT_TOTAL_E\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_m1_image_rows_and_stage": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The image enumerated and the sum by its key read on its own facts: both from DAILY, one read.",
+  "columns": [
+   {
+    "name": "again",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "day",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   {
+    "day": "d1",
+    "country": "ru",
+    "again": 30
+   },
+   {
+    "day": "d1",
+    "country": "us",
+    "again": 30
+   },
+   {
+    "day": "d2",
+    "country": "ru",
+    "again": 40
+   },
+   {
+    "day": "d2",
+    "country": null,
+    "again": 50
+   },
+   {
+    "day": "d2",
+    "country": "us",
+    "again": null
+   },
+   {
+    "day": "d3",
+    "country": "us",
+    "again": 70
+   },
+   {
+    "day": "d3",
+    "country": "kz",
+    "again": null
+   }
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_m2_image_and_other_set": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The number of days (the image enumerated, 7 groups) and the sum read on reports: one choice of tables for the image, DAILY.",
+  "columns": [
+   {
+    "name": "days",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "days": 7
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "days": 7
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "days": 7
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "days": 7
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "days": 7
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MT_REPORT\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "t_n_input_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Deals have two whole tables; the stage is read from DAILY, so neither is grouped; each deal's key is read from DEALS (first by name).",
+  "columns": [
+   {
+    "name": "daily",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "daily": 30
+   },
+   {
+    "id": 2,
+    "daily": 30
+   },
+   {
+    "id": 3,
+    "daily": 30
+   },
+   {
+    "id": 4,
+    "daily": 40
+   },
+   {
+    "id": 5,
+    "daily": 50
+   },
+   {
+    "id": 6,
+    "daily": null
+   },
+   {
+    "id": 7,
+    "daily": 70
+   },
+   {
+    "id": 8,
+    "daily": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1,
+    "\"fixture\".\"MT_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_o_withdrawn": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "The sum is stored, the max is not: the stage is withdrawn from DAILY and grouped once over deals; DAILY is not read.",
+  "columns": [
+   {
+    "name": "a_sum",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "z_max",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "a_sum": 30,
+    "z_max": 20
+   },
+   {
+    "id": 2,
+    "a_sum": 30,
+    "z_max": 20
+   },
+   {
+    "id": 3,
+    "a_sum": 30,
+    "z_max": 30
+   },
+   {
+    "id": 4,
+    "a_sum": 40,
+    "z_max": 40
+   },
+   {
+    "id": 5,
+    "a_sum": 50,
+    "z_max": 50
+   },
+   {
+    "id": 6,
+    "a_sum": null,
+    "z_max": null
+   },
+   {
+    "id": 7,
+    "a_sum": 70,
+    "z_max": 70
+   },
+   {
+    "id": 8,
+    "a_sum": null,
+    "z_max": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "t_p_cube_untouched": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Cubes are left as they were: a level's stage is not matched to the cube's record (the record of a union of levels, not of an image). Enumerating the cube reads CUBE. Country level: ru 70, us 100, kz null.",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "level",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "revenue",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   {
+    "country": "ru",
+    "level": "country",
+    "revenue": 70
+   },
+   {
+    "country": "us",
+    "level": "country",
+    "revenue": 100
+   },
+   {
+    "country": "kz",
+    "level": "country",
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MT_CUBE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_q_declared_on_subset": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "Person.name read on the Member an order's buyer finds (Person has no from): MEMBERS, the record of the stored subset, promises it. Buyer a is no member; order 13 has no buyer.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   {
+    "id": 10,
+    "name": null
+   },
+   {
+    "id": 11,
+    "name": "Bob"
+   },
+   {
+    "id": 12,
+    "name": "Eve"
+   },
+   {
+    "id": 13,
+    "name": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MT_ORDERS\"": 1,
+    "\"fixture\".\"MT_MEMBERS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "t_s_stages_025": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "25 stages, the counts of G by a + i, each stored in the columns of MT_STAGES of its own image table: every stage is read from its table, no grouping. G: a = 1, 1, 2, 3, so a + i has 2 facts for ids 1 and 2, 1 for ids 3 and 4.",
+  "columns": [
+   {
+    "name": "c001",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c002",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c003",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c004",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c005",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c006",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c007",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c008",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c009",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c010",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c011",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c012",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c013",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c014",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c015",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c016",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c017",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c018",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c019",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c020",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c021",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c022",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c023",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c024",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c025",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "metrics": {
+   "joins": 25,
+   "reads": {
+    "\"fixture\".\"MT_G\"": 1,
+    "\"fixture\".\"MT_STAGES\"": 25
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "rows": [
+   {
+    "id": 1,
+    "c001": 2,
+    "c002": 2,
+    "c003": 2,
+    "c004": 2,
+    "c005": 2,
+    "c006": 2,
+    "c007": 2,
+    "c008": 2,
+    "c009": 2,
+    "c010": 2,
+    "c011": 2,
+    "c012": 2,
+    "c013": 2,
+    "c014": 2,
+    "c015": 2,
+    "c016": 2,
+    "c017": 2,
+    "c018": 2,
+    "c019": 2,
+    "c020": 2,
+    "c021": 2,
+    "c022": 2,
+    "c023": 2,
+    "c024": 2,
+    "c025": 2
+   },
+   {
+    "id": 2,
+    "c001": 2,
+    "c002": 2,
+    "c003": 2,
+    "c004": 2,
+    "c005": 2,
+    "c006": 2,
+    "c007": 2,
+    "c008": 2,
+    "c009": 2,
+    "c010": 2,
+    "c011": 2,
+    "c012": 2,
+    "c013": 2,
+    "c014": 2,
+    "c015": 2,
+    "c016": 2,
+    "c017": 2,
+    "c018": 2,
+    "c019": 2,
+    "c020": 2,
+    "c021": 2,
+    "c022": 2,
+    "c023": 2,
+    "c024": 2,
+    "c025": 2
+   },
+   {
+    "id": 3,
+    "c001": 1,
+    "c002": 1,
+    "c003": 1,
+    "c004": 1,
+    "c005": 1,
+    "c006": 1,
+    "c007": 1,
+    "c008": 1,
+    "c009": 1,
+    "c010": 1,
+    "c011": 1,
+    "c012": 1,
+    "c013": 1,
+    "c014": 1,
+    "c015": 1,
+    "c016": 1,
+    "c017": 1,
+    "c018": 1,
+    "c019": 1,
+    "c020": 1,
+    "c021": 1,
+    "c022": 1,
+    "c023": 1,
+    "c024": 1,
+    "c025": 1
+   },
+   {
+    "id": 4,
+    "c001": 1,
+    "c002": 1,
+    "c003": 1,
+    "c004": 1,
+    "c005": 1,
+    "c006": 1,
+    "c007": 1,
+    "c008": 1,
+    "c009": 1,
+    "c010": 1,
+    "c011": 1,
+    "c012": 1,
+    "c013": 1,
+    "c014": 1,
+    "c015": 1,
+    "c016": 1,
+    "c017": 1,
+    "c018": 1,
+    "c019": 1,
+    "c020": 1,
+    "c021": 1,
+    "c022": 1,
+    "c023": 1,
+    "c024": 1,
+    "c025": 1
+   }
+  ]
+ },
+ "t_s_stages_050": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "50 stages, the counts of G by a + i, each stored in the columns of MT_STAGES of its own image table: every stage is read from its table, no grouping. G: a = 1, 1, 2, 3, so a + i has 2 facts for ids 1 and 2, 1 for ids 3 and 4.",
+  "columns": [
+   {
+    "name": "c001",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c002",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c003",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c004",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c005",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c006",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c007",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c008",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c009",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c010",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c011",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c012",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c013",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c014",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c015",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c016",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c017",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c018",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c019",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c020",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c021",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c022",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c023",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c024",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c025",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c026",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c027",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c028",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c029",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c030",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c031",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c032",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c033",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c034",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c035",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c036",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c037",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c038",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c039",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c040",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c041",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c042",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c043",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c044",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c045",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c046",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c047",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c048",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c049",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c050",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "metrics": {
+   "joins": 50,
+   "reads": {
+    "\"fixture\".\"MT_G\"": 1,
+    "\"fixture\".\"MT_STAGES\"": 50
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "rows": [
+   {
+    "id": 1,
+    "c001": 2,
+    "c002": 2,
+    "c003": 2,
+    "c004": 2,
+    "c005": 2,
+    "c006": 2,
+    "c007": 2,
+    "c008": 2,
+    "c009": 2,
+    "c010": 2,
+    "c011": 2,
+    "c012": 2,
+    "c013": 2,
+    "c014": 2,
+    "c015": 2,
+    "c016": 2,
+    "c017": 2,
+    "c018": 2,
+    "c019": 2,
+    "c020": 2,
+    "c021": 2,
+    "c022": 2,
+    "c023": 2,
+    "c024": 2,
+    "c025": 2,
+    "c026": 2,
+    "c027": 2,
+    "c028": 2,
+    "c029": 2,
+    "c030": 2,
+    "c031": 2,
+    "c032": 2,
+    "c033": 2,
+    "c034": 2,
+    "c035": 2,
+    "c036": 2,
+    "c037": 2,
+    "c038": 2,
+    "c039": 2,
+    "c040": 2,
+    "c041": 2,
+    "c042": 2,
+    "c043": 2,
+    "c044": 2,
+    "c045": 2,
+    "c046": 2,
+    "c047": 2,
+    "c048": 2,
+    "c049": 2,
+    "c050": 2
+   },
+   {
+    "id": 2,
+    "c001": 2,
+    "c002": 2,
+    "c003": 2,
+    "c004": 2,
+    "c005": 2,
+    "c006": 2,
+    "c007": 2,
+    "c008": 2,
+    "c009": 2,
+    "c010": 2,
+    "c011": 2,
+    "c012": 2,
+    "c013": 2,
+    "c014": 2,
+    "c015": 2,
+    "c016": 2,
+    "c017": 2,
+    "c018": 2,
+    "c019": 2,
+    "c020": 2,
+    "c021": 2,
+    "c022": 2,
+    "c023": 2,
+    "c024": 2,
+    "c025": 2,
+    "c026": 2,
+    "c027": 2,
+    "c028": 2,
+    "c029": 2,
+    "c030": 2,
+    "c031": 2,
+    "c032": 2,
+    "c033": 2,
+    "c034": 2,
+    "c035": 2,
+    "c036": 2,
+    "c037": 2,
+    "c038": 2,
+    "c039": 2,
+    "c040": 2,
+    "c041": 2,
+    "c042": 2,
+    "c043": 2,
+    "c044": 2,
+    "c045": 2,
+    "c046": 2,
+    "c047": 2,
+    "c048": 2,
+    "c049": 2,
+    "c050": 2
+   },
+   {
+    "id": 3,
+    "c001": 1,
+    "c002": 1,
+    "c003": 1,
+    "c004": 1,
+    "c005": 1,
+    "c006": 1,
+    "c007": 1,
+    "c008": 1,
+    "c009": 1,
+    "c010": 1,
+    "c011": 1,
+    "c012": 1,
+    "c013": 1,
+    "c014": 1,
+    "c015": 1,
+    "c016": 1,
+    "c017": 1,
+    "c018": 1,
+    "c019": 1,
+    "c020": 1,
+    "c021": 1,
+    "c022": 1,
+    "c023": 1,
+    "c024": 1,
+    "c025": 1,
+    "c026": 1,
+    "c027": 1,
+    "c028": 1,
+    "c029": 1,
+    "c030": 1,
+    "c031": 1,
+    "c032": 1,
+    "c033": 1,
+    "c034": 1,
+    "c035": 1,
+    "c036": 1,
+    "c037": 1,
+    "c038": 1,
+    "c039": 1,
+    "c040": 1,
+    "c041": 1,
+    "c042": 1,
+    "c043": 1,
+    "c044": 1,
+    "c045": 1,
+    "c046": 1,
+    "c047": 1,
+    "c048": 1,
+    "c049": 1,
+    "c050": 1
+   },
+   {
+    "id": 4,
+    "c001": 1,
+    "c002": 1,
+    "c003": 1,
+    "c004": 1,
+    "c005": 1,
+    "c006": 1,
+    "c007": 1,
+    "c008": 1,
+    "c009": 1,
+    "c010": 1,
+    "c011": 1,
+    "c012": 1,
+    "c013": 1,
+    "c014": 1,
+    "c015": 1,
+    "c016": 1,
+    "c017": 1,
+    "c018": 1,
+    "c019": 1,
+    "c020": 1,
+    "c021": 1,
+    "c022": 1,
+    "c023": 1,
+    "c024": 1,
+    "c025": 1,
+    "c026": 1,
+    "c027": 1,
+    "c028": 1,
+    "c029": 1,
+    "c030": 1,
+    "c031": 1,
+    "c032": 1,
+    "c033": 1,
+    "c034": 1,
+    "c035": 1,
+    "c036": 1,
+    "c037": 1,
+    "c038": 1,
+    "c039": 1,
+    "c040": 1,
+    "c041": 1,
+    "c042": 1,
+    "c043": 1,
+    "c044": 1,
+    "c045": 1,
+    "c046": 1,
+    "c047": 1,
+    "c048": 1,
+    "c049": 1,
+    "c050": 1
+   }
+  ]
+ },
+ "t_s_stages_100": {
+  "status": "plan_only",
+  "oracle": "manual",
+  "tables": "materializations_m3",
+  "reason": "100 stages, the counts of G by a + i, each stored in the columns of MT_STAGES of its own image table: every stage is read from its table, no grouping. G: a = 1, 1, 2, 3, so a + i has 2 facts for ids 1 and 2, 1 for ids 3 and 4. SQLite limits a join to 64 tables: plan only.",
+  "columns": [
+   {
+    "name": "c001",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c002",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c003",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c004",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c005",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c006",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c007",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c008",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c009",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c010",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c011",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c012",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c013",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c014",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c015",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c016",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c017",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c018",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c019",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c020",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c021",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c022",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c023",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c024",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c025",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c026",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c027",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c028",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c029",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c030",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c031",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c032",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c033",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c034",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c035",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c036",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c037",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c038",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c039",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c040",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c041",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c042",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c043",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c044",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c045",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c046",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c047",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c048",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c049",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c050",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c051",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c052",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c053",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c054",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c055",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c056",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c057",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c058",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c059",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c060",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c061",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c062",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c063",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c064",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c065",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c066",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c067",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c068",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c069",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c070",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c071",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c072",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c073",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c074",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c075",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c076",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c077",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c078",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c079",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c080",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c081",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c082",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c083",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c084",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c085",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c086",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c087",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c088",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c089",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c090",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c091",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c092",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c093",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c094",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c095",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c096",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c097",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c098",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c099",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "c100",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "metrics": {
+   "joins": 100,
+   "reads": {
+    "\"fixture\".\"MT_G\"": 1,
+    "\"fixture\".\"MT_STAGES\"": 100
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ }
+}

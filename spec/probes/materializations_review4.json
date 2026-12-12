@@ -1,0 +1,7474 @@
+{
+ "r01_lie_at_report": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Lying DAILY: the sum by (day,country) read on reports is served by the table. (d2,null) row 1050 is found although its key has a null component; (d9,ru) no row; (d2,us) and (d3,kz) stored null.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 1030
+   },
+   {
+    "id": 2,
+    "revenue": 1031
+   },
+   {
+    "id": 3,
+    "revenue": 1050
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   },
+   {
+    "id": 6,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r02_three_measures_honest": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "sum, count of deals and max stored in DAILY: one read, no grouping. Hand from deals.",
+  "columns": [
+   {
+    "name": "deals",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "max_amount",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "deals": 2,
+    "max_amount": 20
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "deals": 1,
+    "max_amount": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "deals": 1,
+    "max_amount": 50
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "deals": null,
+    "max_amount": null
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "deals": 1,
+    "max_amount": null
+   },
+   {
+    "id": 6,
+    "revenue": null,
+    "deals": 1,
+    "max_amount": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r03_paid_query_set_lie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Paid deals read the sum over ALL deals of their group (the aggregate's input is Deal): served by the lying table.",
+  "columns": [
+   {
+    "name": "daily",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "daily": 1030
+   },
+   {
+    "id": 3,
+    "daily": 1031
+   },
+   {
+    "id": 4,
+    "daily": 1040
+   },
+   {
+    "id": 6,
+    "daily": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_DAILY_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r04_paid_query_set_built": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "No table: grouping all deals; the filter paid restricts the rows, not the aggregate input. (d1,ru) is 10+20 = 30, not 10.",
+  "columns": [
+   {
+    "name": "daily",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "daily": 30
+   },
+   {
+    "id": 3,
+    "daily": 30
+   },
+   {
+    "id": 4,
+    "daily": 40
+   },
+   {
+    "id": 6,
+    "daily": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r05_paid_query_set_served": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Same as r04 with DAILY: served; rows equal.",
+  "columns": [
+   {
+    "name": "daily",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "daily": 30
+   },
+   {
+    "id": 3,
+    "daily": 30
+   },
+   {
+    "id": 4,
+    "daily": 40
+   },
+   {
+    "id": 6,
+    "daily": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r06_paid_image_not_for_all": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Only the image of paid deals is stored: the sum over all deals is another stage, grouped. (d1,ru) 30 not 10.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30
+   },
+   {
+    "id": 2,
+    "revenue": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   },
+   {
+    "id": 6,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r07_all_image_not_for_paid": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "DAILY stores sums over all deals; the paid sum by the paid key is grouped. (d2,us) paid group sum null.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "paid",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "paid": 10
+   },
+   {
+    "id": 2,
+    "paid": 30
+   },
+   {
+    "id": 3,
+    "paid": null
+   },
+   {
+    "id": 4,
+    "paid": null
+   },
+   {
+    "id": 5,
+    "paid": null
+   },
+   {
+    "id": 6,
+    "paid": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r09_paid_image_served": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "The paid image's table serves the paid stage.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "paid",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "paid": 10
+   },
+   {
+    "id": 2,
+    "paid": 30
+   },
+   {
+    "id": 3,
+    "paid": null
+   },
+   {
+    "id": 4,
+    "paid": null
+   },
+   {
+    "id": 5,
+    "paid": null
+   },
+   {
+    "id": 6,
+    "paid": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY_PAID\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r10_swap_roles": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Roles swapped (day = country, country = day): another key; a false match with DAILY would look up DAY = 'ru' and give null.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30
+   },
+   {
+    "id": 2,
+    "revenue": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   },
+   {
+    "id": 6,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r11_unit_two_totals_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Two totals over different inputs in one table of Unit: 10+20+30+40+50+70 = 220; paid 10+30+40 = 80.",
+  "columns": [
+   {
+    "name": "all",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "paid",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": 220,
+    "paid": 80
+   },
+   {
+    "id": 2,
+    "all": 220,
+    "paid": 80
+   },
+   {
+    "id": 3,
+    "all": 220,
+    "paid": 80
+   },
+   {
+    "id": 4,
+    "all": 220,
+    "paid": 80
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_TOTAL2\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r12_unit_lie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Lying total: served.",
+  "columns": [
+   {
+    "name": "all",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": 9220
+   },
+   {
+    "id": 2,
+    "all": 9220
+   },
+   {
+    "id": 3,
+    "all": 9220
+   },
+   {
+    "id": 4,
+    "all": 9220
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_TOTAL_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r13_unit_optional_empty_input": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "An optional table of Unit lists no facts: from needs a table storing all of Unit (the general optional rule).",
+  "diagnostics": [
+   {
+    "path": "project.lua",
+    "line": 69
+   }
+  ]
+ },
+ "r14_unit_from_two_files": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Two files each declare tq.Unit:from: a set has one from.",
+  "diagnostics": [
+   {
+    "path": "second.lua",
+    "line": 10
+   },
+   {
+    "path": "project.lua",
+    "line": 69
+   }
+  ]
+ },
+ "r15_buyer_ref_lie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "User.revenue read through Deal.buyer, served by the lying buyers table. Users read to find the buyer (rule 4).",
+  "columns": [
+   {
+    "name": "br",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "br": 5100
+   },
+   {
+    "id": 2,
+    "br": 5100
+   },
+   {
+    "id": 3,
+    "br": 5070
+   },
+   {
+    "id": 4,
+    "br": 5070
+   },
+   {
+    "id": 5,
+    "br": null
+   },
+   {
+    "id": 6,
+    "br": null
+   },
+   {
+    "id": 7,
+    "br": 5100
+   },
+   {
+    "id": 8,
+    "br": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_BUYERS_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r16_buyer_ref_honest": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Buyer 1: 10+20+70; buyer 2: 30+40; buyer 3 null amount; deals 5 and 8 no buyer.",
+  "columns": [
+   {
+    "name": "br",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "br": 100
+   },
+   {
+    "id": 2,
+    "br": 100
+   },
+   {
+    "id": 3,
+    "br": 70
+   },
+   {
+    "id": 4,
+    "br": 70
+   },
+   {
+    "id": 5,
+    "br": null
+   },
+   {
+    "id": 6,
+    "br": null
+   },
+   {
+    "id": 7,
+    "br": 100
+   },
+   {
+    "id": 8,
+    "br": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_BUYERS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r17_user_without_deals_lie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Lying buyers table on users; user 4 no row: null.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "rev",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "rev": 5100
+   },
+   {
+    "id": 2,
+    "rev": 5070
+   },
+   {
+    "id": 3,
+    "rev": null
+   },
+   {
+    "id": 4,
+    "rev": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_BUYERS_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r18_rest_of_group": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Group sum minus own amount on the input's own facts: 30-10, 30-20, 30-30, 40-40, 50-50, null, 70-70, null.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "rest",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "rest": 20
+   },
+   {
+    "id": 2,
+    "rest": 10
+   },
+   {
+    "id": 3,
+    "rest": 0
+   },
+   {
+    "id": 4,
+    "rest": 0
+   },
+   {
+    "id": 5,
+    "rest": 0
+   },
+   {
+    "id": 6,
+    "rest": null
+   },
+   {
+    "id": 7,
+    "rest": 0
+   },
+   {
+    "id": 8,
+    "rest": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r19_nested_filter_count": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Deals in groups with sum > 35: 4 (40, buyer 2), 5 (50, no buyer), 7 (70, buyer 1); counted by buyer.",
+  "columns": [
+   {
+    "name": "big",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "big": 1
+   },
+   {
+    "id": 2,
+    "big": 1
+   },
+   {
+    "id": 3,
+    "big": null
+   },
+   {
+    "id": 4,
+    "big": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r20_case": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "case over the stored sum: 30, 30 small; 50 big; null matches no branch.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "size",
+    "type": "String",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "size": "small"
+   },
+   {
+    "id": 2,
+    "size": "small"
+   },
+   {
+    "id": 3,
+    "size": "big"
+   },
+   {
+    "id": 4,
+    "size": null
+   },
+   {
+    "id": 5,
+    "size": null
+   },
+   {
+    "id": 6,
+    "size": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r21_withdraw_by_filter": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "The table (lying) stores revenue but not max; max read in the filter withdraws the stage: honest values, the table is never read. max: 20, 30, 50, null...",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 2,
+    "revenue": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r22_withdraw_order_a": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Withdrawn (max not stored): grouped once, lying table unread.",
+  "columns": [
+   {
+    "name": "a_max",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "z_rev",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "a_max": 20,
+    "z_rev": 30
+   },
+   {
+    "id": 2,
+    "a_max": 30,
+    "z_rev": 30
+   },
+   {
+    "id": 3,
+    "a_max": 50,
+    "z_rev": 50
+   },
+   {
+    "id": 4,
+    "a_max": null,
+    "z_rev": null
+   },
+   {
+    "id": 5,
+    "a_max": null,
+    "z_rev": null
+   },
+   {
+    "id": 6,
+    "a_max": null,
+    "z_rev": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r23_withdraw_order_b": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Same as r22 with the other column order.",
+  "columns": [
+   {
+    "name": "a_rev",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "z_max",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "a_rev": 30,
+    "z_max": 20
+   },
+   {
+    "id": 2,
+    "a_rev": 30,
+    "z_max": 30
+   },
+   {
+    "id": 3,
+    "a_rev": 50,
+    "z_max": 50
+   },
+   {
+    "id": 4,
+    "a_rev": null,
+    "z_max": null
+   },
+   {
+    "id": 5,
+    "a_rev": null,
+    "z_max": null
+   },
+   {
+    "id": 6,
+    "a_rev": null,
+    "z_max": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r24_withdraw_level2": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "A second-level measure of the same input and key (sum over deals of their group max) is not stored: withdrawn. (d1,ru) 20+20.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "rev",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "smax",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "rev": 30,
+    "smax": 40
+   },
+   {
+    "id": 2,
+    "rev": 30,
+    "smax": 30
+   },
+   {
+    "id": 3,
+    "rev": 50,
+    "smax": 50
+   },
+   {
+    "id": 4,
+    "rev": null,
+    "smax": null
+   },
+   {
+    "id": 5,
+    "rev": null,
+    "smax": null
+   },
+   {
+    "id": 6,
+    "rev": null,
+    "smax": null
+   }
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 2
+  }
+ },
+ "r25_image_enum_nonstored": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "The image enumerated with a stored (revenue, in the honest R_DAILY_B) and a non-stored (max) measure: all or nothing per stage, so the target plan builds the whole stage from deals and reads no table of the image (contract items 2 and 6). Rows by hand from deals; the stored revenue equals the computed one.",
+  "columns": [
+   {
+    "name": "country",
+    "type": "String",
+    "nullable": true
+   },
+   {
+    "name": "day",
+    "type": "String",
+    "nullable": false
+   },
+   {
+    "name": "max_amount",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "day": "d1",
+    "country": "ru",
+    "revenue": 30,
+    "max_amount": 20
+   },
+   {
+    "day": "d1",
+    "country": "us",
+    "revenue": 30,
+    "max_amount": 30
+   },
+   {
+    "day": "d2",
+    "country": "ru",
+    "revenue": 40,
+    "max_amount": 40
+   },
+   {
+    "day": "d2",
+    "country": null,
+    "revenue": 50,
+    "max_amount": 50
+   },
+   {
+    "day": "d2",
+    "country": "us",
+    "revenue": null,
+    "max_amount": null
+   },
+   {
+    "day": "d3",
+    "country": "us",
+    "revenue": 70,
+    "max_amount": 70
+   },
+   {
+    "day": "d3",
+    "country": "kz",
+    "revenue": null,
+    "max_amount": null
+   }
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r26_image_enum_filtered": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "The image filtered by its stored sum: DAILY alone.",
+  "columns": [
+   {
+    "name": "country",
+    "type": "String",
+    "nullable": true
+   },
+   {
+    "name": "day",
+    "type": "String",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "day": "d2",
+    "country": "ru",
+    "revenue": 40
+   },
+   {
+    "day": "d2",
+    "country": null,
+    "revenue": 50
+   },
+   {
+    "day": "d3",
+    "country": "us",
+    "revenue": 70
+   }
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"R_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r27_choice_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "B stores both measures: one read of B.",
+  "columns": [
+   {
+    "name": "deals",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "deals": 2
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "deals": 1
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "deals": 1
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "deals": null
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "deals": 1
+   },
+   {
+    "id": 6,
+    "revenue": null,
+    "deals": 1
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY_B\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r28_choice_tie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "A and B both store revenue: tie by names, A.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30
+   },
+   {
+    "id": 2,
+    "revenue": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   },
+   {
+    "id": 6,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY_A\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r29_choice_two_of_three": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "A and C joined by the image identity; D unread.",
+  "columns": [
+   {
+    "name": "deals",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "deals": 2
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "deals": 1
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "deals": 1
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "deals": null
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "deals": 1
+   },
+   {
+    "id": 6,
+    "revenue": null,
+    "deals": 1
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY_A\"": 1,
+    "\"fixture\".\"R_DAILY_C\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r30_optional_max": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "An optional table of a tuple-keyed image in the short form: semantics 5.3 item 3 exempts only the FIRST identity slot (COUNTRY) from the nullable widening, so DAY (Null | String against String) is a check error. Documented, pre-existing; makes optional tables of tuple images unusable in the short form.",
+  "diagnostics": [
+   {
+    "path": "project.lua",
+    "line": 61
+   }
+  ]
+ },
+ "r31_alias_from": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "from declared through a published alias of the image: served.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 1030
+   },
+   {
+    "id": 2,
+    "revenue": 1031
+   },
+   {
+    "id": 3,
+    "revenue": 1050
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   },
+   {
+    "id": 6,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r32_two_namespaces_two_froms": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "The same image published in two namespaces with a from each: a set has one from.",
+  "diagnostics": [
+   {
+    "path": "project.lua",
+    "line": 67
+   },
+   {
+    "path": "project.lua",
+    "line": 68
+   }
+  ]
+ },
+ "r33_literal_at": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": ":at with a literal key: (d1,ru) 30 on every report; (d9,ru) outside the image null.",
+  "columns": [
+   {
+    "name": "fixed",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "outside",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "fixed": 30,
+    "outside": null
+   },
+   {
+    "id": 2,
+    "fixed": 30,
+    "outside": null
+   },
+   {
+    "id": 3,
+    "fixed": 30,
+    "outside": null
+   },
+   {
+    "id": 4,
+    "fixed": 30,
+    "outside": null
+   },
+   {
+    "id": 5,
+    "fixed": 30,
+    "outside": null
+   },
+   {
+    "id": 6,
+    "fixed": 30,
+    "outside": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r34_scalar_key_null": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Scalar key from COUNTRY: report 3 has a null country (no group), kz stored null.",
+  "columns": [
+   {
+    "name": "cr",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "cr": 70
+   },
+   {
+    "id": 2,
+    "cr": 100
+   },
+   {
+    "id": 3,
+    "cr": null
+   },
+   {
+    "id": 4,
+    "cr": 70
+   },
+   {
+    "id": 5,
+    "cr": 100
+   },
+   {
+    "id": 6,
+    "cr": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_COUNTRY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r35_at_through_reference": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "The country sum at the buyer's country: buyers 1, 3 ru (70), 2 us (100); deals 5, 8 without buyer.",
+  "columns": [
+   {
+    "name": "cr",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "cr": 70
+   },
+   {
+    "id": 2,
+    "cr": 70
+   },
+   {
+    "id": 3,
+    "cr": 100
+   },
+   {
+    "id": 4,
+    "cr": 100
+   },
+   {
+    "id": 5,
+    "cr": null
+   },
+   {
+    "id": 6,
+    "cr": 70
+   },
+   {
+    "id": 7,
+    "cr": 70
+   },
+   {
+    "id": 8,
+    "cr": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_COUNTRY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r36_key_through_reference": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "The sum by the buyer's country (key through a reference) from BCOUNTRY: ru 10+20+70, us 30+40; user 4 null country.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "r",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "r": 100
+   },
+   {
+    "id": 2,
+    "r": 70
+   },
+   {
+    "id": 3,
+    "r": 100
+   },
+   {
+    "id": 4,
+    "r": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_BCOUNTRY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r37_reader_condition_lie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Reader condition day = d1 with a served stage.",
+  "columns": [
+   {
+    "name": "daily",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "daily": 1030
+   },
+   {
+    "id": 2,
+    "daily": 1030
+   },
+   {
+    "id": 3,
+    "daily": 1031
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_DAILY_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r38_reader_condition_withdrawn": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Withdrawn (max not stored), restricted stage over deals of d1; the lying table never read.",
+  "columns": [
+   {
+    "name": "daily",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "top",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "daily": 30,
+    "top": 20
+   },
+   {
+    "id": 2,
+    "daily": 30,
+    "top": 20
+   },
+   {
+    "id": 3,
+    "daily": 30,
+    "top": 30
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r39_subset_input": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Input is the declared subset Big (deals 1, 4, 5, 7), only DAILY (all deals) stored: Big's stage grouped, DAILY not read.",
+  "columns": [
+   {
+    "name": "big",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "big": 10
+   },
+   {
+    "id": 2,
+    "big": null
+   },
+   {
+    "id": 3,
+    "big": 50
+   },
+   {
+    "id": 4,
+    "big": null
+   },
+   {
+    "id": 5,
+    "big": null
+   },
+   {
+    "id": 6,
+    "big": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_BIG\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r40_subset_image_not_for_all": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Only Big's image stored: the sum over all deals grouped. (d1,ru) 30 not 10.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30
+   },
+   {
+    "id": 2,
+    "revenue": 30
+   },
+   {
+    "id": 3,
+    "revenue": 50
+   },
+   {
+    "id": 4,
+    "revenue": null
+   },
+   {
+    "id": 5,
+    "revenue": null
+   },
+   {
+    "id": 6,
+    "revenue": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "r41_subset_image_served": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Big's image table serves Big's stage.",
+  "columns": [
+   {
+    "name": "big",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "big": 10
+   },
+   {
+    "id": 2,
+    "big": null
+   },
+   {
+    "id": 3,
+    "big": 50
+   },
+   {
+    "id": 4,
+    "big": null
+   },
+   {
+    "id": 5,
+    "big": null
+   },
+   {
+    "id": 6,
+    "big": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_BIGDAILY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r42_display_value_lie": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "_value of the buyer from the lying buyers table.",
+  "columns": [
+   {
+    "name": "buyer",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "buyer": 5100
+   },
+   {
+    "id": 2,
+    "buyer": 5100
+   },
+   {
+    "id": 3,
+    "buyer": 5070
+   },
+   {
+    "id": 4,
+    "buyer": 5070
+   },
+   {
+    "id": 5,
+    "buyer": null
+   },
+   {
+    "id": 6,
+    "buyer": null
+   },
+   {
+    "id": 7,
+    "buyer": 5100
+   },
+   {
+    "id": 8,
+    "buyer": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_DEALS\"": 1,
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_BUYERS_LIE\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "rows differ from the deals on purpose to show which path a read took"
+ },
+ "r43_unit_null_total_row": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Empty input with a Unit table holding the null total.",
+  "columns": [
+   {
+    "name": "all",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": null
+   },
+   {
+    "id": 2,
+    "all": null
+   },
+   {
+    "id": 3,
+    "all": null
+   },
+   {
+    "id": 4,
+    "all": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_TOTAL_NULL\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r44_unit_total_nonempty_honest": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "Only one of two stored totals read.",
+  "columns": [
+   {
+    "name": "all",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": 220
+   },
+   {
+    "id": 2,
+    "all": 220
+   },
+   {
+    "id": 3,
+    "all": 220
+   },
+   {
+    "id": 4,
+    "all": 220
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_TOTAL2\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  }
+ },
+ "r45_mixed_two_stages": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "One stage stored (DAILY), another (by country) grouped over deals.",
+  "columns": [
+   {
+    "name": "cr",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   },
+   {
+    "name": "revenue",
+    "type": "Number",
+    "nullable": true
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "revenue": 30,
+    "cr": 70
+   },
+   {
+    "id": 2,
+    "revenue": 30,
+    "cr": 100
+   },
+   {
+    "id": 3,
+    "revenue": 50,
+    "cr": null
+   },
+   {
+    "id": 4,
+    "revenue": null,
+    "cr": 70
+   },
+   {
+    "id": 5,
+    "revenue": null,
+    "cr": 100
+   },
+   {
+    "id": 6,
+    "revenue": null,
+    "cr": null
+   }
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"R_REPORT\"": 1,
+    "\"fixture\".\"R_DAILY\"": 1,
+    "\"fixture\".\"R_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 1
+  }
+ },
+ "g_images_ns_025": {
+  "status": "ok",
+  "reason": "25 images with stored fields published in one default namespace; the query reads none: rows are G's ids.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1
+   },
+   {
+    "id": 2
+   },
+   {
+    "id": 3
+   },
+   {
+    "id": 4
+   }
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_images_ns_050": {
+  "status": "ok",
+  "reason": "50 images with stored fields published in one default namespace; the query reads none: rows are G's ids.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1
+   },
+   {
+    "id": 2
+   },
+   {
+    "id": 3
+   },
+   {
+    "id": 4
+   }
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_images_ns_100": {
+  "status": "ok",
+  "reason": "100 images with stored fields published in one default namespace; the query reads none: rows are G's ids.",
+  "columns": [
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1
+   },
+   {
+    "id": 2
+   },
+   {
+    "id": 3
+   },
+   {
+    "id": 4
+   }
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_stages_050": {
+  "status": "plan_only",
+  "reason": "50 stored stages read on G; SQLite join limit: plan only.",
+  "columns": [
+   {
+    "name": "c001",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c002",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c003",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c004",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c005",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c006",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c007",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c008",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c009",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c010",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c011",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c012",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c013",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c014",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c015",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c016",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c017",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c018",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c019",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c020",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c021",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c022",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c023",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c024",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c025",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c026",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c027",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c028",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c029",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c030",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c031",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c032",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c033",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c034",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c035",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c036",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c037",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c038",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c039",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c040",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c041",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c042",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c043",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c044",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c045",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c046",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c047",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c048",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c049",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c050",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "metrics": {
+   "joins": 50,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1,
+    "\"fixture\".\"R_STAGES\"": 50
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_stages_100": {
+  "status": "plan_only",
+  "reason": "100 stored stages read on G; SQLite join limit: plan only.",
+  "columns": [
+   {
+    "name": "c001",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c002",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c003",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c004",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c005",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c006",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c007",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c008",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c009",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c010",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c011",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c012",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c013",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c014",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c015",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c016",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c017",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c018",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c019",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c020",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c021",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c022",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c023",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c024",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c025",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c026",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c027",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c028",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c029",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c030",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c031",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c032",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c033",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c034",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c035",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c036",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c037",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c038",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c039",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c040",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c041",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c042",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c043",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c044",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c045",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c046",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c047",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c048",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c049",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c050",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c051",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c052",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c053",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c054",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c055",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c056",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c057",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c058",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c059",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c060",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c061",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c062",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c063",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c064",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c065",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c066",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c067",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c068",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c069",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c070",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c071",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c072",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c073",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c074",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c075",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c076",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c077",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c078",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c079",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c080",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c081",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c082",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c083",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c084",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c085",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c086",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c087",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c088",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c089",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c090",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c091",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c092",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c093",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c094",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c095",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c096",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c097",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c098",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c099",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c100",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "metrics": {
+   "joins": 100,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1,
+    "\"fixture\".\"R_STAGES\"": 100
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_stages_200": {
+  "status": "plan_only",
+  "reason": "200 stored stages read on G; SQLite join limit: plan only.",
+  "columns": [
+   {
+    "name": "c001",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c002",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c003",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c004",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c005",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c006",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c007",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c008",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c009",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c010",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c011",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c012",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c013",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c014",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c015",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c016",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c017",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c018",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c019",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c020",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c021",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c022",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c023",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c024",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c025",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c026",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c027",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c028",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c029",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c030",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c031",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c032",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c033",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c034",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c035",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c036",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c037",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c038",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c039",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c040",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c041",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c042",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c043",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c044",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c045",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c046",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c047",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c048",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c049",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c050",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c051",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c052",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c053",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c054",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c055",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c056",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c057",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c058",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c059",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c060",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c061",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c062",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c063",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c064",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c065",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c066",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c067",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c068",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c069",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c070",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c071",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c072",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c073",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c074",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c075",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c076",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c077",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c078",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c079",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c080",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c081",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c082",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c083",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c084",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c085",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c086",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c087",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c088",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c089",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c090",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c091",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c092",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c093",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c094",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c095",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c096",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c097",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c098",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c099",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c100",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c101",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c102",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c103",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c104",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c105",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c106",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c107",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c108",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c109",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c110",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c111",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c112",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c113",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c114",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c115",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c116",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c117",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c118",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c119",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c120",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c121",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c122",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c123",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c124",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c125",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c126",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c127",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c128",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c129",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c130",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c131",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c132",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c133",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c134",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c135",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c136",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c137",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c138",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c139",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c140",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c141",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c142",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c143",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c144",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c145",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c146",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c147",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c148",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c149",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c150",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c151",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c152",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c153",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c154",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c155",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c156",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c157",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c158",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c159",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c160",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c161",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c162",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c163",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c164",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c165",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c166",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c167",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c168",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c169",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c170",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c171",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c172",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c173",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c174",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c175",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c176",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c177",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c178",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c179",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c180",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c181",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c182",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c183",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c184",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c185",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c186",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c187",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c188",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c189",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c190",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c191",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c192",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c193",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c194",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c195",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c196",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c197",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c198",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c199",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c200",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "metrics": {
+   "joins": 200,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1,
+    "\"fixture\".\"R_STAGES\"": 200
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_measures_050": {
+  "status": "ok",
+  "reason": "50 measures sum(id + i) by a, all stored in one table of the image: one served stage, one join. a = 1: ids 1, 2 -> 3 + 2i; a = 2: id 3 -> 3 + i; a = 3: id 4 -> 4 + i.",
+  "columns": [
+   {
+    "name": "c001",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c002",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c003",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c004",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c005",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c006",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c007",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c008",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c009",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c010",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c011",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c012",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c013",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c014",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c015",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c016",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c017",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c018",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c019",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c020",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c021",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c022",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c023",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c024",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c025",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c026",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c027",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c028",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c029",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c030",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c031",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c032",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c033",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c034",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c035",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c036",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c037",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c038",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c039",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c040",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c041",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c042",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c043",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c044",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c045",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c046",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c047",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c048",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c049",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c050",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "c001": 5,
+    "c002": 7,
+    "c003": 9,
+    "c004": 11,
+    "c005": 13,
+    "c006": 15,
+    "c007": 17,
+    "c008": 19,
+    "c009": 21,
+    "c010": 23,
+    "c011": 25,
+    "c012": 27,
+    "c013": 29,
+    "c014": 31,
+    "c015": 33,
+    "c016": 35,
+    "c017": 37,
+    "c018": 39,
+    "c019": 41,
+    "c020": 43,
+    "c021": 45,
+    "c022": 47,
+    "c023": 49,
+    "c024": 51,
+    "c025": 53,
+    "c026": 55,
+    "c027": 57,
+    "c028": 59,
+    "c029": 61,
+    "c030": 63,
+    "c031": 65,
+    "c032": 67,
+    "c033": 69,
+    "c034": 71,
+    "c035": 73,
+    "c036": 75,
+    "c037": 77,
+    "c038": 79,
+    "c039": 81,
+    "c040": 83,
+    "c041": 85,
+    "c042": 87,
+    "c043": 89,
+    "c044": 91,
+    "c045": 93,
+    "c046": 95,
+    "c047": 97,
+    "c048": 99,
+    "c049": 101,
+    "c050": 103
+   },
+   {
+    "id": 2,
+    "c001": 5,
+    "c002": 7,
+    "c003": 9,
+    "c004": 11,
+    "c005": 13,
+    "c006": 15,
+    "c007": 17,
+    "c008": 19,
+    "c009": 21,
+    "c010": 23,
+    "c011": 25,
+    "c012": 27,
+    "c013": 29,
+    "c014": 31,
+    "c015": 33,
+    "c016": 35,
+    "c017": 37,
+    "c018": 39,
+    "c019": 41,
+    "c020": 43,
+    "c021": 45,
+    "c022": 47,
+    "c023": 49,
+    "c024": 51,
+    "c025": 53,
+    "c026": 55,
+    "c027": 57,
+    "c028": 59,
+    "c029": 61,
+    "c030": 63,
+    "c031": 65,
+    "c032": 67,
+    "c033": 69,
+    "c034": 71,
+    "c035": 73,
+    "c036": 75,
+    "c037": 77,
+    "c038": 79,
+    "c039": 81,
+    "c040": 83,
+    "c041": 85,
+    "c042": 87,
+    "c043": 89,
+    "c044": 91,
+    "c045": 93,
+    "c046": 95,
+    "c047": 97,
+    "c048": 99,
+    "c049": 101,
+    "c050": 103
+   },
+   {
+    "id": 3,
+    "c001": 4,
+    "c002": 5,
+    "c003": 6,
+    "c004": 7,
+    "c005": 8,
+    "c006": 9,
+    "c007": 10,
+    "c008": 11,
+    "c009": 12,
+    "c010": 13,
+    "c011": 14,
+    "c012": 15,
+    "c013": 16,
+    "c014": 17,
+    "c015": 18,
+    "c016": 19,
+    "c017": 20,
+    "c018": 21,
+    "c019": 22,
+    "c020": 23,
+    "c021": 24,
+    "c022": 25,
+    "c023": 26,
+    "c024": 27,
+    "c025": 28,
+    "c026": 29,
+    "c027": 30,
+    "c028": 31,
+    "c029": 32,
+    "c030": 33,
+    "c031": 34,
+    "c032": 35,
+    "c033": 36,
+    "c034": 37,
+    "c035": 38,
+    "c036": 39,
+    "c037": 40,
+    "c038": 41,
+    "c039": 42,
+    "c040": 43,
+    "c041": 44,
+    "c042": 45,
+    "c043": 46,
+    "c044": 47,
+    "c045": 48,
+    "c046": 49,
+    "c047": 50,
+    "c048": 51,
+    "c049": 52,
+    "c050": 53
+   },
+   {
+    "id": 4,
+    "c001": 5,
+    "c002": 6,
+    "c003": 7,
+    "c004": 8,
+    "c005": 9,
+    "c006": 10,
+    "c007": 11,
+    "c008": 12,
+    "c009": 13,
+    "c010": 14,
+    "c011": 15,
+    "c012": 16,
+    "c013": 17,
+    "c014": 18,
+    "c015": 19,
+    "c016": 20,
+    "c017": 21,
+    "c018": 22,
+    "c019": 23,
+    "c020": 24,
+    "c021": 25,
+    "c022": 26,
+    "c023": 27,
+    "c024": 28,
+    "c025": 29,
+    "c026": 30,
+    "c027": 31,
+    "c028": 32,
+    "c029": 33,
+    "c030": 34,
+    "c031": 35,
+    "c032": 36,
+    "c033": 37,
+    "c034": 38,
+    "c035": 39,
+    "c036": 40,
+    "c037": 41,
+    "c038": 42,
+    "c039": 43,
+    "c040": 44,
+    "c041": 45,
+    "c042": 46,
+    "c043": 47,
+    "c044": 48,
+    "c045": 49,
+    "c046": 50,
+    "c047": 51,
+    "c048": 52,
+    "c049": 53,
+    "c050": 54
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1,
+    "\"fixture\".\"R_MEAS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_measures_100": {
+  "status": "ok",
+  "reason": "100 measures sum(id + i) by a, all stored in one table of the image: one served stage, one join. a = 1: ids 1, 2 -> 3 + 2i; a = 2: id 3 -> 3 + i; a = 3: id 4 -> 4 + i.",
+  "columns": [
+   {
+    "name": "c001",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c002",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c003",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c004",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c005",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c006",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c007",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c008",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c009",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c010",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c011",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c012",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c013",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c014",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c015",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c016",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c017",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c018",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c019",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c020",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c021",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c022",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c023",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c024",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c025",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c026",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c027",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c028",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c029",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c030",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c031",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c032",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c033",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c034",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c035",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c036",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c037",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c038",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c039",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c040",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c041",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c042",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c043",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c044",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c045",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c046",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c047",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c048",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c049",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c050",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c051",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c052",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c053",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c054",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c055",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c056",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c057",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c058",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c059",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c060",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c061",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c062",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c063",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c064",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c065",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c066",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c067",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c068",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c069",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c070",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c071",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c072",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c073",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c074",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c075",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c076",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c077",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c078",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c079",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c080",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c081",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c082",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c083",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c084",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c085",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c086",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c087",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c088",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c089",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c090",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c091",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c092",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c093",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c094",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c095",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c096",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c097",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c098",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c099",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c100",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "c001": 5,
+    "c002": 7,
+    "c003": 9,
+    "c004": 11,
+    "c005": 13,
+    "c006": 15,
+    "c007": 17,
+    "c008": 19,
+    "c009": 21,
+    "c010": 23,
+    "c011": 25,
+    "c012": 27,
+    "c013": 29,
+    "c014": 31,
+    "c015": 33,
+    "c016": 35,
+    "c017": 37,
+    "c018": 39,
+    "c019": 41,
+    "c020": 43,
+    "c021": 45,
+    "c022": 47,
+    "c023": 49,
+    "c024": 51,
+    "c025": 53,
+    "c026": 55,
+    "c027": 57,
+    "c028": 59,
+    "c029": 61,
+    "c030": 63,
+    "c031": 65,
+    "c032": 67,
+    "c033": 69,
+    "c034": 71,
+    "c035": 73,
+    "c036": 75,
+    "c037": 77,
+    "c038": 79,
+    "c039": 81,
+    "c040": 83,
+    "c041": 85,
+    "c042": 87,
+    "c043": 89,
+    "c044": 91,
+    "c045": 93,
+    "c046": 95,
+    "c047": 97,
+    "c048": 99,
+    "c049": 101,
+    "c050": 103,
+    "c051": 105,
+    "c052": 107,
+    "c053": 109,
+    "c054": 111,
+    "c055": 113,
+    "c056": 115,
+    "c057": 117,
+    "c058": 119,
+    "c059": 121,
+    "c060": 123,
+    "c061": 125,
+    "c062": 127,
+    "c063": 129,
+    "c064": 131,
+    "c065": 133,
+    "c066": 135,
+    "c067": 137,
+    "c068": 139,
+    "c069": 141,
+    "c070": 143,
+    "c071": 145,
+    "c072": 147,
+    "c073": 149,
+    "c074": 151,
+    "c075": 153,
+    "c076": 155,
+    "c077": 157,
+    "c078": 159,
+    "c079": 161,
+    "c080": 163,
+    "c081": 165,
+    "c082": 167,
+    "c083": 169,
+    "c084": 171,
+    "c085": 173,
+    "c086": 175,
+    "c087": 177,
+    "c088": 179,
+    "c089": 181,
+    "c090": 183,
+    "c091": 185,
+    "c092": 187,
+    "c093": 189,
+    "c094": 191,
+    "c095": 193,
+    "c096": 195,
+    "c097": 197,
+    "c098": 199,
+    "c099": 201,
+    "c100": 203
+   },
+   {
+    "id": 2,
+    "c001": 5,
+    "c002": 7,
+    "c003": 9,
+    "c004": 11,
+    "c005": 13,
+    "c006": 15,
+    "c007": 17,
+    "c008": 19,
+    "c009": 21,
+    "c010": 23,
+    "c011": 25,
+    "c012": 27,
+    "c013": 29,
+    "c014": 31,
+    "c015": 33,
+    "c016": 35,
+    "c017": 37,
+    "c018": 39,
+    "c019": 41,
+    "c020": 43,
+    "c021": 45,
+    "c022": 47,
+    "c023": 49,
+    "c024": 51,
+    "c025": 53,
+    "c026": 55,
+    "c027": 57,
+    "c028": 59,
+    "c029": 61,
+    "c030": 63,
+    "c031": 65,
+    "c032": 67,
+    "c033": 69,
+    "c034": 71,
+    "c035": 73,
+    "c036": 75,
+    "c037": 77,
+    "c038": 79,
+    "c039": 81,
+    "c040": 83,
+    "c041": 85,
+    "c042": 87,
+    "c043": 89,
+    "c044": 91,
+    "c045": 93,
+    "c046": 95,
+    "c047": 97,
+    "c048": 99,
+    "c049": 101,
+    "c050": 103,
+    "c051": 105,
+    "c052": 107,
+    "c053": 109,
+    "c054": 111,
+    "c055": 113,
+    "c056": 115,
+    "c057": 117,
+    "c058": 119,
+    "c059": 121,
+    "c060": 123,
+    "c061": 125,
+    "c062": 127,
+    "c063": 129,
+    "c064": 131,
+    "c065": 133,
+    "c066": 135,
+    "c067": 137,
+    "c068": 139,
+    "c069": 141,
+    "c070": 143,
+    "c071": 145,
+    "c072": 147,
+    "c073": 149,
+    "c074": 151,
+    "c075": 153,
+    "c076": 155,
+    "c077": 157,
+    "c078": 159,
+    "c079": 161,
+    "c080": 163,
+    "c081": 165,
+    "c082": 167,
+    "c083": 169,
+    "c084": 171,
+    "c085": 173,
+    "c086": 175,
+    "c087": 177,
+    "c088": 179,
+    "c089": 181,
+    "c090": 183,
+    "c091": 185,
+    "c092": 187,
+    "c093": 189,
+    "c094": 191,
+    "c095": 193,
+    "c096": 195,
+    "c097": 197,
+    "c098": 199,
+    "c099": 201,
+    "c100": 203
+   },
+   {
+    "id": 3,
+    "c001": 4,
+    "c002": 5,
+    "c003": 6,
+    "c004": 7,
+    "c005": 8,
+    "c006": 9,
+    "c007": 10,
+    "c008": 11,
+    "c009": 12,
+    "c010": 13,
+    "c011": 14,
+    "c012": 15,
+    "c013": 16,
+    "c014": 17,
+    "c015": 18,
+    "c016": 19,
+    "c017": 20,
+    "c018": 21,
+    "c019": 22,
+    "c020": 23,
+    "c021": 24,
+    "c022": 25,
+    "c023": 26,
+    "c024": 27,
+    "c025": 28,
+    "c026": 29,
+    "c027": 30,
+    "c028": 31,
+    "c029": 32,
+    "c030": 33,
+    "c031": 34,
+    "c032": 35,
+    "c033": 36,
+    "c034": 37,
+    "c035": 38,
+    "c036": 39,
+    "c037": 40,
+    "c038": 41,
+    "c039": 42,
+    "c040": 43,
+    "c041": 44,
+    "c042": 45,
+    "c043": 46,
+    "c044": 47,
+    "c045": 48,
+    "c046": 49,
+    "c047": 50,
+    "c048": 51,
+    "c049": 52,
+    "c050": 53,
+    "c051": 54,
+    "c052": 55,
+    "c053": 56,
+    "c054": 57,
+    "c055": 58,
+    "c056": 59,
+    "c057": 60,
+    "c058": 61,
+    "c059": 62,
+    "c060": 63,
+    "c061": 64,
+    "c062": 65,
+    "c063": 66,
+    "c064": 67,
+    "c065": 68,
+    "c066": 69,
+    "c067": 70,
+    "c068": 71,
+    "c069": 72,
+    "c070": 73,
+    "c071": 74,
+    "c072": 75,
+    "c073": 76,
+    "c074": 77,
+    "c075": 78,
+    "c076": 79,
+    "c077": 80,
+    "c078": 81,
+    "c079": 82,
+    "c080": 83,
+    "c081": 84,
+    "c082": 85,
+    "c083": 86,
+    "c084": 87,
+    "c085": 88,
+    "c086": 89,
+    "c087": 90,
+    "c088": 91,
+    "c089": 92,
+    "c090": 93,
+    "c091": 94,
+    "c092": 95,
+    "c093": 96,
+    "c094": 97,
+    "c095": 98,
+    "c096": 99,
+    "c097": 100,
+    "c098": 101,
+    "c099": 102,
+    "c100": 103
+   },
+   {
+    "id": 4,
+    "c001": 5,
+    "c002": 6,
+    "c003": 7,
+    "c004": 8,
+    "c005": 9,
+    "c006": 10,
+    "c007": 11,
+    "c008": 12,
+    "c009": 13,
+    "c010": 14,
+    "c011": 15,
+    "c012": 16,
+    "c013": 17,
+    "c014": 18,
+    "c015": 19,
+    "c016": 20,
+    "c017": 21,
+    "c018": 22,
+    "c019": 23,
+    "c020": 24,
+    "c021": 25,
+    "c022": 26,
+    "c023": 27,
+    "c024": 28,
+    "c025": 29,
+    "c026": 30,
+    "c027": 31,
+    "c028": 32,
+    "c029": 33,
+    "c030": 34,
+    "c031": 35,
+    "c032": 36,
+    "c033": 37,
+    "c034": 38,
+    "c035": 39,
+    "c036": 40,
+    "c037": 41,
+    "c038": 42,
+    "c039": 43,
+    "c040": 44,
+    "c041": 45,
+    "c042": 46,
+    "c043": 47,
+    "c044": 48,
+    "c045": 49,
+    "c046": 50,
+    "c047": 51,
+    "c048": 52,
+    "c049": 53,
+    "c050": 54,
+    "c051": 55,
+    "c052": 56,
+    "c053": 57,
+    "c054": 58,
+    "c055": 59,
+    "c056": 60,
+    "c057": 61,
+    "c058": 62,
+    "c059": 63,
+    "c060": 64,
+    "c061": 65,
+    "c062": 66,
+    "c063": 67,
+    "c064": 68,
+    "c065": 69,
+    "c066": 70,
+    "c067": 71,
+    "c068": 72,
+    "c069": 73,
+    "c070": 74,
+    "c071": 75,
+    "c072": 76,
+    "c073": 77,
+    "c074": 78,
+    "c075": 79,
+    "c076": 80,
+    "c077": 81,
+    "c078": 82,
+    "c079": 83,
+    "c080": 84,
+    "c081": 85,
+    "c082": 86,
+    "c083": 87,
+    "c084": 88,
+    "c085": 89,
+    "c086": 90,
+    "c087": 91,
+    "c088": 92,
+    "c089": 93,
+    "c090": 94,
+    "c091": 95,
+    "c092": 96,
+    "c093": 97,
+    "c094": 98,
+    "c095": 99,
+    "c096": 100,
+    "c097": 101,
+    "c098": 102,
+    "c099": 103,
+    "c100": 104
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1,
+    "\"fixture\".\"R_MEAS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "g_measures_200": {
+  "status": "ok",
+  "reason": "200 measures sum(id + i) by a, all stored in one table of the image: one served stage, one join. a = 1: ids 1, 2 -> 3 + 2i; a = 2: id 3 -> 3 + i; a = 3: id 4 -> 4 + i.",
+  "columns": [
+   {
+    "name": "c001",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c002",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c003",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c004",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c005",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c006",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c007",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c008",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c009",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c010",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c011",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c012",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c013",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c014",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c015",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c016",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c017",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c018",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c019",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c020",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c021",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c022",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c023",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c024",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c025",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c026",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c027",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c028",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c029",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c030",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c031",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c032",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c033",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c034",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c035",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c036",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c037",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c038",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c039",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c040",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c041",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c042",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c043",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c044",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c045",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c046",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c047",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c048",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c049",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c050",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c051",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c052",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c053",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c054",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c055",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c056",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c057",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c058",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c059",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c060",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c061",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c062",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c063",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c064",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c065",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c066",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c067",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c068",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c069",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c070",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c071",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c072",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c073",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c074",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c075",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c076",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c077",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c078",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c079",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c080",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c081",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c082",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c083",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c084",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c085",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c086",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c087",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c088",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c089",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c090",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c091",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c092",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c093",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c094",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c095",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c096",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c097",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c098",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c099",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c100",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c101",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c102",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c103",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c104",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c105",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c106",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c107",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c108",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c109",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c110",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c111",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c112",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c113",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c114",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c115",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c116",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c117",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c118",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c119",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c120",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c121",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c122",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c123",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c124",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c125",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c126",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c127",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c128",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c129",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c130",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c131",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c132",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c133",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c134",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c135",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c136",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c137",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c138",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c139",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c140",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c141",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c142",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c143",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c144",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c145",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c146",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c147",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c148",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c149",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c150",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c151",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c152",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c153",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c154",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c155",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c156",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c157",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c158",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c159",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c160",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c161",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c162",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c163",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c164",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c165",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c166",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c167",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c168",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c169",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c170",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c171",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c172",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c173",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c174",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c175",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c176",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c177",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c178",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c179",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c180",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c181",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c182",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c183",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c184",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c185",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c186",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c187",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c188",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c189",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c190",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c191",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c192",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c193",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c194",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c195",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c196",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c197",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c198",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c199",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "c200",
+    "type": "Integer",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "c001": 5,
+    "c002": 7,
+    "c003": 9,
+    "c004": 11,
+    "c005": 13,
+    "c006": 15,
+    "c007": 17,
+    "c008": 19,
+    "c009": 21,
+    "c010": 23,
+    "c011": 25,
+    "c012": 27,
+    "c013": 29,
+    "c014": 31,
+    "c015": 33,
+    "c016": 35,
+    "c017": 37,
+    "c018": 39,
+    "c019": 41,
+    "c020": 43,
+    "c021": 45,
+    "c022": 47,
+    "c023": 49,
+    "c024": 51,
+    "c025": 53,
+    "c026": 55,
+    "c027": 57,
+    "c028": 59,
+    "c029": 61,
+    "c030": 63,
+    "c031": 65,
+    "c032": 67,
+    "c033": 69,
+    "c034": 71,
+    "c035": 73,
+    "c036": 75,
+    "c037": 77,
+    "c038": 79,
+    "c039": 81,
+    "c040": 83,
+    "c041": 85,
+    "c042": 87,
+    "c043": 89,
+    "c044": 91,
+    "c045": 93,
+    "c046": 95,
+    "c047": 97,
+    "c048": 99,
+    "c049": 101,
+    "c050": 103,
+    "c051": 105,
+    "c052": 107,
+    "c053": 109,
+    "c054": 111,
+    "c055": 113,
+    "c056": 115,
+    "c057": 117,
+    "c058": 119,
+    "c059": 121,
+    "c060": 123,
+    "c061": 125,
+    "c062": 127,
+    "c063": 129,
+    "c064": 131,
+    "c065": 133,
+    "c066": 135,
+    "c067": 137,
+    "c068": 139,
+    "c069": 141,
+    "c070": 143,
+    "c071": 145,
+    "c072": 147,
+    "c073": 149,
+    "c074": 151,
+    "c075": 153,
+    "c076": 155,
+    "c077": 157,
+    "c078": 159,
+    "c079": 161,
+    "c080": 163,
+    "c081": 165,
+    "c082": 167,
+    "c083": 169,
+    "c084": 171,
+    "c085": 173,
+    "c086": 175,
+    "c087": 177,
+    "c088": 179,
+    "c089": 181,
+    "c090": 183,
+    "c091": 185,
+    "c092": 187,
+    "c093": 189,
+    "c094": 191,
+    "c095": 193,
+    "c096": 195,
+    "c097": 197,
+    "c098": 199,
+    "c099": 201,
+    "c100": 203,
+    "c101": 205,
+    "c102": 207,
+    "c103": 209,
+    "c104": 211,
+    "c105": 213,
+    "c106": 215,
+    "c107": 217,
+    "c108": 219,
+    "c109": 221,
+    "c110": 223,
+    "c111": 225,
+    "c112": 227,
+    "c113": 229,
+    "c114": 231,
+    "c115": 233,
+    "c116": 235,
+    "c117": 237,
+    "c118": 239,
+    "c119": 241,
+    "c120": 243,
+    "c121": 245,
+    "c122": 247,
+    "c123": 249,
+    "c124": 251,
+    "c125": 253,
+    "c126": 255,
+    "c127": 257,
+    "c128": 259,
+    "c129": 261,
+    "c130": 263,
+    "c131": 265,
+    "c132": 267,
+    "c133": 269,
+    "c134": 271,
+    "c135": 273,
+    "c136": 275,
+    "c137": 277,
+    "c138": 279,
+    "c139": 281,
+    "c140": 283,
+    "c141": 285,
+    "c142": 287,
+    "c143": 289,
+    "c144": 291,
+    "c145": 293,
+    "c146": 295,
+    "c147": 297,
+    "c148": 299,
+    "c149": 301,
+    "c150": 303,
+    "c151": 305,
+    "c152": 307,
+    "c153": 309,
+    "c154": 311,
+    "c155": 313,
+    "c156": 315,
+    "c157": 317,
+    "c158": 319,
+    "c159": 321,
+    "c160": 323,
+    "c161": 325,
+    "c162": 327,
+    "c163": 329,
+    "c164": 331,
+    "c165": 333,
+    "c166": 335,
+    "c167": 337,
+    "c168": 339,
+    "c169": 341,
+    "c170": 343,
+    "c171": 345,
+    "c172": 347,
+    "c173": 349,
+    "c174": 351,
+    "c175": 353,
+    "c176": 355,
+    "c177": 357,
+    "c178": 359,
+    "c179": 361,
+    "c180": 363,
+    "c181": 365,
+    "c182": 367,
+    "c183": 369,
+    "c184": 371,
+    "c185": 373,
+    "c186": 375,
+    "c187": 377,
+    "c188": 379,
+    "c189": 381,
+    "c190": 383,
+    "c191": 385,
+    "c192": 387,
+    "c193": 389,
+    "c194": 391,
+    "c195": 393,
+    "c196": 395,
+    "c197": 397,
+    "c198": 399,
+    "c199": 401,
+    "c200": 403
+   },
+   {
+    "id": 2,
+    "c001": 5,
+    "c002": 7,
+    "c003": 9,
+    "c004": 11,
+    "c005": 13,
+    "c006": 15,
+    "c007": 17,
+    "c008": 19,
+    "c009": 21,
+    "c010": 23,
+    "c011": 25,
+    "c012": 27,
+    "c013": 29,
+    "c014": 31,
+    "c015": 33,
+    "c016": 35,
+    "c017": 37,
+    "c018": 39,
+    "c019": 41,
+    "c020": 43,
+    "c021": 45,
+    "c022": 47,
+    "c023": 49,
+    "c024": 51,
+    "c025": 53,
+    "c026": 55,
+    "c027": 57,
+    "c028": 59,
+    "c029": 61,
+    "c030": 63,
+    "c031": 65,
+    "c032": 67,
+    "c033": 69,
+    "c034": 71,
+    "c035": 73,
+    "c036": 75,
+    "c037": 77,
+    "c038": 79,
+    "c039": 81,
+    "c040": 83,
+    "c041": 85,
+    "c042": 87,
+    "c043": 89,
+    "c044": 91,
+    "c045": 93,
+    "c046": 95,
+    "c047": 97,
+    "c048": 99,
+    "c049": 101,
+    "c050": 103,
+    "c051": 105,
+    "c052": 107,
+    "c053": 109,
+    "c054": 111,
+    "c055": 113,
+    "c056": 115,
+    "c057": 117,
+    "c058": 119,
+    "c059": 121,
+    "c060": 123,
+    "c061": 125,
+    "c062": 127,
+    "c063": 129,
+    "c064": 131,
+    "c065": 133,
+    "c066": 135,
+    "c067": 137,
+    "c068": 139,
+    "c069": 141,
+    "c070": 143,
+    "c071": 145,
+    "c072": 147,
+    "c073": 149,
+    "c074": 151,
+    "c075": 153,
+    "c076": 155,
+    "c077": 157,
+    "c078": 159,
+    "c079": 161,
+    "c080": 163,
+    "c081": 165,
+    "c082": 167,
+    "c083": 169,
+    "c084": 171,
+    "c085": 173,
+    "c086": 175,
+    "c087": 177,
+    "c088": 179,
+    "c089": 181,
+    "c090": 183,
+    "c091": 185,
+    "c092": 187,
+    "c093": 189,
+    "c094": 191,
+    "c095": 193,
+    "c096": 195,
+    "c097": 197,
+    "c098": 199,
+    "c099": 201,
+    "c100": 203,
+    "c101": 205,
+    "c102": 207,
+    "c103": 209,
+    "c104": 211,
+    "c105": 213,
+    "c106": 215,
+    "c107": 217,
+    "c108": 219,
+    "c109": 221,
+    "c110": 223,
+    "c111": 225,
+    "c112": 227,
+    "c113": 229,
+    "c114": 231,
+    "c115": 233,
+    "c116": 235,
+    "c117": 237,
+    "c118": 239,
+    "c119": 241,
+    "c120": 243,
+    "c121": 245,
+    "c122": 247,
+    "c123": 249,
+    "c124": 251,
+    "c125": 253,
+    "c126": 255,
+    "c127": 257,
+    "c128": 259,
+    "c129": 261,
+    "c130": 263,
+    "c131": 265,
+    "c132": 267,
+    "c133": 269,
+    "c134": 271,
+    "c135": 273,
+    "c136": 275,
+    "c137": 277,
+    "c138": 279,
+    "c139": 281,
+    "c140": 283,
+    "c141": 285,
+    "c142": 287,
+    "c143": 289,
+    "c144": 291,
+    "c145": 293,
+    "c146": 295,
+    "c147": 297,
+    "c148": 299,
+    "c149": 301,
+    "c150": 303,
+    "c151": 305,
+    "c152": 307,
+    "c153": 309,
+    "c154": 311,
+    "c155": 313,
+    "c156": 315,
+    "c157": 317,
+    "c158": 319,
+    "c159": 321,
+    "c160": 323,
+    "c161": 325,
+    "c162": 327,
+    "c163": 329,
+    "c164": 331,
+    "c165": 333,
+    "c166": 335,
+    "c167": 337,
+    "c168": 339,
+    "c169": 341,
+    "c170": 343,
+    "c171": 345,
+    "c172": 347,
+    "c173": 349,
+    "c174": 351,
+    "c175": 353,
+    "c176": 355,
+    "c177": 357,
+    "c178": 359,
+    "c179": 361,
+    "c180": 363,
+    "c181": 365,
+    "c182": 367,
+    "c183": 369,
+    "c184": 371,
+    "c185": 373,
+    "c186": 375,
+    "c187": 377,
+    "c188": 379,
+    "c189": 381,
+    "c190": 383,
+    "c191": 385,
+    "c192": 387,
+    "c193": 389,
+    "c194": 391,
+    "c195": 393,
+    "c196": 395,
+    "c197": 397,
+    "c198": 399,
+    "c199": 401,
+    "c200": 403
+   },
+   {
+    "id": 3,
+    "c001": 4,
+    "c002": 5,
+    "c003": 6,
+    "c004": 7,
+    "c005": 8,
+    "c006": 9,
+    "c007": 10,
+    "c008": 11,
+    "c009": 12,
+    "c010": 13,
+    "c011": 14,
+    "c012": 15,
+    "c013": 16,
+    "c014": 17,
+    "c015": 18,
+    "c016": 19,
+    "c017": 20,
+    "c018": 21,
+    "c019": 22,
+    "c020": 23,
+    "c021": 24,
+    "c022": 25,
+    "c023": 26,
+    "c024": 27,
+    "c025": 28,
+    "c026": 29,
+    "c027": 30,
+    "c028": 31,
+    "c029": 32,
+    "c030": 33,
+    "c031": 34,
+    "c032": 35,
+    "c033": 36,
+    "c034": 37,
+    "c035": 38,
+    "c036": 39,
+    "c037": 40,
+    "c038": 41,
+    "c039": 42,
+    "c040": 43,
+    "c041": 44,
+    "c042": 45,
+    "c043": 46,
+    "c044": 47,
+    "c045": 48,
+    "c046": 49,
+    "c047": 50,
+    "c048": 51,
+    "c049": 52,
+    "c050": 53,
+    "c051": 54,
+    "c052": 55,
+    "c053": 56,
+    "c054": 57,
+    "c055": 58,
+    "c056": 59,
+    "c057": 60,
+    "c058": 61,
+    "c059": 62,
+    "c060": 63,
+    "c061": 64,
+    "c062": 65,
+    "c063": 66,
+    "c064": 67,
+    "c065": 68,
+    "c066": 69,
+    "c067": 70,
+    "c068": 71,
+    "c069": 72,
+    "c070": 73,
+    "c071": 74,
+    "c072": 75,
+    "c073": 76,
+    "c074": 77,
+    "c075": 78,
+    "c076": 79,
+    "c077": 80,
+    "c078": 81,
+    "c079": 82,
+    "c080": 83,
+    "c081": 84,
+    "c082": 85,
+    "c083": 86,
+    "c084": 87,
+    "c085": 88,
+    "c086": 89,
+    "c087": 90,
+    "c088": 91,
+    "c089": 92,
+    "c090": 93,
+    "c091": 94,
+    "c092": 95,
+    "c093": 96,
+    "c094": 97,
+    "c095": 98,
+    "c096": 99,
+    "c097": 100,
+    "c098": 101,
+    "c099": 102,
+    "c100": 103,
+    "c101": 104,
+    "c102": 105,
+    "c103": 106,
+    "c104": 107,
+    "c105": 108,
+    "c106": 109,
+    "c107": 110,
+    "c108": 111,
+    "c109": 112,
+    "c110": 113,
+    "c111": 114,
+    "c112": 115,
+    "c113": 116,
+    "c114": 117,
+    "c115": 118,
+    "c116": 119,
+    "c117": 120,
+    "c118": 121,
+    "c119": 122,
+    "c120": 123,
+    "c121": 124,
+    "c122": 125,
+    "c123": 126,
+    "c124": 127,
+    "c125": 128,
+    "c126": 129,
+    "c127": 130,
+    "c128": 131,
+    "c129": 132,
+    "c130": 133,
+    "c131": 134,
+    "c132": 135,
+    "c133": 136,
+    "c134": 137,
+    "c135": 138,
+    "c136": 139,
+    "c137": 140,
+    "c138": 141,
+    "c139": 142,
+    "c140": 143,
+    "c141": 144,
+    "c142": 145,
+    "c143": 146,
+    "c144": 147,
+    "c145": 148,
+    "c146": 149,
+    "c147": 150,
+    "c148": 151,
+    "c149": 152,
+    "c150": 153,
+    "c151": 154,
+    "c152": 155,
+    "c153": 156,
+    "c154": 157,
+    "c155": 158,
+    "c156": 159,
+    "c157": 160,
+    "c158": 161,
+    "c159": 162,
+    "c160": 163,
+    "c161": 164,
+    "c162": 165,
+    "c163": 166,
+    "c164": 167,
+    "c165": 168,
+    "c166": 169,
+    "c167": 170,
+    "c168": 171,
+    "c169": 172,
+    "c170": 173,
+    "c171": 174,
+    "c172": 175,
+    "c173": 176,
+    "c174": 177,
+    "c175": 178,
+    "c176": 179,
+    "c177": 180,
+    "c178": 181,
+    "c179": 182,
+    "c180": 183,
+    "c181": 184,
+    "c182": 185,
+    "c183": 186,
+    "c184": 187,
+    "c185": 188,
+    "c186": 189,
+    "c187": 190,
+    "c188": 191,
+    "c189": 192,
+    "c190": 193,
+    "c191": 194,
+    "c192": 195,
+    "c193": 196,
+    "c194": 197,
+    "c195": 198,
+    "c196": 199,
+    "c197": 200,
+    "c198": 201,
+    "c199": 202,
+    "c200": 203
+   },
+   {
+    "id": 4,
+    "c001": 5,
+    "c002": 6,
+    "c003": 7,
+    "c004": 8,
+    "c005": 9,
+    "c006": 10,
+    "c007": 11,
+    "c008": 12,
+    "c009": 13,
+    "c010": 14,
+    "c011": 15,
+    "c012": 16,
+    "c013": 17,
+    "c014": 18,
+    "c015": 19,
+    "c016": 20,
+    "c017": 21,
+    "c018": 22,
+    "c019": 23,
+    "c020": 24,
+    "c021": 25,
+    "c022": 26,
+    "c023": 27,
+    "c024": 28,
+    "c025": 29,
+    "c026": 30,
+    "c027": 31,
+    "c028": 32,
+    "c029": 33,
+    "c030": 34,
+    "c031": 35,
+    "c032": 36,
+    "c033": 37,
+    "c034": 38,
+    "c035": 39,
+    "c036": 40,
+    "c037": 41,
+    "c038": 42,
+    "c039": 43,
+    "c040": 44,
+    "c041": 45,
+    "c042": 46,
+    "c043": 47,
+    "c044": 48,
+    "c045": 49,
+    "c046": 50,
+    "c047": 51,
+    "c048": 52,
+    "c049": 53,
+    "c050": 54,
+    "c051": 55,
+    "c052": 56,
+    "c053": 57,
+    "c054": 58,
+    "c055": 59,
+    "c056": 60,
+    "c057": 61,
+    "c058": 62,
+    "c059": 63,
+    "c060": 64,
+    "c061": 65,
+    "c062": 66,
+    "c063": 67,
+    "c064": 68,
+    "c065": 69,
+    "c066": 70,
+    "c067": 71,
+    "c068": 72,
+    "c069": 73,
+    "c070": 74,
+    "c071": 75,
+    "c072": 76,
+    "c073": 77,
+    "c074": 78,
+    "c075": 79,
+    "c076": 80,
+    "c077": 81,
+    "c078": 82,
+    "c079": 83,
+    "c080": 84,
+    "c081": 85,
+    "c082": 86,
+    "c083": 87,
+    "c084": 88,
+    "c085": 89,
+    "c086": 90,
+    "c087": 91,
+    "c088": 92,
+    "c089": 93,
+    "c090": 94,
+    "c091": 95,
+    "c092": 96,
+    "c093": 97,
+    "c094": 98,
+    "c095": 99,
+    "c096": 100,
+    "c097": 101,
+    "c098": 102,
+    "c099": 103,
+    "c100": 104,
+    "c101": 105,
+    "c102": 106,
+    "c103": 107,
+    "c104": 108,
+    "c105": 109,
+    "c106": 110,
+    "c107": 111,
+    "c108": 112,
+    "c109": 113,
+    "c110": 114,
+    "c111": 115,
+    "c112": 116,
+    "c113": 117,
+    "c114": 118,
+    "c115": 119,
+    "c116": 120,
+    "c117": 121,
+    "c118": 122,
+    "c119": 123,
+    "c120": 124,
+    "c121": 125,
+    "c122": 126,
+    "c123": 127,
+    "c124": 128,
+    "c125": 129,
+    "c126": 130,
+    "c127": 131,
+    "c128": 132,
+    "c129": 133,
+    "c130": 134,
+    "c131": 135,
+    "c132": 136,
+    "c133": 137,
+    "c134": 138,
+    "c135": 139,
+    "c136": 140,
+    "c137": 141,
+    "c138": 142,
+    "c139": 143,
+    "c140": 144,
+    "c141": 145,
+    "c142": 146,
+    "c143": 147,
+    "c144": 148,
+    "c145": 149,
+    "c146": 150,
+    "c147": 151,
+    "c148": 152,
+    "c149": 153,
+    "c150": 154,
+    "c151": 155,
+    "c152": 156,
+    "c153": 157,
+    "c154": 158,
+    "c155": 159,
+    "c156": 160,
+    "c157": 161,
+    "c158": 162,
+    "c159": 163,
+    "c160": 164,
+    "c161": 165,
+    "c162": 166,
+    "c163": 167,
+    "c164": 168,
+    "c165": 169,
+    "c166": 170,
+    "c167": 171,
+    "c168": 172,
+    "c169": 173,
+    "c170": 174,
+    "c171": 175,
+    "c172": 176,
+    "c173": 177,
+    "c174": 178,
+    "c175": 179,
+    "c176": 180,
+    "c177": 181,
+    "c178": 182,
+    "c179": 183,
+    "c180": 184,
+    "c181": 185,
+    "c182": 186,
+    "c183": 187,
+    "c184": 188,
+    "c185": 189,
+    "c186": 190,
+    "c187": 191,
+    "c188": 192,
+    "c189": 193,
+    "c190": 194,
+    "c191": 195,
+    "c192": 196,
+    "c193": 197,
+    "c194": 198,
+    "c195": 199,
+    "c196": 200,
+    "c197": 201,
+    "c198": 202,
+    "c199": 203,
+    "c200": 204
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_G\"": 1,
+    "\"fixture\".\"R_MEAS\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "oracle": "manual",
+  "tables": "materializations_review4"
+ },
+ "r47_unit_table_without_row": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review4",
+  "reason": "A whole Unit table that (lying) has no row: contract item 3, a key without a row reads null; users must stay rows. A CROSS JOIN would drop every user.",
+  "columns": [
+   {
+    "name": "all",
+    "type": "Number",
+    "nullable": true
+   },
+   {
+    "name": "id",
+    "type": "Integer",
+    "nullable": false
+   }
+  ],
+  "rows": [
+   {
+    "id": 1,
+    "all": null
+   },
+   {
+    "id": 2,
+    "all": null
+   },
+   {
+    "id": 3,
+    "all": null
+   },
+   {
+    "id": 4,
+    "all": null
+   }
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"R_USERS\"": 1,
+    "\"fixture\".\"R_UNIT_EMPTY\"": 1
+   },
+   "grouping_sets": 0,
+   "aggregations": 0
+  },
+  "lying_fixture": "the Unit table lacks Unit's one fact"
+ }
+}

@@ -1,0 +1,26 @@
+{
+  "two_references": {
+    "status": "ok",
+    "oracle": "manual",
+    "tables": "materializations_review3",
+    "reason": "The stored literal R01 equals one on every User. At probe 1 only the second lookup matches, at probe 3 only the first matches. Each calculation must read its own R01.",
+    "columns": [
+      {"name": "a", "nullable": true, "type": "Integer"},
+      {"name": "b", "nullable": true, "type": "Integer"},
+      {"name": "id", "nullable": false, "type": "Integer"}
+    ],
+    "rows": [
+      {"a": null, "b": 3, "id": 1},
+      {"a": 2, "b": 4, "id": 2},
+      {"a": 3, "b": null, "id": 3}
+    ],
+    "metrics": {
+      "joins": 2,
+      "reads": {"\"fixture\".\"R3_G\"": 1, "\"fixture\".\"R3_GD\"": 1},
+      "read_count": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    }
+  }
+}

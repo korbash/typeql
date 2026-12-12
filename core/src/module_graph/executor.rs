@@ -37,6 +37,11 @@ pub(crate) fn stage_saved_bindings() -> Result<()> {
                 let result = evaluator
                     .borrow_mut()
                     .evaluate(formula, crate::storage::CURRENT_CELLS)?;
+                crate::interrupt::observe_cells(|trace| {
+                    if let Ok(id) = formula.id() {
+                        trace.evaluated(id);
+                    }
+                });
                 Ok((formula.clone(), result))
             },
         )?;
@@ -161,12 +166,16 @@ impl Graph {
                     } else {
                         BTreeSet::new()
                     };
-                    let value = if let Some(cell) = c.store.cell(&formula.id()?) {
+                    let id = formula.id()?;
+                    let value = if let Some(cell) = c.store.cell(&id) {
+                        crate::interrupt::observe_cells(|trace| trace.hit());
                         cell.result.clone()
                     } else {
-                        evaluator
+                        let value = evaluator
                             .borrow_mut()
-                            .evaluate(&formula, crate::storage::CURRENT_CELLS)?
+                            .evaluate(&formula, crate::storage::CURRENT_CELLS)?;
+                        crate::interrupt::observe_cells(|trace| trace.evaluated(id));
+                        value
                     };
                     if let Some(previous) = previous.filter(|_| {
                         !repairs.is_empty()
@@ -188,7 +197,7 @@ impl Graph {
                             }
                         }
                         if !paths.is_empty() {
-                            case_repairs.push((formula.id()?, repairs, paths));
+                            case_repairs.push((id, repairs, paths));
                         }
                     }
                     Ok((formula, value))

@@ -568,6 +568,6 @@ fn public_cli_uses_an_unrelated_project() {
     assert!(!obsolete.status.success());
     assert_eq!(
         String::from_utf8_lossy(&obsolete.stderr),
-        "typeql-lsp: usage: typeql sql [FILE.lua] [--json]\n"
+        "typeql-lsp: usage: typeql sql [FILE.lua] [--json|--explain]\n"
     );
 }

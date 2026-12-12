@@ -429,7 +429,25 @@ struct SchemaRecovery {
     identity: String,
     /// Selected source names mapped to their tables or catalogs.
     sources: BTreeMap<String, String>,
+    /// The reads that enumerate the facts (semantics §5.4.2): the tables of
+    /// the whole set, or the parts of a partition.
+    enumerators: Vec<String>,
+    /// Every recipe of every promised property, one per read that recovers
+    /// it, in view order and then by table.
     fields: Vec<SchemaDerivation>,
+    /// Every binding of every table of the record by its formula.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    stored: Vec<SchemaStored>,
+}
+
+/// A binding of a table of a recovery record (architecture §3.10 `stored`).
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct SchemaStored {
+    formula: String,
+    table: String,
+    slot: String,
+    /// `whole`, `optional` or `part`.
+    kind: String,
 }
 
 /// How one promised property is recovered: the rule, the columns, the row
@@ -544,6 +562,10 @@ pub(crate) fn inspect_schema(store: &Store) -> Result<Vec<SchemaTable>, CoreErro
     Ok(tables)
 }
 
+/// A stored formula in `typeql schema` shows at most this many nodes: one with
+/// shared subterms would otherwise grow exponentially with its cells.
+const SCHEMA_FORMULA_NODES: usize = 200;
+
 fn schema_recoveries(
     store: &Store,
     table_keys: &[String],
@@ -573,33 +595,61 @@ fn schema_recoveries(
         for (name, key) in &recovery.sources {
             sources.insert(name.clone(), label(key)?);
         }
+        // Every recipe, in view order and then by table.
         let mut fields = Vec::new();
-        for field in &recovery.fields {
-            let row_key = match field
-                .source
-                .as_ref()
-                .and_then(|source| recovery.sources.get(source))
-            {
-                Some(key) => match store.row_key(key) {
-                    Ok(Some(row_key)) if row_key.parts.is_empty() => {
-                        vec![row_key.rule.name().into()]
-                    }
-                    Ok(Some(row_key)) => {
-                        row_key.parts.into_iter().map(|part| part.column).collect()
-                    }
-                    _ => vec![],
-                },
-                None => vec![],
-            };
-            fields.push(SchemaDerivation {
-                field: field.field.clone(),
-                rule: field.rule.clone(),
-                source: field.source.clone(),
-                columns: field.columns.clone(),
-                row_key,
-                premises: field.premises.clone(),
+        let names = crate::storage::bindings::columns(store, &recovery.target_selection.cell(store)?)?;
+        for (name, _) in &names {
+            for (_, field) in recovery.recipes(name) {
+                let row_key = match field
+                    .source
+                    .as_ref()
+                    .and_then(|source| recovery.sources.get(source))
+                {
+                    Some(key) => match store.row_key(key) {
+                        Ok(Some(row_key)) if row_key.parts.is_empty() => {
+                            vec![row_key.rule.name().into()]
+                        }
+                        Ok(Some(row_key)) => {
+                            row_key.parts.into_iter().map(|part| part.column).collect()
+                        }
+                        _ => vec![],
+                    },
+                    None => vec![],
+                };
+                fields.push(SchemaDerivation {
+                    field: field.field.clone(),
+                    rule: field.rule.clone(),
+                    source: field.source.clone(),
+                    columns: field.columns.clone(),
+                    row_key,
+                    premises: field.premises.clone(),
+                });
+            }
+        }
+        let enumerators = recovery
+            .enumerators()
+            .map(|(_, read)| read.source.clone())
+            .collect::<Vec<_>>();
+        // The index rendered over the stored fact, by table and slot.
+        let mut stored = Vec::new();
+        let mut fetch = store.fetch();
+        let mut names = |cell: &crate::storage::CellId| crate::module_graph::derivation::metric_name(store, cell);
+        for formula in recovery.stored.iter().filter(|formula| formula.field.is_none()) {
+            let term = crate::recoverability::term(&formula.formula, &mut fetch)?;
+            let rendered = crate::recoverability::Deriver {
+                columns: &[],
+                fetch: &mut fetch,
+                names: &mut names,
+            }
+            .render_within(&term, &mut { SCHEMA_FORMULA_NODES })?;
+            stored.push(SchemaStored {
+                formula: rendered,
+                table: formula.table.clone(),
+                slot: formula.slot.clone(),
+                kind: formula.kind.name().into(),
             });
         }
+        stored.sort_by(|a, b| (&a.table, &a.slot).cmp(&(&b.table, &b.slot)));
         for key in recovery
             .sources
             .values()
@@ -622,6 +672,8 @@ fn schema_recoveries(
                         recovery.identity.clone()
                     },
                     sources: sources.clone(),
+                    enumerators: enumerators.clone(),
+                    stored: stored.clone(),
                     fields: fields
                         .iter()
                         .map(|field| SchemaDerivation {

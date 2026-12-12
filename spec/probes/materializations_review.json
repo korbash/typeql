@@ -1,0 +1,2674 @@
+{
+ "p13_full_bindings_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "code",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    "d1",
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    "d2",
+    2,
+    null
+   ],
+   [
+    30.0,
+    "d3",
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    "d4",
+    4,
+    null
+   ],
+   [
+    50.0,
+    "d5",
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Deal.id is a total injective metric stored in both tables (semantics 5.4: any recoverable total injective metric gives the identity); code is only in B. A_RAW enumerates; code is joined from B. M1: B_DEALS stores every property the query reads (id, code, amount, note) and enumerates alone; A_RAW is not read (was: A_RAW enumerates and B is joined for code)."
+ },
+ "p03_dirty_joined_aggregate": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "deals",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    1,
+    50.0
+   ],
+   [
+    1,
+    2,
+    20.0
+   ],
+   [
+    1,
+    3,
+    50.0
+   ],
+   [
+    null,
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS_DIRTY\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  },
+  "reason": "amount and buyer only in Z_DIRTY: the ghost row (1, buyer 4, 999) is not a fact. User 1: deals 1 and 4 (50, 2); user 2: 20, 1; user 3: 50, 1; user 4 has no deals (null, null). M1: the demand on Deal is amount and buyer, which Z_DIRTY stores and enumerates alone under its row condition (LIVE = 1): A_CLEAN is not read."
+ },
+ "p11_identity_code_table_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_CODES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p10 with the code-only table first by name: it enumerates, amount is joined from Z_DEALS; same rows."
+ },
+ "p09_part_only_not_following": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "diagnostics": [
+   {
+    "line": 33,
+    "message": "Deal.tag: таблица w.A_BIG хранит только факты Deal, где gt(amount); для остальных фактов значение не следует из фильтра",
+    "path": "project.lua"
+   },
+   {
+    "line": 36,
+    "message": "no storage is selected for set Deal (project.lua:9)",
+    "path": "project.lua"
+   }
+  ],
+  "reason": "tag only in A_BIG over amount > 25: its value outside the part does not follow from the filter: the error stays."
+ },
+ "p02_dirty_joined_second": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_DIRTY\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "note only in Z_DIRTY, whose t:with_inverse keeps LIVE = 1: the row (1, ghost, LIVE = 0) is not a fact and must not be joined to deal 1. Five deals, notes a, null, c, null, e."
+ },
+ "p14_full_binding_only_second": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS_CODES\"": 1,
+    "\"fixture\".\"MR_DEALS_RAW\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Deal.id is stored in both tables and identifies the deal; amount (full binding) only in B_RAW, joined by id."
+ },
+ "p04_optional_first_bonus": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "bonus",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    5.0,
+    1,
+    "a"
+   ],
+   [
+    7.0,
+    3,
+    "c"
+   ],
+   [
+    null,
+    2,
+    null
+   ],
+   [
+    null,
+    4,
+    null
+   ],
+   [
+    null,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "note in DEALS and in the optional A_OPT (first by name); bonus only in A_OPT: DEALS enumerates and gives note, A_OPT is left-joined for bonus (5 for deal 1, 7 for deal 3, else null)."
+ },
+ "p13_full_bindings_two_tables_no_code": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MR_DEALS_RAW\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "amount and note by full bindings over t:row columns with | nil in two tables: the enumerator A_RAW gives both, nothing joined."
+ },
+ "p06_part_first_and_whole": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "note in the part A_NOTES (note not nil, first by name) and in DEALS: DEALS enumerates and stores note, nothing is joined."
+ },
+ "p10_identity_id_vs_code": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_CODES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "A stores id and code, B only code (and note): B is joined by the code identity; five deals."
+ },
+ "p01_dirty_enumerator_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_DIRTY\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "A_DIRTY enumerates with its row filter LIVE = 1 (ghost row 1 and row 6 are not facts); note joined from B_CLEAN: five deals."
+ },
+ "p07_part_only_note": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_NOTES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "note only in the part A_NOTES; outside the part note = null by its filter: left join, deals 2 and 4 null."
+ },
+ "p05_optional_only_note": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_OPT\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "note only in the optional A_OPT: left join without a presence guard; deals 2 and 4 have no row and a null note, deal 5 has a row with e."
+ },
+ "p02r_dirty_table_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_DIRTY\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p02 with the tables renamed so the dirty table enumerates: five deals, the same rows p02 must give."
+ },
+ "p12_identity_both_in_both": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "code",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    "d1",
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    "d2",
+    2,
+    null
+   ],
+   [
+    30.0,
+    "d3",
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    "d4",
+    4,
+    null
+   ],
+   [
+    50.0,
+    "d5",
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_CODES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Both tables store both identities: id, code and amount from A, note joined from B."
+ },
+ "p08_part_not_following_and_whole": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "A_BIG over amount > 25 stores note, which its filter does not determine, so it is no recipe; DEALS stores note: no error, one read."
+ },
+ "p14_full_binding_only_second_no_code": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    null
+   ],
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS_CODES\"": 1,
+    "\"fixture\".\"MR_DEALS_RAW\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "amount by a full binding only in B_RAW: joined by id to the enumerating A_CODES."
+ },
+ "p22_partition_with_optional": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "reason": "An optional table beside a proven partition KA/KB: semantics §5.4.2 item 2 makes it a check error (a record assembled from parts holds no other table until stage M5), reported at Deal:from; the view of Deal then has no storage.",
+  "diagnostics": [
+   {
+    "path": "project.lua",
+    "line": 39
+   },
+   {
+    "path": "project.lua",
+    "line": 44
+   }
+  ]
+ },
+ "p15_buyer_by_id_and_uid": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "ru",
+    4,
+    "ann"
+   ],
+   [
+    "us",
+    5,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ],
+   [
+    null,
+    3,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Deal.buyer stored by User.id in A_DEALS and by User.uid in B_DEALS; User in two tables. Deal 3 has no buyer, user 2 no country, user 3 no name."
+ },
+ "p26c_image_counts_first_no_detail": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "cnt",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "kind",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    "b",
+    60.0
+   ],
+   [
+    3,
+    "a",
+    90.0
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_KIND_COUNTS\"": 1,
+    "\"fixture\".\"MR_KIND_TOTALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p26b with the tables renamed: the same rows."
+ },
+ "p24_subset_without_from": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    3,
+    "c"
+   ],
+   [
+    4,
+    null
+   ],
+   [
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_CODES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Big = amount > 25 without its own from: the facts come from Deal's from, note from the second table: deals 3, 4, 5."
+ },
+ "p26b_image_two_tables_no_detail": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "cnt",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "kind",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    "b",
+    60.0
+   ],
+   [
+    3,
+    "a",
+    90.0
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_KIND_COUNTS\"": 1,
+    "\"fixture\".\"MR_KIND_TOTALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Kinds:from promises its stored fields; total is in A_TOTALS, cnt only in B_COUNTS: B is joined by the image identity. Deal has no from, so cnt can only be read (as p26d does with one table)."
+ },
+ "p21_partition": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "kind",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    1,
+    "a",
+    "a"
+   ],
+   [
+    20.0,
+    2,
+    "b",
+    null
+   ],
+   [
+    30.0,
+    3,
+    "a",
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    "b",
+    null
+   ],
+   [
+    50.0,
+    5,
+    "a",
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MR_DEALS_KA\"": 1,
+    "\"fixture\".\"MR_DEALS_KB\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Regression: the proven partition KA/KB by the literal kind enumerates the deals without a table of the whole set."
+ },
+ "p23_parts_and_whole": {
+  "status": "diagnostic",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "diagnostics": [
+   {
+    "line": 38,
+    "message": "Deal.amount: таблица w.KA хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра\nDeal.amount: таблица w.KB хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра\nDeal.note: таблица w.KA хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра\nDeal.note: таблица w.KB хранит только факты Deal, где eq(kind); для остальных фактов значение не следует из фильтра",
+    "path": "project.lua"
+   },
+   {
+    "line": 42,
+    "message": "no storage is selected for set Deal (project.lua:16)",
+    "path": "project.lua"
+   }
+  ],
+  "reason": "A whole table and two part tables; amount and note only in the parts: each part is checked alone (semantics 5.4: outside a part the value must follow from its filter); see the report on the covering union."
+ },
+ "p16_buyer_by_uid_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "ru",
+    4,
+    "ann"
+   ],
+   [
+    "us",
+    5,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ],
+   [
+    null,
+    3,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p15 with the uid table first by name: the same rows."
+ },
+ "p18_inverse_lookup_by_uid": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "k",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    "u1",
+    "ann"
+   ],
+   [
+    "us",
+    "u3",
+    null
+   ],
+   [
+    null,
+    "u9",
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USER_NAMES\"": 1,
+    "inline:c3f90a37887a": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "User.uid:inverse over a catalog of keys; uid stored in both User tables, name only in USER_NAMES: u1 ann ru, u3 null us, u9 no user."
+ },
+ "p20_subset_reference_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "vip",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "vip_name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    1,
+    "ann"
+   ],
+   [
+    2,
+    null,
+    null
+   ],
+   [
+    3,
+    null,
+    null
+   ],
+   [
+    4,
+    null,
+    null
+   ],
+   [
+    5,
+    1,
+    "ann"
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Control: the vip reference in the enumerating table: deals 2 and 4 point at user 3 outside Vip: null."
+ },
+ "p17_buyer_only_second_aggregate": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "deals",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "uid",
+    "nullable": false,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    20.0,
+    "u2"
+   ],
+   [
+    1,
+    50.0,
+    "u3"
+   ],
+   [
+    2,
+    50.0,
+    "u1"
+   ],
+   [
+    null,
+    null,
+    "u4"
+   ]
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 1,
+   "windows": 0
+  },
+  "reason": "buyer only in B_DEALS (by uid): totals per user u1 50 (2 deals), u2 20, u3 50, u4 none."
+ },
+ "p19_subset_reference_second": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "vip",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "vip_name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    1,
+    "ann"
+   ],
+   [
+    2,
+    null,
+    null
+   ],
+   [
+    3,
+    null,
+    null
+   ],
+   [
+    4,
+    null,
+    null
+   ],
+   [
+    5,
+    1,
+    "ann"
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Deal.vip : Vip | nil, Vip = User with country ru (user 1). VIP_ID 3 (country us) is outside Vip: rule 4 gives null for deals 2 and 4, as in p20 and p19r where the vip table enumerates. M1: the demand on Deal is vip only, which B_VIPS stores and enumerates alone: the identity join of A_DEALS and B_VIPS is gone (joins 3 -> 2)."
+ },
+ "p26_image_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "cnt",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "kind",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    "b",
+    60.0
+   ],
+   [
+    3,
+    "a",
+    90.0
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_KIND_COUNTS\"": 1,
+    "\"fixture\".\"MR_KIND_TOTALS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "The image of kind with total in A_TOTALS and cnt in B_COUNTS; Deal has a from: a 90 (3), b 60 (2). A3/M1: cnt is stored in B_COUNTS, a table of the record of Kinds: it is read from there (joined by the image key) instead of grouping Deal again. cnt is the stored column of B_COUNTS, non-null for each fact of the image, as in p26b."
+ },
+ "p19r_subset_reference_table_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "vip",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "vip_name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    1,
+    "ann"
+   ],
+   [
+    2,
+    null,
+    null
+   ],
+   [
+    3,
+    null,
+    null
+   ],
+   [
+    4,
+    null,
+    null
+   ],
+   [
+    5,
+    1,
+    "ann"
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p19 with the vip table first by name: VIP_ID 3 is outside Vip and gives null."
+ },
+ "p25_subset_own_from_two_tables": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    30.0,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    4,
+    null
+   ],
+   [
+    50.0,
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS_BIG\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Big has its own from of three tables of one physical table: amount and note in different tables; deals 3, 4, 5."
+ },
+ "p31_target_dirty_second": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "ru",
+    4,
+    "ann"
+   ],
+   [
+    "us",
+    5,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ],
+   [
+    null,
+    3,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USERS_DIRTY\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "User.name only in Z_UDIRTY, whose t:with_inverse keeps LIVE = 1: the ghost row (1, ghost) is not a fact; each deal appears once."
+ },
+ "p26d_image_one_table_no_detail": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "cnt",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "kind",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "total",
+    "nullable": false,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    2,
+    "b",
+    60.0
+   ],
+   [
+    3,
+    "a",
+    90.0
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"MR_KINDS_BOTH\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Control: both measures in one table and Deal without from: read from the table."
+ },
+ "p27_catalog_and_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "de",
+    4,
+    "dan"
+   ],
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "us",
+    3,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_USERS\"": 1,
+    "inline:71ad3191bf42": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "A catalog (id, name; first by name) and a table (id, country) of User: four users."
+ },
+ "p28_window_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "rn",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    null,
+    1
+   ],
+   [
+    2,
+    null,
+    2
+   ],
+   [
+    3,
+    null,
+    3
+   ],
+   [
+    4,
+    10.0,
+    4
+   ],
+   [
+    5,
+    null,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 2
+  },
+  "reason": "p28_window_one_table plus the unneeded A_EXTRA: the reads must not grow."
+ },
+ "p28_window_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "prev",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "rn",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    null,
+    1
+   ],
+   [
+    2,
+    null,
+    2
+   ],
+   [
+    3,
+    null,
+    3
+   ],
+   [
+    4,
+    10.0,
+    4
+   ],
+   [
+    5,
+    null,
+    5
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 2
+  },
+  "reason": "Baseline: lag by buyer and row_number over Deal stored in one table."
+ },
+ "p31r_target_dirty_table_first_own_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "de",
+    4,
+    "dan"
+   ],
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "us",
+    3,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USERS_DIRTY\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p31b with the dirty table first by name: four users."
+ },
+ "p29_rename_deals_table_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    "ru",
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    null,
+    2,
+    null
+   ],
+   [
+    30.0,
+    null,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    "ru",
+    4,
+    null
+   ],
+   [
+    50.0,
+    "us",
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_CODES\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p29_rename_note_table_first with the tables renamed: the same rows."
+ },
+ "p28_product_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amt",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "d",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "u",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    40.0,
+    4,
+    1
+   ],
+   [
+    40.0,
+    4,
+    3
+   ],
+   [
+    40.0,
+    4,
+    4
+   ],
+   [
+    50.0,
+    5,
+    1
+   ],
+   [
+    50.0,
+    5,
+    3
+   ],
+   [
+    50.0,
+    5,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Baseline: deals above 35 times users with a country: 2 x 3 pairs."
+ },
+ "p29_rename_note_table_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amount",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "note",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    10.0,
+    "ru",
+    1,
+    "a"
+   ],
+   [
+    20.0,
+    null,
+    2,
+    null
+   ],
+   [
+    30.0,
+    null,
+    3,
+    "c"
+   ],
+   [
+    40.0,
+    "ru",
+    4,
+    null
+   ],
+   [
+    50.0,
+    "us",
+    5,
+    "e"
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_CODES\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "Deal in two tables, note only in A_NOTES (first by name): the same rows as p29_rename_deals_table_first."
+ },
+ "p28_aggregate_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "big",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    1,
+    50.0
+   ],
+   [
+    1,
+    2,
+    20.0
+   ],
+   [
+    1,
+    3,
+    50.0
+   ],
+   [
+    null,
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 2,
+   "windows": 0
+  },
+  "reason": "p28_aggregate_one_table plus A_EXTRA, a table of the whole Deal storing id and note, which the query does not read: the reads must not grow (M0: a query reads only tables whose properties it needs)."
+ },
+ "p31b_target_dirty_second_own_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "de",
+    4,
+    "dan"
+   ],
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "us",
+    3,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_USERS\"": 1,
+    "\"fixture\".\"MR_USERS_DIRTY\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "The rows of User: four users; the ghost row of Z_UDIRTY (LIVE = 0) is not a fact."
+ },
+ "p30_target_dirty_first": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "country",
+    "nullable": true,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "name",
+    "nullable": true,
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    "ru",
+    1,
+    "ann"
+   ],
+   [
+    "ru",
+    4,
+    "ann"
+   ],
+   [
+    "us",
+    5,
+    null
+   ],
+   [
+    null,
+    2,
+    "bob"
+   ],
+   [
+    null,
+    3,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS_DIRTY\"": 1,
+    "\"fixture\".\"MR_USER_NAMES\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "User's first table has rows that are not facts (LIVE = 0): buyer country from it, name from USER_NAMES; each deal once."
+ },
+ "p28_product_extra_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "amt",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "d",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "u",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    40.0,
+    4,
+    1
+   ],
+   [
+    40.0,
+    4,
+    3
+   ],
+   [
+    40.0,
+    4,
+    4
+   ],
+   [
+    50.0,
+    5,
+    1
+   ],
+   [
+    50.0,
+    5,
+    3
+   ],
+   [
+    50.0,
+    5,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "reason": "p28_product_one_table plus the unneeded A_EXTRA: the reads must not grow."
+ },
+ "p28_aggregate_one_table": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "big",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   },
+   {
+    "name": "total",
+    "nullable": true,
+    "type": "Number"
+   }
+  ],
+  "rows": [
+   [
+    1,
+    1,
+    50.0
+   ],
+   [
+    1,
+    2,
+    20.0
+   ],
+   [
+    1,
+    3,
+    50.0
+   ],
+   [
+    null,
+    4,
+    null
+   ]
+  ],
+  "metrics": {
+   "joins": 2,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 2,
+   "aggregations": 2,
+   "windows": 0
+  },
+  "reason": "Baseline: sum by buyer and a filtered count by buyer over Deal stored in one table."
+ },
+ "p32_optional_filter_aggregate": {
+  "status": "ok",
+  "oracle": "manual",
+  "tables": "materializations_review",
+  "columns": [
+   {
+    "name": "bonus",
+    "nullable": true,
+    "type": "Number"
+   },
+   {
+    "name": "bonused",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "deals",
+    "nullable": true,
+    "type": "Integer"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    5.0,
+    1,
+    2,
+    1
+   ],
+   [
+    null,
+    null,
+    1,
+    2
+   ],
+   [
+    null,
+    null,
+    1,
+    3
+   ],
+   [
+    null,
+    null,
+    null,
+    4
+   ]
+  ],
+  "metrics": {
+   "joins": 3,
+   "reads": {
+    "\"fixture\".\"MR_DEALS\"": 1,
+    "\"fixture\".\"MR_DEALS_OPT\"": 1,
+    "\"fixture\".\"MR_USERS\"": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 3,
+   "aggregations": 2,
+   "windows": 0
+  },
+  "reason": "bonus only in the optional table: user 1 has one bonused deal (5) of two; the bonus 7 of deal 3 has no buyer."
+ }
+}

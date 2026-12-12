@@ -555,6 +555,89 @@ fn deals() -> [(&'static str, Option<&'static str>); 4] {
     ]
 }
 
+// Storage declarations can have their own cells. Compare every published logical cell.
+fn logical_deal_cells(snapshot: &Snapshot) -> std::collections::BTreeMap<String, Value> {
+    let cells: Value = serde_json::from_str(&snapshot.cells).unwrap();
+    cells
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|module| module.as_object().unwrap())
+        .filter(|(key, _)| !key.starts_with("dwh::"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+#[test]
+fn unchanged_consumer_follows_physical_coverage_and_its_removal() {
+    // Both tables enumerate the same deals. Only NOTE_ROWS supplies note.
+    // Adding amount there makes the first table redundant for this consumer.
+    let schema = DEALS_SCHEMA.replace("return true", "deal:declare('note', tq.String | nil)");
+    let split = DEALS_TABLES.replace(
+        "deals.Deal:from{dwh.DEALS}",
+        "local x = deals.Deal:materialized_as{database='dwh', table='NOTE_ROWS'}
+x.ID = x.id
+x.NOTE_TEXT = x.note
+dwh.NOTE_ROWS = x
+deals.Deal:from{dwh.DEALS, dwh.NOTE_ROWS}",
+    );
+    let covered = split.replace("x.ID = x.id", "x.ID = x.id\nx.COVERED_PRICE = x.amount");
+    let warm = root("project");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    let fixed = [
+        ("project.lua", Some(DEALS_PROJECT)),
+        ("schema.lua", Some(schema.as_str())),
+        ("metrics.lua", Some(DEALS_METRICS)),
+    ];
+    write(&warm, &fixed);
+    let read = || snapshot(&warm, &store, "project.lua");
+    let change = |tables: &str, phase: &str| {
+        write(&warm, &[("tables.lua", Some(tables))]);
+        let files = fixed
+            .into_iter()
+            .chain([("tables.lua", Some(tables))])
+            .map(|(path, source)| (path.to_owned(), source.unwrap().to_owned()))
+            .collect::<Vec<_>>();
+        let current = read();
+        assert!(current.errors.is_empty(), "{phase}: {:?}", current.errors);
+        let sql = &current.sql;
+        assert!(sql.starts_with("status Some(0)"), "{phase}: {sql}");
+        assert_eq!(
+            sql.matches("\"dwh\".\"NOTE_ROWS\"").count(),
+            1,
+            "{phase}: {sql}"
+        );
+        assert!(sql.contains("NOTE_TEXT"), "{phase}: {sql}");
+        assert_same(&current, &cold("project", &files), phase);
+        current
+    };
+    let reopen = |expected: &Snapshot| {
+        assert!(command(&warm, &["owner", "stop"], &store).status.success());
+        assert_same(&read(), expected, "reopened store");
+    };
+
+    let original = change(&split, "split coverage");
+    assert!(
+        original.sql.contains("\"dwh\".\"DEALS\""),
+        "{}",
+        original.sql
+    );
+    assert!(!original.sql.contains("COVERED_PRICE"));
+    let logical = logical_deal_cells(&original);
+    assert!(logical.keys().any(|key| key.starts_with("fin::double\0")));
+
+    let single = change(&covered, "one covering table");
+    assert!(single.sql.contains("COVERED_PRICE"), "{}", single.sql);
+    assert!(!single.sql.contains("\"dwh\".\"DEALS\""), "{}", single.sql);
+    assert_eq!(logical_deal_cells(&single), logical);
+    reopen(&single);
+
+    let restored = change(&split, "remove redundant binding");
+    assert_same(&restored, &original, "restore split coverage");
+    assert_same(&read(), &original, "repeat after removal");
+    reopen(&original);
+}
+
 /// Time the CLI rebuild including the report, separately from SQL, schema and the cold oracle.
 fn formula_and_binding_edits(background_modules: usize) -> [std::time::Duration; 5] {
     let warm = root("project");
@@ -623,20 +706,8 @@ fn formula_and_binding_edits(background_modules: usize) -> [std::time::Duration;
         binding.sql
     );
 
-    // Storage declarations can have their own cells. Compare every published logical cell.
-    let logical = |snapshot: &Snapshot| {
-        let cells: Value = serde_json::from_str(&snapshot.cells).unwrap();
-        cells
-            .as_object()
-            .unwrap()
-            .values()
-            .flat_map(|module| module.as_object().unwrap())
-            .filter(|(key, _)| !key.starts_with("dwh::"))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect::<std::collections::BTreeMap<_, _>>()
-    };
-    let mut before = logical(&initial);
-    let after = logical(&formula);
+    let mut before = logical_deal_cells(&initial);
+    let after = logical_deal_cells(&formula);
     let double = after
         .keys()
         .find(|k| k.starts_with("fin::double\0"))
@@ -644,7 +715,7 @@ fn formula_and_binding_edits(background_modules: usize) -> [std::time::Duration;
     assert_ne!(before[double], after[double]);
     before.insert(double.clone(), after[double].clone());
     assert_eq!(before, after);
-    assert_eq!(logical(&binding), after);
+    assert_eq!(logical_deal_cells(&binding), after);
     assert!(command(&warm, &["owner", "stop"], &store).status.success());
     let (reopened, reopen_time) = measure("reopen");
     assert_same(&reopened, &binding, "reopen after binding change");

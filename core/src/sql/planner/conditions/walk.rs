@@ -9,6 +9,15 @@
 //!
 //! A position the walk does not recognise reads the stage whole. A read the
 //! walk does not see at all is caught by the planner's check (`covers`).
+//!
+//! The same walk collects the demand on each recovery record (§7 p. 0): the
+//! properties read on the facts of its set, wherever they are read (own
+//! rows, facts found by a reference or an inverse lookup, stage inputs,
+//! filter predicates, display formulas, product roles). The record of a read
+//! is the one the planner finds: the record of the field's population, or,
+//! on rows of a stored subset, the record of those rows. A read the walk
+//! cannot attribute is not demanded; the planner serves it and counts it.
+use crate::sql::planner::materializations::{Demand, Want};
 use super::Conjunction;
 use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions};
@@ -51,10 +60,13 @@ fn step(left: &mut usize) -> Result<()> {
 }
 
 // An unfinished pass has no safe partial answer.
-fn optional<T>(pass: impl FnOnce() -> Result<Vec<T>>) -> super::Result<Vec<T>> {
+fn optional<T: Default>(pass: impl FnOnce() -> Result<T>) -> super::Result<T> {
     match pass() {
         Ok(value) => Ok(value),
-        Err(Stop::Whole) => Ok(Vec::new()),
+        Err(Stop::Whole) => {
+            crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
+            Ok(T::default())
+        }
         Err(Stop::Error(error)) => Err(error),
     }
 }
@@ -104,6 +116,27 @@ struct Stage {
     operands: Vec<(CellFormula, Expr)>,
     operand_keys: HashSet<(CellId, Operand)>,
     context: Option<usize>,
+    /// The record of the stage's image whose tables store every measure
+    /// read so far (semantics §5.4.2, item 4): its input is not walked.
+    /// A measure it does not store withdraws it for good: the stage is
+    /// built from its input and walked (all or nothing per stage).
+    serving: Option<Serving>,
+}
+
+/// A stage served by the record of its image: the record and its measures
+/// of this stage, and those the query reads.
+struct Serving {
+    server: Arc<Server>,
+    read: BTreeMap<CellId, Want>,
+}
+
+/// The record of an image (or of `Unit`) as a server of the stage of its
+/// key: its binding, the population key of the image, and the measures its
+/// tables store (`materializations::stage_measures`).
+struct Server {
+    binding: String,
+    image: String,
+    measures: BTreeMap<CellId, Want>,
 }
 
 /// Which expression of a formula a stage computes on its input rows.
@@ -146,7 +179,18 @@ struct Above {
     chain: usize,
 }
 
+/// A recovery record as the walk attributes demand to it.
+struct WalkRecord {
+    binding: String,
+    index: super::super::materializations::FieldIndex,
+    /// The set the record recovers.
+    target: Option<crate::semantic_plan::Type>,
+    /// The record: its stored formulas.
+    recovery: crate::storage::bindings::Recovery,
+}
+
 struct Walk<'a> {
+    whole: &'a HashSet<StageInput>,
     left: usize,
     store: &'a Store,
     /// Cells of the query, extended by the identity roles of reference keys.
@@ -164,9 +208,29 @@ struct Walk<'a> {
     chain_premises: HashMap<usize, Arc<FilterAssumptions>>,
     stages: HashMap<StageInput, Stage>,
     pending: Vec<StageInput>,
+    /// The properties read on the facts of each recovery record, by the
+    /// record's binding key.
+    demand: BTreeMap<String, Demand>,
+    /// The recovery record of each population key, once per key, and the
+    /// records of the populations each context holds.
+    records: HashMap<String, Option<Arc<WalkRecord>>>,
+    held: HashMap<usize, Arc<[Arc<WalkRecord>]>>,
+    /// Whether a record (by binding) stores a key, once per pair.
+    stores: HashMap<(String, CellId), bool>,
+    /// The stored formulas of each record already classified.
+    classified: HashSet<(String, CellId)>,
+    /// The binding of the record selected for each population key.
+    owners: HashMap<String, Option<String>>,
+    /// Whether a context holds facts of a receiver set as a stored subset.
+    subsets: HashMap<(CellId, usize), bool>,
+    /// The reference formulas whose promised subset was walked.
+    promised: HashSet<CellId>,
+    /// The server of the stage of each group population, once per stage.
+    servers: HashMap<String, Option<Arc<Server>>>,
 }
 
-/// The restriction of each stage whose readers all know their key.
+/// The restriction of each stage whose readers all know their key, and the
+/// demand on each recovery record.
 pub(in crate::sql::planner) fn collect(
     store: &Store,
     cells: &mut BTreeMap<CellId, Arc<GraphCell>>,
@@ -174,9 +238,11 @@ pub(in crate::sql::planner) fn collect(
     root: &CellId,
     columns: &[(String, Option<(CellFormula, Completed)>)],
     display: &DisplayFormulas,
-) -> super::Result<HashMap<StageInput, super::Restricted>> {
-    let restrictions = optional(|| {
+    whole: &HashSet<StageInput>,
+) -> super::Result<(HashMap<StageInput, super::Restricted>, BTreeMap<String, Demand>)> {
+    let (restrictions, demand) = optional(|| {
         let mut walk = Walk {
+            whole,
             left: MAX_WALK_STEPS,
             store,
             cells: &mut *cells,
@@ -190,19 +256,41 @@ pub(in crate::sql::planner) fn collect(
             chain_premises: HashMap::new(),
             stages: HashMap::new(),
             pending: Vec::new(),
+            demand: BTreeMap::new(),
+            records: HashMap::new(),
+            held: HashMap::new(),
+            stores: HashMap::new(),
+            classified: HashSet::new(),
+            owners: HashMap::new(),
+            subsets: HashMap::new(),
+            promised: HashSet::new(),
+            servers: HashMap::new(),
         };
         walk.result(root, columns, display)?;
         while let Some(stage) = walk.pending.pop() {
             walk.walk_stage(&stage)?;
         }
-        Ok(walk.stages.into_iter()
-            .filter_map(|(stage, entry)| match entry.restriction {
-                Some(Restriction::Some(conjunctions)) => Some((stage, conjunctions)),
-                _ => None,
-            })
-            .collect::<Vec<_>>())
+        // A stage served by a record demands its measures of the record and
+        // is no stage input: its readers find its rows by the key.
+        let mut demand = walk.demand;
+        let mut restrictions = Vec::new();
+        for (stage, entry) in walk.stages {
+            if let Some(Serving { server, read }) = entry.serving.filter(|serving| !serving.read.is_empty()) {
+                let wanted = demand.entry(server.binding.clone()).or_default();
+                wanted.wants.extend(read.values().cloned());
+                wanted.stages.insert(
+                    stage.population().to_owned(),
+                    super::super::materializations::StageDemand { image: server.image.clone(), measures: read },
+                );
+                continue;
+            }
+            if let Some(Restriction::Some(conjunctions)) = entry.restriction {
+                restrictions.push((stage, conjunctions));
+            }
+        }
+        Ok((restrictions, demand))
     })?;
-    super::synthesize(store, cells, evaluator, restrictions)
+    Ok((super::synthesize(store, cells, evaluator, restrictions)?, demand))
 }
 
 impl Walk<'_> {
@@ -318,7 +406,7 @@ impl Walk<'_> {
         }
         let (mut keys, image) = match source {
             // A population with a selected implementation is read from it.
-            _ if !matches!(source, Source::Read { .. }) && self.store.selected_recovery(&key)?.is_some() => {
+            _ if !matches!(source, Source::Read { .. }) && self.record(&key)?.is_some() => {
                 (im::HashSet::new(), None)
             }
             Source::Input(cell) => {
@@ -349,6 +437,8 @@ impl Walk<'_> {
             Source::Image { input, key: group } | Source::Group { input, group_key: Some(group) } => {
                 let stage = StageInput::group(input, Some(group), formula, fetch!(self) as &mut dyn ReadCells)?;
                 self.stage(&stage, formula, input, Some(group))?;
+                // Groups enumerated as rows are built from the input.
+                self.withdraw(&stage);
                 let facts = self.chain_facts(above.chain)?;
                 let roles = super::image_roles(self.evaluator, fetch!(self), &key, &facts)?;
                 let reader = self.conjunction(&stage, roles)?;
@@ -411,6 +501,11 @@ impl Walk<'_> {
             }
             None => Vec::new(),
         };
+        let serving = match stage {
+            StageInput::Group(population) => self.server(population, formula, input, key)?
+                .map(|server| Serving { server, read: BTreeMap::new() }),
+            StageInput::Window(_) => None,
+        };
         self.stages.insert(stage.clone(), Stage {
             formula: formula.clone(),
             input: input.clone(),
@@ -420,8 +515,61 @@ impl Walk<'_> {
             operands: Vec::new(),
             operand_keys: HashSet::new(),
             context: None,
+            serving,
         });
         Ok(())
+    }
+
+    /// The record of the image of a stage of groups (of `Unit` without a
+    /// key) that stores some of its measures, once per stage
+    /// (`materializations::stage_images`, `stage_measures`).
+    fn server(&mut self, group: &str, formula: &CellFormula, input: &Source, key: Option<&Expr>) -> Result<Option<Arc<Server>>> {
+        if let Some(known) = self.servers.get(group) {
+            return Ok(known.clone());
+        }
+        let mut server = None;
+        for image in super::super::materializations::stage_images(input, key, formula, fetch!(self))? {
+            let Some(record) = self.record(&image)? else { continue };
+            let measures = super::super::materializations::stage_measures(
+                &record.recovery,
+                &image,
+                group,
+                record.target.as_ref(),
+                fetch!(self),
+            )?;
+            if !measures.is_empty() {
+                server = Some(Arc::new(Server { binding: record.binding.clone(), image, measures }));
+            }
+            break;
+        }
+        self.servers.insert(group.to_owned(), server.clone());
+        Ok(server)
+    }
+
+    /// A read of the measure `formula` of a stage the record of its image
+    /// serves: the record's want joins the stage's demand, and the input is
+    /// not walked. A measure the record does not store withdraws the stage:
+    /// its input is walked with every reader and operand seen so far.
+    fn served(&mut self, stage: &StageInput, formula: &CellFormula) -> Result<()> {
+        let Some(entry) = self.stages.get_mut(stage) else { return Ok(()) };
+        let Some(serving) = &mut entry.serving else { return Ok(()) };
+        let measure = formula.id()?;
+        match serving.server.measures.get(&measure) {
+            Some(want) => {
+                serving.read.insert(measure, want.clone());
+            }
+            None => self.withdraw(stage),
+        }
+        Ok(())
+    }
+
+    /// A stage built from its input after all (`served`).
+    fn withdraw(&mut self, stage: &StageInput) {
+        let Some(entry) = self.stages.get_mut(stage) else { return };
+        if entry.serving.take().is_some() && entry.restriction.is_some() {
+            entry.walked = false;
+            self.pending.push(stage.clone());
+        }
     }
 
     /// The reader's conjunction on the key components of `stage`.
@@ -447,6 +595,7 @@ impl Walk<'_> {
     /// Records a reader; a changed restriction walks the input again.
     fn read(&mut self, stage: &StageInput, reader: Option<Conjunction>) {
         let Some(entry) = self.stages.get_mut(stage) else { return };
+        let reader = reader.filter(|_| !self.whole.contains(stage));
         let changed = match &mut entry.restriction {
             Some(restriction) => restriction.add(reader),
             None => {
@@ -468,7 +617,8 @@ impl Walk<'_> {
     fn walk_stage(&mut self, stage: &StageInput) -> Result<()> {
         let Some(entry) = self.stages.get_mut(stage) else { return Ok(()) };
         let Some(restriction) = entry.restriction.clone() else { return Ok(()) };
-        if entry.walked {
+        // A served stage reads no input (until withdrawn).
+        if entry.walked || entry.serving.is_some() {
             return Ok(());
         }
         entry.walked = true;
@@ -502,6 +652,13 @@ impl Walk<'_> {
             return Ok(());
         }
         let (formula, value) = fetch!(self).read(cell)?;
+        // A stored formula of a record is demanded of it; the walk does not
+        // go inside (its inputs, if it is computed, are its request).
+        if let Plan::Metric(plan) = &value.value {
+            if self.demand_stored(cell, &formula, &plan.source, context)? {
+                return Ok(());
+            }
+        }
         match &value.value {
             Plan::Metric(plan) => match &plan.source {
                 Source::Group { input, group_key } => {
@@ -546,6 +703,7 @@ impl Walk<'_> {
         key: Option<&Expr>,
         reader: Option<Conjunction>,
     ) -> Result<()> {
+        self.served(stage, formula)?;
         self.read(stage, reader);
         if let Some(key) = key {
             self.operand(stage, formula, key, Operand::Key)?;
@@ -625,7 +783,13 @@ impl Walk<'_> {
                     fetch!(self).read(function)?.1.value,
                     Plan::Metric(ref plan) if matches!(plan.source, Source::Group { group_key: Some(_), .. })
                 );
-                self.visit(function, if held || group { context } else { None })
+                // Rows of a stored subset hold the facts of its declared
+                // base (`Planner::holder`): the metric is read on them.
+                let subset = match (&source, context) {
+                    (Some(source), Some(id)) if !held => self.holds_subset(receiver, &receiver_formula, source, id)?,
+                    _ => false,
+                };
+                self.visit(function, if held || group || subset { context } else { None })
             }
             Plan::Metric(_) | Plan::Literal { .. } => {
                 self.visit(receiver, context)?;
@@ -645,7 +809,10 @@ impl Walk<'_> {
                             };
                             self.aggregate(&stage, &formula, &plan.expression, Some(key), reader)
                         }
-                        _ => self.visit(function, None),
+                        _ => {
+                            self.demand_on_subset(receiver, function)?;
+                            self.visit(function, None)
+                        }
                     },
                     _ => self.visit(function, None),
                 }
@@ -704,6 +871,9 @@ impl Walk<'_> {
                 self.expression(formula, candidate, None)
             }
             _ => {
+                if let ExpressionKind::Field { plan, name } = &node.kind {
+                    self.demand_field(formula, plan, name, context)?;
+                }
                 let mut expressions = Vec::new();
                 let mut sources = Vec::new();
                 node.kind.visit_refs(
@@ -721,6 +891,194 @@ impl Walk<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// The recovery record selected for a population key, once per key.
+    fn record(&mut self, key: &str) -> Result<Option<Arc<WalkRecord>>> {
+        Ok(walk_record(&mut CellOverlay { store: self.store, local: &*self.cells }, &mut self.records, key)?)
+    }
+
+    /// The records of the populations the rows of `context` hold, once per
+    /// context.
+    fn held_records(&mut self, context: usize) -> Result<Arc<[Arc<WalkRecord>]>> {
+        if let Some(known) = self.held.get(&context) {
+            return Ok(known.clone());
+        }
+        let mut records = Vec::new();
+        for key in self.contexts[context].keys.clone() {
+            if let Some(record) = self.record(&key)? {
+                records.push(record);
+            }
+        }
+        records.sort_by(|a, b| a.binding.cmp(&b.binding));
+        let records: Arc<[Arc<WalkRecord>]> = records.into();
+        self.held.insert(context, records.clone());
+        Ok(records)
+    }
+
+    /// Whether the rows of `context` are recovered for a subset of the
+    /// declared set the receiver `source` names (`Planner::holder`): a
+    /// metric of the set is read on them. Once per receiver and context.
+    fn holds_subset(&mut self, receiver: &CellId, formula: &CellFormula, source: &Source, context: usize) -> Result<bool> {
+        if let Some(&known) = self.subsets.get(&(*receiver, context)) {
+            return Ok(known);
+        }
+        let records = self.held_records(context)?;
+        let mut holds = false;
+        if !records.is_empty() {
+            let resolved = crate::semantic_plan::values::resolve_source(source, formula, fetch!(self) as &mut dyn ReadCells)?;
+            if let Source::Nominal { domain } = resolved {
+                for record in records.iter() {
+                    if let Some(target) = &record.target {
+                        if super::super::materializations::holds_facts_of(target, &domain)? {
+                            holds = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.subsets.insert((*receiver, context), holds);
+        Ok(holds)
+    }
+
+    /// A property `name` of the population `plan` read on the facts of
+    /// `context`: the record of the population when the rows hold it (or the
+    /// facts are not known), else the record of the rows' stored subset
+    /// whose view promises the same property (`Planner::field`).
+    fn demand_field(&mut self, formula: &CellFormula, plan: &Source, name: &str, context: Option<usize>) -> Result<()> {
+        let key = self.key(plan, formula)?;
+        if let Some(id) = context.filter(|id| !self.contexts[*id].keys.contains(&key)) {
+            let field = formula.id()?;
+            let mut found = false;
+            for record in self.held_records(id)?.iter() {
+                if let Some(column) = record.index.declared(&field) {
+                    self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Field(column.to_owned()));
+                    found = true;
+                }
+            }
+            if found {
+                return Ok(());
+            }
+        }
+        if let Some(record) = self.record(&key)? {
+            self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Field(name.to_owned()));
+        }
+        self.promised_subset(formula)
+    }
+
+    /// A property of a base without a `from` read on a fact of a stored
+    /// subset the receiver's value is (`Planner::apply_on_typed_fact`):
+    /// demanded of the subset's record that promises it.
+    fn demand_on_subset(&mut self, receiver: &CellId, function: &CellId) -> Result<()> {
+        use super::super::materializations as m;
+        let Some(subset) = m::reference_type(&fetch!(self).read(receiver)?.1.r#type)? else {
+            return Ok(());
+        };
+        let mut records = SubsetLookup { overlay: CellOverlay { store: self.store, local: &*self.cells }, records: &mut self.records };
+        let Some((key, field)) = m::declared_on_subset(&mut records, function, &subset)? else {
+            return Ok(());
+        };
+        if let Some(record) = self.record(&key)? {
+            self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Field(field));
+        }
+        Ok(())
+    }
+
+    /// A reference declared into a filtered subset checks the subset's
+    /// condition on the found fact (rule 4, `Planner::within_promised`):
+    /// its predicate is read on the facts the reference finds.
+    fn promised_subset(&mut self, formula: &CellFormula) -> Result<()> {
+        use crate::storage::cell_operation::Operation;
+        let (Operation::SourceField { .. }, Some(crate::storage::CellInput::Cell(set))) =
+            (&formula.operation, formula.inputs.get(1))
+        else {
+            return Ok(());
+        };
+        if !self.promised.insert(formula.id()?) {
+            return Ok(());
+        }
+        let (set_formula, completed) = fetch!(self).read(set)?;
+        let Some(source) = crate::semantic_plan::values::population_of(completed.value) else {
+            return Ok(());
+        };
+        let resolved = crate::semantic_plan::values::resolve_source(&source, &set_formula, fetch!(self) as &mut dyn ReadCells)?;
+        let members = match resolved {
+            Source::Union(members) => members,
+            single => vec![single],
+        };
+        for member in members {
+            if let Source::Filter { predicate, .. } = member {
+                self.expression(&set_formula, &predicate, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A metric read on the facts of a record whose tables store it (a
+    /// computed formula, a measure of a stored image; semantics §5.4.2,
+    /// items 3 and 4): demanded of the record (`Planner::stored_read`),
+    /// with its inputs when it is a pure scalar formula over the same fact.
+    /// The record is one the rows of `context` hold, or, on facts the walk
+    /// does not know (found by a reference), the record of the metric's
+    /// population. Whether it was demanded: the walk then does not go
+    /// inside the formula.
+    fn demand_stored(&mut self, cell: &CellId, formula: &CellFormula, source: &Source, context: Option<usize>) -> Result<bool> {
+        let records = match context {
+            Some(id) => self.held_records(id)?,
+            None => {
+                let key = self.key(source, formula)?;
+                match self.record(&key)? {
+                    Some(record) => Arc::from([record]),
+                    None => return Ok(false),
+                }
+            }
+        };
+        if records.is_empty() {
+            return Ok(false);
+        }
+        let key = crate::semantic_plan::values::stored_key(*cell, fetch!(self))?;
+        for record in records.iter() {
+            if !self.record_stores(record, &key) {
+                continue;
+            }
+            self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Cell(key));
+            self.classify(record, key)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn record_stores(&mut self, record: &WalkRecord, key: &CellId) -> bool {
+        record_stores(&mut self.stores, record, key)
+    }
+
+    /// Records whether a demanded stored formula is computed from inputs
+    /// (`materializations::scalar_inputs`), and of each stored formula
+    /// among them; once per record and formula.
+    fn classify(&mut self, record: &Arc<WalkRecord>, key: CellId) -> Result<()> {
+        let mut pending = vec![key];
+        while let Some(key) = pending.pop() {
+            step(&mut self.left)?;
+            if !self.classified.insert((record.binding.clone(), key)) {
+                continue;
+            }
+            let mut classify = Classify {
+                overlay: CellOverlay { store: self.store, local: &*self.cells },
+                owners: &mut self.owners,
+                stores: &mut self.stores,
+                record,
+            };
+            let Some(inputs) = super::super::materializations::scalar_inputs(&mut classify, &key)? else {
+                continue;
+            };
+            pending.extend(inputs.iter().filter_map(|input| match input {
+                Want::Cell(nested) => Some(*nested),
+                Want::Field(_) => None,
+            }));
+            self.demand.entry(record.binding.clone()).or_default().inputs.insert(key, inputs);
+        }
+        Ok(())
     }
 
     /// Whether the current fact of `context` is a fact of the window's
@@ -741,23 +1099,115 @@ impl Walk<'_> {
     }
 }
 
+/// Whether a table of the record supplies the stored formula `key`, once
+/// per record and key.
+fn record_stores(stores: &mut HashMap<(String, CellId), bool>, record: &WalkRecord, key: &CellId) -> bool {
+    *stores
+        .entry((record.binding.clone(), *key))
+        .or_insert_with(|| record.recovery.stored_recipes(key).next().is_some())
+}
+
+/// The recovery record selected for a population key, once per key.
+fn walk_record(
+    overlay: &mut CellOverlay<'_>,
+    records: &mut HashMap<String, Option<Arc<WalkRecord>>>,
+    key: &str,
+) -> super::Result<Option<Arc<WalkRecord>>> {
+    if let Some(known) = records.get(key) {
+        return Ok(known.clone());
+    }
+    let store = overlay.store;
+    let record = match store.selected_recovery(key)? {
+        Some((binding, recovery)) => {
+            let index = super::super::materializations::FieldIndex::build(store, &recovery)?;
+            let target = recovery.target.cell(store)?;
+            let target = match overlay.read(&target)?.1.r#type {
+                crate::semantic_plan::values::StaticType::Set(dtype) => Some(dtype),
+                _ => None,
+            };
+            Some(Arc::new(WalkRecord { binding, index, target, recovery }))
+        }
+        None => None,
+    };
+    records.insert(key.to_owned(), record.clone());
+    Ok(record)
+}
+
+/// The walk's records as `materializations::declared_on_subset` asks them.
+struct SubsetLookup<'w> {
+    overlay: CellOverlay<'w>,
+    records: &'w mut HashMap<String, Option<Arc<WalkRecord>>>,
+}
+
+impl crate::sql::planner::materializations::SubsetRecords for SubsetLookup<'_> {
+    fn recovered(&mut self, key: &str) -> super::Result<bool> {
+        Ok(walk_record(&mut self.overlay, self.records, key)?.is_some())
+    }
+
+    fn declared(&mut self, key: &str, function: &CellId, behind: &CellId) -> super::Result<Option<String>> {
+        Ok(walk_record(&mut self.overlay, self.records, key)?
+            .and_then(|record| record.index.declared(function).or(record.index.declared(behind)).map(str::to_owned)))
+    }
+
+    fn fetch(&mut self) -> &mut dyn ReadCells {
+        &mut self.overlay
+    }
+}
+
+/// A record as `materializations::scalar_inputs` classifies its stored
+/// formulas.
+struct Classify<'w> {
+    overlay: CellOverlay<'w>,
+    owners: &'w mut HashMap<String, Option<String>>,
+    stores: &'w mut HashMap<(String, CellId), bool>,
+    record: &'w WalkRecord,
+}
+
+impl crate::sql::planner::materializations::ScalarRecord for Classify<'_> {
+    fn own(&mut self, key: &str) -> std::result::Result<bool, crate::CoreError> {
+        let owner = match self.owners.get(key) {
+            Some(owner) => owner.clone(),
+            None => {
+                let owner = self.overlay.store.selected_recovery(key)?.map(|(binding, _)| binding);
+                self.owners.insert(key.to_owned(), owner.clone());
+                owner
+            }
+        };
+        Ok(owner.as_deref() == Some(self.record.binding.as_str()))
+    }
+
+    fn declared(&mut self, field: &CellId) -> Option<String> {
+        self.record.index.declared(field).map(str::to_owned)
+    }
+
+    fn stored(&mut self, cell: &CellId) -> std::result::Result<Option<CellId>, crate::CoreError> {
+        let key = crate::semantic_plan::values::stored_key(*cell, &mut self.overlay)?;
+        Ok(record_stores(self.stores, self.record, &key).then_some(key))
+    }
+
+    fn fetch(&mut self) -> &mut dyn ReadCells {
+        &mut self.overlay
+    }
+}
+
 #[test]
 fn only_a_local_walk_limit_discards_the_restrictions() {
     let mut left = 1;
     let result = optional(|| {
         step(&mut left)?;
-        let partial = vec![1];
+        let partial = (vec![1], BTreeMap::from([("record", Demand::default())]));
         step(&mut left)?;
         Ok(partial)
     }).unwrap();
-    assert!(result.is_empty());
+    assert!(result.0.is_empty());
+    assert!(result.1.is_empty());
     crate::interrupt::with_test_plan_budget(0, || {
-        let error = optional::<usize>(|| {
+        let error = optional::<Vec<usize>>(|| {
             step(&mut left)?;
             Ok(Vec::new())
         }).unwrap_err();
         assert!(crate::interrupt::exhausted(&error));
     });
-    let error = optional::<usize>(|| Err(crate::CoreError::Internal("defect".into()).into()));
+    let error = optional::<Vec<usize>>(|| Err(crate::CoreError::Internal("defect".into()).into()));
     assert!(matches!(error, Err(crate::CoreError::Internal(_))));
 }

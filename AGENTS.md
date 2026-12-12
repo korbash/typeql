@@ -107,8 +107,14 @@ Key rules:
   table (which rows are facts); there is no other manual recovery form.
   No synthesized `ROW_NUMBER()` row identity (docs/reverse-sources.md).
   Decode through the selected total injective metric. Its inverse is defined on its image. Rendered values (including Unit's `"all"`) do not identify facts or recover an arbitrary source row.
-  Codecs, automatic source selection and choosing the cheapest of several
-  materializations are future work.
+  Tables listed in `from` are a permission, not an order: a property may be stored in
+  several of them, several may store the whole set, a binding with a computed formula
+  implements that formula cell, and a stored measure of an image serves every read of
+  the same aggregate cell (semantics §5.4.2). Matching is identity of formula cells.
+  The compiler picks the tables per query by row operations (reads, joins, groupings,
+  windows), ties by table name; the choice never changes rows. A table outside `from`
+  is never read. Codecs, freshness, storage statistics and recomputing one stored
+  measure from another are future work (docs/materialization-planning.md).
   User-declared data constraints are trusted as facts. Formula validation uses
   those facts; reality is not checked now. Generated data-validation tests are
   future work, not a prerequisite for bindings.

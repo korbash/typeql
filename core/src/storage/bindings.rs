@@ -372,23 +372,19 @@ pub(crate) struct Recovery {
     /// (semantics §5.4, rules 2 and 3). It exists only in the implementation.
     #[serde(default)]
     pub fact_value: Vec<FactProjection>,
-    /// The recovered population: the read of the selected table that
-    /// represents the target.
-    pub population: BindingCell,
+    /// Every read of the record, in `namespace.name` order: the record holds
+    /// all implementations and no choice between them (semantics §5.4.2,
+    /// architecture §3.10). A proven partition (rule 7) is one read, the
+    /// union of its parts.
+    #[serde(default)]
+    pub reads: Vec<RecoveryRead>,
     /// The proven covering partition of this recovery, in population order.
     #[serde(default)]
     pub parts: Vec<RecoveryPart>,
     #[serde(default)]
     pub discriminator: Option<RecoveryDiscriminator>,
-    /// A joined table whose stored domain covers the whole target.
-    #[serde(default)]
-    pub inner_join: bool,
     /// Selected tables: `namespace.name` to the binding key.
     pub sources: BTreeMap<String, String>,
-    /// How each promised property is recovered (architecture §3.10
-    /// `property_derivations`).
-    #[serde(default)]
-    pub fields: Vec<FieldDerivation>,
     /// The table objects `from` names, resolved through the name graph:
     /// a table published later or elsewhere reaches the recovery by Name.
     #[serde(default)]
@@ -397,14 +393,99 @@ pub(crate) struct Recovery {
     /// through the `from` of the referenced set (semantics §5.4.1).
     #[serde(default)]
     pub lookups: Vec<KeyLookup>,
-    /// Other tables of the same set, joined by identity: each recovers the
-    /// identity and the properties it alone stores (reverse-sources.md
-    /// «Несколько таблиц одного множества»).
+    /// Every binding of every table of the record by its formula (semantics
+    /// §5.4.2, architecture §3.10 `stored`), the computed facts and tuples
+    /// a slot decodes, and the stored fields of a derived set by their
+    /// formula; ordered by formula, table and slot. An entry with a read is
+    /// a recipe the planner may read the formula by.
     #[serde(default)]
-    pub joins: Vec<Recovery>,
-    /// Declaration cells of properties held by nonprimary joined tables.
+    pub stored: Vec<StoredFormula>,
+}
+
+/// How a read of a recovery record stores the target (semantics §5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ReadKind {
+    /// A table of the whole set: one row per fact; it enumerates the facts.
+    Whole,
+    /// A table of the whole set whose row a fact may lack: joined on the
+    /// left by identity without a presence guard; it lists no facts.
+    Optional,
+    /// A table of a filtered part: joined on the left by identity, its
+    /// slots read where the part's row is present.
+    Part,
+    /// The union of the parts of a proven partition (rule 7); it
+    /// enumerates the facts.
+    Partition,
+}
+
+impl ReadKind {
+    /// Whether the read lists every fact of the set.
+    pub(crate) fn enumerates(self) -> bool {
+        matches!(self, Self::Whole | Self::Partition)
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Optional => "optional",
+            Self::Part => "part",
+            Self::Partition => "partition",
+        }
+    }
+}
+
+/// One read of a recovery record: a table (or the union of the parts of a
+/// partition) with the recipes it gives, one per property it recovers on
+/// the whole set (architecture §3.10 `property_derivations`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RecoveryRead {
+    /// `namespace.name` of the table; the part names for a partition.
+    pub source: String,
+    /// The binding key of the table; empty for a partition.
+    pub binding: String,
+    pub kind: ReadKind,
+    /// The read with its row filters, or the union of the parts.
+    pub population: BindingCell,
+    /// The identity and every property this read recovers, in view order.
+    pub fields: Vec<FieldDerivation>,
+}
+
+/// A binding of a table of the record (architecture §3.10 `stored`): the
+/// formula behind publications, the table and the slot that store it. A
+/// formula the record can supply (semantics §5.4.2, items 3 and 4) also has
+/// its recipe: the read of the record it is taken from and the
+/// implementation cell over that read, derived like a stored property
+/// (rule 1, or rules 2 and 4 for a tuple or a fact decoded from the slot).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StoredFormula {
+    /// The formula cell through publications on the same population, the
+    /// key a read of a cell is matched by
+    /// (`semantic_plan::values::stored_key`).
+    pub formula: CellId,
+    /// `namespace.name` of the table (the part names of a partition).
+    pub table: String,
+    /// The label of the slot: the physical column of the short form, the
+    /// technical label of a full binding; the field of a promised field.
+    pub slot: String,
+    pub kind: ReadKind,
+    /// The formula rendered over the stored fact, for explanations.
     #[serde(default)]
-    pub property_sources: BTreeMap<CellId, usize>,
+    pub subject: String,
+    /// The read of the record that supplies the formula, when it does: a
+    /// table of the whole set or an `optional` one (a table over a filter
+    /// serves only its part, stage M5), one recipe per read.
+    #[serde(default)]
+    pub read: Option<usize>,
+    /// The implementation cell of the recipe over that read.
+    #[serde(default)]
+    pub cell: Option<BindingCell>,
+    /// The rule of the recipe (semantics §5.4.1).
+    #[serde(default)]
+    pub rule: String,
+    /// A promised field of a derived set (a measure of an image) whose
+    /// recipe this is: shown with the fields, not among the bindings.
+    #[serde(default)]
+    pub field: Option<String>,
 }
 
 /// A branch of a proven partition. The population includes the row filter;
@@ -447,6 +528,57 @@ pub(crate) struct FactProjection {
 impl Recovery {
     pub(crate) fn is_fact_value(&self) -> bool {
         !self.fact_value.is_empty()
+    }
+
+    /// The reads that enumerate the facts of the set (semantics §5.4.2,
+    /// item 2): the tables of the whole set, or the union of a partition.
+    pub(crate) fn enumerators(&self) -> impl Iterator<Item = (usize, &RecoveryRead)> {
+        self.reads
+            .iter()
+            .enumerate()
+            .filter(|(_, read)| read.kind.enumerates())
+    }
+
+    /// Every recipe of a promised property, one per read that recovers it
+    /// (architecture §3.10 `property_derivations`), in read order.
+    pub(crate) fn recipes<'a>(
+        &'a self,
+        field: &'a str,
+    ) -> impl Iterator<Item = (usize, &'a FieldDerivation)> + 'a {
+        self.reads.iter().enumerate().filter_map(move |(index, read)| {
+            read.fields
+                .iter()
+                .find(|derivation| derivation.field == field)
+                .map(|derivation| (index, derivation))
+        })
+    }
+
+    /// The bindings of the record's tables that store `formula`, a key of
+    /// `semantic_plan::values::stored_key`.
+    pub(crate) fn stored_formulas<'a>(
+        &'a self,
+        formula: &'a CellId,
+    ) -> impl Iterator<Item = &'a StoredFormula> + 'a {
+        let start = self.stored.partition_point(|stored| stored.formula < *formula);
+        self.stored[start..]
+            .iter()
+            .take_while(move |stored| stored.formula == *formula)
+    }
+
+    /// Every recipe of the stored formula `formula`, one per read that
+    /// supplies it, in read order (semantics §5.4.2, item 3).
+    pub(crate) fn stored_recipes<'a>(
+        &'a self,
+        formula: &'a CellId,
+    ) -> impl Iterator<Item = (usize, &'a StoredFormula)> + 'a {
+        let mut recipes = self
+            .stored_formulas(formula)
+            .filter_map(|stored| Some((stored.read?, stored)))
+            .filter(|(_, stored)| stored.cell.is_some())
+            .collect::<Vec<_>>();
+        recipes.sort_by_key(|(read, _)| *read);
+        recipes.dedup_by_key(|(read, _)| *read);
+        recipes.into_iter()
     }
 }
 
@@ -502,12 +634,35 @@ pub(crate) struct RecoveryCheck {
 pub(crate) struct InverseBinding {
     pub binding: String,
     pub recovery: Recovery,
-    pub metric: InverseField,
-    pub identity: InverseField,
+    /// The first recipe of the key: it names the request in the cycle check.
+    pub request: CellId,
+    /// What every recipe of the key reads: each read that stores the key,
+    /// its recipe of the key and of the identity.
+    pub cells: Vec<CellId>,
 }
 
-pub(crate) struct InverseField {
-    pub decoded: CellId,
+impl Store {
+    /// The inverse implementation of the key field `key` of a recovery:
+    /// every read that recovers the key, with its identity.
+    fn inverse_binding(&self, binding: String, recovery: &Recovery, key: &str) -> Result<InverseBinding> {
+        let mut cells = Vec::new();
+        let mut request = None;
+        for read in &recovery.reads {
+            let decoded = self.recovery_fields(read)?;
+            let Some(metric) = decoded.get(key) else { continue };
+            let identity = decoded
+                .get(&recovery.identity)
+                .ok_or("recovery lost its identity field")?;
+            request.get_or_insert(*metric);
+            cells.extend([read.population.cell(self)?, *metric, *identity]);
+        }
+        Ok(InverseBinding {
+            binding,
+            recovery: recovery.clone(),
+            request: request.ok_or("recovery lost its inverse key field")?,
+            cells,
+        })
+    }
 }
 
 /// A lookup a derived field needs from another implementation:
@@ -1118,28 +1273,15 @@ impl Store {
                 continue;
             }
             let target = columns(self, &lookup.recovery.target_selection.cell(self)?)?;
-            let decoded = self.recovery_fields(&lookup.recovery)?;
-            let field = |(name, _): &(String, CellId)| -> Result<InverseField> {
-                Ok(InverseField {
-                    decoded: *decoded
-                        .get(name)
-                        .ok_or("recovery lost its inverse key field")?,
-                })
-            };
-            let key = target
+            let (key, _) = target
                 .iter()
                 .find(|(_, cell)| *cell == metric)
                 .ok_or("recovery lost its inverse key field")?;
-            let identity = target
-                .iter()
-                .find(|(name, _)| *name == lookup.recovery.identity)
-                .ok_or("recovery lost its identity field")?;
-            return Ok(vec![InverseBinding {
-                binding: format!("{binding}:lookup:{index}"),
-                recovery: lookup.recovery.clone(),
-                metric: field(key)?,
-                identity: field(identity)?,
-            }]);
+            return Ok(vec![self.inverse_binding(
+                format!("{binding}:lookup:{index}"),
+                &lookup.recovery,
+                key,
+            )?]);
         }
         let sources = scope.sources.values().collect::<BTreeSet<_>>();
         let mut candidates = vec![(binding.into(), scope.clone())];
@@ -1178,25 +1320,8 @@ impl Store {
             if !target.iter().any(|(_, cell)| cell == &metric) || recovery.is_fact_value() {
                 continue;
             }
-            let decoded = self.recovery_fields(&recovery)?;
-            let field = |(name, _): &(String, CellId)| -> Result<InverseField> {
-                Ok(InverseField {
-                    decoded: *decoded
-                        .get(name)
-                        .ok_or("recovery lost its inverse key field")?,
-                })
-            };
-            let identity = target
-                .iter()
-                .find(|(name, _)| name == &recovery.identity)
-                .ok_or("recovery lost its identity field")?;
-            for key_field in target.iter().filter(|(_, cell)| cell == &metric) {
-                selected.push(InverseBinding {
-                    binding: key.to_owned(),
-                    recovery: recovery.clone(),
-                    metric: field(key_field)?,
-                    identity: field(identity)?,
-                });
+            for (key_field, _) in target.iter().filter(|(_, cell)| cell == &metric) {
+                selected.push(self.inverse_binding(key.to_owned(), &recovery, key_field)?);
             }
         }
         Ok(selected)
@@ -1332,21 +1457,15 @@ impl Store {
             if selected.binding != binding {
                 check.dependencies.insert(selected.binding.clone());
             }
-            let request = (selected.binding.clone(), selected.metric.decoded);
+            let request = (selected.binding.clone(), selected.request);
             if validated.contains(&request) {
                 continue;
             }
             if !active.insert(request.clone()) {
                 return Err("cycle in physical implementation without a terminal read".into());
             }
-            let lookups = self.physical_recovery_lookups(
-                &selected.recovery,
-                vec![
-                    selected.recovery.population.cell(self)?,
-                    selected.metric.decoded,
-                    selected.identity.decoded,
-                ],
-            )?;
+            let lookups =
+                self.physical_recovery_lookups(&selected.recovery, selected.cells.clone())?;
             let result = self.physical_validate_lookups(
                 &selected.binding,
                 &selected.recovery,
@@ -1366,22 +1485,22 @@ impl Store {
     }
 
     fn recovery_cells(&self, recovery: &Recovery) -> Result<Vec<CellId>> {
-        let mut cells = vec![recovery.population.cell(self)?];
-        for field in &recovery.fields {
-            if let Some(cell) = &field.cell {
-                cells.push(cell.cell(self)?);
+        let mut cells = Vec::new();
+        for read in &recovery.reads {
+            cells.push(read.population.cell(self)?);
+            for field in &read.fields {
+                if let Some(cell) = &field.cell {
+                    cells.push(cell.cell(self)?);
+                }
             }
-        }
-        for join in &recovery.joins {
-            cells.extend(self.recovery_cells(join)?);
         }
         Ok(cells)
     }
 
-    /// The implementation cell of every promised property.
-    pub(crate) fn recovery_fields(&self, recovery: &Recovery) -> Result<BTreeMap<String, CellId>> {
+    /// The implementation cell of every property one read recovers.
+    pub(crate) fn recovery_fields(&self, read: &RecoveryRead) -> Result<BTreeMap<String, CellId>> {
         let mut fields = BTreeMap::new();
-        for field in &recovery.fields {
+        for field in &read.fields {
             if let Some(cell) = &field.cell {
                 fields.insert(field.field.clone(), cell.cell(self)?);
             }
@@ -1397,7 +1516,7 @@ impl Store {
         recovery: &Recovery,
         available: &impl Fn(&str) -> Result<bool>,
     ) -> Result<()> {
-        for field in &recovery.fields {
+        for field in recovery.reads.iter().flat_map(|read| &read.fields) {
             let Some(cell) = field.cell.as_ref().filter(|_| !field.keys.is_empty()) else {
                 continue;
             };
@@ -1457,11 +1576,7 @@ impl Store {
     }
 
     pub(crate) fn physical_validate_columns(&self, recovery: &Recovery) -> Result<()> {
-        for join in &recovery.joins {
-            self.physical_validate_columns(join)?;
-        }
         let target = columns(self, &recovery.target_selection.cell(self)?)?;
-        let decoded = self.recovery_fields(recovery)?;
         // An empty identity without a fact value: a single-fact (Unit) set.
         if !recovery.is_fact_value() && !recovery.identity.is_empty() {
             let identity = target
@@ -1475,43 +1590,58 @@ impl Store {
                 );
             }
         }
+        // The recipes of each read, built once: a property looks them up.
+        let reads = recovery
+            .reads
+            .iter()
+            .map(|read| self.recovery_fields(read))
+            .collect::<Result<Vec<_>>>()?;
         for (name, cell) in target {
-            let source = decoded
-                .get(&name)
-                .ok_or_else(|| format!("recovery is missing promised property {name}"))?;
+            let recipes = reads
+                .iter()
+                .filter_map(|fields| fields.get(&name).copied())
+                .collect::<Vec<_>>();
+            if recipes.is_empty() {
+                return Err(format!("recovery is missing promised property {name}").into());
+            }
             // The fact of a union of bases, recovered through its branch keys.
             if matches!(self.require_result(&cell)?.value, Value::Set { .. }) {
                 continue;
             }
-            let (target, actual) = (self.require_result(&cell)?, self.require_result(source)?);
-            let (StaticType::Metric(target), StaticType::Metric(actual)) =
-                (target.r#type, actual.r#type)
-            else {
-                // A failed column definition reports its own cause.
-                for value in [target.value, actual.value] {
-                    if let Value::Error(cause) = value {
-                        return Err(cause.into());
-                    }
-                }
-                return Err("binding columns must be metrics".into());
-            };
-            // A dangling stored key of a promised exact composition breaks
-            // the trusted contract (reverse-sources.md «Ключ, образ и
-            // показ»): the lookup's null does not widen the property type.
-            let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-            if !self.trusted_recovered(source, &target.result, &null, 0)? {
-                let subject = recovery
-                    .fields
-                    .iter()
-                    .find(|field| field.field == name)
-                    .map_or(name.clone(), |field| field.subject.clone());
-                return Err(format!(
-                    "{subject}: восстановленное значение имеет тип {}, а свойство — {}",
-                    actual.result.presentation()?,
-                    target.result.presentation()?
-                )
-                .into());
+            for source in &recipes {
+                self.validate_recipe_type(recovery, &name, &cell, source)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Every recipe recovers a value of the promised property's type.
+    fn validate_recipe_type(&self, recovery: &Recovery, name: &str, cell: &CellId, source: &CellId) -> Result<()> {
+        let (target, actual) = (self.require_result(cell)?, self.require_result(source)?);
+        let (StaticType::Metric(target), StaticType::Metric(actual)) = (target.r#type, actual.r#type) else {
+            // A failed column definition reports its own cause.
+            for value in [target.value, actual.value] {
+                if let Value::Error(cause) = value {
+                    return Err(cause.into());
+                }
+            }
+            return Err("binding columns must be metrics".into());
+        };
+        // A dangling stored key of a promised exact composition breaks
+        // the trusted contract (reverse-sources.md «Ключ, образ и
+        // показ»): the lookup's null does not widen the property type.
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        if !self.trusted_recovered(source, &target.result, &null, 0)? {
+            let subject = recovery
+                .recipes(name)
+                .next()
+                .map_or(name.to_owned(), |(_, field)| field.subject.clone());
+            return Err(format!(
+                "{subject}: восстановленное значение имеет тип {}, а свойство — {}",
+                actual.result.presentation()?,
+                target.result.presentation()?
+            )
+            .into());
         }
         Ok(())
     }

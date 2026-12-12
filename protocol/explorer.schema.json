@@ -2792,7 +2792,9 @@
         },
         "rowIdentities": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": {
+            "type": "string"
+          }
         },
         "rowCount": {
           "type": "number"
@@ -2993,10 +2995,22 @@
             "type": "string"
           }
         },
+        "enumerators": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "fields": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/SchemaDerivation"
+          }
+        },
+        "stored": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchemaStored"
           }
         }
       },
@@ -3004,7 +3018,32 @@
         "target",
         "identity",
         "sources",
+        "enumerators",
         "fields"
+      ],
+      "additionalProperties": false
+    },
+    "SchemaStored": {
+      "type": "object",
+      "properties": {
+        "formula": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "formula",
+        "table",
+        "slot",
+        "kind"
       ],
       "additionalProperties": false
     },

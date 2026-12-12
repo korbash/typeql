@@ -67,7 +67,9 @@ impl std::hash::Hash for RowChange {
                 std::mem::discriminant(binding).hash(state);
                 match binding {
                     Binding::Read { binding } => binding.hash(state),
-                    Binding::Recovered { fields, joins } => (fields.len(), joins.len()).hash(state),
+                    Binding::Recovered { fields, record } => {
+                        (fields.len(), record.as_ref().map(|(_, held)| *held)).hash(state)
+                    }
                     Binding::Value { physical, group } => (physical, group).hash(state),
                     Binding::Product { fact } => fact.hash(state),
                 }
@@ -175,7 +177,7 @@ pub(super) enum LookupTarget {
     },
     ComputedKey { rows: RowsId, value: Sql },
     Present(RowsId),
-    Joined { binding: String, target: CellId, identity: CellId },
+    Joined { binding: String, target: CellId },
 }
 
 /// Identities of row relations built directly by a consumer. The expressions
@@ -276,12 +278,13 @@ pub(super) enum Binding {
     /// A physical read: a field is a stored column.
     Read { binding: String },
     /// A recovered population: a field is a property decoded from the read
-    /// (`recovery_fields`).
+    /// these rows hold (`recovery_fields`).
     Recovered {
         fields: Arc<BTreeMap<String, CellId>>,
-        /// Other tables of the same set, joined by identity, for the
-        /// properties they alone store.
-        joins: Arc<Vec<crate::storage::bindings::Recovery>>,
+        /// The record and the index of the read these rows hold, when they
+        /// enumerate the set: the other reads of the record are joined by
+        /// identity for the properties this read does not recover.
+        record: Option<(Arc<super::materializations::Record>, usize)>,
     },
     /// A population whose fact is the value of a column (an image): its
     /// physical type and the value of the key it was grouped by, whose shape
@@ -551,7 +554,7 @@ mod binding_tests {
         let fields = Arc::new(BTreeMap::new());
         let binding = Binding::Recovered {
             fields: fields.clone(),
-            joins: Arc::new(Vec::new()),
+            record: None,
         };
         let original: Bindings = (0..500)
             .map(|i| (format!("p{i}"), binding.clone()))

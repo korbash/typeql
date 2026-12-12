@@ -335,7 +335,7 @@ impl Planner<'_> {
     /// The rows with a marker of a matched row: TRUE on every row, under a
     /// fresh name no column of the rows has. The marker is known by the
     /// lookup that reads it, never by its name.
-    fn present_rows(&mut self, rows: RowsId) -> Result<(RowsId, String)> {
+    pub(super) fn present_rows(&mut self, rows: RowsId) -> Result<(RowsId, String)> {
         let key = LookupTarget::Present(rows);
         if let Some(&known) = self.lookup_targets.get(&key) {
             return Ok((known, self.present_markers[&known].clone()));
@@ -391,7 +391,7 @@ impl Planner<'_> {
     /// The rows of a lookup with each computed component of the key they
     /// are found by (a decoded property) projected as a column of theirs,
     /// so the lookup joins on columns.
-    fn keyed(&mut self, rows: RowsId, target: &Value) -> Result<(RowsId, Value)> {
+    pub(super) fn keyed(&mut self, rows: RowsId, target: &Value) -> Result<(RowsId, Value)> {
         let key = LookupTarget::ComputedKey { rows, value: target.sql.clone() };
         let current = self.rows(rows).clone();
         let Some(alias) = current.alias().map(str::to_owned) else {

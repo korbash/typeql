@@ -39,10 +39,12 @@ pub(super) fn compose_current_names(
 pub(super) fn complete(formula: CellFormula) -> Result<CellId> {
     let id = formula.id()?;
     if crate::context::with(|c| c.store.cell(&id).is_some()) {
+        crate::interrupt::observe_cells(|trace| trace.hit());
         return Ok(id);
     }
     let mut evaluator = cell_evaluator()?;
     let result = evaluator.evaluate(&formula, crate::storage::CURRENT_CELLS)?;
+    crate::interrupt::observe_cells(|trace| trace.evaluated(id));
     crate::context::with(|c| c.store.save_cell(formula, result))
 }
 /// A constructor publishes its own result directly. Restoring a transport

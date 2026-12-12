@@ -145,6 +145,7 @@ fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
         table["recoveries"],
         json!([{"target":"Deal","identity":"id",
             "sources":{"dwh.DEALS":"dwh.DEALS"},
+            "enumerators":["dwh.DEALS"],
             "fields":[
                 {"field":"amount","rule":"direct read","source":"dwh.DEALS",
                  "columns":["AMOUNT"],"row_key":["DEAL_ID"],"premises":[]},
@@ -153,7 +154,11 @@ fn deals_table_is_keyed_by_deal_id_and_from_recovers_id_amount_and_buyer() {
                  "premises":["User.id: inverse = true",
                     "User.id восстанавливает from у User"]},
                 {"field":"id","rule":"direct read","source":"dwh.DEALS",
-                 "columns":["DEAL_ID"],"row_key":["DEAL_ID"],"premises":[]}]}])
+                 "columns":["DEAL_ID"],"row_key":["DEAL_ID"],"premises":[]}],
+            "stored":[
+                {"formula":"amount","kind":"whole","slot":"AMOUNT","table":"dwh.DEALS"},
+                {"formula":"buyer.id","kind":"whole","slot":"BUYER_ID","table":"dwh.DEALS"},
+                {"formula":"id","kind":"whole","slot":"DEAL_ID","table":"dwh.DEALS"}]}])
     );
 }
 
@@ -403,7 +408,12 @@ fn daily_table_is_keyed_by_day_and_country_and_from_recovers_the_image_and_reven
         table["recoveries"],
         json!([{"target":"{ country: String, day: Day }","identity":"(country, day)",
             "sources":{"dwh.DAILY":"dwh.DAILY_REVENUE"},
-            "fields":[field("country","COUNTRY"),field("day","DAY"),field("revenue","REVENUE")]}])
+            "enumerators":["dwh.DAILY"],
+            "fields":[field("country","COUNTRY"),field("day","DAY"),field("revenue","REVENUE")],
+            "stored":[
+                {"formula":"формула на { country: String, day: Day }","kind":"whole","slot":"COUNTRY","table":"dwh.DAILY"},
+                {"formula":"формула на { country: String, day: Day }","kind":"whole","slot":"DAY","table":"dwh.DAILY"},
+                {"formula":"sum(amount, {country = country, day = to_day(created_at)})","kind":"whole","slot":"REVENUE","table":"dwh.DAILY"}]}])
     );
 }
 

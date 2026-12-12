@@ -4,6 +4,8 @@ use std::{collections::BTreeMap, fs};
 use typeql_core::interrupt::{WorkCounters, WorkKind};
 use typeql_core::read_model::{DisplayRequest, DisplayTarget, ExplorerRequest};
 
+mod quick_evaluation;
+
 struct Project {
     root: PathBuf,
     model: Option<Arc<ModelBuilder>>,

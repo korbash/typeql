@@ -342,6 +342,43 @@ fn term_for(
     Ok(term)
 }
 
+// This is an output budget, not a limit on the depth or size of a formula.
+const DIAGNOSTIC_NODES: usize = 200;
+
+#[test]
+fn missing_property_does_not_expand_shared_terms_into_a_tree() {
+    let store = crate::storage::Store::memory().unwrap();
+    let mut fetch = store.fetch();
+    let wanted = Term::Leaf(CellId::fixture("a"));
+    let mut shared = Arc::new(wanted.clone());
+    for i in 0..40u8 {
+        shared = Arc::new(Term::Other {
+            cell: CellId::digest(&[i]),
+            kind: OtherKind::Arithmetic { operator: Operator::Add, operands: [None, None] },
+            parts: vec![shared.clone(), shared],
+        });
+    }
+    for (parent, expected) in [(Arc::new(wanted.clone()), Some("a.x")), (shared, None)] {
+        let mut calls = 0;
+        let mut names = |_: &CellId| {
+            calls += 1;
+            // Fail promptly if an unbounded rendering is reintroduced.
+            assert!(calls <= DIAGNOSTIC_NODES);
+            Ok("S.a".to_owned())
+        };
+        let term = Term::Project { parent, role: "x".into() };
+        let columns = [StoredColumn { name: "C".into(), physical: "C".into(), term }];
+        let mut deriver = Deriver { columns: &columns, fetch: &mut fetch, names: &mut names };
+        let values = deriver.unfold().unwrap();
+        let message = deriver.missing("S.a", &wanted, &values.0).unwrap().unwrap_err();
+        if let Some(expected) = expected {
+            assert_eq!(message, format!("S.a: колонка C хранит {expected}; у проекции нет обратной, задайте :with_inverse"));
+        } else {
+            assert!(message.contains('…'));
+        }
+    }
+}
+
 #[test]
 fn recovery_terms_compare_shared_case_edges_once() {
     let build = |leaf| {
@@ -1890,6 +1927,19 @@ impl Deriver<'_, '_> {
     /// A short form of a stored expression relative to the row fact, for
     /// diagnostics: `round(amount)`, `buyer.id`, `amount / 100`.
     pub(crate) fn render(&mut self, term: &Term) -> Result<String> {
+        // A missing property of one table can be supplied by another.
+        // Bound even the diagnostics which the caller will discard.
+        self.render_within(term, &mut { DIAGNOSTIC_NODES })
+    }
+
+    /// The rendering of `term` that visits at most `budget` nodes: a term
+    /// with shared subterms is otherwise exponential in its cells; the rest
+    /// is shown as `…`.
+    pub(crate) fn render_within(&mut self, term: &Term, budget: &mut usize) -> Result<String> {
+        if *budget == 0 {
+            return Ok("…".into());
+        }
+        *budget -= 1;
         Ok(match term {
             Term::Leaf(cell) => {
                 let name = (self.names)(cell)?;
@@ -1901,48 +1951,60 @@ impl Deriver<'_, '_> {
             } => {
                 let function = (self.names)(selected)?;
                 let name = function.rsplit('.').next().unwrap_or(&function).to_owned();
-                format!("{}.{name}", self.render(receiver)?)
+                format!("{}.{name}", self.render_within(receiver, budget)?)
             }
-            Term::Project { parent, role } => format!("{}.{role}", self.render(parent)?),
+            Term::Project { parent, role } => format!("{}.{role}", self.render_within(parent, budget)?),
             Term::Tuple(roles) => {
                 let mut parts = Vec::new();
                 for (name, role) in roles {
-                    parts.push(format!("{name} = {}", self.render(role)?));
+                    if *budget == 0 {
+                        parts.push("…".to_owned());
+                        break;
+                    }
+                    parts.push(format!("{name} = {}", self.render_within(role, budget)?));
                 }
                 format!("{{{}}}", parts.join(", "))
             }
             Term::Presence { value, absent } => format!(
                 "{}:{}(nil)",
-                self.render(value)?,
+                self.render_within(value, budget)?,
                 if *absent { "is" } else { "is_not" }
             ),
             Term::Member { value, set } => {
-                format!("{}:is({})", self.render(value)?, (self.names)(set)?)
+                format!("{}:is({})", self.render_within(value, budget)?, (self.names)(set)?)
             }
             Term::Inverted { inverse, .. } => {
                 let forward = self::term(&inverse.forward, self.fetch)?;
-                self.render(&forward)?
+                self.render_within(&forward, budget)?
             }
             Term::Case {
                 branches, default, ..
             } => {
                 let mut parts = Vec::new();
                 for (condition, value) in branches {
+                    if *budget == 0 {
+                        parts.push("…".to_owned());
+                        break;
+                    }
                     parts.push(format!(
                         "{{{}, {}}}",
-                        self.render(condition)?,
-                        self.render(value)?
+                        self.render_within(condition, budget)?,
+                        self.render_within(value, budget)?
                     ));
                 }
                 if **default != Term::Literal(Datum::Null) {
-                    parts.push(format!("default = {}", self.render(default)?));
+                    parts.push(format!("default = {}", self.render_within(default, budget)?));
                 }
                 format!("case{{{}}}", parts.join(", "))
             }
             Term::Other { kind, parts, .. } => {
                 let mut rendered = Vec::new();
                 for part in parts {
-                    rendered.push(self.render(part)?);
+                    if *budget == 0 {
+                        rendered.push("…".to_owned());
+                        break;
+                    }
+                    rendered.push(self.render_within(part, budget)?);
                 }
                 match kind {
                     OtherKind::Arithmetic {

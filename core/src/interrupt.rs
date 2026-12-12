@@ -103,18 +103,119 @@ pub enum WorkKind {
     ReaderConditionMisses,
     /// Stage inputs built with the restriction of their readers.
     RestrictedStageInputs,
+    /// Properties of a recovery record read that the demand pass did not
+    /// foresee; each is served without planning again.
+    MaterializationMisses,
+}
+
+/// One measured phase of a single saved project. A cold start or a phase
+/// without an owner transaction has no non-empty graph to compare against.
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CellWork {
+    pub graph_before: Option<usize>,
+    /// Old cells scheduled in a wave, collected or evaluated for publication.
+    pub touched_before: Option<usize>,
+    /// Completed evaluations of saved formulas against CURRENT_CELLS.
+    /// Temporary CASE and SQL overlays have different contexts and are excluded.
+    pub evaluations: usize,
+    pub unique_evaluations: usize,
+    /// Reused saved results in declaration and wave evaluation.
+    pub cache_hits: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct CellTrace {
+    pub(crate) before: Option<crate::storage::CellGraph>,
+    // One entry per affected cell. True if evaluated at least once.
+    affected: std::collections::HashMap<crate::storage::CellId, bool>,
+    work: CellWork,
+}
+
+impl CellTrace {
+    pub(crate) fn touch(&mut self, id: crate::storage::CellId) {
+        self.affected.entry(id).or_insert(false);
+    }
+
+    pub(crate) fn evaluated(&mut self, id: crate::storage::CellId) {
+        self.work.evaluations += 1;
+        if self.affected.insert(id, true) != Some(true) {
+            self.work.unique_evaluations += 1;
+        }
+    }
+
+    pub(crate) fn hit(&mut self) {
+        self.work.cache_hits += 1;
+    }
+}
+
+#[inline]
+pub(crate) fn observe_cells(observe: impl FnOnce(&mut CellTrace)) {
+    WORK_COUNTERS.with(|current| {
+        if let Some(trace) = current.borrow().as_ref().and_then(|work| work.cells.as_ref()) {
+            observe(&mut trace.lock().unwrap());
+        }
+    });
 }
 
 #[derive(Clone, Default)]
-pub struct WorkCounters(Arc<[AtomicU64; WorkKind::RestrictedStageInputs as usize + 1]>);
+pub struct WorkCounters {
+    cells: Option<Arc<std::sync::Mutex<CellTrace>>>,
+    counters: Arc<[AtomicU64; WorkKind::MaterializationMisses as usize + 1]>,
+    /// The check mode of a probe: every record with alternatives takes its
+    /// k-th minimal covering set of tables instead of the cheapest.
+    forced_choice: Option<usize>,
+    /// Whether the choice of tables lists every minimal covering set (the
+    /// alternatives of a forced choice) rather than stopping at the cheapest.
+    every_choice: bool,
+}
 
 impl WorkCounters {
+    /// Opt in before starting the owner of one project. The probe shares
+    /// the first immutable graph of each phase until take_cells releases it.
+    pub fn with_cells() -> Self {
+        Self {
+            cells: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Drain only cell observations after a request has completed. Ordinary
+    /// work counters remain cumulative. No scan of the input graph is needed.
+    pub fn take_cells(&self) -> CellWork {
+        let Some(trace) = &self.cells else {
+            return CellWork::default();
+        };
+        let mut phase = std::mem::take(&mut *trace.lock().unwrap());
+        if let Some(graph) = phase.before.filter(|graph| !graph.is_empty()) {
+            phase.work.graph_before = Some(graph.len());
+            phase.work.touched_before = Some(
+                phase
+                    .affected
+                    .keys()
+                    .filter(|id| graph.contains_key(*id))
+                    .count(),
+            );
+        }
+        phase.work
+    }
+
     pub fn current() -> Option<Self> {
         WORK_COUNTERS.with(|current| current.borrow().clone())
     }
 
+    /// Counters of a probe run that forces the `k`-th choice of tables.
+    pub fn forcing_choice(k: usize) -> Self {
+        Self { forced_choice: Some(k), every_choice: true, ..Self::default() }
+    }
+
+    /// Counters of a probe run whose explanation lists every alternative
+    /// choice of tables.
+    pub fn listing_choices() -> Self {
+        Self { every_choice: true, ..Self::default() }
+    }
+
     pub fn count(&self, kind: WorkKind) -> u64 {
-        self.0[kind as usize].load(Ordering::Relaxed)
+        self.counters[kind as usize].load(Ordering::Relaxed)
     }
 
     pub fn enter(&self) -> impl Drop {
@@ -132,6 +233,15 @@ impl WorkCounters {
             _thread: std::marker::PhantomData,
         }
     }
+}
+
+/// The forced choice of tables of the current probe run, if any, and
+/// whether every alternative choice is listed.
+pub(crate) fn choice_mode() -> (Option<usize>, bool) {
+    WORK_COUNTERS.with(|current| match current.borrow().as_ref() {
+        Some(counters) => (counters.forced_choice, counters.every_choice),
+        None => (None, false),
+    })
 }
 
 pub(crate) fn count_work(kind: WorkKind) {
@@ -155,7 +265,7 @@ pub(crate) fn count_type_identity() {
 pub(crate) fn count_work_units(kind: WorkKind, units: u64) {
     WORK_COUNTERS.with(|current| {
         if let Some(counters) = current.borrow().as_ref() {
-            counters.0[kind as usize].fetch_add(units, Ordering::Relaxed);
+            counters.counters[kind as usize].fetch_add(units, Ordering::Relaxed);
         }
     });
 }
@@ -171,7 +281,7 @@ pub fn with_work_budget<T>(request: impl FnOnce() -> T) -> T {
         let result = request();
         if let Some(counters) = WorkCounters::current() {
             if let Some(work) = work_used() {
-                counters.0[WorkKind::EngineSteps as usize].fetch_add(work as u64, Ordering::Relaxed);
+                counters.counters[WorkKind::EngineSteps as usize].fetch_add(work as u64, Ordering::Relaxed);
             }
         }
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

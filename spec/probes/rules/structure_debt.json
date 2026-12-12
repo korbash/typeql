@@ -1,3 +1,18 @@
 {
-
+ "materializations_review3/b01_bot_column_on_bot_rows": {
+  "reason": "M2: the column stores User.total, the Bot publication read on users, which is translated as a membership case (user in Bot, then Bot.total); stored_key matches publications and applications on the same population only, so Bot.total on Bot rows is grouped instead of read. Recognising that case is not a small extension of the key.",
+  "metrics": {
+   "joins": {"expected": 0, "observed": 1},
+   "reads": {"expected": {"\"fixture\".\"R3_USERS\"": 1}, "observed": {"\"fixture\".\"R3_DEALS\"": 1, "\"fixture\".\"R3_USERS\"": 1}},
+   "read_count": {"expected": 1, "observed": 2},
+   "aggregations": {"expected": 0, "observed": 1}
+  }
+ },
+ "materializations_review4/r25_image_enum_nonstored": {
+  "reason": "M0-M2 rule, not M3: a set with a from is enumerated by its tables, and a measure stored there is read on its own rows (Planner::field on the recovered image rows); the non-stored max is a group metric read on those rows (apply_on_set -> aggregate_at), whose stage is grouped over deals and joined by the key. The same plan before M3; M3 withdraws the stage (max is not stored) and leaves this path. Dropping the table read means enumerating a set with a from from its definition: a separate design.",
+  "metrics": {
+   "joins": {"expected": 0, "observed": 1},
+   "reads": {"expected": {"\"fixture\".\"R_DEALS\"": 1}, "observed": {"\"fixture\".\"R_DAILY_B\"": 1, "\"fixture\".\"R_DEALS\"": 1}}
+  }
+ }
 }

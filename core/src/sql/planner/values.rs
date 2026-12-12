@@ -72,7 +72,13 @@ impl Planner<'_> {
         let (base, inputs) = self.reading_rows(*id, rows)?;
         let cell = self.fetch().cell(id)?;
         let access = self.cell_access(id, &cell.result)?;
-        let context = if inputs.is_empty() {
+        // A constant metric may be read from a column. Two lookups of
+        // the same table can find different rows, including a missing one.
+        // Literals and constants on rows without a record still share SQL.
+        let stored_constant = access == CellRows::Constant
+            && matches!(cell.result.value, Plan::Metric(_))
+            && self.rows(base).bindings.iter().any(|(_, binding)| matches!(binding, Binding::Recovered { .. }));
+        let context = if inputs.is_empty() && !stored_constant {
             self.translation_rows(&access, base)
         } else {
             TranslationRows::Bound(base)
@@ -226,19 +232,28 @@ impl Planner<'_> {
         // A metric of groups read outside the stage of its groups is read
         // from that stage, on the current fact.
         if let Plan::Metric(plan) = &value.value {
+            let mut own_stage = false;
             if let crate::semantic_plan::values::Source::Group { input, group_key } = &plan.source {
                 let key = StageKey {
                     input: super::scope::StageInput::group(input, group_key.as_ref(), formula, self.fetch())?,
                     level: self.aggregate_depth(id)?,
                 };
-                let own_stage = self.rows(rows).stage.is_some_and(|stage| {
+                own_stage = self.rows(rows).stage.is_some_and(|stage| {
                     self.stage_indices.get(&key) == Some(&stage)
                 });
                 if !own_stage {
-                    if let Some(stored) = self.stored_metric(id, rows)? {
+                    if let Some(stored) = self.stored_read(id, rows)? {
                         return Ok(stored);
                     }
                     return self.aggregate(id, None, rows);
+                }
+            }
+            // A formula a table of the rows' record stores is read from it
+            // when the decision says so (semantics §5.4.2, item 3): its
+            // formula is not translated.
+            if !own_stage {
+                if let Some(stored) = self.stored_read(id, rows)? {
+                    return Ok(stored);
                 }
             }
         }

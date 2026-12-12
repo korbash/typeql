@@ -354,16 +354,13 @@ fn recovery_selectors_follow_drafts_rollback_and_cold_reopen() -> Result<()> {
         target_view: Default::default(),
         identity: "id".into(),
         fact_value: Vec::new(),
-        population: slot,
+        reads: Vec::new(),
         parts: Vec::new(),
         discriminator: None,
-        inner_join: false,
         sources: Default::default(),
-        fields: Vec::new(),
         tables: Vec::new(),
         lookups: Vec::new(),
-        joins: Vec::new(),
-        property_sources: Default::default(),
+        stored: Vec::new(),
     };
     {
         let db = Store::open(&path)?;

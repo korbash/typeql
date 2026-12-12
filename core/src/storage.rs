@@ -108,7 +108,7 @@ impl Store {
     }
 }
 /// Bump when a persisted row codec or index meaning changes.
-const SCHEMA_VERSION: u32 = 75; // Flat tuple layouts with formula-based reference display.
+const SCHEMA_VERSION: u32 = 76; // Recovery records hold every read, recipe and stored formula.
 /// Bump when inference or published semantic-read rules change, independently of executable builds.
 pub(crate) const SEMANTICS_VERSION: u32 = 54; // Stored tuple validation and nullable parsing of text.
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -538,6 +538,9 @@ impl Store {
         Ok(())
     }
     fn remember_revision(&self) {
+        crate::interrupt::observe_cells(|trace| {
+            trace.before.get_or_insert_with(|| self.graph.borrow().clone());
+        });
         *self.graph_at_begin.borrow_mut() = Some((
             self.graph.borrow().clone(),
             self.revision_index.borrow().clone(),

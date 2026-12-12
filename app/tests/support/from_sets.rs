@@ -736,19 +736,56 @@ fn several_tables_of_one_set_join_by_identity() {
     assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
+/// A property stored in two tables of the whole set has a recipe in each
+/// (semantics §5.4.2); both tables enumerate the users. Reading the
+/// properties one table stores reads it alone, without a join.
 #[test]
-fn a_property_stored_in_two_tables_of_a_set_is_an_error() {
-    let model = users(
-        "p.COUNTRY=p.country",
-        "",
-        "User:with_namespace(s:only{'id','country','birthday'}):from{dwh.USERS, dwh.PROFILES}",
-    );
-    assert_errors(
-        &model.rebuild(),
-        &[
-            "User.country: свойство хранится в нескольких таблицах (dwh.PROFILES, dwh.USERS); оставьте его в одной",
-        ],
-    );
+fn a_property_stored_in_two_tables_of_a_set_has_a_recipe_in_each() {
+    let profiles_country = "p.COUNTRY=p.country";
+    let view = "s:only{'id','country','birthday'}";
+    let model = Model::new(&[(
+        "demo/model.lua",
+        &USERS
+            .replace("@PROFILES@", profiles_country)
+            .replace("@EMAILS@", "")
+            .replace("@FROM@", &format!("User:with_namespace({view}):from{{dwh.USERS, dwh.PROFILES}}"))
+            .replace("return User:with_namespace(s)", &format!("return User:with_namespace({view})")),
+    )]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let output = model.command(&["schema"]);
+    let tables: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let users = tables
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|table| table["table"] == "USERS")
+        .expect("the USERS table");
+    let recovery = &users["recoveries"][0];
+    assert_eq!(recovery["enumerators"], json!(["dwh.PROFILES", "dwh.USERS"]));
+    let country = recovery["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|field| field["field"] == "country")
+        .map(|field| field["source"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(country, vec![json!("dwh.PROFILES"), json!("dwh.USERS")]);
+    // The first enumerator by name stores every shown property: one read.
+    let sql = compile(&model);
+    assert_eq!(table_reads(&sql).len(), 1, "{sql}");
+    let fixture = json!({"tables":[
+        {"database":"dwh","name":"USERS","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"COUNTRY","kind":"string"}],
+         "rows":[{"USER_ID":1,"COUNTRY":"ru"},{"USER_ID":2,"COUNTRY":null}]},
+        {"database":"dwh","name":"PROFILES","fields":[{"name":"USER_ID","kind":"number"},
+         {"name":"BIRTHDAY","kind":"string"},{"name":"COUNTRY","kind":"string"}],
+         "rows":[{"USER_ID":2,"BIRTHDAY":"0229","COUNTRY":null},
+                 {"USER_ID":1,"BIRTHDAY":"0101","COUNTRY":"ru"}]}],
+        "queries":[{"name":"users","sql":sql,"parameters":[],"expected":[
+            {"id":1,"country":"ru","birthday":"0101"},
+            {"id":2,"country":null,"birthday":"0229"}]}]});
+    assert_eq!(sql_execution::check(&fixture, false), 1);
 }
 
 #[test]

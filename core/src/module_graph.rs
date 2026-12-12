@@ -49,7 +49,7 @@ impl AddressValue {
 }
 mod cell_build;
 mod declaration_syntax;
-mod derivation;
+pub(crate) mod derivation;
 pub(crate) use derivation::metric_name;
 mod dimensions;
 mod executor;

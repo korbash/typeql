@@ -149,6 +149,7 @@ impl Store {
                 Ok(())
             })?;
             self.graph.borrow_mut().remove(&id);
+            crate::interrupt::observe_cells(|trace| trace.touch(id));
         }
         Ok(())
     }

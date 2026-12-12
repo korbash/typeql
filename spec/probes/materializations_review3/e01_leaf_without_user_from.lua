@@ -1,0 +1,34 @@
+local n = tq.namespace("n")
+local w = tq.namespace("w")
+local O = tq.file_namespace("output")
+tq.use(n)
+tq.set_default_namespace(n)
+n.User = tq.dimension()
+local User = n.User:with_namespace(n)
+User:declare("id", tq.Integer, {inverse = true})
+User:declare("country", tq.String | nil)
+User:declare("bot", tq.Bool)
+User:declare("manager", n.User | nil)
+n.Deal = tq.dimension()
+local Deal = n.Deal:with_namespace(n)
+Deal:declare("id", tq.Integer, {inverse = true})
+Deal:declare("buyer", n.User | nil)
+Deal:declare("amount", tq.Number)
+Deal:declare("qty", tq.Integer)
+Deal:declare("paid", tq.Bool)
+Deal:declare("bonus", tq.Number | nil)
+User.lifetime = Deal.amount:sum{by = Deal.buyer}
+n.Bot = n.User:filter(User.bot)
+local Bot = n.Bot:with_namespace(n)
+n.Paid = n.Deal:filter(Deal.paid)
+local paid = n.Paid:with_namespace(n)
+local x = n.Deal:materialized_as{database = "fixture", table = "R3_WIDE"}
+x.ID = Deal.id
+x.AMOUNT = Deal.amount
+x.COUNTRY = Deal.buyer.country
+w.WIDE = x
+Deal:with_namespace(n:only{"id", "amount"}):from{w.WIDE}
+local o = n.Deal:with_namespace(O)
+o.id = Deal.id
+o.country = Deal.buyer.country
+return o

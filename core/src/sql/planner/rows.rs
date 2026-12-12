@@ -45,17 +45,23 @@ impl Planner<'_> {
         source: &Source,
         conditions: &[CellId],
     ) -> Result<Vec<Scope>> {
-        self.rows_with_conditions(formula, source, &mut conditions.to_vec())
+        self.rows_with_conditions(formula, source, None, &mut conditions.to_vec())
     }
 
-    fn rows_with_conditions(
+    /// A known population already has its address. The formula still owns
+    /// its predicates, including those of a nested or synthetic source.
+    pub(super) fn rows_with_conditions(
         &mut self,
         formula: &CellFormula,
         source: &Source,
+        address: Option<&str>,
         conditions: &mut Vec<CellId>,
     ) -> Result<Vec<Scope>> {
         crate::interrupt::planning_charge(1)?;
-        let key = self.population_key(source, formula)?;
+        let key = match address {
+            Some(address) => address.to_owned(),
+            None => self.population_key(source, formula)?,
+        };
         let identity = PopulationRows {
             population: key.clone(),
             // A terminal storage read has no parts to choose. Outer
@@ -100,7 +106,7 @@ impl Planner<'_> {
                 if let crate::semantic_plan::Expr::Input(cell) = predicate {
                     conditions.push(*cell);
                 }
-                let scopes = self.rows_with_conditions(formula, input, conditions)?;
+                let scopes = self.rows_with_conditions(formula, input, None, conditions)?;
                 conditions.truncate(above);
                 let mut kept = Vec::new();
                 let mut empty = None;
@@ -165,7 +171,7 @@ impl Planner<'_> {
                     _ => return defect("population of a non-set input"),
                 };
                 let below = self.population_key(&source, &inner)?;
-                (self.rows_with_conditions(&inner, &source, conditions)?, below)
+                (self.rows_with_conditions(&inner, &source, Some(&below), conditions)?, below)
             }
             Source::Image { input, key: image } => return Ok(vec![self.image(formula, source, input, image, conditions)?]),
             // The groups of a population: the image of its key (one group
@@ -1063,51 +1069,45 @@ impl Planner<'_> {
         recovery: &crate::storage::bindings::Recovery,
         super::reads::Parts { selection, facts }: super::reads::Parts,
     ) -> Result<Vec<Scope>> {
-        // The partition constructor in derivation returns joins=[], while
-        // the vertical-table constructor returns parts=[].
-        if !recovery.joins.is_empty() {
+        // A partition is the one read of its record: derivation assembles
+        // parts only without a table of the whole set (an optional table
+        // needs one), and a table of the whole set joins the parts instead.
+        let [union_read] = recovery.reads.as_slice() else {
             return defect("a recovered union with joined tables");
-        }
-        let union = recovery.population.cell(self.store)?;
-        let (union_formula, union_value) = self.fetch().read(&union)?;
-        let Plan::Set {
-            source: Some(union_source),
-            ..
-        } = &union_value.value
-        else {
+        };
+        let union = union_read.population.cell(self.store)?;
+        let union = self.fetch().cell(&union)?;
+        let Some(union_source) = self.set_source(&union)? else {
             return defect("a recovered union without a population");
         };
-        let union_key = self.population_key(union_source, &union_formula)?;
-        // The population of each part: its read, possibly filtered.
+        let union_key = union_source.address().to_owned();
+        // Keep the address of each part, distinct from its terminal read
+        // and from the logical union, even if several parts read one table.
         let mut populations = Vec::new();
         for part in &recovery.parts {
-            let cell = part.population.cell(self.store)?;
-            let (formula, value) = self.fetch().read(&cell)?;
-            let Plan::Set {
-                source: Some(source),
-                ..
-            } = value.value
-            else {
+            let id = part.population.cell(self.store)?;
+            let cell = self.fetch().cell(&id)?;
+            let Some(source) = self.set_source(&cell)? else {
                 return defect("a part without a population");
             };
-            let key = self.population_key(&source, &formula)?;
-            // Each read represents its declared logical set. Keep that
-            // part's semantic bound rather than the union of every part.
-            let domain = match value.r#type {
-                StaticType::Set(dtype) => Some(dtype),
-                _ => None,
-            };
-            populations.push((formula, source, key, domain));
+            populations.push((cell, source));
         }
         let empty = selection.is_empty();
         let selected = if empty { vec![0] } else { selection };
-        let fields = Arc::new(self.store.recovery_fields(recovery)?);
+        let fields = Arc::new(self.store.recovery_fields(union_read)?);
         let domain = self.recovered_domain(recovery)?;
         let mut parts = Vec::new();
         for index in selected {
-            let (formula, source, part_key, fact_type) = populations[index].clone();
-            // Every derived part is one table read plus row filters.
-            let mut scopes = self.rows_of(&formula, &source, &[])?;
+            let (cell, part) = &populations[index];
+            let Plan::Set { source: Some(source), .. } = &cell.result.value else {
+                return defect("a part without a population");
+            };
+            let part_key = part.address().to_owned();
+            let fact_type = match &cell.result.r#type {
+                StaticType::Set(dtype) => Some(dtype.clone()),
+                _ => None,
+            };
+            let mut scopes = self.rows_with_conditions(&cell.formula, source, Some(&part_key), &mut Vec::new())?;
             let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
                 return defect("a part of a recovered union of several selects");
             };
@@ -1126,7 +1126,7 @@ impl Planner<'_> {
             }
             let recovered = Binding::Recovered {
                 fields: fields.clone(),
-                joins: Arc::new(Vec::new()),
+                record: None,
             };
             let mut rows = self.rows(scope.rows).clone();
             rows.bindings.push((union_key.clone(), recovered.clone()));
@@ -1143,7 +1143,7 @@ impl Planner<'_> {
                 .iter()
                 .enumerate()
                 .filter(|(other, _)| *other != index)
-                .map(|(_, (_, _, key, _))| key.clone())
+                .map(|(_, (_, source))| source.address().to_owned())
                 .collect();
             rows.part = Some(Arc::new(super::scope::Part {
                 facts: facts[index].iter().cloned().collect(),
@@ -1195,32 +1195,87 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// The rows of a recovered population: the read its recovery selects,
-    /// bound to the population and to the read. Interned per population.
+    /// The rows of a recovered population: the read that enumerates it in
+    /// the query's decision, bound to the population and to the read.
+    /// Interned per population.
     pub(super) fn recovered_rows(&mut self, key: &str) -> Result<RowsId> {
         if let Some(known) = self.recovered.get(key) {
             return Ok(*known);
         }
-        let Some((_, recovery)) = self.store.selected_recovery(key)? else {
+        let Some(record) = self.record(key)? else {
             return defect("recovered rows requested without a selected recovery");
         };
+        let recovery = &record.recovery;
         if !recovery.parts.is_empty() {
             return defect("recovered rows requested for a partitioned recovery");
         }
-        // The rows of the recovered population: its read, or the rows its
-        // filters keep, read as one relation that keeps the read's columns.
-        let population = recovery.population.cell(self.store)?;
-        let (formula, value) = self.fetch().read(&population)?;
+        // The other reads of the record are joined by identity when a
+        // property is read (`Planner::joined`), not in Scope.joins.
+        let enumerator = self.enumerator(&record);
+        let mut rows = self.read_rows(&recovery.reads[enumerator].population)?;
+        rows.bindings.push((
+            key.to_owned(),
+            Binding::Recovered {
+                fields: record.fields[enumerator].clone(),
+                record: Some((record.clone(), enumerator)),
+            },
+        ));
+        self.recovered_facts(&mut rows, recovery)?;
+        rows.whole = Some(key.to_owned());
+        let id = self.add_rows(rows);
+        self.recovered.insert(key.to_owned(), id);
+        Ok(id)
+    }
+
+    /// The identity, fact value and domain of rows holding the facts of a
+    /// recovered population.
+    pub(super) fn recovered_facts(
+        &mut self,
+        rows: &mut Rows,
+        recovery: &crate::storage::bindings::Recovery,
+    ) -> Result<()> {
+        rows.optional = false;
+        rows.identity = Some(recovery.identity.clone()).filter(|identity| !identity.is_empty());
+        rows.fact_value = recovery
+            .fact_value
+            .iter()
+            .map(|projection| (projection.path.clone(), projection.field.clone()))
+            .collect();
+        let recovered = self.recovery_type(recovery)?;
+        rows.domain = match &recovered {
+            Some(dtype) => super::stored::nominal_domain(dtype)?,
+            None => None,
+        };
+        if !rows.fact_value.is_empty() {
+            rows.recovered_type = recovered;
+        }
+        Ok(())
+    }
+
+    /// The rows of one read of a record: its table read with the row
+    /// condition of the table (rule 7: derived from the stored set's filter
+    /// or given by `t:with_inverse`) as the predicate of its scan, one
+    /// relation that keeps the table's columns. The condition holds at every
+    /// read of the table (semantics §5.3), whichever read enumerates.
+    pub(super) fn read_rows(
+        &mut self,
+        population: &crate::storage::bindings::BindingCell,
+    ) -> Result<Rows> {
+        let population = population.cell(self.store)?;
+        let cell = self.fetch().cell(&population)?;
         let Plan::Set {
             source: Some(source),
             ..
-        } = value.value
+        } = &cell.result.value
         else {
             return defect("a recovered population without a source");
         };
-        // An unpartitioned recipe's own population is one table read with
-        // filters. Vertical tables live in recovery.joins, not Scope.joins.
-        let mut scopes = self.rows_of(&formula, &source, &[])?;
+        let Some(resolved) = self.set_source(&cell)? else {
+            return defect("a recovered population without a source");
+        };
+        let mut scopes = self.rows_with_conditions(
+            &cell.formula, source, Some(resolved.address()), &mut Vec::new(),
+        )?;
         let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
             return defect("a recovered population of several selects");
         };
@@ -1243,31 +1298,7 @@ impl Planner<'_> {
             rows.relation = self.cte(&query, "population")?;
             rows.access = super::scope::Access::Alias(self.alias("q"));
         }
-        let fields = Arc::new(self.store.recovery_fields(&recovery)?);
-        rows.bindings.push((
-            key.to_owned(),
-            Binding::Recovered {
-                fields,
-                joins: Arc::new(recovery.joins.clone()),
-            },
-        ));
-        rows.optional = false;
-        rows.identity = Some(recovery.identity.clone()).filter(|identity| !identity.is_empty());
-        rows.fact_value = recovery
-            .fact_value
-            .iter()
-            .map(|projection| (projection.path.clone(), projection.field.clone()))
-            .collect();
-        let recovered = self.recovery_type(&recovery)?;
-        rows.domain = match &recovered {
-            Some(dtype) => super::stored::nominal_domain(dtype)?,
-            None => None,
-        };
-        if !rows.fact_value.is_empty() { rows.recovered_type = recovered; }
-        rows.whole = Some(key.to_owned());
-        let id = self.add_rows(rows);
-        self.recovered.insert(key.to_owned(), id);
-        Ok(id)
+        Ok(rows)
     }
 
     /// The base of the facts of a recovered population, when it is one.

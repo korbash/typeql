@@ -436,9 +436,29 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                         run(&mut probes)
                     }
                 );
+                // Rows do not depend on the choice of tables (semantics
+                // §5.4.2): the stored-set probes under every forced choice.
+                step!(
+                    "SQL probes under forced table choices",
+                    {
+                        let mut probes = Command::new(
+                            sdk.join(format!("bin/typeql-check{}", env::consts::EXE_SUFFIX))
+                        );
+                        probes
+                            .current_dir(sdk)
+                            .args(["--probes", ".", "--all-choices", "materializations"]);
+                        run(&mut probes)
+                    }
+                );
                 step!("Zed", zed(sdk));
             } else {
-                for name in ["Lua syntax", "Lua and SQL suites", "SQL regression probes", "Zed"] {
+                for name in [
+                    "Lua syntax",
+                    "Lua and SQL suites",
+                    "SQL regression probes",
+                    "SQL probes under forced table choices",
+                    "Zed",
+                ] {
                     rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));
                 }
             }
@@ -449,6 +469,7 @@ pub fn check(sdk: &Path, full: bool) -> Result<()> {
                 "Lua syntax",
                 "Lua and SQL suites",
                 "SQL regression probes",
+                "SQL probes under forced table choices",
                 "Zed",
             ] {
                 rows.push((name.to_string(), std::time::Duration::ZERO, "SKIP"));

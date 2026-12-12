@@ -1,0 +1,2518 @@
+[
+ {
+  "database": "fixture",
+  "name": "MZ_DEALS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER_ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "number"
+   },
+   {
+    "name": "PAID",
+    "kind": "boolean"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BUYER_ID": 1,
+    "AMOUNT": 10,
+    "PAID": true,
+    "NOTE": "a"
+   },
+   {
+    "ID": 2,
+    "BUYER_ID": 2,
+    "AMOUNT": 20,
+    "PAID": false,
+    "NOTE": null
+   },
+   {
+    "ID": 3,
+    "BUYER_ID": null,
+    "AMOUNT": 30,
+    "PAID": null,
+    "NOTE": "c"
+   },
+   {
+    "ID": 4,
+    "BUYER_ID": 1,
+    "AMOUNT": 40,
+    "PAID": true,
+    "NOTE": null
+   },
+   {
+    "ID": 5,
+    "BUYER_ID": 3,
+    "AMOUNT": 50,
+    "PAID": false,
+    "NOTE": "e"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MZ_DEALS_WIDE",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER_ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "number"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BUYER_ID": 1,
+    "AMOUNT": 10,
+    "NOTE": "a"
+   },
+   {
+    "ID": 2,
+    "BUYER_ID": 2,
+    "AMOUNT": 20,
+    "NOTE": null
+   },
+   {
+    "ID": 3,
+    "BUYER_ID": null,
+    "AMOUNT": 30,
+    "NOTE": "c"
+   },
+   {
+    "ID": 4,
+    "BUYER_ID": 1,
+    "AMOUNT": 40,
+    "NOTE": null
+   },
+   {
+    "ID": 5,
+    "BUYER_ID": 3,
+    "AMOUNT": 50,
+    "NOTE": "e"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MZ_DEALS_X",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "PAID",
+    "kind": "boolean"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "PAID": true,
+    "NOTE": "a"
+   },
+   {
+    "ID": 2,
+    "PAID": false,
+    "NOTE": null
+   },
+   {
+    "ID": 3,
+    "PAID": null,
+    "NOTE": "c"
+   },
+   {
+    "ID": 4,
+    "PAID": true,
+    "NOTE": null
+   },
+   {
+    "ID": 5,
+    "PAID": false,
+    "NOTE": "e"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MZ_NOTES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "NOTE": "a"
+   },
+   {
+    "ID": 3,
+    "NOTE": "c"
+   },
+   {
+    "ID": 5,
+    "NOTE": "e"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MZ_OPT_NOTES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "NOTE",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "NOTE": "a"
+   },
+   {
+    "ID": 3,
+    "NOTE": "c"
+   },
+   {
+    "ID": 5,
+    "NOTE": "e"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MZ_USERS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "COUNTRY": "ru"
+   },
+   {
+    "ID": 2,
+    "COUNTRY": null
+   },
+   {
+    "ID": 3,
+    "COUNTRY": "us"
+   },
+   {
+    "ID": 4,
+    "COUNTRY": "de"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MZ_USER_NAMES",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "NAME",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "NAME": "ann"
+   },
+   {
+    "ID": 2,
+    "NAME": "bob"
+   },
+   {
+    "ID": 3,
+    "NAME": null
+   },
+   {
+    "ID": 4,
+    "NAME": "dan"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MS_USERS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "string"
+   },
+   {
+    "name": "MANAGER_ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BOT",
+    "kind": "boolean"
+   },
+   {
+    "name": "LIFETIME",
+    "kind": "number"
+   },
+   {
+    "name": "SCORE10",
+    "kind": "integer"
+   },
+   {
+    "name": "BOT_TOTAL",
+    "kind": "number"
+   },
+   {
+    "name": "MGR_COUNTRY",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "COUNTRY": "ru",
+    "MANAGER_ID": 3,
+    "BOT": false,
+    "LIFETIME": 110,
+    "SCORE10": 10,
+    "BOT_TOTAL": null,
+    "MGR_COUNTRY": "us"
+   },
+   {
+    "ID": 2,
+    "COUNTRY": null,
+    "MANAGER_ID": 3,
+    "BOT": true,
+    "LIFETIME": 20,
+    "SCORE10": 20,
+    "BOT_TOTAL": 20,
+    "MGR_COUNTRY": "us"
+   },
+   {
+    "ID": 3,
+    "COUNTRY": "us",
+    "MANAGER_ID": null,
+    "BOT": false,
+    "LIFETIME": 50,
+    "SCORE10": 30,
+    "BOT_TOTAL": null,
+    "MGR_COUNTRY": null
+   },
+   {
+    "ID": 4,
+    "COUNTRY": "de",
+    "MANAGER_ID": 1,
+    "BOT": true,
+    "LIFETIME": null,
+    "SCORE10": 40,
+    "BOT_TOTAL": null,
+    "MGR_COUNTRY": "ru"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MS_DEALS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER_ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "number"
+   },
+   {
+    "name": "QTY",
+    "kind": "integer"
+   },
+   {
+    "name": "PAID",
+    "kind": "boolean"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BUYER_ID": 1,
+    "AMOUNT": 10,
+    "QTY": 2,
+    "PAID": true
+   },
+   {
+    "ID": 2,
+    "BUYER_ID": 2,
+    "AMOUNT": 20,
+    "QTY": 1,
+    "PAID": false
+   },
+   {
+    "ID": 3,
+    "BUYER_ID": null,
+    "AMOUNT": 30,
+    "QTY": 3,
+    "PAID": true
+   },
+   {
+    "ID": 4,
+    "BUYER_ID": 1,
+    "AMOUNT": 40,
+    "QTY": 1,
+    "PAID": false
+   },
+   {
+    "ID": 5,
+    "BUYER_ID": 3,
+    "AMOUNT": 50,
+    "QTY": 2,
+    "PAID": true
+   },
+   {
+    "ID": 6,
+    "BUYER_ID": 1,
+    "AMOUNT": 60,
+    "QTY": 1,
+    "PAID": true
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MS_DEALS_WIDE",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER_ID",
+    "kind": "integer"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "number"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "string"
+   },
+   {
+    "name": "PREV",
+    "kind": "number"
+   },
+   {
+    "name": "TOTAL",
+    "kind": "number"
+   },
+   {
+    "name": "TOTAL2",
+    "kind": "number"
+   },
+   {
+    "name": "MANAGER_ID",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BUYER_ID": 1,
+    "AMOUNT": 10,
+    "COUNTRY": "ru",
+    "PREV": null,
+    "TOTAL": 20,
+    "TOTAL2": 21,
+    "MANAGER_ID": 3
+   },
+   {
+    "ID": 2,
+    "BUYER_ID": 2,
+    "AMOUNT": 20,
+    "COUNTRY": null,
+    "PREV": null,
+    "TOTAL": 20,
+    "TOTAL2": 21,
+    "MANAGER_ID": 3
+   },
+   {
+    "ID": 3,
+    "BUYER_ID": null,
+    "AMOUNT": 30,
+    "COUNTRY": null,
+    "PREV": null,
+    "TOTAL": 90,
+    "TOTAL2": 91,
+    "MANAGER_ID": null
+   },
+   {
+    "ID": 4,
+    "BUYER_ID": 1,
+    "AMOUNT": 40,
+    "COUNTRY": "ru",
+    "PREV": 10,
+    "TOTAL": 40,
+    "TOTAL2": 41,
+    "MANAGER_ID": 3
+   },
+   {
+    "ID": 5,
+    "BUYER_ID": 3,
+    "AMOUNT": 50,
+    "COUNTRY": "us",
+    "PREV": null,
+    "TOTAL": 100,
+    "TOTAL2": 101,
+    "MANAGER_ID": null
+   },
+   {
+    "ID": 6,
+    "BUYER_ID": 1,
+    "AMOUNT": 60,
+    "COUNTRY": "ru",
+    "PREV": 40,
+    "TOTAL": 60,
+    "TOTAL2": 61,
+    "MANAGER_ID": 3
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MS_DEALS_OPT",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "string"
+   },
+   {
+    "name": "TOTAL",
+    "kind": "number"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "COUNTRY": "ru",
+    "TOTAL": 20
+   },
+   {
+    "ID": 4,
+    "COUNTRY": "ru",
+    "TOTAL": 40
+   },
+   {
+    "ID": 5,
+    "COUNTRY": "us",
+    "TOTAL": 100
+   },
+   {
+    "ID": 6,
+    "COUNTRY": "ru",
+    "TOTAL": 60
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MS_PAID",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "COUNTRY": "ru"
+   },
+   {
+    "ID": 3,
+    "COUNTRY": null
+   },
+   {
+    "ID": 5,
+    "COUNTRY": "us"
+   },
+   {
+    "ID": 6,
+    "COUNTRY": "ru"
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MS_GROWTH",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "A",
+    "kind": "integer"
+   },
+   {
+    "name": "F001",
+    "kind": "integer"
+   },
+   {
+    "name": "F002",
+    "kind": "integer"
+   },
+   {
+    "name": "F003",
+    "kind": "integer"
+   },
+   {
+    "name": "F004",
+    "kind": "integer"
+   },
+   {
+    "name": "F005",
+    "kind": "integer"
+   },
+   {
+    "name": "F006",
+    "kind": "integer"
+   },
+   {
+    "name": "F007",
+    "kind": "integer"
+   },
+   {
+    "name": "F008",
+    "kind": "integer"
+   },
+   {
+    "name": "F009",
+    "kind": "integer"
+   },
+   {
+    "name": "F010",
+    "kind": "integer"
+   },
+   {
+    "name": "F011",
+    "kind": "integer"
+   },
+   {
+    "name": "F012",
+    "kind": "integer"
+   },
+   {
+    "name": "F013",
+    "kind": "integer"
+   },
+   {
+    "name": "F014",
+    "kind": "integer"
+   },
+   {
+    "name": "F015",
+    "kind": "integer"
+   },
+   {
+    "name": "F016",
+    "kind": "integer"
+   },
+   {
+    "name": "F017",
+    "kind": "integer"
+   },
+   {
+    "name": "F018",
+    "kind": "integer"
+   },
+   {
+    "name": "F019",
+    "kind": "integer"
+   },
+   {
+    "name": "F020",
+    "kind": "integer"
+   },
+   {
+    "name": "F021",
+    "kind": "integer"
+   },
+   {
+    "name": "F022",
+    "kind": "integer"
+   },
+   {
+    "name": "F023",
+    "kind": "integer"
+   },
+   {
+    "name": "F024",
+    "kind": "integer"
+   },
+   {
+    "name": "F025",
+    "kind": "integer"
+   },
+   {
+    "name": "F026",
+    "kind": "integer"
+   },
+   {
+    "name": "F027",
+    "kind": "integer"
+   },
+   {
+    "name": "F028",
+    "kind": "integer"
+   },
+   {
+    "name": "F029",
+    "kind": "integer"
+   },
+   {
+    "name": "F030",
+    "kind": "integer"
+   },
+   {
+    "name": "F031",
+    "kind": "integer"
+   },
+   {
+    "name": "F032",
+    "kind": "integer"
+   },
+   {
+    "name": "F033",
+    "kind": "integer"
+   },
+   {
+    "name": "F034",
+    "kind": "integer"
+   },
+   {
+    "name": "F035",
+    "kind": "integer"
+   },
+   {
+    "name": "F036",
+    "kind": "integer"
+   },
+   {
+    "name": "F037",
+    "kind": "integer"
+   },
+   {
+    "name": "F038",
+    "kind": "integer"
+   },
+   {
+    "name": "F039",
+    "kind": "integer"
+   },
+   {
+    "name": "F040",
+    "kind": "integer"
+   },
+   {
+    "name": "F041",
+    "kind": "integer"
+   },
+   {
+    "name": "F042",
+    "kind": "integer"
+   },
+   {
+    "name": "F043",
+    "kind": "integer"
+   },
+   {
+    "name": "F044",
+    "kind": "integer"
+   },
+   {
+    "name": "F045",
+    "kind": "integer"
+   },
+   {
+    "name": "F046",
+    "kind": "integer"
+   },
+   {
+    "name": "F047",
+    "kind": "integer"
+   },
+   {
+    "name": "F048",
+    "kind": "integer"
+   },
+   {
+    "name": "F049",
+    "kind": "integer"
+   },
+   {
+    "name": "F050",
+    "kind": "integer"
+   },
+   {
+    "name": "F051",
+    "kind": "integer"
+   },
+   {
+    "name": "F052",
+    "kind": "integer"
+   },
+   {
+    "name": "F053",
+    "kind": "integer"
+   },
+   {
+    "name": "F054",
+    "kind": "integer"
+   },
+   {
+    "name": "F055",
+    "kind": "integer"
+   },
+   {
+    "name": "F056",
+    "kind": "integer"
+   },
+   {
+    "name": "F057",
+    "kind": "integer"
+   },
+   {
+    "name": "F058",
+    "kind": "integer"
+   },
+   {
+    "name": "F059",
+    "kind": "integer"
+   },
+   {
+    "name": "F060",
+    "kind": "integer"
+   },
+   {
+    "name": "F061",
+    "kind": "integer"
+   },
+   {
+    "name": "F062",
+    "kind": "integer"
+   },
+   {
+    "name": "F063",
+    "kind": "integer"
+   },
+   {
+    "name": "F064",
+    "kind": "integer"
+   },
+   {
+    "name": "F065",
+    "kind": "integer"
+   },
+   {
+    "name": "F066",
+    "kind": "integer"
+   },
+   {
+    "name": "F067",
+    "kind": "integer"
+   },
+   {
+    "name": "F068",
+    "kind": "integer"
+   },
+   {
+    "name": "F069",
+    "kind": "integer"
+   },
+   {
+    "name": "F070",
+    "kind": "integer"
+   },
+   {
+    "name": "F071",
+    "kind": "integer"
+   },
+   {
+    "name": "F072",
+    "kind": "integer"
+   },
+   {
+    "name": "F073",
+    "kind": "integer"
+   },
+   {
+    "name": "F074",
+    "kind": "integer"
+   },
+   {
+    "name": "F075",
+    "kind": "integer"
+   },
+   {
+    "name": "F076",
+    "kind": "integer"
+   },
+   {
+    "name": "F077",
+    "kind": "integer"
+   },
+   {
+    "name": "F078",
+    "kind": "integer"
+   },
+   {
+    "name": "F079",
+    "kind": "integer"
+   },
+   {
+    "name": "F080",
+    "kind": "integer"
+   },
+   {
+    "name": "F081",
+    "kind": "integer"
+   },
+   {
+    "name": "F082",
+    "kind": "integer"
+   },
+   {
+    "name": "F083",
+    "kind": "integer"
+   },
+   {
+    "name": "F084",
+    "kind": "integer"
+   },
+   {
+    "name": "F085",
+    "kind": "integer"
+   },
+   {
+    "name": "F086",
+    "kind": "integer"
+   },
+   {
+    "name": "F087",
+    "kind": "integer"
+   },
+   {
+    "name": "F088",
+    "kind": "integer"
+   },
+   {
+    "name": "F089",
+    "kind": "integer"
+   },
+   {
+    "name": "F090",
+    "kind": "integer"
+   },
+   {
+    "name": "F091",
+    "kind": "integer"
+   },
+   {
+    "name": "F092",
+    "kind": "integer"
+   },
+   {
+    "name": "F093",
+    "kind": "integer"
+   },
+   {
+    "name": "F094",
+    "kind": "integer"
+   },
+   {
+    "name": "F095",
+    "kind": "integer"
+   },
+   {
+    "name": "F096",
+    "kind": "integer"
+   },
+   {
+    "name": "F097",
+    "kind": "integer"
+   },
+   {
+    "name": "F098",
+    "kind": "integer"
+   },
+   {
+    "name": "F099",
+    "kind": "integer"
+   },
+   {
+    "name": "F100",
+    "kind": "integer"
+   },
+   {
+    "name": "F101",
+    "kind": "integer"
+   },
+   {
+    "name": "F102",
+    "kind": "integer"
+   },
+   {
+    "name": "F103",
+    "kind": "integer"
+   },
+   {
+    "name": "F104",
+    "kind": "integer"
+   },
+   {
+    "name": "F105",
+    "kind": "integer"
+   },
+   {
+    "name": "F106",
+    "kind": "integer"
+   },
+   {
+    "name": "F107",
+    "kind": "integer"
+   },
+   {
+    "name": "F108",
+    "kind": "integer"
+   },
+   {
+    "name": "F109",
+    "kind": "integer"
+   },
+   {
+    "name": "F110",
+    "kind": "integer"
+   },
+   {
+    "name": "F111",
+    "kind": "integer"
+   },
+   {
+    "name": "F112",
+    "kind": "integer"
+   },
+   {
+    "name": "F113",
+    "kind": "integer"
+   },
+   {
+    "name": "F114",
+    "kind": "integer"
+   },
+   {
+    "name": "F115",
+    "kind": "integer"
+   },
+   {
+    "name": "F116",
+    "kind": "integer"
+   },
+   {
+    "name": "F117",
+    "kind": "integer"
+   },
+   {
+    "name": "F118",
+    "kind": "integer"
+   },
+   {
+    "name": "F119",
+    "kind": "integer"
+   },
+   {
+    "name": "F120",
+    "kind": "integer"
+   },
+   {
+    "name": "F121",
+    "kind": "integer"
+   },
+   {
+    "name": "F122",
+    "kind": "integer"
+   },
+   {
+    "name": "F123",
+    "kind": "integer"
+   },
+   {
+    "name": "F124",
+    "kind": "integer"
+   },
+   {
+    "name": "F125",
+    "kind": "integer"
+   },
+   {
+    "name": "F126",
+    "kind": "integer"
+   },
+   {
+    "name": "F127",
+    "kind": "integer"
+   },
+   {
+    "name": "F128",
+    "kind": "integer"
+   },
+   {
+    "name": "F129",
+    "kind": "integer"
+   },
+   {
+    "name": "F130",
+    "kind": "integer"
+   },
+   {
+    "name": "F131",
+    "kind": "integer"
+   },
+   {
+    "name": "F132",
+    "kind": "integer"
+   },
+   {
+    "name": "F133",
+    "kind": "integer"
+   },
+   {
+    "name": "F134",
+    "kind": "integer"
+   },
+   {
+    "name": "F135",
+    "kind": "integer"
+   },
+   {
+    "name": "F136",
+    "kind": "integer"
+   },
+   {
+    "name": "F137",
+    "kind": "integer"
+   },
+   {
+    "name": "F138",
+    "kind": "integer"
+   },
+   {
+    "name": "F139",
+    "kind": "integer"
+   },
+   {
+    "name": "F140",
+    "kind": "integer"
+   },
+   {
+    "name": "F141",
+    "kind": "integer"
+   },
+   {
+    "name": "F142",
+    "kind": "integer"
+   },
+   {
+    "name": "F143",
+    "kind": "integer"
+   },
+   {
+    "name": "F144",
+    "kind": "integer"
+   },
+   {
+    "name": "F145",
+    "kind": "integer"
+   },
+   {
+    "name": "F146",
+    "kind": "integer"
+   },
+   {
+    "name": "F147",
+    "kind": "integer"
+   },
+   {
+    "name": "F148",
+    "kind": "integer"
+   },
+   {
+    "name": "F149",
+    "kind": "integer"
+   },
+   {
+    "name": "F150",
+    "kind": "integer"
+   },
+   {
+    "name": "F151",
+    "kind": "integer"
+   },
+   {
+    "name": "F152",
+    "kind": "integer"
+   },
+   {
+    "name": "F153",
+    "kind": "integer"
+   },
+   {
+    "name": "F154",
+    "kind": "integer"
+   },
+   {
+    "name": "F155",
+    "kind": "integer"
+   },
+   {
+    "name": "F156",
+    "kind": "integer"
+   },
+   {
+    "name": "F157",
+    "kind": "integer"
+   },
+   {
+    "name": "F158",
+    "kind": "integer"
+   },
+   {
+    "name": "F159",
+    "kind": "integer"
+   },
+   {
+    "name": "F160",
+    "kind": "integer"
+   },
+   {
+    "name": "F161",
+    "kind": "integer"
+   },
+   {
+    "name": "F162",
+    "kind": "integer"
+   },
+   {
+    "name": "F163",
+    "kind": "integer"
+   },
+   {
+    "name": "F164",
+    "kind": "integer"
+   },
+   {
+    "name": "F165",
+    "kind": "integer"
+   },
+   {
+    "name": "F166",
+    "kind": "integer"
+   },
+   {
+    "name": "F167",
+    "kind": "integer"
+   },
+   {
+    "name": "F168",
+    "kind": "integer"
+   },
+   {
+    "name": "F169",
+    "kind": "integer"
+   },
+   {
+    "name": "F170",
+    "kind": "integer"
+   },
+   {
+    "name": "F171",
+    "kind": "integer"
+   },
+   {
+    "name": "F172",
+    "kind": "integer"
+   },
+   {
+    "name": "F173",
+    "kind": "integer"
+   },
+   {
+    "name": "F174",
+    "kind": "integer"
+   },
+   {
+    "name": "F175",
+    "kind": "integer"
+   },
+   {
+    "name": "F176",
+    "kind": "integer"
+   },
+   {
+    "name": "F177",
+    "kind": "integer"
+   },
+   {
+    "name": "F178",
+    "kind": "integer"
+   },
+   {
+    "name": "F179",
+    "kind": "integer"
+   },
+   {
+    "name": "F180",
+    "kind": "integer"
+   },
+   {
+    "name": "F181",
+    "kind": "integer"
+   },
+   {
+    "name": "F182",
+    "kind": "integer"
+   },
+   {
+    "name": "F183",
+    "kind": "integer"
+   },
+   {
+    "name": "F184",
+    "kind": "integer"
+   },
+   {
+    "name": "F185",
+    "kind": "integer"
+   },
+   {
+    "name": "F186",
+    "kind": "integer"
+   },
+   {
+    "name": "F187",
+    "kind": "integer"
+   },
+   {
+    "name": "F188",
+    "kind": "integer"
+   },
+   {
+    "name": "F189",
+    "kind": "integer"
+   },
+   {
+    "name": "F190",
+    "kind": "integer"
+   },
+   {
+    "name": "F191",
+    "kind": "integer"
+   },
+   {
+    "name": "F192",
+    "kind": "integer"
+   },
+   {
+    "name": "F193",
+    "kind": "integer"
+   },
+   {
+    "name": "F194",
+    "kind": "integer"
+   },
+   {
+    "name": "F195",
+    "kind": "integer"
+   },
+   {
+    "name": "F196",
+    "kind": "integer"
+   },
+   {
+    "name": "F197",
+    "kind": "integer"
+   },
+   {
+    "name": "F198",
+    "kind": "integer"
+   },
+   {
+    "name": "F199",
+    "kind": "integer"
+   },
+   {
+    "name": "F200",
+    "kind": "integer"
+   },
+   {
+    "name": "C001",
+    "kind": "integer"
+   },
+   {
+    "name": "C002",
+    "kind": "integer"
+   },
+   {
+    "name": "C003",
+    "kind": "integer"
+   },
+   {
+    "name": "C004",
+    "kind": "integer"
+   },
+   {
+    "name": "C005",
+    "kind": "integer"
+   },
+   {
+    "name": "C006",
+    "kind": "integer"
+   },
+   {
+    "name": "C007",
+    "kind": "integer"
+   },
+   {
+    "name": "C008",
+    "kind": "integer"
+   },
+   {
+    "name": "C009",
+    "kind": "integer"
+   },
+   {
+    "name": "C010",
+    "kind": "integer"
+   },
+   {
+    "name": "C011",
+    "kind": "integer"
+   },
+   {
+    "name": "C012",
+    "kind": "integer"
+   },
+   {
+    "name": "C013",
+    "kind": "integer"
+   },
+   {
+    "name": "C014",
+    "kind": "integer"
+   },
+   {
+    "name": "C015",
+    "kind": "integer"
+   },
+   {
+    "name": "C016",
+    "kind": "integer"
+   },
+   {
+    "name": "C017",
+    "kind": "integer"
+   },
+   {
+    "name": "C018",
+    "kind": "integer"
+   },
+   {
+    "name": "C019",
+    "kind": "integer"
+   },
+   {
+    "name": "C020",
+    "kind": "integer"
+   },
+   {
+    "name": "C021",
+    "kind": "integer"
+   },
+   {
+    "name": "C022",
+    "kind": "integer"
+   },
+   {
+    "name": "C023",
+    "kind": "integer"
+   },
+   {
+    "name": "C024",
+    "kind": "integer"
+   },
+   {
+    "name": "C025",
+    "kind": "integer"
+   },
+   {
+    "name": "C026",
+    "kind": "integer"
+   },
+   {
+    "name": "C027",
+    "kind": "integer"
+   },
+   {
+    "name": "C028",
+    "kind": "integer"
+   },
+   {
+    "name": "C029",
+    "kind": "integer"
+   },
+   {
+    "name": "C030",
+    "kind": "integer"
+   },
+   {
+    "name": "C031",
+    "kind": "integer"
+   },
+   {
+    "name": "C032",
+    "kind": "integer"
+   },
+   {
+    "name": "C033",
+    "kind": "integer"
+   },
+   {
+    "name": "C034",
+    "kind": "integer"
+   },
+   {
+    "name": "C035",
+    "kind": "integer"
+   },
+   {
+    "name": "C036",
+    "kind": "integer"
+   },
+   {
+    "name": "C037",
+    "kind": "integer"
+   },
+   {
+    "name": "C038",
+    "kind": "integer"
+   },
+   {
+    "name": "C039",
+    "kind": "integer"
+   },
+   {
+    "name": "C040",
+    "kind": "integer"
+   },
+   {
+    "name": "C041",
+    "kind": "integer"
+   },
+   {
+    "name": "C042",
+    "kind": "integer"
+   },
+   {
+    "name": "C043",
+    "kind": "integer"
+   },
+   {
+    "name": "C044",
+    "kind": "integer"
+   },
+   {
+    "name": "C045",
+    "kind": "integer"
+   },
+   {
+    "name": "C046",
+    "kind": "integer"
+   },
+   {
+    "name": "C047",
+    "kind": "integer"
+   },
+   {
+    "name": "C048",
+    "kind": "integer"
+   },
+   {
+    "name": "C049",
+    "kind": "integer"
+   },
+   {
+    "name": "C050",
+    "kind": "integer"
+   },
+   {
+    "name": "C051",
+    "kind": "integer"
+   },
+   {
+    "name": "C052",
+    "kind": "integer"
+   },
+   {
+    "name": "C053",
+    "kind": "integer"
+   },
+   {
+    "name": "C054",
+    "kind": "integer"
+   },
+   {
+    "name": "C055",
+    "kind": "integer"
+   },
+   {
+    "name": "C056",
+    "kind": "integer"
+   },
+   {
+    "name": "C057",
+    "kind": "integer"
+   },
+   {
+    "name": "C058",
+    "kind": "integer"
+   },
+   {
+    "name": "C059",
+    "kind": "integer"
+   },
+   {
+    "name": "C060",
+    "kind": "integer"
+   },
+   {
+    "name": "C061",
+    "kind": "integer"
+   },
+   {
+    "name": "C062",
+    "kind": "integer"
+   },
+   {
+    "name": "C063",
+    "kind": "integer"
+   },
+   {
+    "name": "C064",
+    "kind": "integer"
+   },
+   {
+    "name": "C065",
+    "kind": "integer"
+   },
+   {
+    "name": "C066",
+    "kind": "integer"
+   },
+   {
+    "name": "C067",
+    "kind": "integer"
+   },
+   {
+    "name": "C068",
+    "kind": "integer"
+   },
+   {
+    "name": "C069",
+    "kind": "integer"
+   },
+   {
+    "name": "C070",
+    "kind": "integer"
+   },
+   {
+    "name": "C071",
+    "kind": "integer"
+   },
+   {
+    "name": "C072",
+    "kind": "integer"
+   },
+   {
+    "name": "C073",
+    "kind": "integer"
+   },
+   {
+    "name": "C074",
+    "kind": "integer"
+   },
+   {
+    "name": "C075",
+    "kind": "integer"
+   },
+   {
+    "name": "C076",
+    "kind": "integer"
+   },
+   {
+    "name": "C077",
+    "kind": "integer"
+   },
+   {
+    "name": "C078",
+    "kind": "integer"
+   },
+   {
+    "name": "C079",
+    "kind": "integer"
+   },
+   {
+    "name": "C080",
+    "kind": "integer"
+   },
+   {
+    "name": "C081",
+    "kind": "integer"
+   },
+   {
+    "name": "C082",
+    "kind": "integer"
+   },
+   {
+    "name": "C083",
+    "kind": "integer"
+   },
+   {
+    "name": "C084",
+    "kind": "integer"
+   },
+   {
+    "name": "C085",
+    "kind": "integer"
+   },
+   {
+    "name": "C086",
+    "kind": "integer"
+   },
+   {
+    "name": "C087",
+    "kind": "integer"
+   },
+   {
+    "name": "C088",
+    "kind": "integer"
+   },
+   {
+    "name": "C089",
+    "kind": "integer"
+   },
+   {
+    "name": "C090",
+    "kind": "integer"
+   },
+   {
+    "name": "C091",
+    "kind": "integer"
+   },
+   {
+    "name": "C092",
+    "kind": "integer"
+   },
+   {
+    "name": "C093",
+    "kind": "integer"
+   },
+   {
+    "name": "C094",
+    "kind": "integer"
+   },
+   {
+    "name": "C095",
+    "kind": "integer"
+   },
+   {
+    "name": "C096",
+    "kind": "integer"
+   },
+   {
+    "name": "C097",
+    "kind": "integer"
+   },
+   {
+    "name": "C098",
+    "kind": "integer"
+   },
+   {
+    "name": "C099",
+    "kind": "integer"
+   },
+   {
+    "name": "C100",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "A": 10,
+    "F001": 11,
+    "F002": 12,
+    "F003": 13,
+    "F004": 14,
+    "F005": 15,
+    "F006": 16,
+    "F007": 17,
+    "F008": 18,
+    "F009": 19,
+    "F010": 20,
+    "F011": 21,
+    "F012": 22,
+    "F013": 23,
+    "F014": 24,
+    "F015": 25,
+    "F016": 26,
+    "F017": 27,
+    "F018": 28,
+    "F019": 29,
+    "F020": 30,
+    "F021": 31,
+    "F022": 32,
+    "F023": 33,
+    "F024": 34,
+    "F025": 35,
+    "F026": 36,
+    "F027": 37,
+    "F028": 38,
+    "F029": 39,
+    "F030": 40,
+    "F031": 41,
+    "F032": 42,
+    "F033": 43,
+    "F034": 44,
+    "F035": 45,
+    "F036": 46,
+    "F037": 47,
+    "F038": 48,
+    "F039": 49,
+    "F040": 50,
+    "F041": 51,
+    "F042": 52,
+    "F043": 53,
+    "F044": 54,
+    "F045": 55,
+    "F046": 56,
+    "F047": 57,
+    "F048": 58,
+    "F049": 59,
+    "F050": 60,
+    "F051": 61,
+    "F052": 62,
+    "F053": 63,
+    "F054": 64,
+    "F055": 65,
+    "F056": 66,
+    "F057": 67,
+    "F058": 68,
+    "F059": 69,
+    "F060": 70,
+    "F061": 71,
+    "F062": 72,
+    "F063": 73,
+    "F064": 74,
+    "F065": 75,
+    "F066": 76,
+    "F067": 77,
+    "F068": 78,
+    "F069": 79,
+    "F070": 80,
+    "F071": 81,
+    "F072": 82,
+    "F073": 83,
+    "F074": 84,
+    "F075": 85,
+    "F076": 86,
+    "F077": 87,
+    "F078": 88,
+    "F079": 89,
+    "F080": 90,
+    "F081": 91,
+    "F082": 92,
+    "F083": 93,
+    "F084": 94,
+    "F085": 95,
+    "F086": 96,
+    "F087": 97,
+    "F088": 98,
+    "F089": 99,
+    "F090": 100,
+    "F091": 101,
+    "F092": 102,
+    "F093": 103,
+    "F094": 104,
+    "F095": 105,
+    "F096": 106,
+    "F097": 107,
+    "F098": 108,
+    "F099": 109,
+    "F100": 110,
+    "F101": 111,
+    "F102": 112,
+    "F103": 113,
+    "F104": 114,
+    "F105": 115,
+    "F106": 116,
+    "F107": 117,
+    "F108": 118,
+    "F109": 119,
+    "F110": 120,
+    "F111": 121,
+    "F112": 122,
+    "F113": 123,
+    "F114": 124,
+    "F115": 125,
+    "F116": 126,
+    "F117": 127,
+    "F118": 128,
+    "F119": 129,
+    "F120": 130,
+    "F121": 131,
+    "F122": 132,
+    "F123": 133,
+    "F124": 134,
+    "F125": 135,
+    "F126": 136,
+    "F127": 137,
+    "F128": 138,
+    "F129": 139,
+    "F130": 140,
+    "F131": 141,
+    "F132": 142,
+    "F133": 143,
+    "F134": 144,
+    "F135": 145,
+    "F136": 146,
+    "F137": 147,
+    "F138": 148,
+    "F139": 149,
+    "F140": 150,
+    "F141": 151,
+    "F142": 152,
+    "F143": 153,
+    "F144": 154,
+    "F145": 155,
+    "F146": 156,
+    "F147": 157,
+    "F148": 158,
+    "F149": 159,
+    "F150": 160,
+    "F151": 161,
+    "F152": 162,
+    "F153": 163,
+    "F154": 164,
+    "F155": 165,
+    "F156": 166,
+    "F157": 167,
+    "F158": 168,
+    "F159": 169,
+    "F160": 170,
+    "F161": 171,
+    "F162": 172,
+    "F163": 173,
+    "F164": 174,
+    "F165": 175,
+    "F166": 176,
+    "F167": 177,
+    "F168": 178,
+    "F169": 179,
+    "F170": 180,
+    "F171": 181,
+    "F172": 182,
+    "F173": 183,
+    "F174": 184,
+    "F175": 185,
+    "F176": 186,
+    "F177": 187,
+    "F178": 188,
+    "F179": 189,
+    "F180": 190,
+    "F181": 191,
+    "F182": 192,
+    "F183": 193,
+    "F184": 194,
+    "F185": 195,
+    "F186": 196,
+    "F187": 197,
+    "F188": 198,
+    "F189": 199,
+    "F190": 200,
+    "F191": 201,
+    "F192": 202,
+    "F193": 203,
+    "F194": 204,
+    "F195": 205,
+    "F196": 206,
+    "F197": 207,
+    "F198": 208,
+    "F199": 209,
+    "F200": 210,
+    "C001": 11,
+    "C002": 12,
+    "C003": 13,
+    "C004": 14,
+    "C005": 15,
+    "C006": 16,
+    "C007": 17,
+    "C008": 18,
+    "C009": 19,
+    "C010": 20,
+    "C011": 21,
+    "C012": 22,
+    "C013": 23,
+    "C014": 24,
+    "C015": 25,
+    "C016": 26,
+    "C017": 27,
+    "C018": 28,
+    "C019": 29,
+    "C020": 30,
+    "C021": 31,
+    "C022": 32,
+    "C023": 33,
+    "C024": 34,
+    "C025": 35,
+    "C026": 36,
+    "C027": 37,
+    "C028": 38,
+    "C029": 39,
+    "C030": 40,
+    "C031": 41,
+    "C032": 42,
+    "C033": 43,
+    "C034": 44,
+    "C035": 45,
+    "C036": 46,
+    "C037": 47,
+    "C038": 48,
+    "C039": 49,
+    "C040": 50,
+    "C041": 51,
+    "C042": 52,
+    "C043": 53,
+    "C044": 54,
+    "C045": 55,
+    "C046": 56,
+    "C047": 57,
+    "C048": 58,
+    "C049": 59,
+    "C050": 60,
+    "C051": 61,
+    "C052": 62,
+    "C053": 63,
+    "C054": 64,
+    "C055": 65,
+    "C056": 66,
+    "C057": 67,
+    "C058": 68,
+    "C059": 69,
+    "C060": 70,
+    "C061": 71,
+    "C062": 72,
+    "C063": 73,
+    "C064": 74,
+    "C065": 75,
+    "C066": 76,
+    "C067": 77,
+    "C068": 78,
+    "C069": 79,
+    "C070": 80,
+    "C071": 81,
+    "C072": 82,
+    "C073": 83,
+    "C074": 84,
+    "C075": 85,
+    "C076": 86,
+    "C077": 87,
+    "C078": 88,
+    "C079": 89,
+    "C080": 90,
+    "C081": 91,
+    "C082": 92,
+    "C083": 93,
+    "C084": 94,
+    "C085": 95,
+    "C086": 96,
+    "C087": 97,
+    "C088": 98,
+    "C089": 99,
+    "C090": 100,
+    "C091": 101,
+    "C092": 102,
+    "C093": 103,
+    "C094": 104,
+    "C095": 105,
+    "C096": 106,
+    "C097": 107,
+    "C098": 108,
+    "C099": 109,
+    "C100": 110
+   },
+   {
+    "ID": 2,
+    "A": 20,
+    "F001": 21,
+    "F002": 22,
+    "F003": 23,
+    "F004": 24,
+    "F005": 25,
+    "F006": 26,
+    "F007": 27,
+    "F008": 28,
+    "F009": 29,
+    "F010": 30,
+    "F011": 31,
+    "F012": 32,
+    "F013": 33,
+    "F014": 34,
+    "F015": 35,
+    "F016": 36,
+    "F017": 37,
+    "F018": 38,
+    "F019": 39,
+    "F020": 40,
+    "F021": 41,
+    "F022": 42,
+    "F023": 43,
+    "F024": 44,
+    "F025": 45,
+    "F026": 46,
+    "F027": 47,
+    "F028": 48,
+    "F029": 49,
+    "F030": 50,
+    "F031": 51,
+    "F032": 52,
+    "F033": 53,
+    "F034": 54,
+    "F035": 55,
+    "F036": 56,
+    "F037": 57,
+    "F038": 58,
+    "F039": 59,
+    "F040": 60,
+    "F041": 61,
+    "F042": 62,
+    "F043": 63,
+    "F044": 64,
+    "F045": 65,
+    "F046": 66,
+    "F047": 67,
+    "F048": 68,
+    "F049": 69,
+    "F050": 70,
+    "F051": 71,
+    "F052": 72,
+    "F053": 73,
+    "F054": 74,
+    "F055": 75,
+    "F056": 76,
+    "F057": 77,
+    "F058": 78,
+    "F059": 79,
+    "F060": 80,
+    "F061": 81,
+    "F062": 82,
+    "F063": 83,
+    "F064": 84,
+    "F065": 85,
+    "F066": 86,
+    "F067": 87,
+    "F068": 88,
+    "F069": 89,
+    "F070": 90,
+    "F071": 91,
+    "F072": 92,
+    "F073": 93,
+    "F074": 94,
+    "F075": 95,
+    "F076": 96,
+    "F077": 97,
+    "F078": 98,
+    "F079": 99,
+    "F080": 100,
+    "F081": 101,
+    "F082": 102,
+    "F083": 103,
+    "F084": 104,
+    "F085": 105,
+    "F086": 106,
+    "F087": 107,
+    "F088": 108,
+    "F089": 109,
+    "F090": 110,
+    "F091": 111,
+    "F092": 112,
+    "F093": 113,
+    "F094": 114,
+    "F095": 115,
+    "F096": 116,
+    "F097": 117,
+    "F098": 118,
+    "F099": 119,
+    "F100": 120,
+    "F101": 121,
+    "F102": 122,
+    "F103": 123,
+    "F104": 124,
+    "F105": 125,
+    "F106": 126,
+    "F107": 127,
+    "F108": 128,
+    "F109": 129,
+    "F110": 130,
+    "F111": 131,
+    "F112": 132,
+    "F113": 133,
+    "F114": 134,
+    "F115": 135,
+    "F116": 136,
+    "F117": 137,
+    "F118": 138,
+    "F119": 139,
+    "F120": 140,
+    "F121": 141,
+    "F122": 142,
+    "F123": 143,
+    "F124": 144,
+    "F125": 145,
+    "F126": 146,
+    "F127": 147,
+    "F128": 148,
+    "F129": 149,
+    "F130": 150,
+    "F131": 151,
+    "F132": 152,
+    "F133": 153,
+    "F134": 154,
+    "F135": 155,
+    "F136": 156,
+    "F137": 157,
+    "F138": 158,
+    "F139": 159,
+    "F140": 160,
+    "F141": 161,
+    "F142": 162,
+    "F143": 163,
+    "F144": 164,
+    "F145": 165,
+    "F146": 166,
+    "F147": 167,
+    "F148": 168,
+    "F149": 169,
+    "F150": 170,
+    "F151": 171,
+    "F152": 172,
+    "F153": 173,
+    "F154": 174,
+    "F155": 175,
+    "F156": 176,
+    "F157": 177,
+    "F158": 178,
+    "F159": 179,
+    "F160": 180,
+    "F161": 181,
+    "F162": 182,
+    "F163": 183,
+    "F164": 184,
+    "F165": 185,
+    "F166": 186,
+    "F167": 187,
+    "F168": 188,
+    "F169": 189,
+    "F170": 190,
+    "F171": 191,
+    "F172": 192,
+    "F173": 193,
+    "F174": 194,
+    "F175": 195,
+    "F176": 196,
+    "F177": 197,
+    "F178": 198,
+    "F179": 199,
+    "F180": 200,
+    "F181": 201,
+    "F182": 202,
+    "F183": 203,
+    "F184": 204,
+    "F185": 205,
+    "F186": 206,
+    "F187": 207,
+    "F188": 208,
+    "F189": 209,
+    "F190": 210,
+    "F191": 211,
+    "F192": 212,
+    "F193": 213,
+    "F194": 214,
+    "F195": 215,
+    "F196": 216,
+    "F197": 217,
+    "F198": 218,
+    "F199": 219,
+    "F200": 220,
+    "C001": 21,
+    "C002": 22,
+    "C003": 23,
+    "C004": 24,
+    "C005": 25,
+    "C006": 26,
+    "C007": 27,
+    "C008": 28,
+    "C009": 29,
+    "C010": 30,
+    "C011": 31,
+    "C012": 32,
+    "C013": 33,
+    "C014": 34,
+    "C015": 35,
+    "C016": 36,
+    "C017": 37,
+    "C018": 38,
+    "C019": 39,
+    "C020": 40,
+    "C021": 41,
+    "C022": 42,
+    "C023": 43,
+    "C024": 44,
+    "C025": 45,
+    "C026": 46,
+    "C027": 47,
+    "C028": 48,
+    "C029": 49,
+    "C030": 50,
+    "C031": 51,
+    "C032": 52,
+    "C033": 53,
+    "C034": 54,
+    "C035": 55,
+    "C036": 56,
+    "C037": 57,
+    "C038": 58,
+    "C039": 59,
+    "C040": 60,
+    "C041": 61,
+    "C042": 62,
+    "C043": 63,
+    "C044": 64,
+    "C045": 65,
+    "C046": 66,
+    "C047": 67,
+    "C048": 68,
+    "C049": 69,
+    "C050": 70,
+    "C051": 71,
+    "C052": 72,
+    "C053": 73,
+    "C054": 74,
+    "C055": 75,
+    "C056": 76,
+    "C057": 77,
+    "C058": 78,
+    "C059": 79,
+    "C060": 80,
+    "C061": 81,
+    "C062": 82,
+    "C063": 83,
+    "C064": 84,
+    "C065": 85,
+    "C066": 86,
+    "C067": 87,
+    "C068": 88,
+    "C069": 89,
+    "C070": 90,
+    "C071": 91,
+    "C072": 92,
+    "C073": 93,
+    "C074": 94,
+    "C075": 95,
+    "C076": 96,
+    "C077": 97,
+    "C078": 98,
+    "C079": 99,
+    "C080": 100,
+    "C081": 101,
+    "C082": 102,
+    "C083": 103,
+    "C084": 104,
+    "C085": 105,
+    "C086": 106,
+    "C087": 107,
+    "C088": 108,
+    "C089": 109,
+    "C090": 110,
+    "C091": 111,
+    "C092": 112,
+    "C093": 113,
+    "C094": 114,
+    "C095": 115,
+    "C096": 116,
+    "C097": 117,
+    "C098": 118,
+    "C099": 119,
+    "C100": 120
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "MS_FORMS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "LIVE",
+    "kind": "integer"
+   },
+   {
+    "name": "T10",
+    "kind": "number"
+   },
+   {
+    "name": "D2",
+    "kind": "number"
+   },
+   {
+    "name": "A20",
+    "kind": "number"
+   },
+   {
+    "name": "COUNTRY",
+    "kind": "string"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "LIVE": 1,
+    "T10": 200,
+    "D2": 20,
+    "A20": 200,
+    "COUNTRY": "ru"
+   },
+   {
+    "ID": 2,
+    "LIVE": 1,
+    "T10": 200,
+    "D2": 40,
+    "A20": 400,
+    "COUNTRY": null
+   },
+   {
+    "ID": 3,
+    "LIVE": 1,
+    "T10": 900,
+    "D2": 60,
+    "A20": 600,
+    "COUNTRY": null
+   },
+   {
+    "ID": 4,
+    "LIVE": 1,
+    "T10": 400,
+    "D2": 80,
+    "A20": 800,
+    "COUNTRY": "ru"
+   },
+   {
+    "ID": 5,
+    "LIVE": 1,
+    "T10": 1000,
+    "D2": 100,
+    "A20": 1000,
+    "COUNTRY": "us"
+   },
+   {
+    "ID": 6,
+    "LIVE": 1,
+    "T10": 600,
+    "D2": 120,
+    "A20": 1200,
+    "COUNTRY": "ru"
+   },
+   {
+    "ID": 1,
+    "LIVE": 0,
+    "T10": -10,
+    "D2": -2,
+    "A20": -20,
+    "COUNTRY": "zz"
+   }
+  ]
+ }
+]

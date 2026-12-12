@@ -435,7 +435,8 @@
   "status": "ok",
   "oracle": "manual",
   "tables": "xt",
-  "reason": "An expression on the left and a formula with an explicit inverse: the property has the formula type (B1).",
+  "reason": "An expression on the left and a formula with an explicit inverse: the property has the formula type (B1). The attached inverse contradicts the equation on purpose: price shows the inverse (10 * 2E), p1 is the cell price + 1 the slot stores (2E).",
+  "lying_fixture": "the attached inverse contradicts the binding equation: computing p1 from price would give 10 * 2E + 1",
   "columns": [
    {
     "name": "id",
@@ -456,27 +457,27 @@
   "rows": [
    [
     1,
-    41,
+    4,
     40
    ],
    [
     2,
-    61,
+    6,
     60
    ],
    [
     3,
-    81,
+    8,
     80
    ],
    [
     4,
-    101,
+    10,
     100
    ],
    [
     5,
-    121,
+    12,
     120
    ]
   ],

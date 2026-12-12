@@ -1,0 +1,57 @@
+{
+  "two_tables": {
+    "status": "ok",
+    "oracle": "manual",
+    "tables": "materializations_review4",
+    "reason": "Anonymous Unit totals use distinct populations. All non-null amounts sum to 10+20+30+40+50+70, paid amounts to 10+30+40.",
+    "columns": [
+      {
+        "name": "all",
+        "type": "Number",
+        "nullable": true
+      },
+      {
+        "name": "id",
+        "type": "Integer",
+        "nullable": false
+      },
+      {
+        "name": "paid",
+        "type": "Number",
+        "nullable": true
+      }
+    ],
+    "rows": [
+      {
+        "id": 1,
+        "all": 220,
+        "paid": 80
+      },
+      {
+        "id": 2,
+        "all": 220,
+        "paid": 80
+      },
+      {
+        "id": 3,
+        "all": 220,
+        "paid": 80
+      },
+      {
+        "id": 4,
+        "all": 220,
+        "paid": 80
+      }
+    ],
+    "metrics": {
+      "joins": 2,
+      "reads": {
+        "\"fixture\".\"R_USERS\"": 1,
+        "\"fixture\".\"R_TOTAL\"": 1,
+        "\"fixture\".\"R_TOTAL_P\"": 1
+      },
+      "aggregations": 0,
+      "grouping_sets": 0
+    }
+  }
+}

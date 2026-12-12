@@ -1843,15 +1843,14 @@ fn h_multiple_implementations_are_ambiguous_instead_of_ordered_fallback() {
     const TWO_FROM: &str =
         "Item: у множества несколько from; перечислите все его таблицы в одном from";
     let second = "local second=Item:materialized_as{database='main',table='other_items'}\nsecond.id=second.id;second.amount=second.amount\ndwh.OTHER=second\n";
+    // Two `from` of one set are ambiguous; two tables of one `from` storing
+    // the same property are two implementations of it (semantics §5.4.2).
     for (from, expected) in [
         (
             "Item:from{dwh.ITEMS}\nItem:from{dwh.OTHER}",
             vec![TWO_FROM, TWO_FROM],
         ),
-        (
-            "Item:from{dwh.ITEMS,dwh.OTHER}",
-            vec!["Item.amount: свойство хранится в нескольких таблицах (dwh.ITEMS, dwh.OTHER); оставьте его в одной"],
-        ),
+        ("Item:from{dwh.ITEMS,dwh.OTHER}", vec![]),
     ] {
         let source = format!("{BINDING_SCHEMA}dwh.ITEMS=source\n{second}{from}\nreturn Item");
         let model = Model::new(&[("demo/model.lua", &source)]);

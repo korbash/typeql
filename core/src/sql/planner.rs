@@ -26,6 +26,7 @@ mod scope;
 mod stages;
 mod stored;
 mod layout;
+mod materializations;
 mod values;
 
 use super::relation::{From, Query, Select};
@@ -144,38 +145,44 @@ fn compile_view(
     population_place: Option<&DisplayedPopulation>,
     diagnostic_path: Option<&str>,
 ) -> Result<CompiledQuery> {
-    let mut temporary = BTreeMap::new();
-    for (_, column) in columns {
-        if let Some((formula, value)) = column {
-            temporary.insert(
-                formula.id()?,
-                crate::storage::GraphCell::new(formula.clone(), value.clone()),
-            );
-        }
-    }
     let (formulas, display_error) = match formulas {
         Ok(formulas) => (formulas, None),
         Err(error) => (DisplayFormulas::default(), Some(error)),
-    };
-    // The readers' restrictions of stage inputs, found before any SQL
-    // (docs/sql-generation.md §7); their predicate cells join the overlay.
-    let mut evaluator = crate::module_graph::cell_evaluator()?;
-    // An unsupported optional proof can fall back to the full input. Keep
-    // resource, cancellation and engine failures visible to the request.
-    let mut reader_conditions = match conditions::collect(
-        store, &mut temporary, &mut evaluator, root, columns, &formulas,
-    ) {
-        Ok(restrictions) => restrictions,
-        Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => HashMap::new(),
-        Err(error) => return Err(error.into()),
     };
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
     // makes one more stage whole, so the retries are bounded.
     let view = View { root, columns, places, population_place, diagnostic_path };
+    let mut whole = HashSet::new();
     loop {
-        match plan(store, &temporary, &formulas, &reader_conditions, &view, display_error.clone()) {
-            Err(Failure::Uncovered(stage)) if reader_conditions.remove(&stage).is_some() => {
+        let mut temporary = BTreeMap::new();
+        for (_, column) in columns {
+            if let Some((formula, value)) = column {
+                temporary.insert(
+                    formula.id()?,
+                    crate::storage::GraphCell::new(formula.clone(), value.clone()),
+                );
+            }
+        }
+        let mut evaluator = crate::module_graph::cell_evaluator()?;
+        // The restricted source may have its own recovery. Removing that
+        // filter changes which record must supply the stage's operands.
+        // An unsupported optional proof can fall back to the full input. Keep
+        // resource, cancellation and engine failures visible to the request.
+        let (reader_conditions, demand) = match conditions::collect(
+            store, &mut temporary, &mut evaluator, root, columns, &formulas, &whole,
+        ) {
+            Ok(collected) => collected,
+            Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
+                crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
+                Default::default()
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let (forced, every) = crate::interrupt::choice_mode();
+        let decisions = materializations::decide_all(store, &demand, materializations::Mode { forced, every })?;
+        match plan(store, &temporary, &formulas, &reader_conditions, &decisions, &view, display_error.clone()) {
+            Err(Failure::Uncovered(stage)) if whole.insert(stage.clone()) => {
                 crate::interrupt::count_work(crate::interrupt::WorkKind::ReaderConditionMisses);
             }
             result => return result,
@@ -197,6 +204,7 @@ fn planner<'a>(
     temporary: &'a BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
     formulas: &'a DisplayFormulas,
     reader_conditions: &'a HashMap<scope::StageInput, conditions::Restricted>,
+    decisions: &'a materializations::Decisions,
     diagnostic_path: Option<&str>,
 ) -> Result<Planner<'a>> {
     Ok(Planner {
@@ -226,6 +234,7 @@ fn planner<'a>(
         role_ids: HashMap::new(),
         stages: Vec::new(),
         stage_indices: HashMap::new(),
+        served_stages: HashMap::new(),
         pending_images: HashMap::new(),
         group_key_reads: HashMap::new(),
         depths: HashMap::new(),
@@ -247,6 +256,12 @@ fn planner<'a>(
         metric_populations: HashMap::new(),
         metric_parts: Vec::new(),
         recovered: HashMap::new(),
+        decisions,
+        records: HashMap::new(),
+        materialization_misses: 0,
+        stored_recipes: HashMap::new(),
+        rows_records: HashMap::new(),
+        joined_reads: HashMap::new(),
         values: HashMap::new(),
         translation_keys: HashMap::new(),
         narrowed_inputs: HashMap::new(),
@@ -272,16 +287,21 @@ fn plan(
     temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
     formulas: &DisplayFormulas,
     reader_conditions: &HashMap<scope::StageInput, conditions::Restricted>,
+    decisions: &materializations::Decisions,
     view: &View<'_>,
     display_error: Option<crate::CoreError>,
 ) -> Result<CompiledQuery> {
     let View { root, columns, places, population_place, diagnostic_path } = *view;
-    let mut planner = planner(store, temporary, formulas, reader_conditions, diagnostic_path)?;
+    let mut planner = planner(store, temporary, formulas, reader_conditions, decisions, diagnostic_path)?;
     let (mut query, result_columns) = planner.display(root, columns, places, population_place, display_error)?;
     let ctes = planner.finish(&mut query)?;
     crate::interrupt::count_work_units(
         crate::interrupt::WorkKind::RestrictedStageInputs,
         planner.restricted_inputs,
+    );
+    crate::interrupt::count_work_units(
+        crate::interrupt::WorkKind::MaterializationMisses,
+        planner.materialization_misses,
     );
     use crate::{formula::ValueShape, model::FactDomain, semantic_plan::identity::BaseIdentity};
     let mut roles = super::relation::Roles::default();
@@ -314,6 +334,7 @@ fn plan(
         sql: super::relation::print_with_roles(&ctes, &query, &roles, &planner.layouts)?,
         parameters: std::mem::take(&mut planner.parameters),
         result_columns,
+        materializations: decisions.explained.clone(),
     })
 }
 
@@ -364,6 +385,9 @@ pub(super) struct Planner<'a> {
     /// columns; their CTEs are built when the query is finished.
     stages: Vec<stages::Stage>,
     stage_indices: HashMap<StageKey, usize>,
+    /// The stage read from the tables of a record, by the population key of
+    /// the record's set (an image, or `Unit`): one per record.
+    served_stages: HashMap<String, usize>,
     /// The filter predicate of each stage input restricted by its readers.
     reader_conditions: &'a HashMap<scope::StageInput, conditions::Restricted>,
     /// The premises of each enumerated population (by key), for the check
@@ -409,6 +433,20 @@ pub(super) struct Planner<'a> {
     /// The rows of each recovered population, interned by its key (their
     /// relation is read once per query).
     recovered: HashMap<String, RowsId>,
+    /// The decision of each record the demand pass saw read, and the forced
+    /// choice of a check run (`materializations`).
+    decisions: &'a materializations::Decisions,
+    /// Each record read by the query with its decision, by binding key.
+    records: HashMap<String, Arc<materializations::Record>>,
+    /// Properties read that the demand pass did not foresee.
+    materialization_misses: u64,
+    /// The recipes of each stored formula of each record (`materializations`).
+    stored_recipes: HashMap<(String, CellId), Arc<[(usize, CellId)]>>,
+    /// The recovered populations each rows hold, once per rows.
+    rows_records: HashMap<RowsId, Arc<[apply::RecoveredBinding]>>,
+    /// The reads of a recovery record joined by identity on rows, by the
+    /// rows and the binding of the read (`materializations::property_source`).
+    joined_reads: HashMap<RowsId, std::collections::BTreeSet<String>>,
     /// The rows of a lookup population keep a relation per part. Each
     /// relation supplies all the metrics read by that lookup path.
     metric_populations: HashMap<(String, Option<CellId>), Vec<usize>>,

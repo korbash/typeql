@@ -1,4 +1,5 @@
 {
+  "materializations/t_p_cube_untouched": ["cube.lua"],
   "product_display/correlated": ["product_display.lua"],
   "product_display/flat_id": ["display_id.lua"],
   "product_display/missing_id": ["product_display.lua"],

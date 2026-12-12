@@ -1,8 +1,8 @@
 //! Immutable semantic values. These data carry no external handles, SQL text,
 //! positions or declaration records. All CellId leaves must be formula inputs.
-use super::{Expr, Type, TypeId};
+use super::{source::{cell_source, ResolvedSource}, Expr, Type, TypeId};
 use crate::formula::ExpressionKind;
-use crate::storage::{CellFormula, CellId, CellInput};
+use crate::storage::{CellFormula, CellId, CellInput, GraphCell, ReadCells};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, crate::CoreError>;
@@ -327,6 +327,97 @@ pub(crate) fn population_key(
         .to_owned())
 }
 
+/// Follow only publications and unguarded reads on a set. A guarded
+/// application is a case expression. A relation reads a different fact.
+/// source_cell keeps branch-local narrowing out of both comparisons.
+fn metric_link(
+    cell: &GraphCell,
+    fetch: &mut dyn ReadCells,
+) -> Result<Option<(CellId, Option<ResolvedSource>)>> {
+    let Value::Metric(plan) = &cell.result.value else { return Ok(None) };
+    match &plan.expression {
+        Expr::Input(inner) => Ok(Some((*inner, None))),
+        Expr::Apply { function, receiver } => {
+            let set = fetch.source_cell(receiver)?;
+            if !matches!(set.result.value, Value::Set { .. }) {
+                return Ok(None);
+            }
+            Ok(cell_source(&set, fetch)?.map(|facts| (*function, Some(facts))))
+        }
+        Expr::Lookup { .. } | Expr::Node(_) => Ok(None),
+    }
+}
+
+/// A property can be read on a filter of its declaration population.
+/// This lookup does not prove that the two expressions are interchangeable.
+pub(crate) fn metric_behind(start: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+    let mut current = start;
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(current) {
+        crate::interrupt::check()?;
+        let cell = fetch.source_cell(&current)?;
+        let Some((inner, facts)) = metric_link(&cell, fetch)? else { break };
+        if let Some(facts) = facts {
+            let selected = fetch.source_cell(&inner)?;
+            if !matches!(selected.result.value, Value::Metric(_)) {
+                break;
+            }
+            let Some(target) = cell_source(&selected, fetch)? else { break };
+            if !facts.filters_from(&target)? {
+                break;
+            }
+        }
+        current = inner;
+    }
+    Ok(current)
+}
+
+/// Stored formula identity requires the exact population on both sides
+/// of each link. A publication restricted to Bot may be Null on User
+/// even if its body is total. No table or planning context enters the key.
+pub(crate) fn stored_key(start: CellId, fetch: &mut dyn ReadCells) -> Result<CellId> {
+    crate::interrupt::charge(0)?;
+    let mut current = start;
+    let mut cell = fetch.source_cell(&current)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut path = Vec::new();
+    let key = loop {
+        if let Some(key) = cell.stored_key.get() {
+            break *key;
+        }
+        crate::interrupt::check()?;
+        if !seen.insert(current) {
+            return Err(crate::CoreError::Internal("cycle in stored formula inputs".into()));
+        }
+        if !matches!(cell.result.value, Value::Metric(_)) {
+            return Ok(current);
+        }
+        path.push(cell.clone());
+        let Some((inner, facts)) = metric_link(&cell, fetch)? else { break current };
+        let Some(own) = cell_source(&cell, fetch)? else { break current };
+        if facts.is_some_and(|facts| facts.id() != own.id()) {
+            break current;
+        }
+        let next = fetch.source_cell(&inner)?;
+        if !matches!(next.result.value, Value::Metric(_)) {
+            break current;
+        }
+        let Some(target) = cell_source(&next, fetch)? else { break current };
+        if target.id() != own.id() {
+            break current;
+        }
+        current = inner;
+        cell = next;
+    };
+    // Only fully proved paths populate the slots. An overlay owns its
+    // synthetic cells, so their slots have the same lifetime as the overlay.
+    crate::interrupt::charge(0)?;
+    for cell in path {
+        let _ = cell.stored_key.set(key);
+    }
+    Ok(key)
+}
+
 pub(crate) fn population_of(value: Value) -> Option<Source> {
     match value {
         Value::Set {
@@ -399,6 +490,68 @@ mod tests {
             },
         }))
     }
+    #[test]
+    fn stored_formula_keys_require_exact_population_and_survive_interruption() -> Result<()> {
+        use crate::storage::{CellOverlay, Store};
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let id = CellId::fixture;
+        let store = Store::memory()?;
+        let domain = scalar_type("User");
+        let dtype = StaticType::Metric(MetricType {
+            domain: domain.clone(), result: scalar_type("Number"),
+        });
+        let mut cells = BTreeMap::new();
+        let base = Source::Nominal { domain: domain.clone() };
+        let filtered = Source::Filter {
+            input: Box::new(base.clone()), predicate: Expr::Input(id("predicate")), proof: None,
+        };
+        let mut insert = |name: &str, inputs: &[&str], value, dtype| -> Result<()> {
+            let formula = formula(name, inputs);
+            let result = Completed::new(value, dtype)?;
+            result.validate_inputs(&formula)?;
+            cells.insert(id(name), GraphCell::new(formula, result));
+            Ok(())
+        };
+        insert("body", &[], metric(base.clone(), Expr::unit()), dtype.clone())?;
+        insert("published", &["body"], metric(base.clone(), Expr::Input(id("body"))), dtype.clone())?;
+        insert("alias", &["published"], metric(base.clone(), Expr::Input(id("published"))), dtype.clone())?;
+        insert("bot", &["predicate"], Value::Set {
+            plan: SetPlan::Static(domain.clone()), source: Some(filtered.clone()),
+        }, StaticType::Set(domain.clone()))?;
+        insert("partial", &["predicate", "body"], metric(filtered.clone(), Expr::Input(id("body"))), dtype.clone())?;
+        insert("read", &["bot", "body"], metric(Source::Input(id("bot")), Expr::Apply {
+            function: id("body"), receiver: id("bot"),
+        }), dtype.clone())?;
+        insert("on_bot", &["bot", "partial"], metric(Source::Input(id("bot")), Expr::Apply {
+            function: id("partial"), receiver: id("bot"),
+        }), dtype.clone())?;
+        insert("relation", &["body", "published"], metric(base, Expr::Apply {
+            function: id("body"), receiver: id("published"),
+        }), dtype)?;
+        let mut fetch = CellOverlay { store: &store, local: &cells };
+        let key = |name: &str, fetch: &mut CellOverlay<'_>| stored_key(id(name), fetch);
+        let limited = crate::interrupt::with_test_plan_budget(1, || key("alias", &mut fetch));
+        assert!(matches!(limited, Err(crate::CoreError::Limit(_))));
+        for name in ["alias", "published", "body"] {
+            assert!(cells[&id(name)].stored_key.get().is_none());
+        }
+        assert_eq!(key("alias", &mut fetch)?, id("body"));
+        for name in ["alias", "published", "body"] {
+            assert_eq!(crate::interrupt::with_test_plan_budget(0, || key(name, &mut fetch))?, id("body"));
+        }
+        let flag = Arc::new(AtomicBool::new(true));
+        crate::interrupt::install(flag.clone());
+        let cancelled = key("alias", &mut fetch);
+        flag.store(false, Ordering::Release);
+        assert!(matches!(cancelled, Err(crate::CoreError::Limit(message)) if message == crate::interrupt::CANCELLED));
+        assert_eq!(key("partial", &mut fetch)?, id("partial"));
+        assert_eq!(key("on_bot", &mut fetch)?, id("partial"));
+        assert_eq!(key("read", &mut fetch)?, id("read"));
+        assert_eq!(metric_behind(id("read"), &mut fetch)?, id("body"));
+        assert_eq!(key("relation", &mut fetch)?, id("relation"));
+        Ok(())
+    }
+
     #[test]
     fn a_transitive_source_walk_keeps_only_direct_inputs_in_the_saved_descendant() {
         let domain = scalar_type("Item");

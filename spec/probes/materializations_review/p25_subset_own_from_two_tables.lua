@@ -1,0 +1,54 @@
+local n = tq.namespace("n")
+local w = tq.namespace("w")
+local O = tq.file_namespace("output")
+tq.use(n)
+n.User = tq.dimension()
+local User = n.User:with_namespace(n)
+User:declare("id", tq.Integer, {inverse = true})
+User:declare("country", tq.String | nil)
+local u = n.User:materialized_as{database = "fixture", table = "MR_USERS"}
+u.ID = User.id
+u.UID = tq.unused
+u.COUNTRY = User.country
+w.USERS = u
+User:from{w.USERS}
+local ka, kb = tq.value(tq.String, "a"), tq.value(tq.String, "b")
+n.Deal = tq.dimension()
+local Deal = n.Deal:with_namespace(n)
+Deal:declare("id", tq.Integer, {inverse = true})
+Deal:declare("kind", ka | kb)
+Deal:declare("amount", tq.Number)
+Deal:declare("note", tq.String | nil)
+local a = n.Deal:materialized_as{database = "fixture", table = "MR_DEALS"}
+a.ID = Deal.id
+a.KIND = Deal.kind
+a.AMOUNT = Deal.amount
+a.NOTE = Deal.note
+w.DEALS = a
+Deal:from{w.DEALS}
+n.Big = n.Deal:filter(Deal.amount:gt(25))
+local big = n.Big:with_namespace(n)
+local s = n.Big:materialized_as{database = "fixture", table = "MR_DEALS_BIG"}
+s.ID = Deal.id
+s.AMOUNT = Deal.amount
+s.NOTE = tq.unused
+s.TAG = tq.unused
+w.BIG_A = s
+local t = n.Big:materialized_as{database = "fixture", table = "MR_DEALS_BIG"}
+t.ID = Deal.id
+t.AMOUNT = tq.unused
+t.NOTE = Deal.note
+t.TAG = tq.unused
+w.BIG_B = t
+local k = n.Big:materialized_as{database = "fixture", table = "MR_DEALS_BIG"}
+k.ID = Deal.id
+k.AMOUNT = tq.unused
+k.NOTE = tq.unused
+k.TAG = tq.unused
+w.BIG_C = k
+n.Big:with_namespace(n:only{"id", "amount", "note"}):from{w.BIG_A, w.BIG_B, w.BIG_C}
+local o = n.Big:with_namespace(O)
+o.id = Deal.id
+o.amount = Deal.amount
+o.note = Deal.note
+return o

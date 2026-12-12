@@ -90,6 +90,7 @@ impl Work {
             let cell = wave.current(&cell).clone();
             if self.pending.insert(cell.clone()) {
                 crate::interrupt::count_work(crate::interrupt::WorkKind::CellWaveVisits);
+                crate::interrupt::observe_cells(|trace| trace.touch(cell));
                 for user in store.cell_users(&cell)? {
                     match user {
                         User::Cell(child) => {

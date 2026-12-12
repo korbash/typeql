@@ -208,6 +208,58 @@ pub struct CompiledQuery {
     pub sql: String,
     pub parameters: Vec<Parameter>,
     pub result_columns: Vec<ResultColumn>,
+    /// The choice of tables of every recovery record the query reads that
+    /// has alternatives (docs/sql-generation.md §7 p. 0).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materializations: Vec<MaterializationChoice>,
+}
+
+/// Why a query reads these tables of one set (semantics §5.4.2): what it
+/// reads on the set's facts, the chosen tables and the sets of tables
+/// considered and rejected.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct MaterializationChoice {
+    /// The set the record recovers.
+    pub set: String,
+    /// The properties the query reads on the facts of the set.
+    pub demand: Vec<String>,
+    /// The chosen tables, by `namespace.name`.
+    pub tables: Vec<String>,
+    /// The table that enumerates the facts.
+    pub enumerator: String,
+    /// The table each demanded property is read from.
+    pub sources: std::collections::BTreeMap<String, String>,
+    /// The number of covering sets of tables minimal by inclusion: the
+    /// alternatives a forced choice cycles through.
+    pub alternatives: usize,
+    /// Whether the choice was forced (a check of row independence).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
+    /// Whether the search ran out of steps before a covering set: the
+    /// choice is a greedy cover without redundant tables, not proven least.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approximate: bool,
+    pub rejected: Vec<RejectedTables>,
+    /// The stages of aggregates over the same input and key as the set (an
+    /// image) whose rows are read from its tables instead of grouping the
+    /// input (semantics §5.4.2, item 4): their measures and whether this
+    /// choice reads them (`table`) or, forced, builds them (`input`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageChoice>,
+}
+
+/// A stage of aggregates a record of its image can serve.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct StageChoice {
+    pub measures: Vec<String>,
+    pub source: String,
+}
+
+/// A considered set of tables and why it lost.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct RejectedTables {
+    pub tables: Vec<String>,
+    pub reason: String,
 }
 
 /// The output schema after all display conversions and set operations.

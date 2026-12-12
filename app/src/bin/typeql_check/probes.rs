@@ -279,6 +279,8 @@ fn observe(
     timing: &mut Timing,
     count_growth_nodes: bool,
     count_growth_work: bool,
+    forced_choice: Option<usize>,
+    every_choice: bool,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let setup = Instant::now();
     let project = scratch.join(case.id().replace('/', "-"));
@@ -318,7 +320,11 @@ fn observe(
     )?;
     let workspace = Workspace::load(&project)?;
     timing.setup = setup.elapsed();
-    let work = WorkCounters::default();
+    let work = match forced_choice {
+        Some(k) => WorkCounters::forcing_choice(k),
+        None if every_choice => WorkCounters::listing_choices(),
+        None => WorkCounters::default(),
+    };
     let _scope = work.enter();
     let ProjectProbe {
         diagnostics,
@@ -368,8 +374,8 @@ fn observe(
         return Ok(observed);
     };
     let inspect_sql = Instant::now();
-    if let Some(directory) = std::env::var_os("TYPEQL_PROBE_SQL_DIR") {
-        // Inspection aid: keep the generated Snowflake SQL of each probe.
+    if let Some(directory) = std::env::var_os("TYPEQL_PROBE_SQL_DIR").filter(|_| !every_choice) {
+        // Keep the ordinary Snowflake SQL even when forcing alternatives.
         let path = Path::new(&directory).join(format!("{}.sql", case.id().replace('/', "-")));
         fs::write(path, &compiled.sql)?;
     }
@@ -394,6 +400,11 @@ fn observe(
     observed["metrics"]["unread_cte_columns"] = json!(work.count(WorkKind::UnreadCteColumns));
     observed["metrics"]["reader_condition_misses"] = json!(work.count(WorkKind::ReaderConditionMisses));
     observed["metrics"]["restricted_stage_inputs"] = json!(work.count(WorkKind::RestrictedStageInputs));
+    observed["metrics"]["materialization_misses"] = json!(work.count(WorkKind::MaterializationMisses));
+    if !compiled.materializations.is_empty() {
+        // The choice of tables of each set with alternatives (semantics §5.4.2).
+        observed["materializations"] = serde_json::to_value(&compiled.materializations)?;
+    }
     timing.inspect_sql = inspect_sql.elapsed();
     if case.expected["status"] == "plan_only" {
         observed["status"] = json!("plan_only");
@@ -683,24 +694,38 @@ fn check_syntax(corpus: &Path, sdk: &Path, cases: &[Case]) -> Result<(), String>
     Ok(())
 }
 
+const USAGE: &str = "usage: typeql-check --probes SDK [--gate] [--observe] [--all-choices] [FILTER]";
+
+/// The check of row independence forces at most this many choices of
+/// tables per probe.
+const MOST_FORCED_CHOICES: usize = 8;
+
+fn forced_choices(counts: impl Iterator<Item = u64>) -> impl ExactSizeIterator<Item = usize> {
+    let total = counts.filter(|&n| n > 0)
+        .fold(1u128, |product, n| product.saturating_mul(u128::from(n)));
+    let last = (total - 1).min(usize::MAX as u128);
+    let runs = if total > 1 { total.min(MOST_FORCED_CHOICES as u128) as usize } else { 0 };
+    // Include both ends. One covering set can occupy the entire prefix
+    // with variants of its stored formulas, as in g_diamond_20.
+    (0..runs).map(move |i| (i as u128 * last / (runs - 1) as u128) as usize)
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
-    let root = args
-        .first()
-        .ok_or("usage: typeql-check --probes SDK [--gate] [--observe] [FILTER]")?;
+    let root = args.first().ok_or(USAGE)?;
     let sdk = Path::new(root)
         .canonicalize()
         .map_err(|error| error.to_string())?;
     let mut observe_only = false;
     let mut gate = false;
+    let mut all_choices = false;
     let mut filter = None;
     for arg in &args[1..] {
         match arg.as_str() {
             "--observe" if !observe_only => observe_only = true,
             "--gate" if !gate => gate = true,
+            "--all-choices" if !all_choices => all_choices = true,
             name if !name.starts_with('-') && filter.is_none() => filter = Some(name),
-            _ => {
-                return Err("usage: typeql-check --probes SDK [--gate] [--observe] [FILTER]".into())
-            }
+            _ => return Err(USAGE.into()),
         }
     }
     let filter = filter.unwrap_or_default();
@@ -789,30 +814,68 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let Some(case) = cases.get(index) else { break };
                     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((case.id(), Instant::now()));
                     let mut timing = Timing::default();
-                    let actual = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                        || {
+                    let run = |timing: &mut Timing, forced: Option<usize>, list: bool| {
+                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             observe(
                                 case,
                                 &corpus,
                                 &sdk,
                                 &scratch,
                                 &shared,
-                                &mut timing,
+                                timing,
                                 node_cases.contains(case.id().as_str()),
                                 observe_only || work_cases.contains(case.id().as_str()),
+                                forced,
+                                list,
                             )
-                        },
-                    )) {
-                        Ok(Ok(actual)) => actual,
-                        Ok(Err(error)) => {
-                            json!({"status":"runner_error","error":error.to_string()})
-                        }
-                        Err(panic) => {
-                            json!({"status":"runner_error","error":panic.downcast_ref::<String>()
-                        .map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied())
-                        .unwrap_or("probe panicked")})
+                        })) {
+                            Ok(Ok(actual)) => actual,
+                            Ok(Err(error)) => {
+                                json!({"status":"runner_error","error":error.to_string()})
+                            }
+                            Err(panic) => {
+                                json!({"status":"runner_error","error":panic.downcast_ref::<String>()
+                            .map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied())
+                            .unwrap_or("probe panicked")})
+                            }
                         }
                     };
+                    let mut actual = run(&mut timing, None, false);
+                    // The planner maps each index to a combination of covering
+                    // sets. Check its rows against the manifest and retain the
+                    // default plan's metrics. Fixtures that deliberately break
+                    // their declarations cannot promise the same rows.
+                    if all_choices
+                        && case.expected["status"] == "ok"
+                        && case.expected.get("known_debt").is_none()
+                        && case.expected.get("lying_fixture").is_none()
+                        && actual.get("materializations").is_some()
+                    {
+                        // Listing all covers does more search than an ordinary
+                        // plan. Keep it out of observations and growth checks.
+                        let listed = run(&mut Timing::default(), None, true);
+                        let mut forced_failures = Vec::new();
+                        if let Err(error) = compare_result(&case.expected, &listed) {
+                            forced_failures.push(format!("listing choices: {error}"));
+                        }
+                        let alternatives = listed["materializations"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|choice| choice["alternatives"].as_u64());
+                        let choices = forced_choices(alternatives);
+                        let runs = choices.len();
+                        for k in choices {
+                            let forced = run(&mut Timing::default(), Some(k), true);
+                            if let Err(error) = compare_result(&case.expected, &forced) {
+                                forced_failures.push(format!("forced choice {k}: {error}"));
+                            }
+                        }
+                        actual["forced_choices"] = json!(runs);
+                        if !forced_failures.is_empty() {
+                            actual["forced_choice_failures"] = json!(forced_failures);
+                        }
+                    }
                     // Inspection aid: TYPEQL_PROBE_PRINT also prints observations of a checked run.
                     if observe_only || std::env::var_os("TYPEQL_PROBE_PRINT").is_some() {
                         println!("{}", json!({"case":case.id(),"actual":actual,"parser_runs":timing.parser_runs}));
@@ -840,6 +903,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let case = &cases[*index];
         let id = case.id();
         if !observe_only {
+            for failure in actual["forced_choice_failures"].as_array().into_iter().flatten() {
+                failures += 1;
+                eprintln!("{id}: {}", failure.as_str().unwrap_or_default());
+            }
             if actual["metrics"]["row_deduplication"].as_u64().unwrap_or(0) > 0 {
                 failures += 1;
                 eprintln!("{id}: row-level DISTINCT or UNION without ALL");
@@ -1207,8 +1274,15 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
             ));
         }
     }
-    // A read of a restricted stage that the pass did not foresee is planned
-    // again with the stage whole: rows stay right, the drift must be seen.
+    // Both fallbacks can return the correct rows. Track missing demand
+    // independently of the result for stored properties and restricted stages.
+    let choice_misses = expected.get("materialization_misses").cloned().unwrap_or(json!(0));
+    if actual.get("materialization_misses").is_some_and(|count| *count != choice_misses) {
+        differences.push(format!(
+            "materialization_misses expected {choice_misses}, got {}",
+            actual["materialization_misses"]
+        ));
+    }
     let misses = expected.get("reader_condition_misses").cloned().unwrap_or(json!(0));
     if actual.get("reader_condition_misses").is_some_and(|count| *count != misses) {
         differences.push(format!(
@@ -1252,6 +1326,36 @@ fn compare_metrics(case: &Value, actual: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forced_choices_reach_inputs_after_eight_stored_variants() {
+        let sample = |counts: &[u64]| forced_choices(counts.iter().copied()).collect::<Vec<_>>();
+        assert!(sample(&[0, 1]).is_empty());
+        assert_eq!(sample(&[2, 4]), (0..8).collect::<Vec<_>>());
+        assert_eq!(sample(&[9]), [0, 1, 2, 3, 4, 5, 6, 8]); // B_INPUTS at 8
+        assert_eq!(sample(&[3, 5]), [0, 2, 4, 6, 8, 10, 12, 14]);
+        let huge = sample(&[u64::MAX; 3]);
+        assert_eq!(huge[7], usize::MAX);
+        assert!(huge.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn observed_growth_requires_all_samples_and_cannot_override_a_limit() {
+        let mut rule = json!({"g": {
+            "metric": "work", "models": [[10,"a"],[25,"b"],[50,"c"]], "observe_only": true
+        }});
+        let counts = [1, 2, 8].map(|work| json!({"metrics": {"work": work}}));
+        let mut observations = ["a", "b", "c"].into_iter()
+            .zip(counts.iter())
+            .map(|(id, v)| (id.to_owned(), (v, false)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(check_growth(&rule, &observations, ""), Ok(0));
+        rule["g"]["limit"] = json!({"fixed": 1, "per_step": 1});
+        assert!(check_growth(&rule, &observations, "").is_err());
+        rule["g"].as_object_mut().unwrap().remove("limit");
+        observations.remove("b");
+        assert!(check_growth(&rule, &observations, "").is_err());
+    }
 
     #[test]
     fn growth_checks_every_doubling() {
@@ -1594,8 +1698,10 @@ fn check_growth(
             continue;
         }
         let doubling = rule.get("max_per_doubling");
-        if doubling.is_some()
-            && ["per_output", "limit", "nonlinear_debt"].iter().any(|key| rule.get(*key).is_some())
+        let observe_only = rule["observe_only"] == true;
+        let other_rule = ["per_output", "limit", "nonlinear_debt"].iter()
+            .any(|key| rule.get(*key).is_some());
+        if (observe_only && doubling.is_some()) || ((doubling.is_some() || observe_only) && other_rule)
         {
             return Err(format!("{name}: conflicting growth rules"));
         }
@@ -1674,6 +1780,12 @@ fn check_growth(
             return Err(format!(
                 "{name}: need at least three increasing family sizes"
             ));
+        }
+        // Keep irregular sample sizes in the gate and require the metric
+        // at every size, without fitting a step ceiling to the observations.
+        if observe_only {
+            eprintln!("{name}: {metric} {samples:?}");
+            continue;
         }
         if let Some(factor) = doubling {
             let factor = factor.as_i64().filter(|&n| n > 0)

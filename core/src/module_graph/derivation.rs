@@ -6,22 +6,29 @@ use super::*;
 use crate::lua_boundary::ScalarSyntax;
 use crate::recoverability::{term, Deriver, StoredColumn};
 use crate::semantic_plan::values::StaticType;
-use crate::storage::bindings::{columns, Contract, FieldDerivation, RecoveryDiscriminator};
+use crate::storage::bindings::{columns, Contract, FieldDerivation, ReadKind, RecoveryDiscriminator};
 use crate::storage::cell_operation::{Datum, Member};
 use crate::storage::CellInput;
 use crate::storage::ReadCells;
 
 pub(super) struct Derived {
-    /// The read of the selected table that represents the target.
-    pub population: CellId,
-    /// The promised properties read with the population, in view order,
-    /// with their implementation cells.
-    pub fields: Vec<(FieldDerivation, CellId)>,
-    /// Other tables of the set joined by identity, each with the identity
-    /// and the properties it alone stores.
-    pub joins: Vec<DerivedJoin>,
+    /// The identifying fields every read of the record stores.
+    pub identity: Vec<String>,
+    /// Every read of the record in `namespace.name` order, each with the
+    /// recipes it gives; no read is chosen (semantics §5.4.2).
+    pub reads: Vec<DerivedRead>,
     pub parts: Vec<DerivedPart>,
     pub discriminator: Option<RecoveryDiscriminator>,
+}
+
+/// The identifying fields of a recovery (semantics §5.4, §5.4.2).
+pub(super) enum Identifying {
+    /// Every one of these: the projections of a fact value, a fixed
+    /// identity, or none for a single-fact set.
+    All(Vec<String>),
+    /// The first of these total injective metrics, ranked by cell, that
+    /// every table of the record stores: the tables join by it.
+    OneOf(Vec<String>),
 }
 
 pub(super) struct DerivedPart {
@@ -31,23 +38,16 @@ pub(super) struct DerivedPart {
     pub bound: Option<crate::semantic_plan::Type>,
 }
 
-/// A table of the set joined by identity (reverse-sources.md «Несколько
-/// таблиц одного множества»).
-pub(super) struct DerivedJoin {
+/// One read of the record (reverse-sources.md «Несколько таблиц одного
+/// множества»): a table, or the union of the parts of a partition, with
+/// the identity and every promised property it recovers on the whole set,
+/// in view order, with their implementation cells.
+pub(super) struct DerivedRead {
     pub source: String,
     pub binding: String,
-    pub inner: bool,
+    pub kind: ReadKind,
     pub population: CellId,
     pub fields: Vec<(FieldDerivation, CellId)>,
-}
-
-impl Derived {
-    /// Every derived property with its implementation, wherever it is read.
-    pub fn all_fields(&self) -> impl Iterator<Item = &(FieldDerivation, CellId)> {
-        self.fields
-            .iter()
-            .chain(self.joins.iter().flat_map(|join| join.fields.iter()))
-    }
 }
 
 /// `Base.metric` for a declared metric, the presentation for a dimension.
@@ -128,8 +128,8 @@ impl Graph {
     /// Derives every promised property of `target` from the tables of its
     /// `from` (`sources`: `namespace.name` to binding key). Errors name the
     /// property and the missing premise; they are reported together.
-    /// `identity` names the identifying fields: every table of the set
-    /// stores them.
+    /// `identity` names the identifying fields; the record keeps the ones
+    /// every table of the set stores (semantics §5.4.2).
     ///
     /// `from` lists only tables of the target or of its parts. Tables of the
     /// whole target are joined by identity; a table of a filtered part is
@@ -140,7 +140,7 @@ impl Graph {
         &self,
         target: &CellId,
         target_fields: &[(String, CellId)],
-        identity: &[String],
+        identity: &Identifying,
         sources: &BTreeMap<String, String>,
     ) -> Result<Derived> {
         let store = &crate::context::current().store;
@@ -207,6 +207,16 @@ impl Graph {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // A record assembled from parts holds no other table yet (semantics
+        // §5.4.2, item 2): an optional table beside a partition is an error.
+        if whole.is_empty() && !optional.is_empty() && !parts.is_empty() {
+            return Err(format!(
+                "{target_name}: таблица optional ({}) рядом с разбиением на части ({}); запись из частей других таблиц не содержит, нужна таблица, хранящая всё {target_name}",
+                names(&optional),
+                names(&parts)
+            )
+            .into());
+        }
         // An optional table does not list the facts: some table must.
         if whole.is_empty() && !optional.is_empty() {
             return Err(format!(
@@ -501,10 +511,20 @@ impl Graph {
             })?;
             fields.push((explanation, implementation));
         }
+        // Every part recovers every promised property, each candidate too.
+        let identity = match identity {
+            Identifying::All(fields) => fields.clone(),
+            Identifying::OneOf(candidates) => candidates.iter().take(1).cloned().collect(),
+        };
         Ok(Derived {
-            population,
-            fields,
-            joins: vec![],
+            identity,
+            reads: vec![DerivedRead {
+                source: names(&parts),
+                binding: String::new(),
+                kind: ReadKind::Partition,
+                population,
+                fields,
+            }],
             discriminator,
             parts: parts
                 .into_iter()
@@ -525,10 +545,13 @@ impl Graph {
         })
     }
 
-    /// Tables of the whole target joined by identity, and tables of its
-    /// filtered parts joined on the left. Every table stores the identity;
-    /// any other property is stored by exactly one table. Outside a part
-    /// the value of its property must follow from the part's filter.
+    /// Tables of the whole target, of its filtered parts and optional
+    /// tables: every one is a read of the record, in `namespace.name` order,
+    /// joined by identity when the query reads it. Every table stores the
+    /// identity. Each table that recovers a property on the whole target is
+    /// a recipe of it (semantics §5.4.2); a table of a part is one only when
+    /// the property's value outside the part follows from its filter. A
+    /// property without a recipe is an error.
     #[allow(clippy::too_many_arguments)]
     fn derive_joined(
         &self,
@@ -536,155 +559,203 @@ impl Graph {
         target_domain: &crate::semantic_plan::domains::Domain,
         target_fields: &[(String, CellId)],
         promised: &[PromisedProperty],
-        identity: &[String],
+        identifying: &Identifying,
         whole: Vec<Part>,
         parts: Vec<Part>,
         optional: Vec<Part>,
     ) -> Result<Derived> {
-        let tables = whole.iter().chain(&parts).chain(&optional).collect::<Vec<_>>();
-        // A part table (D:filter) has no row outside its subset: its slots are
-        // read where its row is present. An optional table has a row of NULL
-        // columns where it is absent: its equations hold on it, no guard.
-        let part_range = whole.len()..whole.len() + parts.len();
-        let single = tables.len() == 1;
+        let mut tables = whole
+            .into_iter()
+            .map(|part| (ReadKind::Whole, part))
+            .chain(parts.into_iter().map(|part| (ReadKind::Part, part)))
+            .chain(optional.into_iter().map(|part| (ReadKind::Optional, part)))
+            .collect::<Vec<_>>();
+        tables.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
+        // A part table (D:filter) has no row outside its subset: its slots
+        // are read where its row is present, which its stored identity
+        // witnesses. An optional table has a row of NULL columns where it is
+        // absent: its equations hold on it, no guard.
         let mut derived = Vec::new();
-        for (index, table) in tables.iter().enumerate() {
-            // A table of a part is joined on the left: its row may be absent.
-            derived.push(self.derive_part(target_name, promised, table, part_range.contains(&index).then_some(identity))?);
+        for (kind, table) in &tables {
+            derived.push(match kind {
+                ReadKind::Part => None,
+                _ => Some(self.derive_part(target_name, promised, table, None)?),
+            });
         }
-        if single {
+        let stores = |derived: &PartDerived, name: &str| {
+            target_fields
+                .iter()
+                .position(|(field, _)| field == name)
+                .is_some_and(|index| derived.fields[index].is_ok())
+        };
+        // The identity: the first candidate every table stores (semantics
+        // §5.4.2); a part is derived with the guard of that identity.
+        let candidates = match identifying {
+            Identifying::All(fields) => vec![fields.clone()],
+            Identifying::OneOf(candidates) => candidates.iter().map(|name| vec![name.clone()]).collect(),
+        };
+        let mut chosen = None;
+        for identity in &candidates {
+            let unguarded = tables.iter().zip(&derived).all(|(_, derived)| {
+                derived
+                    .as_ref()
+                    .is_none_or(|derived| identity.iter().all(|name| stores(derived, name)))
+            });
+            if !unguarded {
+                continue;
+            }
+            let mut guarded = Vec::new();
+            for ((kind, table), derived) in tables.iter().zip(&derived) {
+                guarded.push(match (kind, derived) {
+                    (ReadKind::Part, _) => {
+                        let part = self.derive_part(target_name, promised, table, Some(identity))?;
+                        if !identity.iter().all(|name| stores(&part, name)) {
+                            break;
+                        }
+                        Some(part)
+                    }
+                    _ => None,
+                });
+            }
+            if guarded.len() == tables.len() {
+                chosen = Some((identity.clone(), guarded));
+                break;
+            }
+        }
+        // Without a common identity the derivation below names a table
+        // that does not store the best candidate.
+        let (identity, guarded) = match chosen {
+            Some(chosen) => chosen,
+            None => {
+                let identity = candidates.first().cloned().unwrap_or_default();
+                let mut guarded = Vec::new();
+                for (kind, table) in &tables {
+                    guarded.push(match kind {
+                        ReadKind::Part => {
+                            Some(self.derive_part(target_name, promised, table, Some(&identity))?)
+                        }
+                        _ => None,
+                    });
+                }
+                (identity, guarded)
+            }
+        };
+        let mut derived = derived
+            .into_iter()
+            .zip(guarded)
+            .map(|(derived, guarded)| derived.or(guarded).expect("every table derived"))
+            .collect::<Vec<_>>();
+        let identity = identity.as_slice();
+        if let [(kind, table)] = tables.as_slice() {
             let (population, fields) = derived.pop().expect("one table").complete()?;
             return Ok(Derived {
-                population,
-                fields,
-                joins: vec![],
+                identity: identity.to_vec(),
+                reads: vec![DerivedRead {
+                    source: table.name.clone(),
+                    binding: table.binding.clone(),
+                    kind: *kind,
+                    population,
+                    fields,
+                }],
                 parts: vec![],
                 discriminator: None,
             });
         }
         let mut errors = Vec::new();
-        // The table that stores each property.
-        let mut holder = vec![0usize; target_fields.len()];
+        // Whether table `t` is a recipe of property `i`.
+        let mut recipe = vec![vec![false; target_fields.len()]; tables.len()];
         for (index, (name, cell)) in target_fields.iter().enumerate() {
             let subject = format!("{target_name}.{name}");
-            let found = derived
-                .iter()
-                .enumerate()
-                .filter(|(_, part)| part.fields[index].is_ok())
-                .map(|(table, _)| table)
-                .collect::<Vec<_>>();
             if identity.contains(name) {
-                for (table, part) in tables.iter().zip(&derived) {
-                    if part.fields[index].is_err() {
+                for (table, ((_, part), derived)) in tables.iter().zip(&derived).enumerate() {
+                    if derived.fields[index].is_err() {
                         errors.push(format!(
                             "{subject}: таблица {} не хранит идентичность {target_name}",
-                            table.name
+                            part.name
                         ));
                     }
+                    recipe[table][index] = true;
                 }
                 continue;
             }
-            match found.as_slice() {
-                [] => {
-                    let mut causes = Vec::new();
-                    for part in &derived {
-                        if let Err(error) = &part.fields[index] {
-                            if !causes.contains(error) {
-                                causes.push(error.clone());
-                            }
-                        }
-                    }
-                    if causes.len() > 1 {
-                        let generic = format!("{subject}: {NO_COLUMN}");
-                        causes.retain(|cause| *cause != generic);
-                    }
-                    errors.extend(causes);
+            let mut uncovered = Vec::new();
+            for (table, ((kind, part), derived)) in tables.iter().zip(&derived).enumerate() {
+                if derived.fields[index].is_err() {
+                    continue;
                 }
-                [table] => {
-                    let table = *table;
-                    holder[index] = table;
-                    if part_range.contains(&table) {
-                        let part = tables[table];
-                        if !self.null_outside(target_domain, part, cell)? {
-                            let condition = self.part_condition(part)?;
-                            errors.push(format!(
-                                "{subject}: таблица {} хранит только факты {target_name}, где {condition}; для остальных фактов значение не следует из фильтра",
-                                part.name
-                            ));
-                        }
-                    }
+                if *kind == ReadKind::Part && !self.null_outside(target_domain, part, cell)? {
+                    uncovered.push(part);
+                    continue;
                 }
-                many => {
-                    let mut labels = many
-                        .iter()
-                        .map(|table| tables[*table].name.as_str())
-                        .collect::<Vec<_>>();
-                    labels.sort();
+                recipe[table][index] = true;
+            }
+            if recipe.iter().any(|table| table[index]) {
+                continue;
+            }
+            if !uncovered.is_empty() {
+                for part in uncovered {
+                    let condition = self.part_condition(part)?;
                     errors.push(format!(
-                        "{subject}: свойство хранится в нескольких таблицах ({}); оставьте его в одной",
-                        labels.join(", ")
+                        "{subject}: таблица {} хранит только факты {target_name}, где {condition}; для остальных фактов значение не следует из фильтра",
+                        part.name
                     ));
                 }
+                continue;
             }
+            let mut causes = Vec::new();
+            for part in &derived {
+                if let Err(error) = &part.fields[index] {
+                    if !causes.contains(error) {
+                        causes.push(error.clone());
+                    }
+                }
+            }
+            if causes.len() > 1 {
+                let generic = format!("{subject}: {NO_COLUMN}");
+                causes.retain(|cause| *cause != generic);
+            }
+            errors.extend(causes);
         }
         if !errors.is_empty() {
             return Err(errors.join("\n").into());
         }
-        let primary = tables[0].name.clone();
-        let mut assembled: Vec<(CellId, Vec<(FieldDerivation, CellId)>)> = Vec::new();
-        for (table, part) in derived.into_iter().enumerate() {
+        let mut reads = Vec::new();
+        for (table, ((kind, part), derived)) in tables.into_iter().zip(derived).enumerate() {
             let mut fields = Vec::new();
-            for (index, field) in part.fields.into_iter().enumerate() {
-                let (name, _) = &target_fields[index];
-                if !(identity.contains(name) || holder[index] == table) {
+            for (index, field) in derived.fields.into_iter().enumerate() {
+                if !recipe[table][index] {
                     continue;
                 }
                 let (mut field, implementation) = field.map_err(CoreError::from)?;
-                if table > 0 && !identity.contains(name) {
-                    field.premises.push(if table < whole.len() {
-                        format!(
-                            "{}: соединение с {primary} по идентичности {target_name}",
-                            tables[table].name
-                        )
-                    } else if !part_range.contains(&table) {
-                        format!(
+                if !identity.contains(&target_fields[index].0) {
+                    field.premises.push(match kind {
+                        ReadKind::Whole => format!(
+                            "{}: таблица всего {target_name}; соединение по идентичности, когда факты перечисляет другая таблица",
+                            part.name
+                        ),
+                        ReadKind::Optional => format!(
                             "{}: левое соединение; строки может не быть (optional), её колонки — NULL",
-                            tables[table].name
-                        )
-                    } else {
-                        format!(
+                            part.name
+                        ),
+                        _ => format!(
                             "{}: левое соединение; вне части {} = null по фильтру",
-                            tables[table].name, field.subject
-                        )
+                            part.name, field.subject
+                        ),
                     });
                 }
                 fields.push((field, implementation));
             }
-            assembled.push((part.population, fields));
-        }
-        let mut assembled = assembled.into_iter();
-        let (population, fields) = assembled.next().expect("a table of the whole target");
-        let mut joins = Vec::new();
-        for (index, (population, fields)) in assembled.enumerate() {
-            let table = tables[index + 1];
-            if fields
-                .iter()
-                .all(|(field, _)| identity.contains(&field.field))
-            {
-                continue;
-            }
-            joins.push(DerivedJoin {
-                source: table.name.clone(),
-                binding: table.binding.clone(),
-                inner: index + 1 < whole.len(),
-                population,
+            reads.push(DerivedRead {
+                source: part.name,
+                binding: part.binding,
+                kind,
+                population: derived.population,
                 fields,
             });
         }
         Ok(Derived {
-            population,
-            fields,
-            joins,
+            identity: identity.to_vec(),
+            reads,
             parts: vec![],
             discriminator: None,
         })
@@ -757,24 +828,7 @@ impl Graph {
             .into_iter()
             .collect::<BTreeMap<_, _>>();
         let mut read_fetch = store.fetch();
-        let mut stored = Vec::new();
-        for (name, cell) in &members {
-            stored.push(StoredColumn {
-                name: name.clone(),
-                physical: name.clone(),
-                term: term(cell, &mut read_fetch)?,
-            });
-        }
-        // Of several slots storing one formula the first is read: a column
-        // before an expression, then by name or label (semantics §5.4.1,
-        // rule 1), never by declaration order.
-        let mut expression = BTreeSet::new();
-        for (label, cell) in &slots {
-            if !matches!(store.formula(cell)?.map(|formula| formula.operation), Some(Operation::RowColumn(_))) {
-                expression.insert(label.clone());
-            }
-        }
-        stored.sort_by(|a, b| (expression.contains(&a.name), &a.name).cmp(&(expression.contains(&b.name), &b.name)));
+        let stored = stored_columns(store, &members, &slots, &mut read_fetch)?;
         let read = complete(CellFormula {
             operation: Operation::ImplementationRead(part.binding.clone()),
             inputs: vec![CellInput::Cell(part.domain)],
@@ -944,6 +998,131 @@ impl Graph {
         Ok(PartDerived { population, fields })
     }
 
+    /// The formulas a table of the whole set (or an `optional` one) supplies
+    /// beyond its promised properties (semantics §5.4.2, item 3): each
+    /// binding whose formula is computed, read directly (rule 1), and the
+    /// computed fact or tuple a slot decodes (rules 4 and 2: `buyer.manager`
+    /// from a stored `buyer.manager.id`). One recipe per formula and table,
+    /// the first slot in the order of rule 1. A base property, and the key
+    /// by which a base reference is stored (`buyer.id`), are promised
+    /// properties' business, not stored formulas.
+    pub(super) fn derive_stored(&self, binding: &str) -> Result<Vec<DerivedStored>> {
+        let store = &crate::context::current().store;
+        let Some(physical) = store.checked_physical_binding(binding)? else {
+            return Ok(vec![]);
+        };
+        let Contract::Representation(source) = physical.contract else {
+            return Ok(vec![]);
+        };
+        let domain = source.domain.cell(store)?;
+        let selection = source.selection.cell(store)?;
+        let members = columns(store, &selection)?.into_iter().collect::<BTreeMap<_, _>>();
+        let row = source.row.as_ref().map(|row| row.cell(store)).transpose()?;
+        let slots = crate::storage::bindings::row_slots(store, &source)?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let mut fetch = store.fetch();
+        let listed = members.iter().map(|(name, cell)| (name.clone(), *cell)).collect::<Vec<_>>();
+        let stored = stored_columns(store, &listed, &slots, &mut fetch)?;
+        let read = complete(CellFormula {
+            operation: Operation::ImplementationRead(binding.to_owned()),
+            inputs: vec![CellInput::Cell(domain)],
+        })?;
+        let mut build = RecipeBuild {
+            graph: self,
+            read,
+            selection,
+            row,
+            slots,
+            substituted: BTreeMap::new(),
+            present: None,
+        };
+        let base_property = |term: &crate::recoverability::Term| -> Result<bool> {
+            Ok(match term {
+                crate::recoverability::Term::Leaf(leaf) => matches!(
+                    store.formula(leaf)?.map(|formula| formula.operation),
+                    Some(Operation::SourceField { .. })
+                ),
+                _ => false,
+            })
+        };
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        // Rule 1: the slot stores the formula itself.
+        for column in &stored {
+            let cell = members[&column.name];
+            if base_property(&column.term)? {
+                continue;
+            }
+            if let crate::recoverability::Term::Apply { selected, receiver, .. } = &column.term {
+                if base_property(receiver)?
+                    && crate::invertibility::invertibility(selected, &mut fetch)?.is_some()
+                {
+                    continue;
+                }
+            }
+            let key = crate::semantic_plan::values::stored_key(cell, &mut fetch)?;
+            // A base property is read by its recipes, never as a stored formula:
+            // the slot of `price:with_inverse(f)` stores price only through f.
+            if matches!(store.formula(&key)?.map(|formula| formula.operation), Some(Operation::SourceField { .. })) {
+                continue;
+            }
+            if !matches!(fetch.read(&key)?.1.value, crate::semantic_plan::values::Value::Metric(_)) {
+                continue;
+            }
+            if !seen.insert(key) {
+                continue;
+            }
+            let recipe = crate::recoverability::Recipe::Column { column: column.name.clone() };
+            out.push(DerivedStored {
+                formula: key,
+                slot: column.name.clone(),
+                rule: recipe.rule().into(),
+                implementation: crate::recoverability::implementation(&recipe, &mut build, &mut fetch)?,
+                decoded: false,
+            });
+        }
+        // Rules 4 and 2: the computed fact a stored key identifies, the
+        // computed tuple a stored role belongs to.
+        let mut names = |cell: &CellId| metric_name(store, cell);
+        let determined = Deriver { columns: &stored, fetch: &mut fetch, names: &mut names }.unfold()?;
+        for column in &stored {
+            let key = crate::semantic_plan::values::stored_key(members[&column.name], &mut fetch)?;
+            let Some(parent) = decoded_parent(&key, &mut fetch)? else {
+                continue;
+            };
+            let parent_term = term(&parent, &mut fetch)?;
+            if base_property(&parent_term)? {
+                continue;
+            }
+            let parent_key = crate::semantic_plan::values::stored_key(parent, &mut fetch)?;
+            let StaticType::Metric(dtype) = fetch.read(&parent_key)?.1.r#type else {
+                continue;
+            };
+            if seen.contains(&parent_key) {
+                continue;
+            }
+            let mut names = |cell: &CellId| metric_name(store, cell);
+            let derivation = Deriver { columns: &stored, fetch: &mut fetch, names: &mut names }
+                .derive(&column.name, &parent_term, &dtype.result, &determined)?;
+            let Ok((recipe, _)) = derivation else { continue };
+            let mut used = Vec::new();
+            recipe.columns(&mut used);
+            if used.is_empty() {
+                continue;
+            }
+            seen.insert(parent_key);
+            out.push(DerivedStored {
+                formula: parent_key,
+                slot: column.name.clone(),
+                rule: recipe.rule().into(),
+                implementation: crate::recoverability::implementation(&recipe, &mut build, &mut fetch)?,
+                decoded: true,
+            });
+        }
+        Ok(out)
+    }
+
     fn read_column(&self, read: CellId, selection: CellId, row: Option<CellId>, column: &str) -> Result<CellId> {
         // The physical type of a column of `t:row` is its declared type.
         let mut inputs = vec![CellInput::Cell(read), CellInput::Cell(selection)];
@@ -1018,6 +1197,72 @@ impl RecipeBuild<'_> {
         self.substituted.insert(cell, result);
         Ok(result)
     }
+}
+
+/// A formula a table supplies beyond the promised properties: its key
+/// (`semantic_plan::values::stored_key`), the slot it is read from, the
+/// rule and the implementation cell over the read.
+pub(super) struct DerivedStored {
+    pub formula: CellId,
+    pub slot: String,
+    pub rule: String,
+    pub implementation: CellId,
+    /// Decoded from the slot (rules 4 and 2) rather than read directly.
+    pub decoded: bool,
+}
+
+/// The stored columns of a table for the deriver. Of several slots storing
+/// one formula the first is read: a column before an expression, then by
+/// name or label (semantics §5.4.1, rule 1), never by declaration order.
+fn stored_columns(
+    store: &crate::storage::Store,
+    members: &[(String, CellId)],
+    slots: &BTreeMap<String, CellId>,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<Vec<StoredColumn>> {
+    let mut stored = Vec::new();
+    for (name, cell) in members {
+        stored.push(StoredColumn {
+            name: name.clone(),
+            physical: name.clone(),
+            term: term(cell, fetch)?,
+        });
+    }
+    let mut expression = BTreeSet::new();
+    for (label, cell) in slots {
+        if !matches!(store.formula(cell)?.map(|formula| formula.operation), Some(Operation::RowColumn(_))) {
+            expression.insert(label.clone());
+        }
+    }
+    stored.sort_by(|a, b| (expression.contains(&a.name), &a.name).cmp(&(expression.contains(&b.name), &b.name)));
+    Ok(stored)
+}
+
+/// The computed value a stored formula decodes to: the fact whose key it
+/// applies (`buyer.manager` of `buyer.manager.id`, rule 4) or the tuple
+/// whose role it projects (rule 2).
+fn decoded_parent(
+    key: &CellId,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<Option<CellId>> {
+    use crate::semantic_plan::values::Value;
+    let (formula, value) = fetch.read(key)?;
+    let parent = match (&formula.operation, &value.value) {
+        (Operation::Member(member), _) if member.projection => match formula.inputs.first() {
+            Some(CellInput::Cell(parent)) => *parent,
+            _ => return Ok(None),
+        },
+        (Operation::Member(_), _) => match crate::invertibility::member_inputs(&formula, fetch)? {
+            Some((receiver, _)) => receiver,
+            None => return Ok(None),
+        },
+        (_, Value::Metric(plan)) => match &plan.expression {
+            crate::semantic_plan::Expr::Apply { receiver, .. } => *receiver,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    Ok(matches!(fetch.read(&parent)?.1.value, Value::Metric(_)).then_some(parent))
 }
 
 /// The predicates of the chain `D:filter(a):filter(b)` of a stored set,
