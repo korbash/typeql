@@ -58946,7 +58946,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool | Null` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -60602,7 +60602,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool | Null` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -60647,7 +60647,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -60728,7 +60728,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61368,7 +61368,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool | Null` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -61413,7 +61413,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61494,7 +61494,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61535,7 +61535,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61556,7 +61556,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61577,7 +61577,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61598,7 +61598,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61619,7 +61619,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -61925,7 +61925,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool | Null` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {
@@ -61970,7 +61970,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -62051,7 +62051,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "Bool | Null · full · builtin_schema.active",
+            "detail": "Bool · full · builtin_schema.active",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`builtin_schema.active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/dimensions/builtins.lua`](file://$SDK_ROOT/examples/dimensions/builtins.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12)"
@@ -62679,7 +62679,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool | Null` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
+          "value": "**dimension:** [`Event`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L9)\n\n**Metrics**\n- [`active`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Bool` — full · builtin_schema.active\n- [`amount`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L12): `Number` — full · builtin_schema.amount\n- [`at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Time` — full · builtin_schema.at\n- [`id`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `Integer` — full · builtin_schema.id\n- [`label`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L11): `String` — full · builtin_schema.label\n- [`optional_at`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Null | Time` — full · builtin_schema.optional_at\n- [`work`](file://$SDK_ROOT/examples/dimensions/builtin_schema.lua#L13): `Hours` — full · builtin_schema.work\n\n**Common functions**\n`as_type()`, `case()`, `coalesce()`, `count()`, `defined()`, `eq()`, `is()`, `is_not()`, `lag()`, `literal()`, `materialized_as()`, `ne()`, `parameter()`, `require_storage()`, `row_number()`, `top()`, `uniq()`, `with_namespace()`"
         },
         "range": {
           "end": {

@@ -8980,7 +8980,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -10154,7 +10154,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -10214,7 +10214,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -10234,7 +10234,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -10354,7 +10354,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -10429,7 +10429,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -10449,7 +10449,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -10480,7 +10480,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -10501,7 +10501,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -10643,7 +10643,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -10703,7 +10703,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -10723,7 +10723,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -10863,7 +10863,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -10938,7 +10938,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -10958,7 +10958,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -11072,7 +11072,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -11132,7 +11132,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -11152,7 +11152,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -11232,7 +11232,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -11307,7 +11307,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -11327,7 +11327,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -11483,7 +11483,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -11543,7 +11543,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -11563,7 +11563,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -11633,7 +11633,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -11708,7 +11708,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -11728,7 +11728,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -11905,7 +11905,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -11965,7 +11965,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -11985,7 +11985,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -12085,7 +12085,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -12160,7 +12160,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"old\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -12180,7 +12180,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"old\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -12450,7 +12450,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -12472,7 +12472,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -13646,7 +13646,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -13706,7 +13706,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -13726,7 +13726,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -13856,7 +13856,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -13931,7 +13931,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -13951,7 +13951,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -13982,7 +13982,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -14003,7 +14003,7 @@
         "isIncomplete": false,
         "items": [
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -14145,7 +14145,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -14205,7 +14205,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -14225,7 +14225,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -14355,7 +14355,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -14430,7 +14430,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -14450,7 +14450,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -14564,7 +14564,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -14624,7 +14624,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -14644,7 +14644,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -14724,7 +14724,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -14799,7 +14799,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -14819,7 +14819,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -14975,7 +14975,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -15035,7 +15035,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -15055,7 +15055,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -15125,7 +15125,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -15200,7 +15200,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -15220,7 +15220,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -15397,7 +15397,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -15457,7 +15457,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -15477,7 +15477,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -15577,7 +15577,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -15652,7 +15652,7 @@
             "sortText": "1_enabled"
           },
           {
-            "detail": "{ native_id: String, source: \"current\" | \"old\" } · full · reverse_sources.id",
+            "detail": "{ native_id: String, source: \"current\" } · full · reverse_sources.id",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L12)"
@@ -15672,7 +15672,7 @@
             "sortText": "1_native_id"
           },
           {
-            "detail": "\"current\" | \"old\" · full · reverse_sources.source",
+            "detail": "\"current\" · full · reverse_sources.source",
             "documentation": {
               "kind": "markdown",
               "value": "\n\n**Binding:** [`reverse_sources.source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)\n\n**Imported in:** [`$SDK_ROOT/examples/reverse_sources.lua`](file://$SDK_ROOT/examples/reverse_sources.lua#L1)\n\n[`Declared at`](file://$SDK_ROOT/examples/reverse_sources.lua#L17)"
@@ -16010,7 +16010,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -16474,7 +16474,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.dwh.OLD`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)\n\n**Columns**\n`LEGACY_ID`, `RECORDED_AT`, `UNITS`, `NOTE`, `ENABLED`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.OldEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.dwh.OLD`](file://$SDK_ROOT/examples/reverse_sources.lua#L28)\n\n**Columns**\n`LEGACY_ID`, `RECORDED_AT`, `UNITS`, `NOTE`, `ENABLED`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {
@@ -16582,7 +16582,7 @@
       {
         "contents": {
           "kind": "markdown",
-          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.dwh.CURRENT`](file://$SDK_ROOT/examples/reverse_sources.lua#L35)\n\n**Columns**\n`EVENT_UUID`, `CREATED_AT`, `UNITS`, `NOTE`, `ENABLED`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" | \"old\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\" | \"old\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
+          "value": "**table:** `DEFAULT.CurrentEvents`\n\n**Rows:** [`Event`](file://$SDK_ROOT/examples/reverse_sources.lua#L8)\n\n**Binding:** [`reverse_sources.dwh.CURRENT`](file://$SDK_ROOT/examples/reverse_sources.lua#L35)\n\n**Columns**\n`EVENT_UUID`, `CREATED_AT`, `UNITS`, `NOTE`, `ENABLED`\n\n`t.name` reads the metric `name` of the rows.\n\n**Metrics**\n- [`amount`](file://$SDK_ROOT/examples/reverse_sources.lua#L14): `Number` — full · reverse_sources.amount\n- [`comment`](file://$SDK_ROOT/examples/reverse_sources.lua#L15): `Null | String` — full · reverse_sources.comment\n- [`enabled`](file://$SDK_ROOT/examples/reverse_sources.lua#L16): `Bool | Null` — full · reverse_sources.enabled\n- [`id`](file://$SDK_ROOT/examples/reverse_sources.lua#L12): `{ native_id: String, source: \"current\" }` — full · reverse_sources.id\n- [`native_id`](file://$SDK_ROOT/examples/reverse_sources.lua#L18): `String` — full · reverse_sources.native_id\n- [`source`](file://$SDK_ROOT/examples/reverse_sources.lua#L17): `\"current\"` — full · reverse_sources.source\n- [`time`](file://$SDK_ROOT/examples/reverse_sources.lua#L13): `Time` — full · reverse_sources.time\n\n**Functions**\n`with_inverse()`"
         },
         "range": {
           "end": {

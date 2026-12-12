@@ -36,6 +36,22 @@ E обозначает прежнюю реализацию с явным вос�
 и `full_types_survive_timeout_price_reversal_and_lag_exclusion` проверяют независимость
 типизации от доступности источников, цен и времени на поиск.
 
+В сценарии 3 изменились только типы в подсказках LSP. Ожидания для
+[снимков редактора](../spec/golden/editor) следуют из [семантики §§2–3 и 8](semantics.md).
+
+- В [main.lua](../examples/dimensions/main.lua#L14) `user.confirmed:defined()`
+  исключает `Null` из `confirmed`, оставляя `Bool` в 5 ответах hover.
+- В [builtins.lua](../examples/dimensions/builtins.lua#L64) фильтр
+  `event.active:is_not()` так же сохраняет оба значения `Bool`, включая `false`.
+  Уточнены 5 ответов hover и 11 completion. У исходных получателей обе метрики
+  по-прежнему имеют тип `Bool | Null`.
+- В [reverse_sources.lua](../examples/reverse_sources.lua#L22) равенство
+  `Event.id.source:eq("old")` сужает роль `source` в кортеже `id` и метрику
+  `source = event.id.source` до `"old"`. Второй фильтр даёт `"current"`.
+  У `Event` вне фильтров остаётся `"current" | "old"`. Сохранены все позиции
+  и [точечные проверки](../app/src/worker/editor_snapshot_tests.rs#L461)
+  для `old.amount`, `current.id.native_id`, `local old`, `old.`, `dwh.` и `dwh.OLD`.
+
 Собрать актуальные бинарники и LSP. При использовании фильтра сверить,
 что выбраны нужные тесты. Для всей матрицы нужны и тесты без префикса.
 
