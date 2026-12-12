@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-pub const BUDGET: u64 = 10 * 1024 * 1024 * 1024;
+pub const BUDGET: u64 = 15 * 1024 * 1024 * 1024;
 
 #[derive(Default)]
 struct Unit {
@@ -87,7 +87,7 @@ fn collect(profile: &Path, units: &mut BTreeMap<String, Unit>) -> io::Result<()>
     Ok(())
 }
 
-/// Shared 10 GiB budget across the SDK's native debug directories. Cargo/rustc
+/// Shared 15 GiB budget across the SDK's native debug directories. Cargo/rustc
 /// use the same whole-file OS locks. If any compiler owns one, remove nothing.
 pub fn prune(sdk: &Path) -> io::Result<()> {
     let profiles: Vec<_> = ["app", "core", "protocol"]
