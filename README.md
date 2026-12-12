@@ -12,6 +12,9 @@ define the approved target; existing runnable examples may still use earlier API
 The target uses named base properties, receiver-scoped metric names, tables with
 forward column formulas and inferred recovery. Documentation approval is not implementation status.
 
+The [engine design proposal](docs/engine-design.md) covers Lua execution, incremental
+analysis and SQL planning, with a [phased rollout and verification plan](docs/engine-rollout.md).
+
 ## Structure
 
 - `core/`: Rust semantics and Snowflake SQL compilation.
