@@ -37,7 +37,7 @@ fn tracked_inputs(workspace: &Workspace, paths: Vec<String>) -> impl Iterator<It
     paths
         .into_iter()
         .map(PathBuf::from)
-        .filter(|path| workspace.is_saved_input(path) || !workspace.project_path(path))
+        .filter(|path| workspace.accepts_saved_document(path))
 }
 
 #[derive(Default)]
@@ -528,7 +528,7 @@ impl ModelBuilder {
         let _parse_work = self.shared.parse_work.enter();
         let mut paths: BTreeSet<_> = paths
             .into_iter()
-            .filter(|path| self.workspace.is_saved_input(path))
+            .filter(|path| self.workspace.accepts_saved_document(path))
             .collect();
         let files = self
             .host
@@ -540,7 +540,7 @@ impl ModelBuilder {
             .record_saved(&files, &paths.into_iter().collect::<Vec<_>>())
     }
     pub(crate) fn record_saved(&self, mut paths: Vec<PathBuf>) -> Result<(), RequestFailure> {
-        paths.retain(|path| self.workspace.is_saved_input(path));
+        paths.retain(|path| self.workspace.accepts_saved_document(path));
         if paths.is_empty() {
             return Ok(());
         }

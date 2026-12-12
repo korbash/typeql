@@ -83,13 +83,22 @@ impl Workspace {
         ]
     }
 
+    // The automatic watcher discovers model inputs only.
     pub(crate) fn is_saved_input(&self, path: &Path) -> bool {
         self.is_module(path)
             || path.parent() == Some(self.root.as_path())
                 && self.selection_paths().iter().any(|config| config == path)
     }
 
-    pub(crate) fn project_path(&self, path: &Path) -> bool {
+    // The editor can explicitly save documents outside the model. Preserve
+    // them on rediscovery too, excluding only non-descriptor root JSON.
+    pub(crate) fn accepts_saved_document(&self, path: &Path) -> bool {
+        path.parent() != Some(self.root.as_path())
+            || path.extension().is_none_or(|ext| ext != "json")
+            || self.is_saved_input(path)
+    }
+
+    fn project_path(&self, path: &Path) -> bool {
         let Ok(relative) = path.strip_prefix(&self.root) else {
             return false;
         };
@@ -783,6 +792,22 @@ mod tests {
             .unwrap();
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn explicit_saves_include_documents_outside_the_model() {
+        let root = std::env::temp_dir();
+        let workspace = Workspace {
+            root: root.clone(),
+            library: root.join("sdk"),
+        };
+        for name in ["watched.txt", ".typeql/view.lua", "sub/file.json"] {
+            let path = root.join(name);
+            assert!(!workspace.is_saved_input(&path));
+            assert!(workspace.accepts_saved_document(&path));
+        }
+        assert!(workspace.accepts_saved_document(&root.join("typeql.json")));
+        assert!(!workspace.accepts_saved_document(&root.join("result.json")));
+    }
+
     #[test]
     fn only_project_descriptors_and_modules_are_saved_inputs() {
         let root = std::env::temp_dir();
