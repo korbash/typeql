@@ -143,6 +143,21 @@ See the
 [full binding contract](docs/reverse-sources.md) and [migration goals](docs/migration-plan.md#0-что-хотим-получить).
 
 
+### Checking published data and comparing plans
+
+Run `typeql data-tests` in the model directory to list checks as JSON.
+Use `typeql data-tests --sql` to print the queries that return violations.
+A substring of a check address narrows the list. Neither command connects to
+a warehouse. The [batch workflow](docs/data-validation.md) shows how to run
+an explicit consumer adapter, inspect the report and use a saved run.
+
+Ordinary SQL compilation uses the M1–M3 planner. To try the experimental
+row-cost search on one request, use `typeql sql report.lua --explain-cost`.
+The options `--statistics` and `--budget-ms` also select this mode.
+`--max-lag` constrains the eligible sources in either mode.
+The [paid deals example](docs/data-validation.md#пример-с-оплаченными-сделками)
+uses synthetic SQLite fixtures and a separate test for the million-row estimates.
+
 ### Configuration files
 
 | File | Read by / purpose |
@@ -381,6 +396,8 @@ content type and body size. The CLI compiles SQL but does not execute it.
 typeql sql
 typeql sql dimensions/main.lua --json
 typeql sql dimensions/main.lua --explain
+typeql data-tests
+typeql data-tests --sql row_key
 typeql inspect project.lua
 typeql inspect core.Item --json
 typeql preview core.Item --inspect

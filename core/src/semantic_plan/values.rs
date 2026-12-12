@@ -757,14 +757,14 @@ mod tests {
         }), dtype)?;
         let mut fetch = CellOverlay { store: &store, local: &cells };
         let key = |name: &str, fetch: &mut CellOverlay<'_>| stored_key(id(name), fetch);
-        let limited = crate::interrupt::with_test_plan_budget(1, || key("alias", &mut fetch));
+        let limited = crate::interrupt::cancel_after(1, || key("alias", &mut fetch));
         assert!(matches!(limited, Err(crate::CoreError::Limit(_))));
         for name in ["alias", "published", "body"] {
             assert!(cells[&id(name)].stored_key.get().is_none());
         }
         assert_eq!(key("alias", &mut fetch)?, id("body"));
         for name in ["alias", "published", "body"] {
-            assert_eq!(crate::interrupt::with_test_plan_budget(0, || key(name, &mut fetch))?, id("body"));
+            assert_eq!(crate::interrupt::cancel_after(0, || key(name, &mut fetch))?, id("body"));
         }
         let flag = Arc::new(AtomicBool::new(true));
         crate::interrupt::install(flag.clone());
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn properties_follow_original_inputs_and_retry_after_failed_reads() -> Result<()> {
         use crate::storage::{CellOverlay, Store};
-        use crate::interrupt::{with_test_plan_budget, WorkCounters, WorkKind};
+        use crate::interrupt::{cancel_after, WorkCounters, WorkKind};
         use std::sync::Arc;
         let id = CellId::fixture;
         let store = Store::memory()?;
@@ -823,7 +823,7 @@ mod tests {
         }));
         let original = cell("field", &[], field.clone(), dtype.clone())?;
         cells.insert(id("input"), original.clone());
-        assert!(with_test_plan_budget(1, || derive(&cells)).iter().all(Result::is_err));
+        assert!(cancel_after(1, || derive(&cells)).iter().all(Result::is_err));
         empty();
         // An evaluator narrowing types for one branch must not change the
         // scalar classification of a shared dependency.
@@ -853,7 +853,7 @@ mod tests {
         assert!(matches!(ScalarAccess::derive(&id("alias"), &mut fetch)?, ScalarAccess::Read(_)));
         assert!(narrowed.scalar_access.get().is_none());
         assert!(original.scalar_access.get().is_some());
-        assert!(with_test_plan_budget(0, || derive(&cells)).iter().all(Result::is_ok));
+        assert!(cancel_after(0, || derive(&cells)).iter().all(Result::is_ok));
         for kind in [WorkKind::StageDepths, WorkKind::MetricOrigins, WorkKind::CellAccesses] {
             assert_eq!(work.count(kind), 2);
         }

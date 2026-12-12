@@ -9,6 +9,59 @@ use typeql_core::read_model::{
     DisplayRequest, DisplayTarget, ExplorerRequest, InspectSelector, SavedDisplayScope,
 };
 use typeql_protocol::protocol::SavedAddress;
+
+mod statistics;
+
+pub const DATA_TESTS_COMMAND: &str = "data-tests";
+pub const DATA_TESTS_USAGE: &str = "usage: typeql data-tests [--sql] [ADDRESS]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE | --report FILE [--max-age Nm|Nh]) --scope FILE [--slice ID]";
+
+fn list_data_tests(model: &crate::model_builder::ModelBuilder) -> Result<Value> {
+    let tests = model
+        .execute_saved(SavedRequest::DataTests, || false)?
+        .wire()?;
+    typeql_protocol::contract::validate("DataTests", &tests)?;
+    Ok(tests)
+}
+
+fn data_tests(w: Workspace, args: &[String]) -> Result<Value> {
+    if args.iter().any(|arg| matches!(arg.as_str(), "--batch" | "--report" | "--run")) {
+        return statistics::data_command(w, args);
+    }
+    let mut sql = false;
+    let mut filter = None;
+    for arg in args {
+        match arg.as_str() {
+            "--sql" if !sql => sql = true,
+            address if !address.starts_with('-') && filter.is_none() => filter = Some(address),
+            _ => return Err(DATA_TESTS_USAGE.into()),
+        }
+    }
+    let model = crate::model_builder::ModelBuilder::shared(w)?;
+    let Value::Array(mut tests) = list_data_tests(&model)? else {
+        return Err("data tests are not a list".into());
+    };
+    if let Some(filter) = filter {
+        tests.retain(|test| test["id"].as_str().is_some_and(|id| id.contains(filter)));
+    }
+    if !sql {
+        return Ok(Value::Array(tests));
+    }
+    let mut text = String::new();
+    for test in tests {
+        let id = test["id"]
+            .as_str()
+            .unwrap_or_default()
+            .replace(['\r', '\n'], " ");
+        if let Some(query) = test["sql"].as_str() {
+            text.push_str(&format!("-- {id}\n{query};\n\n"));
+        } else if let Some(error) = test["error"].as_str() {
+            let error = error.replace(['\r', '\n'], " ");
+            text.push_str(&format!("-- {id}: no query: {error}\n\n"));
+        }
+    }
+    Ok(Value::String(text.trim_end().to_owned()))
+}
+
 fn inspect_saved(w: Workspace, name: &str, as_json: bool) -> Result<Value> {
     let selector = if name.ends_with(".lua") {
         InspectSelector::File {
@@ -222,13 +275,20 @@ fn compile_saved(
     request: DisplayRequest,
 ) -> std::result::Result<SavedSql, saved::RequestFailure> {
     let request = SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(request)));
+    execute_sql(model, request)
+}
+
+fn execute_sql(
+    model: &crate::model_builder::ModelBuilder,
+    request: SavedRequest,
+) -> std::result::Result<SavedSql, saved::RequestFailure> {
     let SavedReply::Explorer(result) = model.execute_saved(request, || false)? else {
         return Err("Unexpected saved SQL response".into());
     };
     serde_json::from_value(result).map_err(|error| error.to_string().into())
 }
 
-pub const SQL_USAGE: &str = "usage: typeql sql [FILE.lua] [--json|--explain] [--max-lag Nm|Nh]";
+pub const SQL_USAGE: &str = "usage: typeql sql [FILE.lua] [--json|--explain] [--max-lag Nm|Nh] [--explain-cost] [--budget-ms N] [--statistics FILE --scope FILE [--slice ID] [--max-age Nm|Nh]]";
 
 #[derive(Debug, PartialEq, Eq)]
 enum SqlOutput {
@@ -237,9 +297,9 @@ enum SqlOutput {
     Explain,
 }
 
-fn parse_max_lag(value: &str) -> Result<u64> {
+fn parse_duration(flag: &str, value: &str) -> Result<u64> {
     let invalid =
-        || format!("invalid --max-lag {value:?}: expected nonnegative minutes or hours (15m, 2h)");
+        || format!("invalid {flag} {value:?}: expected nonnegative minutes or hours (15m, 2h)");
     let (digits, scale) = if let Some(minutes) = value.strip_suffix('m') {
         (minutes, 60)
     } else if let Some(hours) = value.strip_suffix('h') {
@@ -254,27 +314,84 @@ fn parse_max_lag(value: &str) -> Result<u64> {
         .parse::<u64>()
         .ok()
         .and_then(|n| n.checked_mul(scale))
-        .ok_or_else(|| format!("--max-lag {value:?} overflows seconds"))
+        .ok_or_else(|| format!("{flag} {value:?} overflows seconds"))
 }
 
-fn sql_args(args: &[String]) -> Result<(&str, SqlOutput, Option<u64>)> {
+#[derive(Debug)]
+struct SqlArgs<'a> {
+    file: &'a str,
+    output: SqlOutput,
+    max_lag: Option<u64>,
+    explain_cost: bool,
+    budget_ms: Option<u64>,
+    statistics: statistics::StatisticsArgs<'a>,
+}
+
+impl SqlArgs<'_> {
+    fn request(&self, request: DisplayRequest) -> Result<SavedRequest> {
+        if !self.explain_cost && self.budget_ms.is_none() && self.statistics.run.is_none() {
+            return Ok(SavedRequest::Explorer(Box::new(ExplorerRequest::Compile(
+                request,
+            ))));
+        }
+        let statistics = self
+            .statistics
+            .run
+            .map(|file| self.statistics.input(file))
+            .transpose()?;
+        Ok(SavedRequest::CompileWithCost {
+            request: Box::new(request),
+            statistics,
+            budget_ms: self.budget_ms.unwrap_or(5000),
+        })
+    }
+}
+
+fn sql_args(args: &[String]) -> Result<SqlArgs<'_>> {
     let mut args = args.iter().map(String::as_str).peekable();
     let file = args
         .next_if(|arg| !arg.starts_with("--") && arg.ends_with(".lua"))
         .unwrap_or("project.lua");
-    let mut output = SqlOutput::Text;
-    let mut max_lag = None;
-    while let Some(option) = args.next() {
-        match option {
-            "--json" if output == SqlOutput::Text => output = SqlOutput::Json,
-            "--explain" if output == SqlOutput::Text => output = SqlOutput::Explain,
-            "--max-lag" if max_lag.is_none() => {
-                max_lag = Some(parse_max_lag(args.next().ok_or(SQL_USAGE)?)?);
+    let mut sql = SqlArgs {
+        file,
+        output: SqlOutput::Text,
+        max_lag: None,
+        explain_cost: false,
+        budget_ms: None,
+        statistics: Default::default(),
+    };
+    while let Some(flag) = args.next() {
+        match flag {
+            "--json" if sql.output == SqlOutput::Text => sql.output = SqlOutput::Json,
+            "--explain" if sql.output == SqlOutput::Text => sql.output = SqlOutput::Explain,
+            "--max-lag" if sql.max_lag.is_none() => {
+                sql.max_lag = Some(parse_duration(flag, statistics::value(&mut args, flag)?)?);
             }
-            _ => return Err(SQL_USAGE.into()),
+            "--explain-cost" if !sql.explain_cost => sql.explain_cost = true,
+            "--budget-ms" if sql.budget_ms.is_none() => {
+                let digits = statistics::value(&mut args, flag)?;
+                let error = "--budget-ms requires a nonnegative integer";
+                if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(error.into());
+                }
+                sql.budget_ms = Some(digits.parse().map_err(|_| error)?);
+            }
+            "--statistics" if sql.statistics.run.is_none() => {
+                sql.statistics.run = Some(statistics::value(&mut args, flag)?);
+            }
+            _ => sql.statistics.parse(flag, &mut args, SQL_USAGE)?,
         }
     }
-    Ok((file, output, max_lag))
+    sql.statistics.validate_sql()?;
+    Ok(sql)
+}
+
+fn explain_sql(value: &impl serde::Serialize) -> Result<()> {
+    let text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
+    for line in text.lines() {
+        println!("-- {line}");
+    }
+    Ok(())
 }
 
 pub fn run(command: &str, args: &[String]) -> Result<i32> {
@@ -305,30 +422,32 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         return Ok(if command == "check" && errors { 1 } else { 0 });
     }
     if command == "sql" {
-        let (file, output, max_lag) = sql_args(args)?;
-        let path = w.root.join(file);
-        let request = DisplayRequest {
-            max_lag,
+        let options = sql_args(args)?;
+        let request = options.request(DisplayRequest {
+            max_lag: options.max_lag,
             selector: DisplayTarget::File {
-                path: crate::platform::normalized(&path),
+                path: crate::platform::normalized(&w.root.join(options.file)),
             },
             scope: None,
-        };
+        })?;
         let model = crate::model_builder::ModelBuilder::shared(w)?;
         check_declarations(&model)?;
-        let compiled = compile_saved(&model, request)?;
-        if output == SqlOutput::Json {
+        let compiled = execute_sql(&model, request)?;
+        if let Some(search) = &compiled.query.search {
+            typeql_protocol::contract::validate("SearchReport", &saved::wire(search)?)?;
+        }
+        if options.output == SqlOutput::Json {
             println!("{}", saved::wire(compiled)?);
         } else {
             println!("{}", compiled.query.sql);
-            if output == SqlOutput::Explain {
-                // Why the query reads these tables of each stored set
-                // (semantics §5.4.2), as SQL comments after the query.
+            if options.output == SqlOutput::Explain {
                 for choice in &compiled.query.materializations {
-                    let text = serde_json::to_string_pretty(choice).map_err(|error| error.to_string())?;
-                    for line in text.lines() {
-                        println!("-- {line}");
-                    }
+                    explain_sql(choice)?;
+                }
+            }
+            if options.explain_cost {
+                if let Some(search) = &compiled.query.search {
+                    explain_sql(search)?;
                 }
             }
         }
@@ -385,6 +504,8 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
         specs(&w, args)?
     } else if command == "fixtures" {
         fixtures(&w, args.first().ok_or("fixtures requires MODULE")?)?
+    } else if command == DATA_TESTS_COMMAND {
+        data_tests(w, args)?
     } else if command == "schema" {
         let model = crate::model_builder::ModelBuilder::shared(w)?;
         let schema = model
@@ -404,8 +525,20 @@ pub fn run(command: &str, args: &[String]) -> Result<i32> {
     Ok(0)
 }
 
+/// Keep the same saved model for checks outside the query's measured work.
+#[cfg(feature = "sql-check")]
+pub struct ProbeModel(std::sync::Arc<crate::model_builder::ModelBuilder>);
+
+#[cfg(feature = "sql-check")]
+impl ProbeModel {
+    pub fn data_tests(self) -> Result<Value> {
+        list_data_tests(&self.0)
+    }
+}
+
 #[cfg(feature = "sql-check")]
 pub struct ProjectProbe {
+    pub model: ProbeModel,
     pub diagnostics: Value,
     pub compiled: Option<typeql_core::read_model::CompiledQuery>,
     pub parse_work: typeql_protocol::lua::ParseWork,
@@ -431,6 +564,7 @@ pub fn probe_project(
     let start = std::time::Instant::now();
     let model = crate::model_builder::ModelBuilder::owned_with_watcher(w, false)?;
     let observed = |diagnostics, compiled| ProjectProbe {
+        model: ProbeModel(model.clone()),
         diagnostics,
         compiled,
         parse_work: model.host.parse_work().clone(),
@@ -487,20 +621,20 @@ mod tests {
     #[test]
     fn sql_max_lag_converts_whole_minutes_and_hours_to_seconds() {
         let args = ["report.lua", "--max-lag", "15m", "--json"].map(String::from);
-        assert_eq!(
-            sql_args(&args).unwrap(),
-            ("report.lua", SqlOutput::Json, Some(900))
-        );
+        let sql = sql_args(&args).unwrap();
+        assert_eq!(sql.file, "report.lua");
+        assert_eq!(sql.output, SqlOutput::Json);
+        assert_eq!(sql.max_lag, Some(900));
         let args = ["--explain", "--max-lag", "2h"].map(String::from);
-        assert_eq!(
-            sql_args(&args).unwrap(),
-            ("project.lua", SqlOutput::Explain, Some(7200))
-        );
-        assert_eq!(parse_max_lag("0m").unwrap(), 0);
-        assert_eq!(
-            sql_args(&[]).unwrap(),
-            ("project.lua", SqlOutput::Text, None)
-        );
+        let sql = sql_args(&args).unwrap();
+        assert_eq!(sql.file, "project.lua");
+        assert_eq!(sql.output, SqlOutput::Explain);
+        assert_eq!(sql.max_lag, Some(7200));
+        assert_eq!(parse_duration("--max-lag", "0m").unwrap(), 0);
+        let sql = sql_args(&[]).unwrap();
+        assert_eq!(sql.file, "project.lua");
+        assert_eq!(sql.output, SqlOutput::Text);
+        assert_eq!(sql.max_lag, None);
     }
 
     #[test]
@@ -519,7 +653,7 @@ mod tests {
             "18446744073709551615h",
         ] {
             assert!(
-                parse_max_lag(value).unwrap_err().contains("--max-lag"),
+                parse_duration("--max-lag", value).unwrap_err().contains("--max-lag"),
                 "{value}"
             );
         }
@@ -528,6 +662,75 @@ mod tests {
             "--max-log 1h",
             "--max-lag 1m --max-lag 2h",
             "--max-lag 1m --json --explain",
+        ] {
+            let args = options
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>();
+            assert!(sql_args(&args).is_err(), "{options}");
+        }
+    }
+
+    #[test]
+    fn sql_cost_planning_is_opt_in() {
+        let request = || DisplayRequest {
+            selector: DisplayTarget::File {
+                path: "project.lua".into(),
+            },
+            scope: None,
+            max_lag: None,
+        };
+        let args = ["--json", "--max-lag", "15m"].map(String::from);
+        let ordinary = sql_args(&args).unwrap().request(request()).unwrap();
+        assert!(matches!(ordinary, SavedRequest::Explorer(_)));
+        let args = ["report.lua", "--json", "--explain-cost", "--max-lag", "2h"].map(String::from);
+        let cost = sql_args(&args).unwrap();
+        assert_eq!(cost.max_lag, Some(7200));
+        assert!(matches!(
+            cost.request(request()).unwrap(),
+            SavedRequest::CompileWithCost {
+                budget_ms: 5000,
+                statistics: None,
+                ..
+            }
+        ));
+        let args = ["--budget-ms", "0"].map(String::from);
+        let zero = sql_args(&args).unwrap().request(request()).unwrap();
+        assert!(matches!(
+            zero,
+            SavedRequest::CompileWithCost { budget_ms: 0, .. }
+        ));
+    }
+
+    #[test]
+    fn sql_statistics_require_independent_access_context() {
+        let args = [
+            "--statistics",
+            "run.json",
+            "--scope",
+            "scope.json",
+            "--slice",
+            "v2",
+            "--budget-ms",
+            "100",
+            "--max-age",
+            "5m",
+            "--explain-cost",
+        ]
+        .map(String::from);
+        let parsed = sql_args(&args).unwrap();
+        assert_eq!(parsed.statistics.run, Some("run.json"));
+        assert_eq!(parsed.budget_ms, Some(100));
+        for options in [
+            "--statistics run.json",
+            "--statistics run.json --scope --slice v2",
+            "--scope scope.json",
+            "--max-age 5m",
+            "--slice v2",
+            "--budget-ms -1",
+            "--budget-ms 18446744073709551616",
+            "--budget-ms 20 --budget-ms 21",
+            "--explain-cost --explain-cost",
         ] {
             let args = options
                 .split_whitespace()

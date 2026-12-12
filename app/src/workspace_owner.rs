@@ -18,7 +18,7 @@ use crate::local_transport::{self, Listener, Stream};
 /// Time a stopping owner waits for its running work before it exits anyway.
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// Process variables a launching client passes to the owner it starts.
-const FORWARDED_ENVIRONMENT: [&str; 42] = [
+const FORWARDED_ENVIRONMENT: &[&str] = &[
     "PATH",
     "HOME",
     "USERPROFILE",
@@ -41,8 +41,6 @@ const FORWARDED_ENVIRONMENT: [&str; 42] = [
     "TYPEQL_LSP_TRUST_PROJECT",
     "TYPEQL_LSP_MEMORY_LIMIT_BYTES",
     "TYPEQL_LUA_INSTRUCTION_BUDGET",
-    "TYPEQL_ENGINE_WORK_BUDGET",
-    "TYPEQL_SQL_PLAN_WORK_BUDGET",
     "TYPEQL_LSP_EVALUATION_TIMEOUT_SECONDS",
     "TYPEQL_STORAGE_TRACE",
     "TYPEQL_WORKER_TIMEOUT_SECONDS",
@@ -74,7 +72,7 @@ pub(crate) fn explorer_environment() -> Value {
     )
 }
 
-const PROTOCOL: u32 = 4;
+const PROTOCOL: u32 = 5;
 fn compatibility(workspace: &Workspace) -> Value {
     json!([
         PROTOCOL,
@@ -247,7 +245,7 @@ impl Client {
                         .map_err(|e| e.to_string())?;
                     let mut command = Command::new(crate::platform::worker_binary()?);
                     command.env_clear();
-                    for name in FORWARDED_ENVIRONMENT {
+                    for &name in FORWARDED_ENVIRONMENT {
                         if let Some(value) = std::env::var_os(name) {
                             command.env(name, value);
                         }

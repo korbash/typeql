@@ -1458,6 +1458,7 @@ fn cyclic_reference_keys_fail_only_the_selected_group() -> std::result::Result<(
             parameters: vec![],
             result_columns: vec![],
             materializations: vec![],
+            search: None,
         })
     };
     assert!(matches!(QueryRecoveries::plan(&store, &mut attempt),

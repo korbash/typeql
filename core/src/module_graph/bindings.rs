@@ -1572,8 +1572,12 @@ fn promised_fields(
     // A derived set (an image, a grouping, a summary) promises the visible
     // fields stored directly; a set of declared bases only its base
     // properties (computed metrics are computed from them).
-    let projections =
-        crate::storage::bindings::row_key::fact_projections(&dtype, visible, &mut fetch)?;
+    let projections = row_key::fact_projections_on(
+        &dtype,
+        visible,
+        store.cell_dimension_domain(target)?.as_ref(),
+        &mut fetch,
+    )?;
     let derived = projections.is_some() || crate::recoverability::bases(&dtype)?.is_none();
     let mut stored = Vec::new();
     if derived {
@@ -1722,9 +1726,12 @@ fn recovery_identity(
             return Ok((Identifying::All(vec![]), vec![]));
         }
         let mut fetch = store.fetch();
-        if let Some(projections) =
-            crate::storage::bindings::row_key::fact_projections(&dtype, fields, &mut fetch)?
-        {
+        if let Some(projections) = row_key::fact_projections_on(
+            &dtype,
+            fields,
+            store.cell_dimension_domain(target)?.as_ref(),
+            &mut fetch,
+        )? {
             let projections = projections
                 .into_iter()
                 .map(|(index, path)| crate::storage::bindings::FactProjection {

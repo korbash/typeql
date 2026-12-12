@@ -392,8 +392,25 @@ impl ModelBuilder {
         cancel: impl Fn() -> bool,
     ) -> Result<SavedReply, RequestFailure> {
         if let Some(remote) = &self.remote {
-            let reply = remote.call_until("execute_saved", saved::wire(request)?, cancel)?;
-            return serde_json::from_value(reply).map_err(|error| error.to_string().into());
+            let send = |request: &SavedRequest| -> Result<SavedReply, RequestFailure> {
+                let reply = remote.call_until("execute_saved", saved::wire(request)?, &cancel)?;
+                serde_json::from_value(reply).map_err(|error| error.to_string().into())
+            };
+            // On a mismatch the owner requests the original before planning.
+            // Retry once with the same file contents even if the file changed.
+            let mut request = request;
+            if let Some(original) = request.original_manifest() {
+                if let saved::OriginalManifest::Full(manifest) = original {
+                    let key = saved::manifest_digest(manifest)?;
+                    let full = std::mem::replace(original, saved::OriginalManifest::Digest(key));
+                    let reply = send(&request)?;
+                    if !matches!(reply, SavedReply::OriginalManifestRequired) {
+                        return Ok(reply);
+                    }
+                    *request.original_manifest().expect("same cost request") = full;
+                }
+            }
+            return send(&request);
         }
         if !matches!(request, SavedRequest::Lua(CliRequest::Close { .. })) {
             if let SavedRequest::Diagnostic { path } = &request {

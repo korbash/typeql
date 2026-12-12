@@ -552,7 +552,7 @@ impl State {
         if let Some(error) = &self.rebuild_failure {
             return Err(error.clone());
         }
-        typeql_core::interrupt::with_work_budget(|| {
+        typeql_core::interrupt::with_engine_work(|| {
             crate::saved::catch_request_panic("Semantic engine", || step(&self.engines[&1].engine))
         })
         .unwrap_or_else(|failure| {
@@ -739,7 +739,7 @@ impl State {
             progress = false;
             if self.saved_available() {
                 if let Some((workspace, snapshot, answer)) = self.refreshes.pop_front() {
-                    let result = typeql_core::interrupt::with_work_budget(|| {
+                    let result = typeql_core::interrupt::with_engine_work(|| {
                         crate::saved::catch_request_panic("Semantic engine", || {
                             self.refresh(workspace, snapshot)
                         })
@@ -853,7 +853,7 @@ impl State {
             ..
         } = packet;
         let result = if claimed == session {
-            typeql_core::interrupt::with_work_budget(|| {
+            typeql_core::interrupt::with_engine_work(|| {
                 crate::saved::catch_request_panic("Semantic engine", || {
                     self.execute(session, engine, request, measured)
                 })
@@ -882,15 +882,12 @@ impl State {
             Err(error) => {
                 // The connection discards replies to notifications. Retain the
                 // failure so the active command cannot publish a partial result.
-                // A module failure is reported by the module itself and replaces
-                // its declarations; the command continues.
-                let record_failure = record_failure && !error.fails_module();
                 if record_failure {
                     if let Some(engine) = self.engines.get(&engine) {
                         engine.engine.notification_failed(error.clone());
                     }
                 }
-                if packet.notification && measured && !error.fails_module() {
+                if packet.notification && measured {
                     self.rebuild_failure.get_or_insert_with(|| error.clone());
                 }
                 Reply::failure(error.code(), error.to_string(), ns)

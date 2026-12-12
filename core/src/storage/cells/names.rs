@@ -12,7 +12,7 @@ fn owner(name: &Name) -> &str {
     name.metadata.owner()
 }
 
-fn table_publication(entry: &Name) -> bool {
+pub(super) fn table_publication(entry: &Name) -> bool {
     matches!(
         entry.metadata.provenance,
         NameProvenance::PhysicalBinding {
@@ -2316,6 +2316,9 @@ impl Store {
     }
 
     pub(crate) fn catalog_bindings(&self, roots: &[NominalDeclKey]) -> Vec<(NameKey, Name)> {
+        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
+            reads.catalog(NameKey::BINDING_PREFIX, roots);
+        }
         self.raw_names(NameKey::BINDING_PREFIX, Some(roots), None)
             .into_iter()
             .filter(|(_, entry)| table_publication(entry))
@@ -2323,6 +2326,9 @@ impl Store {
     }
 
     pub(crate) fn catalog_requests(&self, roots: &[NominalDeclKey]) -> Vec<(NameKey, Name)> {
+        if let Some(reads) = self.plan_reads.borrow_mut().as_mut() {
+            reads.catalog(&[7], roots);
+        }
         self.raw_names(&[7], Some(roots), None)
     }
 

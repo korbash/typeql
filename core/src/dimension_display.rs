@@ -135,14 +135,14 @@ pub(crate) fn compile(
         _ => None,
     };
     let location = returned_place.as_ref().and_then(|place| store.diagnostic_place(place));
-    crate::interrupt::with_planning_budget(|| {
+    crate::interrupt::with_planning_work(|| {
         Type::with_proof_memo(|| {
             let display = read(store, engine, request)?;
             compile_projection(store, display, location.clone())
         })
     })
     .map_err(|mut error| {
-        if crate::interrupt::exhausted(&error) {
+        if crate::interrupt::sql_output_too_large(&error) {
             if let (CoreError::Limit(message), Some(location)) = (&error, &location) {
                 return CoreError::LocatedLimit {
                     message: message.clone(),
@@ -206,7 +206,7 @@ pub(crate) fn check_returned(
     if !diagnosed.is_empty() && matches!(store.require_result(&root)?.r#type, StaticType::Set(_)) {
         // This is a diagnostic-origin check, not a second selection pass for
         // valid views. Selection belongs to translation's allowance.
-        let selection = crate::interrupt::with_planning_budget(|| select(store, &root, &scope))?;
+        let selection = crate::interrupt::with_planning_work(|| select(store, &root, &scope))?;
         let mut reported_failure = false;
         let mut unreported_failure = false;
         for entry in selection
@@ -268,7 +268,7 @@ pub(crate) fn check_returned(
                 message: cause.to_string(),
             }))
         }
-        Err(error) if error.invalidates_command() && !crate::interrupt::exhausted(&error) => {
+        Err(error) if error.invalidates_command() && !crate::interrupt::sql_output_too_large(&error) => {
             Err(error)
         }
         Err(error) => {

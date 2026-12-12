@@ -1,0 +1,17 @@
+[
+ {"database":"fixture","name":"RV_K_DEALS","fields":[{"name":"ID","kind":"integer"},{"name":"BUYER","kind":"integer"},{"name":"CHANNEL","kind":"string"}],
+  "rows":[{"ID":1,"BUYER":10,"CHANNEL":"x"},{"ID":2,"BUYER":10,"CHANNEL":null}]},
+ {"database":"fixture","name":"RV_K_PAIRS","fields":[{"name":"BUYER","kind":"integer"},{"name":"CHANNEL","kind":"string"},{"name":"DEALS","kind":"integer"}],
+  "rows":[{"BUYER":1,"CHANNEL":null,"DEALS":1},{"BUYER":1,"CHANNEL":null,"DEALS":2},{"BUYER":1,"CHANNEL":"x","DEALS":1},{"BUYER":null,"CHANNEL":null,"DEALS":1},{"BUYER":2,"CHANNEL":"y","DEALS":1},{"BUYER":2,"CHANNEL":"y","DEALS":3}]},
+ {"database":"fixture","name":"RV_K_EV","fields":[{"name":"A","kind":"integer"},{"name":"B","kind":"string"}],
+  "rows":[{"A":1,"B":"x"},{"A":1,"B":"x"},{"A":1,"B":null},{"A":1,"B":null},{"A":2,"B":null},{"A":null,"B":null}]},
+ {"database":"fixture","name":"RV_K_TICK","fields":[{"name":"CODE","kind":"string"}],
+  "rows":[{"CODE":"a"},{"CODE":"a"},{"CODE":null},{"CODE":"b"}]},
+ {"database":"fixture","name":"RV_K_T0","fields":[{"name":"N","kind":"integer"}],"rows":[]},
+ {"database":"fixture","name":"RV_K_T1","fields":[{"name":"N","kind":"integer"}],"rows":[{"N":5}]},
+ {"database":"fixture","name":"RV_K_T2","fields":[{"name":"N","kind":"integer"}],"rows":[{"N":5},{"N":6}]},
+ {"database":"fixture","name":"RV_F_DEALS","fields":[{"name":"ID","kind":"integer"},{"name":"KIND","kind":"string"},{"name":"AMOUNT","kind":"number"}],
+  "rows":[{"ID":1,"KIND":"a","AMOUNT":10},{"ID":1,"KIND":"b","AMOUNT":20},{"ID":2,"KIND":"a","AMOUNT":null},{"ID":3,"KIND":"c","AMOUNT":null},{"ID":3,"KIND":"c","AMOUNT":null},{"ID":null,"KIND":"c","AMOUNT":1},{"ID":null,"KIND":"a","AMOUNT":1},{"ID":4,"KIND":"b","AMOUNT":5},{"ID":4,"KIND":"b","AMOUNT":6},{"ID":5,"KIND":"a","AMOUNT":1},{"ID":5,"KIND":"c","AMOUNT":1},{"ID":6,"KIND":null,"AMOUNT":null}]},
+ {"database":"fixture","name":"RV_F_EVENTS","fields":[{"name":"ID","kind":"integer"},{"name":"KIND","kind":"string"},{"name":"CODE","kind":"string"}],
+  "rows":[{"ID":1,"KIND":"a","CODE":"x"},{"ID":1,"KIND":"skip","CODE":"y"},{"ID":2,"KIND":"skip","CODE":null},{"ID":2,"KIND":"skip","CODE":null},{"ID":null,"KIND":"skip","CODE":"z"},{"ID":3,"KIND":null,"CODE":null},{"ID":null,"KIND":"a","CODE":"w"},{"ID":4,"KIND":"a","CODE":null},{"ID":5,"KIND":"b","CODE":"q"},{"ID":5,"KIND":"c","CODE":"r"}]}
+]

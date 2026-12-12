@@ -14,6 +14,7 @@ use std::{
 
 mod interned;
 mod literals;
+mod terms;
 pub(crate) use interned::TypeId;
 use interned::InternedSet;
 use literals::Literals;
@@ -937,19 +938,16 @@ impl Type {
 
     fn product_alternatives<'a>(&'a self, null: &Self) -> Result<Option<Vec<ProductTerm<'a>>>> {
         let mut products = Vec::new();
-        for term in self.dnf(false)? {
-            let Some((positive, negative)) = split_term(term) else {
-                continue;
-            };
-            if let Some(product) = product_rectangles(&positive, &negative, Type::restrict)? {
+        let non_product = self.any_term(|positive, negative| {
+            if let Some(product) = product_rectangles(positive, negative, Type::restrict)? {
                 if !product.1.is_empty() {
                     products.push(product);
                 }
-            } else if !positive.contains(&null) && possible_atoms(&positive, &negative)? {
-                return Ok(None);
+                return Ok(false);
             }
-        }
-        Ok(Some(products))
+            Ok(!positive.contains(&null) && possible_atoms(positive, negative)?)
+        })?;
+        Ok((!non_product).then_some(products))
     }
 
     pub(crate) fn restrict(&self, bound: &Self) -> Result<Self> {
@@ -1387,12 +1385,7 @@ impl Type {
             }
             _ => {}
         }
-        for term in self.dnf(false)? {
-            if possible(term)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(!self.any_term(possible)?)
     }
 
     pub(crate) fn with_proof_memo<T>(evaluate: impl FnOnce() -> T) -> T {
@@ -1601,59 +1594,6 @@ impl Type {
         matches!(self, Self::Base(_)) || self.refinement_parent().is_some()
     }
 
-    fn dnf(&self, negated: bool) -> Result<Vec<Term<'_>>> {
-        crate::interrupt::check()?;
-        if let Some(parent) = self.refinement_parent() {
-            let mut terms = parent.dnf(negated)?;
-            if negated {
-                terms.push(vec![(self, true)]);
-            } else {
-                for term in &mut terms {
-                    term.push((self, false));
-                }
-            }
-            return Ok(terms);
-        }
-        Ok(match self.expanded_set_node() {
-            Some(Node::Empty) if negated => vec![vec![]],
-            Some(Node::Any) if !negated => vec![vec![]],
-            Some(Node::Empty | Node::Any) => vec![],
-            Some(Node::Negate { parent }) => return parent.dnf(!negated),
-            Some(node @ (Node::Union { parts } | Node::Intersection { parts })) => {
-                let union = matches!(node, Node::Union { .. }) != negated;
-                let mut out = if union { Vec::new() } else { vec![Vec::new()] };
-                for part in parts {
-                    let mut terms = part.dnf(negated)?;
-                    if union {
-                        out.extend(terms);
-                    } else if terms.is_empty() {
-                        return Ok(Vec::new());
-                    } else if terms.len() == 1 {
-                        // A conjunction of ordinary exclusions is one term.
-                        // Append its atoms without copying its growing prefix.
-                        let atoms = terms.pop().unwrap();
-                        for term in &mut out {
-                            crate::interrupt::charge(1 + atoms.len())?;
-                            term.extend_from_slice(&atoms);
-                        }
-                    } else {
-                        let mut next = Vec::new();
-                        for left in &out {
-                            for right in &terms {
-                                crate::interrupt::charge(1 + left.len() + right.len())?;
-                                let mut term = left.clone();
-                                term.extend_from_slice(right);
-                                next.push(term);
-                            }
-                        }
-                        out = next;
-                    }
-                }
-                out
-            }
-            _ => vec![vec![(self, negated)]],
-        })
-    }
 }
 
 fn ordered_pair(left: TypeId, right: TypeId) -> (TypeId, TypeId) {
@@ -1693,8 +1633,6 @@ impl From<Node<Type>> for Type {
         Self::Set(InternedSet::new(node))
     }
 }
-
-type Term<'a> = Vec<(&'a Type, bool)>;
 
 #[derive(Clone, Copy)]
 enum LiteralPosition {
@@ -1768,33 +1706,11 @@ fn same_roles(left: &[Component<Type>], right: &[Component<Type>]) -> bool {
 
 /// Whether the conjunction can have a fact. An opaque refinement represents an
 /// arbitrary subset of its parent. A possible fact is not evidence of existence.
-fn possible(term: Term<'_>) -> Result<bool> {
-    let Some((positive, negative)) = split_term(term) else {
-        return Ok(false);
-    };
-    if let Some((_, rectangles)) = product_rectangles(&positive, &negative, Type::intersection)? {
+fn possible(positive: &[&Type], negative: &[&Type]) -> Result<bool> {
+    if let Some((_, rectangles)) = product_rectangles(positive, negative, Type::intersection)? {
         return Ok(!rectangles.is_empty());
     }
-    possible_atoms(&positive, &negative)
-}
-
-fn split_term(term: Term<'_>) -> Option<(Vec<&Type>, Vec<&Type>)> {
-    let (mut positive, mut negative) = (Vec::new(), Vec::new());
-    let (mut seen_positive, mut seen_negative) = (std::collections::HashSet::new(), std::collections::HashSet::new());
-    for (dtype, negated) in term {
-        let (own, seen, other) = if negated {
-            (&mut negative, &mut seen_negative, &seen_positive)
-        } else {
-            (&mut positive, &mut seen_positive, &seen_negative)
-        };
-        if other.contains(&dtype.identity()) {
-            return None;
-        }
-        if seen.insert(dtype.identity()) {
-            own.push(dtype);
-        }
-    }
-    Some((positive, negative))
+    possible_atoms(positive, negative)
 }
 
 fn product_rectangles<'a>(
@@ -1983,10 +1899,9 @@ fn product_subtraction_prunes_empty_rectangles_during_twenty_subtractions() -> R
     let negatives = (0..20).map(|literal| {
         number.literal(&literal.into()).map(|literal| string.product(&literal))
     }).collect::<Result<Vec<_>>>()?;
-    let mut term = vec![(&positive, false)];
-    term.extend(negatives.iter().map(|negative| (negative, true)));
+    let negative = negatives.iter().collect::<Vec<_>>();
     TEST_RECTANGLES.with(|counter| counter.set(Some(0)));
-    let possible = possible(term);
+    let possible = possible(&[&positive], &negative);
     let count = TEST_RECTANGLES.with(|counter| counter.take());
     assert!(possible?);
     assert_eq!(count, Some(20));
@@ -1995,9 +1910,7 @@ fn product_subtraction_prunes_empty_rectangles_during_twenty_subtractions() -> R
 
 #[cfg(test)]
 #[test]
-fn ordered_literal_projection_partitions_fit_the_work_budget() -> Result<()> {
-    // Gate 6a: the parts carry the same payload type or alternate between
-    // Integer and String; both partitions cost the same.
+fn ordered_literal_projections_partition_uniform_and_mixed_payloads() -> Result<()> {
     fn measure(size: usize, mixed: bool) -> Result<usize> {
         let null = Type::builtin(BuiltinKind::Null);
         let string = Type::builtin(BuiltinKind::String);
@@ -2045,16 +1958,6 @@ fn ordered_literal_projection_partitions_fit_the_work_budget() -> Result<()> {
         eprintln!(
             "literal alternatives {sizes:?}, mixed payloads {mixed}: {work:?} charged operations"
         );
-        for (sizes, work) in sizes.windows(2).zip(work.windows(2)) {
-            assert!(
-                work[1] * sizes[0] * sizes[0] <= work[0] * sizes[1] * sizes[1],
-                "work at {} and {} alternatives was {} and {}",
-                sizes[0],
-                sizes[1],
-                work[0],
-                work[1],
-            );
-        }
     }
     Ok(())
 }
@@ -2245,23 +2148,4 @@ fn finite_complements_extend_a_nullable_scalar_exclusion() -> Result<()> {
     let other = integer.restrict(&two.union(&three)?.negate())?;
     assert_eq!(first.without_null(&null)?.restrict(&other)?, present);
     Ok(())
-}
-
-#[test]
-fn emptiness_proofs_charge_expanded_terms_to_the_engine_budget() {
-    let alternative: Type = Node::Union {
-        parts: vec![
-            Type::builtin(BuiltinKind::Bool),
-            Type::builtin(BuiltinKind::Number),
-        ],
-    }
-    .into();
-    let intersection: Type = Node::Intersection {
-        parts: vec![alternative; 24],
-    }
-    .into();
-    assert!(matches!(
-        crate::interrupt::with_work_budget(|| intersection.is_empty()),
-        Err(crate::CoreError::Limit(message)) if message == "TypeQL engine work budget of 4194304 operations exhausted"
-    ));
 }

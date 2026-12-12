@@ -430,7 +430,7 @@ fn recovery_term_shares_each_immutable_graph_input() {
         cells.push(root);
     }
     let entry = store.require_cell(&root).unwrap();
-    crate::interrupt::with_test_plan_budget(0, || {
+    crate::interrupt::cancel_after(0, || {
         assert!(prepare(&root, &entry, &mut store.fetch()).is_err());
         assert!(entry.recovery_term.get().is_none());
         assert!(crate::invertibility::prepare(&root, &entry, &mut store.fetch()).is_err());

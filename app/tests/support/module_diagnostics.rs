@@ -177,7 +177,7 @@ return Order
 "#;
 
 #[test]
-fn recovery_over_a_failing_source_carries_the_original_cause_to_other_modules() {
+fn failed_explicit_source_and_independent_reference_proof_leave_id_readable() {
     let reader = r#"
 
 local shop = tq.use('shop')
@@ -200,20 +200,33 @@ return v
     assert_eq!(sites(&working, &working.rebuild()), Vec::<String>::new());
     assert!(compile(&working)["result"]["sql"].is_string());
 
-    let failing = Model::new(&[
-        ("demo/model.lua", reader),
-        ("demo/items.lua", &ITEMS.replace("TABLE", "tabel")),
-    ]);
+    let broken = ITEMS.replace("TABLE", "tabel");
+    let failing = Model::new(&[("demo/model.lua", reader), ("demo/items.lua", &broken)]);
     let report = failing.rebuild();
-    assert_eq!(
-        sites(&failing, &report),
-        ["demo/items.lua:9: unknown materialized_as option tabel"],
-        "{report}"
+    // Item explicitly names the broken table. Its cause is reported once.
+    // Order independently requires a way to decode its item reference.
+    let original = "demo/items.lua:9: unknown materialized_as option tabel";
+    let missing = "demo/items.lua:19: Order.item: у Item нет физической реализации";
+    assert_eq!(sites(&failing, &report), [original, missing], "{report}");
+
+    // The reader needs neither the reference nor either storage proof.
+    let reply = compile(&failing);
+    let sql = reply["result"]["sql"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    assert!(sql.contains("orders") && !sql.contains("ITEM_ID"), "{sql}");
+
+    // A second publication can satisfy Order, but cannot repair the
+    // explicit Item requirement by substituting a different table.
+    let alternative = broken.replace(
+        "return Order",
+        r#"local other = shop.Item:materialized_as{database = 'fixture', table = 'other'}
+other.ID = Item.id
+tables.OTHER = other
+return Order"#,
     );
-    assert_eq!(
-        compile(&failing)["error"]["message"],
-        "unknown materialized_as option tabel for displayed set Order (demo/model.lua:6)"
-    );
+    let report = failing.save("demo/items.lua", &alternative);
+    assert_eq!(sites(&failing, &report), [original], "{report}");
 }
 
 #[test]

@@ -761,7 +761,7 @@ impl Planner<'_> {
         recipes: &[(usize, CellId)],
         rows: RowsId,
     ) -> Result<Option<Value>> {
-        let Some(source) = self.stored_source(rows, record, held, key, recipes) else {
+        let Some(source) = self.stored_source(rows, record, held, key, recipes)? else {
             return Ok(None);
         };
         let Some(&(_, implementation)) = recipes.iter().find(|(read, _)| *read == source) else {
@@ -890,7 +890,7 @@ impl Planner<'_> {
         rows: RowsId,
     ) -> Result<Option<(CellId, RowsId)>> {
         if let Some((record, held)) = record {
-            if let Some(source) = self.property_source(rows, record, *held, name) {
+            if let Some(source) = self.property_source(rows, record, *held, name)? {
                 if source != *held {
                     let Some(decoded) = record.fields[source].get(name).copied() else {
                         return defect("a recipe without its field");

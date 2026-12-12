@@ -1,0 +1,1194 @@
+{
+ "scalar_key": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt",
+  "reason": "Users: ID 1 is carried by two facts; the row with a NULL ID is no fact (fact_key), so its bad BORN, zero RATE and fractional LEVEL are not violations; user 3 has NULL EMAIL and BORN, user 2 NULL RATE; a@x is carried by users 1 and 2. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ],
+   [
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e510367c41ca": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.USERS": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.USERS:BORN": [
+    [
+     3
+    ]
+   ],
+   "not_null:w.USERS:EMAIL": [
+    [
+     3
+    ]
+   ],
+   "not_null:w.USERS:RATE": [
+    [
+     2
+    ]
+   ],
+   "row_key:w.USERS": [
+    [
+     1,
+     2
+    ]
+   ],
+   "unique:w.USERS:EMAIL": [
+    [
+     "a@x",
+     2
+    ]
+   ],
+   "value_type:w.USERS:BORN": [
+    [
+     1,
+     "2020-13-45"
+    ]
+   ],
+   "value_type:w.USERS:ID": [],
+   "value_type:w.USERS:LEVEL": [
+    [
+     1,
+     2.5
+    ]
+   ],
+   "value_type:w.USERS:RATE": [
+    [
+     1,
+     0
+    ]
+   ]
+  }
+ },
+ "scalar_key_clean": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_clean",
+  "source": "spec/probes/data_tests/scalar_key.lua",
+  "reason": "The same model on data that keeps every declaration: no data test finds a violator. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ],
+   [
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e510367c41ca": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.USERS": [],
+   "not_null:w.USERS:BORN": [],
+   "not_null:w.USERS:EMAIL": [],
+   "not_null:w.USERS:RATE": [],
+   "row_key:w.USERS": [],
+   "unique:w.USERS:EMAIL": [],
+   "value_type:w.USERS:BORN": [],
+   "value_type:w.USERS:ID": [],
+   "value_type:w.USERS:LEVEL": [],
+   "value_type:w.USERS:RATE": []
+  }
+ },
+ "explicit_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt",
+  "reason": "Rows of kind skip are not facts (t:with_inverse): their repeated ID 2 and 3 and NULL CODE are not violations. Among the facts ID 1 repeats, event 5 has NULL CODE, and one row of kind a has a NULL key. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.EVENTS": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.EVENTS:CODE": [
+    [
+     5
+    ]
+   ],
+   "not_null:w.EVENTS:KIND": [],
+   "row_key:w.EVENTS": [
+    [
+     1,
+     2
+    ]
+   ],
+   "value_type:w.EVENTS:ID": []
+  }
+ },
+ "explicit_rows_clean": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_clean",
+  "source": "spec/probes/data_tests/explicit_rows.lua",
+  "reason": "The same model on data that keeps every declaration: no data test finds a violator. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.EVENTS": [],
+   "not_null:w.EVENTS:CODE": [],
+   "not_null:w.EVENTS:KIND": [],
+   "row_key:w.EVENTS": [],
+   "value_type:w.EVENTS:ID": []
+  }
+ },
+ "derived_rows": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt",
+  "reason": "Rows of kind c belong to neither part: their repeated ID 3, zero AMOUNT and NULL key are not violations. Part a repeats ID 1 and has AMOUNT 0 outside NonZeroNumber; part b has a NULL key row and deal 2 with NULL AMOUNT. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.PART_A": [],
+   "fact_key:w.PART_B": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.PART_A:AMOUNT": [],
+   "not_null:w.PART_A:KIND": [],
+   "not_null:w.PART_B:AMOUNT": [
+    [
+     2
+    ]
+   ],
+   "not_null:w.PART_B:KIND": [],
+   "row_key:w.PART_A": [
+    [
+     1,
+     2
+    ]
+   ],
+   "row_key:w.PART_B": [],
+   "value_type:w.PART_A:AMOUNT": [
+    [
+     1,
+     0
+    ]
+   ],
+   "value_type:w.PART_A:ID": [],
+   "value_type:w.PART_A:KIND": [],
+   "value_type:w.PART_B:AMOUNT": [],
+   "value_type:w.PART_B:ID": [],
+   "value_type:w.PART_B:KIND": []
+  }
+ },
+ "derived_rows_clean": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_clean",
+  "source": "spec/probes/data_tests/derived_rows.lua",
+  "reason": "The same model on data that keeps every declaration: no data test finds a violator. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.PART_A": [],
+   "fact_key:w.PART_B": [],
+   "not_null:w.PART_A:AMOUNT": [],
+   "not_null:w.PART_A:KIND": [],
+   "not_null:w.PART_B:AMOUNT": [],
+   "not_null:w.PART_B:KIND": [],
+   "row_key:w.PART_A": [],
+   "row_key:w.PART_B": [],
+   "value_type:w.PART_A:AMOUNT": [],
+   "value_type:w.PART_A:ID": [],
+   "value_type:w.PART_A:KIND": [],
+   "value_type:w.PART_B:AMOUNT": [],
+   "value_type:w.PART_B:ID": [],
+   "value_type:w.PART_B:KIND": []
+  }
+ },
+ "image_key": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt",
+  "reason": "The image key (BUYER, CHANNEL) has no single column, so no row is excluded: two rows (1, NULL) repeat the key, the row with NULL BUYER is a fact and violates not_null, as does (3, q) with NULL DEALS. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.DEALS": [],
+   "not_null:w.DEALS:AMOUNT": [],
+   "not_null:w.DEALS:BUYER": [],
+   "row_key:w.DEALS": [],
+   "value_type:w.DEALS:BUYER": [],
+   "value_type:w.DEALS:ID": [],
+   "not_null:w.PAIRS:BUYER": [
+    [
+     null,
+     "z"
+    ]
+   ],
+   "not_null:w.PAIRS:DEALS": [
+    [
+     3,
+     "q"
+    ]
+   ],
+   "row_key:w.PAIRS": [
+    [
+     1,
+     null,
+     2
+    ]
+   ],
+   "value_type:w.PAIRS:BUYER": [],
+   "value_type:w.PAIRS:DEALS": []
+  }
+ },
+ "image_key_clean": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_clean",
+  "source": "spec/probes/data_tests/image_key.lua",
+  "reason": "The same model on data that keeps every declaration: no data test finds a violator. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.DEALS": [],
+   "not_null:w.DEALS:AMOUNT": [],
+   "not_null:w.DEALS:BUYER": [],
+   "row_key:w.DEALS": [],
+   "value_type:w.DEALS:BUYER": [],
+   "value_type:w.DEALS:ID": [],
+   "not_null:w.PAIRS:BUYER": [],
+   "not_null:w.PAIRS:DEALS": [],
+   "row_key:w.PAIRS": [],
+   "value_type:w.PAIRS:BUYER": [],
+   "value_type:w.PAIRS:DEALS": []
+  }
+ },
+ "optional_total": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt",
+  "reason": "The optional table repeats ID 1, has a present row of deal 2 with NULL B (declared tq.Number in t:row) and a row with a NULL key; the table of the one Unit fact has two rows. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.BONUS": [
+    [
+     null
+    ]
+   ],
+   "fact_key:w.DEALS": [],
+   "not_null:w.BONUS:B": [
+    [
+     2
+    ]
+   ],
+   "not_null:w.DEALS:AMOUNT": [],
+   "row_key:w.BONUS": [
+    [
+     1,
+     2
+    ]
+   ],
+   "row_key:w.DEALS": [],
+   "row_key:w.TOTAL": [
+    [
+     2
+    ]
+   ],
+   "value_type:w.BONUS:ID": [],
+   "value_type:w.DEALS:ID": [],
+   "value_type:w.TOTAL:DEALS": []
+  }
+ },
+ "optional_total_clean": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_clean",
+  "source": "spec/probes/data_tests/optional_total.lua",
+  "reason": "The same model on data that keeps every declaration: no data test finds a violator. The returned view reads its catalog of notes.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0,
+   "read_count": 1,
+   "aggregations": 0,
+   "windows": 0
+  },
+  "data_tests": {
+   "fact_key:w.BONUS": [],
+   "fact_key:w.DEALS": [],
+   "not_null:w.BONUS:B": [],
+   "not_null:w.DEALS:AMOUNT": [],
+   "row_key:w.BONUS": [],
+   "row_key:w.DEALS": [],
+   "row_key:w.TOTAL": [],
+   "value_type:w.BONUS:ID": [],
+   "value_type:w.DEALS:ID": [],
+   "value_type:w.TOTAL:DEALS": []
+  }
+ },
+ "optional": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_more",
+  "reason": "Deal 1 has two BONUS rows (a repeated key: trusted by the ordinary read, found by row_key); deal 2 a NULL B, deal 3 no row.",
+  "columns": [
+   {
+    "name": "bonus",
+    "nullable": false,
+    "type": "Number"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    5,
+    1
+   ],
+   [
+    3,
+    1
+   ],
+   [
+    0,
+    2
+   ],
+   [
+    0,
+    3
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RV_O_BONUS\"": 1,
+    "\"fixture\".\"RV_O_DEALS\"": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "row_key:w.BONUS": [
+    [
+     1,
+     2
+    ]
+   ],
+   "fact_key:w.BONUS": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.BONUS:B": [
+    [
+     2
+    ]
+   ],
+   "value_type:w.BONUS:ID": [],
+   "row_key:w.DEALS": [],
+   "fact_key:w.DEALS": [],
+   "value_type:w.DEALS:ID": []
+  }
+ },
+ "keys": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_keys",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "row_key:w.DEALS": [],
+   "not_null:w.DEALS:BUYER": [],
+   "fact_key:w.DEALS": [],
+   "value_type:w.DEALS:ID": [],
+   "value_type:w.DEALS:BUYER": [],
+   "row_key:w.PAIRS": [
+    [
+     1,
+     null,
+     2
+    ],
+    [
+     2,
+     "y",
+     2
+    ]
+   ],
+   "not_null:w.PAIRS:BUYER": [
+    [
+     null,
+     null
+    ]
+   ],
+   "row_key:w.EV": [
+    [
+     1,
+     "x",
+     2
+    ],
+    [
+     1,
+     null,
+     2
+    ]
+   ],
+   "not_null:w.EV:A": [
+    [
+     null,
+     null
+    ]
+   ],
+   "row_key:w.TICK": [
+    [
+     "a",
+     2
+    ]
+   ],
+   "fact_key:w.TICK": [
+    [
+     null
+    ]
+   ],
+   "row_key:w.T0": [
+    [
+     0
+    ]
+   ],
+   "row_key:w.T1": [],
+   "row_key:w.T2": [
+    [
+     2
+    ]
+   ],
+   "not_null:w.PAIRS:DEALS": [],
+   "value_type:w.EV:A": [],
+   "value_type:w.PAIRS:BUYER": [],
+   "value_type:w.PAIRS:DEALS": [],
+   "value_type:w.T0:N": [],
+   "value_type:w.T1:N": [],
+   "value_type:w.T2:N": []
+  }
+ },
+ "filters": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_keys",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "row_key:w.PA": [],
+   "fact_key:w.PA": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.PA:AMOUNT": [
+    [
+     2
+    ]
+   ],
+   "not_null:w.PA:KIND": [],
+   "value_type:w.PA:ID": [],
+   "row_key:w.PB": [
+    [
+     4,
+     2
+    ]
+   ],
+   "fact_key:w.PB": [],
+   "not_null:w.PB:AMOUNT": [],
+   "not_null:w.PB:KIND": [],
+   "value_type:w.PB:ID": [],
+   "value_type:w.PA:KIND": [],
+   "value_type:w.PB:KIND": [],
+   "row_key:w.EVENTS": [
+    [
+     5,
+     2
+    ]
+   ],
+   "fact_key:w.EVENTS": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.EVENTS:CODE": [
+    [
+     4
+    ]
+   ],
+   "not_null:w.EVENTS:KIND": [],
+   "value_type:w.EVENTS:ID": []
+  }
+ },
+ "scalars": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_scalars",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "fact_key:w.USERS": [
+    [
+     null
+    ]
+   ],
+   "row_key:w.USERS": [
+    [
+     1,
+     2
+    ]
+   ],
+   "value_type:w.USERS:ID": [
+    [
+     2.5
+    ]
+   ],
+   "not_null:w.USERS:EMAIL": [
+    [
+     3
+    ],
+    [
+     4
+    ]
+   ],
+   "unique:w.USERS:EMAIL": [
+    [
+     "a",
+     2
+    ]
+   ],
+   "not_null:w.USERS:BORN": [
+    [
+     5
+    ]
+   ],
+   "value_type:w.USERS:BORN": [
+    [
+     2,
+     ""
+    ],
+    [
+     3,
+     " 2020-01-01"
+    ],
+    [
+     4,
+     "2020-02-30"
+    ]
+   ],
+   "not_null:w.USERS:NUM": [
+    [
+     5
+    ]
+   ],
+   "value_type:w.USERS:NUM": [
+    [
+     4,
+     "abc"
+    ]
+   ],
+   "not_null:w.USERS:INT": [
+    [
+     5
+    ]
+   ],
+   "value_type:w.USERS:INT": [
+    [
+     4,
+     ""
+    ]
+   ],
+   "not_null:w.USERS:NZ": [
+    [
+     4
+    ]
+   ],
+   "value_type:w.USERS:NZ": [
+    [
+     2,
+     0
+    ]
+   ],
+   "not_null:w.USERS:KIND": [
+    [
+     4
+    ]
+   ],
+   "value_type:w.USERS:KIND": [
+    [
+     3,
+     "c"
+    ]
+   ],
+   "value_type:w.USERS:LVL": [
+    [
+     3,
+     0.5
+    ]
+   ]
+  }
+ },
+ "null_key_read": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_scalars",
+  "columns": [
+   {
+    "name": "email",
+    "nullable": false,
+    "type": "String"
+   },
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    "a",
+    1
+   ],
+   [
+    "c",
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "\"fixture\".\"RV_NK\"": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "fact_key:w.NK": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.NK:EMAIL": [],
+   "row_key:w.NK": [],
+   "value_type:w.NK:ID": []
+  }
+ },
+ "null_key_count": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_scalars",
+  "columns": [
+   {
+    "name": "users",
+    "nullable": true,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    2
+   ]
+  ],
+  "metrics": {
+   "joins": 1,
+   "reads": {
+    "\"fixture\".\"RV_NK\"": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "fact_key:w.NK": [
+    [
+     null
+    ]
+   ],
+   "not_null:w.NK:EMAIL": [],
+   "row_key:w.NK": [],
+   "value_type:w.NK:ID": []
+  }
+ },
+ "key_part_unique": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_kp",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "row_key:w.X": [],
+   "not_null:w.X:CODE": [],
+   "not_null:w.X:ID": [],
+   "value_type:w.X:ID": [],
+   "unique:w.X:ID": [
+    [
+     1,
+     2
+    ]
+   ]
+  }
+ },
+ "names": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_names",
+  "reason": "Key 1 is carried by two rows; user 1 has the bad date in one row, user 3 NULL.",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "row_key:w.USERS": [
+    [
+     1,
+     2
+    ]
+   ],
+   "fact_key:w.USERS": [],
+   "not_null:w.USERS:check": [
+    [
+     3
+    ]
+   ],
+   "value_type:w.USERS:check": [
+    [
+     1,
+     "bad"
+    ]
+   ],
+   "value_type:w.USERS:ROWS": []
+  }
+ },
+ "mixed": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_mixed",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "row_key:w.USERS": [],
+   "fact_key:w.USERS": [],
+   "not_null:w.USERS:V": [
+    [
+     5
+    ]
+   ],
+   "value_type:w.USERS:K": [
+    [
+     3,
+     "c"
+    ]
+   ],
+   "value_type:w.USERS:ID": []
+  },
+  "no_evidence": [
+   "value_type:w.USERS:V"
+  ],
+  "reason": "Users 3 and 4 hold 1.5 and nope in V (Integer | String(Date)), user 5 NULL; user 3 holds c in K. V is a column of mixed kind: its type is not checked (no_evidence), its NULL is."
+ },
+ "full_slot": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_more",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "row_key:w.USERS": [
+    [
+     3,
+     2
+    ]
+   ],
+   "fact_key:w.USERS": [],
+   "not_null:w.USERS:CODE": [
+    [
+     3
+    ]
+   ],
+   "value_type:w.USERS:UID": [],
+   "unique:w.USERS:CODE": [
+    [
+     "a",
+     2
+    ]
+   ]
+  }
+ },
+ "opaque": {
+  "status": "ok",
+  "oracle": "manual",
+  "gate": true,
+  "tables": "dt_opaque",
+  "reason": "Items 1 and 2 carry the same pair (1, a), declared injective; item 3 has a NULL pair and item 2 a NULL level. The tuple column and the column of Integer | Unit are read as stored: their type is not checked (no_evidence).",
+  "columns": [
+   {
+    "name": "id",
+    "nullable": false,
+    "type": "Integer"
+   }
+  ],
+  "rows": [
+   [
+    1
+   ]
+  ],
+  "metrics": {
+   "joins": 0,
+   "reads": {
+    "inline:e7de6c727e29": 1
+   },
+   "grouping_sets": 0
+  },
+  "data_tests": {
+   "fact_key:w.ITEMS": [],
+   "row_key:w.ITEMS": [],
+   "value_type:w.ITEMS:ID": [],
+   "not_null:w.ITEMS:PAIR": [
+    [
+     3
+    ]
+   ],
+   "not_null:w.ITEMS:LEVEL": [
+    [
+     2
+    ]
+   ],
+   "unique:w.ITEMS:PAIR": [
+    [
+     "[1,\"a\"]",
+     2
+    ]
+   ]
+  },
+  "no_evidence": [
+   "value_type:w.ITEMS:LEVEL",
+   "value_type:w.ITEMS:PAIR"
+  ]
+ }
+}

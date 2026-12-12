@@ -156,6 +156,22 @@ impl Graph {
         })
     }
 
+    // A valid scalar case already scoped the projections in its own arms.
+    // Outer guards can narrow its result through the branch evaluator. Rebuilding
+    // its inputs per use duplicates shared cases under every combination of
+    // guards. Mixed and product outputs can still need a carrier at this use.
+    fn scalar_case(dtype: &crate::semantic_plan::values::StaticType) -> Result<bool> {
+        use crate::semantic_plan::values::StaticType;
+        use crate::storage_kind::StorageKind;
+        let StaticType::Metric(metric) = dtype else {
+            return Ok(false);
+        };
+        Ok(!matches!(
+            metric.result.storage_kind()?,
+            StorageKind::Any | StorageKind::Record | StorageKind::Unknown
+        ))
+    }
+
     fn case_has_mixed_projection(value: CellId) -> Result<bool> {
         use crate::semantic_plan::evaluation::current_fact_input;
         use crate::semantic_plan::values::StaticType;
@@ -168,6 +184,11 @@ impl Graph {
                     continue;
                 }
                 let formula = c.store.formula(&cell)?.ok_or("missing case value recipe")?;
+                if matches!(formula.operation, Operation::Case)
+                    && Self::scalar_case(&c.store.require_result(&cell)?.r#type)?
+                {
+                    continue;
+                }
                 if matches!(&formula.operation, Operation::Member(member) if member.projection) {
                     if let StaticType::Metric(dtype) = c.store.require_result(&cell)?.r#type {
                         if dtype.result.storage_kind()? == crate::storage_kind::StorageKind::Any {
@@ -204,9 +225,11 @@ impl Graph {
             let (formula, before) = fetch.read(&cell)?;
             let mut refined = formula.clone();
             let mut changed = false;
+            let scoped = matches!(formula.operation, Operation::Case)
+                && Self::scalar_case(&before.r#type)?;
             for input in &mut refined.inputs {
                 if let Cell(child) = input {
-                    if current_fact_input(&formula, child) {
+                    if !scoped && current_fact_input(&formula, child) {
                         let replacement = Self::refine_case_value(*child, guards, memo)?;
                         changed |= *child != replacement;
                         *child = replacement;

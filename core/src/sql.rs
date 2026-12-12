@@ -4,6 +4,7 @@ use crate::model::{Column, StorageKind};
 use crate::operations::{ScalarCall, SqlSyntax};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod data_tests;
 pub(crate) mod planner;
 mod relation;
 pub(crate) const SHAPE_MATCHES: &str = "matches_value_shape";
@@ -212,6 +213,8 @@ pub struct CompiledQuery {
     /// has alternatives (docs/sql-generation.md §7 p. 0).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materializations: Vec<MaterializationChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<crate::statistics::search::SearchReport>,
 }
 
 /// Why a query reads these tables of one set (semantics §5.4.2): what it
@@ -235,8 +238,8 @@ pub struct MaterializationChoice {
     /// Whether the choice was forced (a check of row independence).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forced: bool,
-    /// Whether the search ran out of steps before a covering set: the
-    /// choice is a greedy cover without redundant tables, not proven least.
+    /// The cover search was incomplete or needed a greedy fallback.
+    /// The selected implementation is not certified least.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub approximate: bool,
     pub rejected: Vec<RejectedTables>,

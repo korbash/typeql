@@ -982,6 +982,17 @@ return true
     assert_eq!(read_schema(&model), baseline);
 }
 
+// The target view can enumerate fields by CellId. Compare every recipe,
+// including alternative sources and duplicates, independently of that order.
+fn sort_recovery_fields(recoveries: &mut Value) {
+    for recovery in recoveries.as_array_mut().unwrap() {
+        recovery["fields"].as_array_mut().unwrap().sort_by(|a, b| {
+            (a["field"].as_str(), a["source"].as_str())
+                .cmp(&(b["field"].as_str(), b["source"].as_str()))
+        });
+    }
+}
+
 #[test]
 fn schema_reads_only_saved_table_bindings_in_the_authors_view() {
     // Column formulas read metrics in the author's file scope: `alpha.total`
@@ -1019,7 +1030,37 @@ return true
         );
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
-    let tables = schema();
+    let field = |name: &str, table: &str, column: &str, key: &str| {
+        let premises = if name == "id" {
+            vec![]
+        } else {
+            vec!["dwh.ALPHA: таблица всего Rows; соединение по идентичности, когда факты перечисляет другая таблица"]
+        };
+        json!({"field":name,"rule":"direct read","source":table,
+            "columns":[column],"row_key":[key],"premises":premises})
+    };
+    let recoveries = json!([{
+        "target":"Rows","identity":"id",
+        "sources":{"dwh.ALPHA":"main.alpha","dwh.ROWS":"dwh.ROWS","dwh.ZETA":"main.zeta"},
+        "enumerators":["dwh.ALPHA","dwh.ROWS","dwh.ZETA"],
+        "fields":[
+            field("id","dwh.ALPHA","ID","ID"),
+            field("id","dwh.ROWS","ID","catalog ordinal"),
+            field("id","dwh.ZETA","ID","ID"),
+            field("missing","dwh.ALPHA","MISSING","ID"),
+            field("total","dwh.ALPHA","TOTAL","ID")],
+        "stored":[
+            {"formula":"id","kind":"whole","table":"dwh.ALPHA","slot":"ID"},
+            {"formula":"missing","kind":"whole","table":"dwh.ALPHA","slot":"MISSING"},
+            {"formula":"amount","kind":"whole","table":"dwh.ALPHA","slot":"TOTAL"},
+            {"formula":"id","kind":"whole","table":"dwh.ROWS","slot":"ID"},
+            {"formula":"id","kind":"whole","table":"dwh.ZETA","slot":"ID"}]
+    }]);
+    let mut tables = schema();
+    for table in tables.as_array_mut().unwrap() {
+        sort_recovery_fields(&mut table["recoveries"]);
+        assert!(!table.to_string().contains("secret"), "{table}");
+    }
     let id = json!({"name":"ID","column":"ID","kind":"number","type":"Number",
         "returns":"Number","nullable":false,"unique":true});
     let injective = json!({"rule":"injective metric","columns":["ID"],
@@ -1028,16 +1069,18 @@ return true
         tables,
         json!([
             {"name":"Rows","schema":"main","table":"alpha","row_key":injective.clone(),
+             "recoveries":recoveries,
              "fields":[id.clone(),
                 {"name":"MISSING","column":"MISSING","kind":"null","type":"Null",
                     "returns":"Null","nullable":true,"unique":false},
                 {"name":"TOTAL","column":"TOTAL","kind":"number","type":"Number",
                     "returns":"Null | Number","nullable":true,"unique":false,
                     "doc":"Recorded amount"}]},
-            {"name":"Rows","schema":"catalog","table":"dwh.ROWS","rows":1,
+            {"name":"Rows","schema":"catalog","table":"dwh.ROWS","rows":1,"recoveries":recoveries,
              "row_key":{"rule":"catalog ordinal","columns":[],"premises":[]},
              "fields":[id.clone()]},
-            {"name":"Rows","schema":"main","table":"zeta","row_key":injective,"fields":[id]}
+            {"name":"Rows","schema":"main","table":"zeta","row_key":injective,
+             "recoveries":recoveries,"fields":[id]}
         ])
     );
     fs::write(

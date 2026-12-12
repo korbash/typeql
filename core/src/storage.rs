@@ -202,6 +202,7 @@ pub(crate) struct Store {
     read_only: bool,
     /// Request-local maximum lag in seconds, set only on compile readers.
     pub(crate) query_max_lag: Option<u64>,
+    pub(crate) query_cost: Option<crate::statistics::PlanningOptions>,
     pub(crate) plans: std::sync::Arc<crate::sql::planner::Plans>,
     pub(crate) publication: Option<std::sync::Arc<()>>,
     pub(crate) cache_epoch: std::cell::Cell<u64>,
@@ -304,7 +305,7 @@ impl Store {
             .map_err(|e| crate::CoreError::Storage(format!("{}: {e}", path.display())))
     }
     fn new_owner(database: Database) -> Result<Rc<Self>> {
-        let store = Self::state(std::sync::Arc::new(database), None, None);
+        let store = Self::state(std::sync::Arc::new(database), None, None, None);
         store.begin()?;
         store.initialize_schema()?;
         store.load_cells()?;
@@ -338,6 +339,7 @@ impl Store {
             snapshot,
             plans: self.plans.clone(),
             publication: Default::default(),
+            statistics: Default::default(),
             configuration: self.configuration.borrow().clone(),
         })
     }
@@ -348,7 +350,14 @@ impl Store {
         model: &crate::PublishedModel,
         query_max_lag: Option<u64>,
     ) -> Result<Rc<Self>> {
-        let store = Self::state(model.database.clone(), Some(model), query_max_lag);
+        Self::reader_with_cost(model, query_max_lag, None)
+    }
+    pub(crate) fn reader_with_cost(
+        model: &crate::PublishedModel,
+        query_max_lag: Option<u64>,
+        query_cost: Option<crate::statistics::PlanningOptions>,
+    ) -> Result<Rc<Self>> {
+        let store = Self::state(model.database.clone(), Some(model), query_max_lag, query_cost);
         *store.configuration.borrow_mut() = model.configuration.clone();
         *store.read_transaction.borrow_mut() = Some(ReadTransaction(model.snapshot.clone()));
         *store.graph.borrow_mut() = model.cells.clone();
@@ -363,7 +372,7 @@ impl Store {
             .as_ref()
             .ok_or("database closed")?
             .clone();
-        let store = Self::state(database, None, None);
+        let store = Self::state(database, None, None, None);
         if let Some((graph, index)) = self.graph_at_begin.borrow().as_ref() {
             *store.graph.borrow_mut() = graph.clone();
             *store.revision_index.borrow_mut() = index.clone();
@@ -380,6 +389,7 @@ impl Store {
         database: std::sync::Arc<Database>,
         reader: Option<&crate::PublishedModel>,
         query_max_lag: Option<u64>,
+        query_cost: Option<crate::statistics::PlanningOptions>,
     ) -> Rc<Self> {
         let store = Rc::new(Self {
             graph: Default::default(),
@@ -397,6 +407,7 @@ impl Store {
             database: RefCell::new(Some(database)),
             read_only: reader.is_some(),
             query_max_lag,
+            query_cost,
             plans: reader.map(|model| model.plans.clone()).unwrap_or_default(),
             publication: reader.map(|model| model.publication.clone()),
             cache_epoch: Default::default(),

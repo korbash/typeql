@@ -184,7 +184,7 @@ fn binary_graph_reopens_with_exact_alias_owners_and_compact_rows() {
 
 #[test]
 fn saved_and_reloaded_read_sources_share_the_same_recipe() -> Result<()> {
-    use crate::interrupt::{with_test_plan_budget, WorkCounters, WorkKind};
+    use crate::interrupt::{cancel_after, WorkCounters, WorkKind};
     use crate::semantic_plan::{
         identity::BuiltinKind, source,
         values::{Completed, SetPlan, Source, StaticType, Value},
@@ -233,7 +233,7 @@ fn saved_and_reloaded_read_sources_share_the_same_recipe() -> Result<()> {
     assert_eq!(input.address(), read_key);
     assert!(source::resolve(&Source::Input(read), &db.require_cell(&read)?.formula, db.fetch()).is_err());
     db.load_cells()?;
-    assert!(with_test_plan_budget(0, || get(filtered)).is_err());
+    assert!(cancel_after(0, || get(filtered)).is_err());
     assert!(db.require_cell(&filtered)?.source.get().is_none());
     assert_eq!(get(filtered)?.address(), saved.address());
     assert_eq!(get(filtered)?.terminal_read(), Some(("table", read_key.as_str())));
@@ -244,7 +244,7 @@ fn saved_and_reloaded_read_sources_share_the_same_recipe() -> Result<()> {
 
 #[test]
 fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> {
-    use crate::interrupt::{with_test_plan_budget, WorkCounters, WorkKind, CANCELLED};
+    use crate::interrupt::{cancel_after, WorkCounters, WorkKind, CANCELLED};
     use crate::semantic_plan::{
         identity::BuiltinKind, source,
         values::{Completed, MetricPlan, MetricType, Source, StaticType, Value},
@@ -313,7 +313,7 @@ fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> 
         }
     };
     cancelled();
-    for result in with_test_plan_budget(0, prepare) {
+    for result in cancel_after(0, prepare) {
         assert!(matches!(result, Err(crate::CoreError::Limit(_))));
     }
     assert!(cell.source.get().is_none());
@@ -322,7 +322,7 @@ fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> 
     assert_eq!(read(&db)?, saved);
     assert_eq!(counts(), [1; 3]);
     cancelled();
-    assert_eq!(with_test_plan_budget(0, || read(&db))?, saved);
+    assert_eq!(cancel_after(0, || read(&db))?, saved);
     assert_eq!(counts(), [1; 3]);
     drop(db);
     std::fs::remove_file(path).unwrap();
@@ -965,8 +965,7 @@ fn manifest_tracks_empty_ranges_unselected_contracts_and_their_inputs() -> Resul
 }
 
 #[test]
-fn manifest_discards_failed_work_and_checks_budget() -> Result<()> {
-    use crate::interrupt::with_test_plan_budget;
+fn manifest_discards_failed_work_and_checks_cancellation() -> Result<()> {
     let db = Store::memory()?;
     db.commit()?;
     let reader = Store::reader(&db.published()?)?;
@@ -976,26 +975,25 @@ fn manifest_discards_failed_work_and_checks_budget() -> Result<()> {
     })
     .is_err());
     let compile = || Manifest::capture(&reader, || reader.selected_recovery("missing"));
-    assert!(with_test_plan_budget(0, compile).is_err());
-    with_test_plan_budget(1, || -> Result<()> {
-        let (choice, manifest) = compile()?;
-        assert!(choice.is_none());
-        assert!(manifest.is_none());
-        crate::interrupt::planning_charge(1)
-    })?;
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::interrupt::install(flag.clone());
+    let cancelled = compile();
+    flag.store(false, std::sync::atomic::Ordering::Release);
+    assert!(matches!(cancelled, Err(crate::CoreError::Limit(m)) if m == crate::interrupt::CANCELLED));
     let manifest = compile()?.1.unwrap();
     // Same publication needs no index walk. A fresh publication must
     // validate even if all its inputs happen to be unchanged.
-    assert!(with_test_plan_budget(0, || manifest.valid(&reader))?);
+    assert!(manifest.valid(&reader)?);
     let second = db.published()?;
     let next = Store::reader(&second)?;
-    assert!(with_test_plan_budget(0, || manifest.valid(&next)).is_err());
-    assert!(!with_test_plan_budget(1, || manifest.valid(&next))?);
+    flag.store(true, std::sync::atomic::Ordering::Release);
+    let cancelled = manifest.valid(&next);
+    flag.store(false, std::sync::atomic::Ordering::Release);
+    assert!(matches!(cancelled, Err(crate::CoreError::Limit(m)) if m == crate::interrupt::CANCELLED));
     assert!(manifest.valid(&next)?);
     let same = Store::reader(&second)?;
-    assert!(with_test_plan_budget(0, || manifest.valid(&same))?);
-    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::interrupt::install(flag.clone());
+    assert!(manifest.valid(&same)?);
+    flag.store(true, std::sync::atomic::Ordering::Release);
     let cancelled = manifest.valid(&same);
     flag.store(false, std::sync::atomic::Ordering::Release);
     assert!(matches!(cancelled, Err(crate::CoreError::Limit(_))));
@@ -1010,9 +1008,9 @@ fn manifest_discards_failed_work_and_checks_budget() -> Result<()> {
     assert!(!manifest.valid(&other)?);
     // Rejection cannot replace the last successful token. A reader of
     // the original snapshot can still validate against the same manifest.
-    assert!(with_test_plan_budget(0, || manifest.valid(&next))?);
+    assert!(manifest.valid(&next)?);
     assert!(manifest.valid(&reader)?);
-    assert!(with_test_plan_budget(0, || manifest.valid(&reader))?);
+    assert!(manifest.valid(&reader)?);
     assert!(!manifest.valid(&other)?);
     Ok(())
 }

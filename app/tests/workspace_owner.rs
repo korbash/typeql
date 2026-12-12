@@ -543,3 +543,105 @@ return Item
     fixture.success(&["sql", "report.lua", "--explain", "--max-lag", "2h"]);
     assert_eq!(fixture.info()["pid"], pid);
 }
+
+#[test]
+fn archived_measurements_survive_a_comment_edit_on_the_same_slice() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("report.lua");
+    let source = r#"
+local ns = tq.namespace("shop")
+tq.use(ns)
+ns.Item = tq.dimension()
+local Item = ns.Item:with_namespace(ns)
+Item:declare("id", tq.Integer, {inverse = true})
+local t = ns.Item:materialized_as {database = "main", table = "items"}
+t.ID = t.id
+tq.namespace("dwh").ITEMS = t
+return Item
+"#;
+    fs::write(&path, source).unwrap();
+    let scope = json!({"connection":"demo","role":"reader","policy":"all"});
+    fs::write(fixture.0.join("scope.json"), scope.to_string()).unwrap();
+    let read = |args: &[&str]| -> Value {
+        let output = fixture.command().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let manifest = read(&[
+        "data-tests",
+        "--batch",
+        "--scope",
+        "scope.json",
+        "--slice",
+        "v1",
+    ]);
+    // Supply exactly one summary row per job. No database or adapter is needed.
+    let results = manifest["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|job| {
+            let counters = job["columns"].as_array().unwrap();
+            let columns = counters.iter().map(|c| &c["column"]).collect::<Vec<_>>();
+            let row = counters
+                .iter()
+                .map(|c| {
+                    if c["source"]["kind"] == "observation" {
+                        37
+                    } else {
+                        0
+                    }
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "job":job["id"], "fingerprint":job["fingerprint"], "slice":"v1",
+                "outcome":{"kind":"summary","columns":columns,"rows":[row]}
+            })
+        })
+        .collect::<Vec<_>>();
+    let run = json!({
+        "version":manifest["version"], "compiler":manifest["compiler"], "dialect":manifest["dialect"],
+        "model":manifest["model"], "scope":scope, "slice":"v1", "observed_at":1, "results":results
+    });
+    fs::write(fixture.0.join("raw.json"), run.to_string()).unwrap();
+    fs::write(
+        fixture.0.join("archive.json"),
+        json!({"manifest":manifest,"run":run}).to_string(),
+    )
+    .unwrap();
+    let measured = |file: &str, slice: &str| {
+        let query = read(&[
+            "sql",
+            "report.lua",
+            "--json",
+            "--explain-cost",
+            "--statistics",
+            file,
+            "--scope",
+            "scope.json",
+            "--slice",
+            slice,
+        ]);
+        query["search"]["cost"]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| {
+                op["kind"] == "read"
+                    && op["left"] == 37
+                    && op["basis"]
+                        .as_str()
+                        .is_some_and(|basis| basis.contains("physical_measurement"))
+            })
+    };
+    assert!(measured("raw.json", "v1"));
+    assert!(measured("archive.json", "v1"));
+    fs::write(&path, format!("-- shifted declaration locations\n{source}")).unwrap();
+    fixture.success(&["rebuild"]);
+    assert!(measured("archive.json", "v1"));
+    assert!(!measured("archive.json", "v2"));
+}

@@ -402,25 +402,10 @@ fn literal_parts(parts: usize, body: &str) -> String {
     )
 }
 
-fn literal_parts_sites(
-    parts: usize,
-    body: &str,
-    environment: &[(&'static str, &str)],
-) -> Vec<String> {
-    let model = Model::new(
-        &[("demo/model.lua", &literal_parts(parts, body))],
-        environment,
-    );
-    sites(&model.root, &model.rebuild_at(&model.root))
-}
-
-/// Gate 6a: case analysis over the parts of a set fits the engine work budget
-/// at 64 parts whatever the payload types, the branch order, the number of
-/// literals per branch, nesting and a filter that excludes a part. The parent
-/// replayed every earlier exclusion on the whole union for every branch value
-/// and exhausted the budget from 56 parts.
+/// Gate 6a: narrowing over heterogeneous payloads survives changes in
+/// branch order, literals per branch, nesting and a filter excluding a part.
 #[test]
-fn case_over_heterogeneous_literal_parts_fits_the_engine_budget() {
+fn case_over_heterogeneous_literal_parts() {
     let forms = [
         // Branches in the order of the parts.
         "local arms={} for i=1,K do arms[#arms+1]={cond(i),val(i)} end\nItem.x=Item:case(arms)",
@@ -438,68 +423,15 @@ fn case_over_heterogeneous_literal_parts_fits_the_engine_budget() {
     ];
     for form in forms {
         assert_eq!(
-            literal_parts_sites(64, form, &[]),
+            Model::new(&[("demo/model.lua", &literal_parts(64, form))], &[]).sites(),
             Vec::<String>::new(),
             "{form}"
         );
     }
 }
 
-/// Gate 6a: an exhausted engine work budget is a diagnostic at the declaration
-/// where the work stopped. The module fails there, like on the Lua budget,
-/// instead of the whole rebuild; a repaired module builds again.
 #[test]
-fn an_exhausted_engine_work_budget_fails_the_module_at_its_declaration() {
-    let case =
-        "local arms={} for i=1,K do arms[#arms+1]={cond(i),val(i)} end\nItem.x=Item:case(arms)";
-    let budget = [("TYPEQL_ENGINE_WORK_BUDGET", "100000")];
-    let model = Model::new(&[("demo/model.lua", &literal_parts(48, case))], &budget);
-    assert_eq!(
-        model.sites(),
-        ["demo/model.lua:13: TypeQL engine work budget of 100000 operations exhausted"]
-    );
-    model.write("demo/model.lua", literal_parts(4, case).as_bytes());
-    assert_eq!(model.sites(), Vec::<String>::new());
-}
-
-#[test]
-fn check_and_sql_use_the_same_owner_translation_budget() {
-    let model = Model::new(
-        &[(
-            "demo/model.lua",
-            r#"
-local ns=tq.namespace('budget');tq.set_default_namespace(ns);tq.use(ns)
-ns.Rows=tq.dimension();local D=ns.Rows
-D:declare('id',tq.Integer,{inverse=true})
-local t=D:materialized_as{database='fixture',table='ITEMS'}
-t.ID=D.id;ns.ITEMS=t
-D:require_storage{from={ns.ITEMS}}
-return D
-"#,
-        )],
-        &[("TYPEQL_SQL_PLAN_WORK_BUDGET", "1")],
-    );
-    assert_eq!(model.rebuild_at(&model.root)["errors"], json!([]));
-    let message = "TypeQL SQL plan work budget of 1 operations exhausted";
-    for _ in 0..2 {
-        let output = model.command(&model.root, &["check"]);
-        assert!(!output.status.success());
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["errors"][0]["message"], message);
-        assert_eq!(report["errors"][0]["line"], 8);
-        assert!(report["errors"][0]["path"]
-            .as_str()
-            .unwrap()
-            .ends_with("demo/model.lua"));
-        let output = model.command(&model.root, &["sql", "demo/model.lua"]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr)
-            .contains(&format!("{message} (demo/model.lua:8)")));
-    }
-}
-
-#[test]
-fn wide_lookup_plan_reports_the_work_budget_at_the_return() {
+fn check_and_sql_prepare_the_same_wide_lookup_plan() {
     let source = r#"
 local ns=tq.namespace('budget');tq.set_default_namespace(ns);tq.use(ns)
 ns.Rows=tq.dimension();local D=ns.Rows
@@ -512,21 +444,13 @@ local output=D:with_namespace(tq.file_namespace('output'))
 for i=1,200 do output['c'..i]=D.id:inverse(D.id+i).label end
 return output
 "#;
-    let model = Model::new(
-        &[("demo/model.lua", source)],
-        &[("TYPEQL_SQL_PLAN_WORK_BUDGET", "4096")],
-    );
+    let model = Model::new(&[("demo/model.lua", source)], &[]);
     assert_eq!(model.rebuild_at(&model.root)["errors"], json!([]));
-    let message = "TypeQL SQL plan work budget of 4096 operations exhausted";
-    let output = model.command(&model.root, &["check"]);
-    assert!(!output.status.success());
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["errors"][0]["message"], message);
-    assert_eq!(report["errors"][0]["line"], 11);
-    let output = model.command(&model.root, &["sql", "demo/model.lua"]);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr)
-        .contains(&format!("{message} (demo/model.lua:11)")));
+    for args in [&["check"][..], &["sql", "demo/model.lua"]] {
+        let output = model.command(&model.root, args);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(!output.stdout.is_empty());
+    }
 }
 
 /// Shared SDK argument tables are a DAG. The low instruction budget also

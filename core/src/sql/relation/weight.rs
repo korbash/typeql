@@ -22,6 +22,7 @@ pub(super) fn query(query: &Query) -> usize {
         Node::Select(select) => select,
     };
     bytes += array(&select.projection) + array(&select.joins) + array(&select.clauses);
+    bytes += select.cost_origin.weight();
 
     for source in select
         .from

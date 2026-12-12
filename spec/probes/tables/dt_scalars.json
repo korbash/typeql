@@ -1,0 +1,17 @@
+[
+ {"database": "fixture", "name": "RV_USERS",
+  "fields": [{"name":"ID","kind":"number"},{"name":"EMAIL","kind":"string"},{"name":"BORN","kind":"string"},{"name":"NUM","kind":"string"},{"name":"INT","kind":"string"},{"name":"NZ","kind":"number"},{"name":"KIND","kind":"string"},{"name":"NOTE","kind":"string"},{"name":"LVL","kind":"number"}],
+  "rows": [
+   {"ID":1,"EMAIL":"a","BORN":"2020-01-01","NUM":"1.5","INT":"7","NZ":2,"KIND":"a","NOTE":null,"LVL":3},
+   {"ID":2,"EMAIL":"","BORN":"","NUM":" 3","INT":"-4","NZ":0.0,"KIND":"b","NOTE":"x","LVL":-2},
+   {"ID":3,"EMAIL":null,"BORN":" 2020-01-01","NUM":"-0.5","INT":"1.0","NZ":-1,"KIND":"c","NOTE":null,"LVL":0.5},
+   {"ID":4,"EMAIL":null,"BORN":"2020-02-30","NUM":"abc","INT":"","NZ":null,"KIND":null,"NOTE":null,"LVL":null},
+   {"ID":5,"EMAIL":"a","BORN":null,"NUM":null,"INT":null,"NZ":1,"KIND":"a","NOTE":null,"LVL":1.0},
+   {"ID":null,"EMAIL":"q","BORN":"zz","NUM":"x","INT":"x","NZ":0,"KIND":"zz","NOTE":null,"LVL":0.5},
+   {"ID":2.5,"EMAIL":"z","BORN":"2020-01-01","NUM":"1","INT":"1","NZ":1,"KIND":"a","NOTE":null,"LVL":1},
+   {"ID":1,"EMAIL":"b","BORN":"2021-01-01","NUM":"2","INT":"2","NZ":3,"KIND":"b","NOTE":null,"LVL":2}
+  ]},
+ {"database": "fixture", "name": "RV_NK",
+  "fields": [{"name":"ID","kind":"integer"},{"name":"EMAIL","kind":"string"}],
+  "rows": [{"ID":1,"EMAIL":"a"},{"ID":null,"EMAIL":"b"},{"ID":2,"EMAIL":"c"}]}
+]

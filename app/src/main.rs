@@ -120,14 +120,30 @@ fn main() {
         return;
     }
     if arguments.get(1).is_some_and(|a| a == "--help") {
-        println!("typeql rebuild|check|sql|inspect|preview|schema|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start");
+        println!("typeql rebuild|check|sql|inspect|preview|schema|{}|fixtures|test|doctor [ARGS]\ntypeql lock [--check] | owner stop\ntypeql --run SCRIPT [ARGS] | --stdio | --web | --web-start", typeql_lsp::cli::DATA_TESTS_COMMAND);
+        println!("{}", typeql_lsp::cli::DATA_TESTS_USAGE);
         println!("{}", typeql_lsp::cli::SQL_USAGE);
         println!("typeql schema reports each table's declared max_lag in seconds when known.");
         return;
     }
+    if matches!(&arguments[1..], [cmd, flag] if cmd == typeql_lsp::cli::DATA_TESTS_COMMAND && flag == "--help") {
+        println!("{}", typeql_lsp::cli::DATA_TESTS_USAGE);
+        println!("  --batch    Print checks and jobs. Add --sql ID for one exact violation query.");
+        println!("  --run      Run the adapter and save the manifest with the completed run.");
+        println!("  --report   Recheck a completed run against the current model and scope.");
+        println!("  --scope    JSON file with connection, role and policy identifiers.");
+        println!("  --slice    Current data version. Without a known match use --max-age (15m, 2h).");
+        println!("  ADDRESS    Filter test IDs by substring.");
+        println!("  --sql     Print queries for violating rows instead of the JSON list.");
+        return;
+    }
     if matches!(&arguments[1..], [cmd, flag] if cmd == "sql" && flag == "--help") {
         println!("{}", typeql_lsp::cli::SQL_USAGE);
-        println!("  --max-lag   Maximum data lag in minutes or hours (e.g. 15m, 2h, 0m).");
+        println!("  --statistics    Recheck saved measurements with the current --scope JSON file.");
+        println!("  --slice         Current data version. Without a known match use --max-age (15m, 2h).");
+        println!("  --explain-cost  Enable cost planning and show the search report.");
+        println!("  --budget-ms     Enable cost planning with a search budget (default 5000 ms).");
+        println!("  --max-lag       Maximum data lag in minutes or hours (e.g. 15m, 2h, 0m).");
         return;
     }
     if !arguments
@@ -141,7 +157,7 @@ fn main() {
     }
     let commands = [
         "rebuild", "check", "sql", "inspect", "preview", "schema", "fixtures", "test", "doctor",
-        "lock",
+        "lock", typeql_lsp::cli::DATA_TESTS_COMMAND,
     ];
     let result = if arguments.get(1).map(String::as_str) == Some("owner")
         && arguments.get(2).map(String::as_str) == Some("stop")

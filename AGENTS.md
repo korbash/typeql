@@ -133,7 +133,17 @@ Key rules:
   unknown lag are allowed. Combined lag is the maximum across used sources.
   Freshness does not guarantee a common snapshot.
 - User-declared data constraints are trusted as facts. Formula validation uses
-  those facts. Runtime data validation and generated tests are future work.
+  those facts. Generate independent data checks from every published contract
+  with `typeql data-tests`. The consumer executes jobs outside the model owner.
+  No check result or observation changes types, identity, names or eligibility.
+  See [data checks](docs/data-contract-tests.md) and [the CLI](docs/data-validation.md).
+- Keep M1–M3 as the default. Row-cost search is experimental and explicit
+  (`--explain-cost`, `--budget-ms` or `--statistics`). Apply freshness and
+  semantic constraints first. Use a single validated snapshot per query.
+  Physical counts cover whole visible tables. Logical counts can only reuse
+  existing verification work. Preserve unknowns and distinguish an interrupted
+  search from proof that no implementation exists. Changing the default requires
+  a separate decision after measurements (query cost draft §12).
 - The model is a graph of immutable cells: `CellId = hash(op, input cells,
   literals)`, with no positions, UUIDs or ordinals. Names are the only mutable part.
 - The only reverse structures are `cells.users` and `names.users`. No readiness

@@ -726,9 +726,65 @@
     }
   },
   "a3_16": {
-    "status": "diagnostic",
+    "status": "ok",
     "oracle": "manual",
-    "engine_budget": true
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        1,
+        -5
+      ],
+      [
+        2,
+        -6
+      ],
+      [
+        3,
+        -39
+      ],
+      [
+        4,
+        20
+      ],
+      [
+        5,
+        5
+      ],
+      [
+        6,
+        -86
+      ],
+      [
+        7,
+        13
+      ],
+      [
+        8,
+        -8
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:975bc0449e3f": 2,
+        "inline:d1dc53988ad7": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    },
+    "reason": "Each eight tests repeat the same thresholds. Start with id and apply the net change from a3_8 2 times."
   },
   "a3_2": {
     "status": "ok",
@@ -845,9 +901,65 @@
     }
   },
   "a3_32": {
-    "status": "diagnostic",
+    "status": "ok",
     "oracle": "manual",
-    "engine_budget": true
+    "columns": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "Integer"
+      },
+      {
+        "name": "x",
+        "nullable": false,
+        "type": "Integer"
+      }
+    ],
+    "rows": [
+      [
+        1,
+        -11
+      ],
+      [
+        2,
+        -14
+      ],
+      [
+        3,
+        -81
+      ],
+      [
+        4,
+        36
+      ],
+      [
+        5,
+        5
+      ],
+      [
+        6,
+        -178
+      ],
+      [
+        7,
+        19
+      ],
+      [
+        8,
+        -24
+      ]
+    ],
+    "metrics": {
+      "reads": {
+        "inline:975bc0449e3f": 2,
+        "inline:d1dc53988ad7": 1
+      },
+      "joins": 2,
+      "grouping_sets": 0,
+      "aggregations": 0,
+      "windows": 0
+    },
+    "reason": "Each eight tests repeat the same thresholds. Start with id and apply the net change from a3_8 4 times."
   },
   "a3_4": {
     "status": "ok",

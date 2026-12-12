@@ -808,8 +808,7 @@ pub(crate) fn same_fact_population(
 
 /// A narrowing that a type error leaves undecided: under these assumptions
 /// the formula is ill-typed (a branch that is never taken), so the cell
-/// keeps its stored type. Any other error, an exhausted work budget among
-/// them, stops the narrowing.
+/// keeps its stored type. Any other error stops the narrowing.
 fn decided<T>(result: Result<T>) -> Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),

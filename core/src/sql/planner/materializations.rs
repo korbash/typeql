@@ -21,28 +21,32 @@
 //! fact is satisfied by a table that stores it or by its inputs; it is read
 //! from a table only when the chosen set holds one, so it never adds a read.
 //!
+//! With cost estimates, the query search chooses the enumerator and one
+//! supplier per demand (including newly discovered demands). The walk
+//! opens computed inputs and stages. The rules below for counting covers
+//! and forcing alternatives apply to the planner without estimates.
+//!
 //! The cost of stages M1 and M2 is the number of reads: one more read is
 //! one more join. Ties go to the least ordered list of table names. A read
 //! the pass did not foresee is served without planning again, by a read of
 //! the set, one already joined or the first by name (a stored formula
 //! outside them is computed), and counted (`WorkKind::MaterializationMisses`):
 //! the pass can lose only an optimisation, never rows.
+mod covers;
+mod suppliers;
+
 use super::scope::RowsId;
+use super::search;
 use super::{Planner, Result};
 use crate::interrupt::planning_charge;
 use crate::storage::bindings::{ReadKind, Recovery};
 use crate::storage::CellId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Instant;
 
-/// More considered sets than this end the exact search with the best set
-/// found; the plan budget is charged for each one too.
-const MOST_SETS: usize = 4096;
 /// The explanation lists at most this many rejected sets.
 const MOST_REJECTED: usize = 32;
-/// Deeper chains of stored formulas computed from each other are not
-/// followed: such a formula is satisfied only by a table.
-const MOST_NESTED: usize = 256;
 /// A forced choice computes at most this many scalar stored formulas of a
 /// set instead of reading them, in every combination.
 const MOST_TOGGLED: usize = 3;
@@ -118,6 +122,8 @@ fn explanation_distinguishes_stored_sums_with_the_same_rendering() {
 pub(crate) struct Demand {
     pub wants: BTreeSet<Want>,
     pub inputs: BTreeMap<CellId, BTreeSet<Want>>,
+    /// Formulas whose inputs the costed demand pass has opened instead.
+    pub computed: BTreeSet<CellId>,
     pub stages: BTreeMap<String, StageDemand>,
 }
 
@@ -137,6 +143,9 @@ pub(crate) struct Decision {
     pub enumerator: usize,
     /// The chosen reads, in record (name) order.
     pub reads: Vec<usize>,
+    /// Explicit suppliers chosen by the query search, even if another
+    /// selected read also stores the same property.
+    pub fields: BTreeMap<String, usize>,
     /// What the pass saw read, with the inputs of the stored formulas
     /// computed: another read is a miss.
     pub demand: BTreeSet<Want>,
@@ -195,6 +204,7 @@ pub(crate) fn decide_all(
     store: &crate::storage::Store,
     demand: &BTreeMap<String, Demand>,
     mode: Mode,
+    deadline: Instant,
 ) -> Result<Decisions> {
     planning_charge(1)?;
     let mut demand = demand.clone();
@@ -208,7 +218,7 @@ pub(crate) fn decide_all(
                 recoveries.insert(binding.clone(), recovery_of(store, binding)?);
             }
             let Some(recovery) = &recoveries[binding] else { continue };
-            let (decision, explanation) = decide(store, recovery, wanted, forced.as_mut(), mode.every)?;
+            let (decision, explanation) = decide(store, binding, recovery, wanted, forced.as_mut(), mode.every, deadline)?;
             decisions.records.insert(binding.clone(), decision);
             decisions.explained.extend(explanation);
         }
@@ -354,24 +364,24 @@ impl<'a> Requests<'a> {
     /// The decision for the chosen reads: each stored formula from a read
     /// of the set (the enumerator first), else computed from its inputs,
     /// which join the demand.
-    fn resolve(&self, want: &Want, decision: &mut Decision, computed: &BTreeSet<CellId>, depth: usize) -> Core<()> {
-        planning_charge(1)?;
-        if !decision.demand.insert(want.clone()) {
-            return Ok(());
-        }
-        let Want::Cell(key) = want else { return Ok(()) };
-        let recipes = &self.recipes[want];
-        let source = if computed.contains(key) {
-            None
-        } else {
-            decision.preferred(recipes)
-        };
-        if source.is_none() && depth < MOST_NESTED {
-            for input in self.inputs.get(key).into_iter().flatten() {
-                self.resolve(input, decision, computed, depth + 1)?;
+    fn resolve(&self, want: &Want, decision: &mut Decision, computed: &BTreeSet<CellId>) -> Core<()> {
+        let mut pending = vec![want];
+        while let Some(want) = pending.pop() {
+            planning_charge(1)?;
+            if !decision.demand.insert(want.clone()) {
+                continue;
             }
+            let Want::Cell(key) = want else { continue };
+            let source = if computed.contains(key) {
+                None
+            } else {
+                decision.preferred(&self.recipes[want])
+            };
+            if source.is_none() {
+                pending.extend(self.inputs.get(key).into_iter().flatten());
+            }
+            decision.cells.insert(*key, source);
         }
-        decision.cells.insert(*key, source);
         Ok(())
     }
 }
@@ -384,39 +394,30 @@ struct Served<'r> {
 }
 
 impl Served<'_> {
-    /// Whether the set serves `want`. A chain of scalar inputs is followed
-    /// on an explicit stack, each want once; one deeper than `MOST_NESTED`
-    /// is served only by a table.
+    /// A table breaks a cycle. Otherwise a formula cannot supply itself.
+    /// The provisional false is visible only to a back edge on this stack.
     fn check(&mut self, want: &Want) -> Core<bool> {
-        let mut stack = vec![(want.clone(), 0usize)];
-        while let Some((current, depth)) = stack.pop() {
+        let mut stack = vec![(want, false)];
+        while let Some((current, finish)) = stack.pop() {
             planning_charge(1)?;
-            if self.known.contains_key(&current) {
-                continue;
-            }
-            let requests = self.requests;
-            if requests.recipes.get(&current).is_some_and(|recipes| recipes.iter().any(|index| self.set.contains(index))) {
-                self.known.insert(current, true);
-                continue;
-            }
-            let inputs = match &current {
-                Want::Cell(key) if depth < MOST_NESTED => requests.inputs.get(key),
-                _ => None,
+            let inputs = match current {
+                Want::Cell(key) => self.requests.inputs.get(key),
+                Want::Field(_) => None,
             };
-            let Some(inputs) = inputs else {
-                self.known.insert(current, false);
-                continue;
-            };
-            let pending = inputs.iter().filter(|input| !self.known.contains_key(*input)).cloned().collect::<Vec<_>>();
-            if pending.is_empty() {
-                let all = inputs.iter().all(|input| self.known[input]);
-                self.known.insert(current, all);
-            } else {
-                stack.push((current, depth));
-                stack.extend(pending.into_iter().map(|input| (input, depth + 1)));
+            if finish {
+                let all = inputs.unwrap().iter().all(|input| self.get(input));
+                self.known.insert(current.clone(), all);
+            } else if !self.known.contains_key(current) {
+                let stored = self.requests.recipes.get(current)
+                    .is_some_and(|recipes| recipes.iter().any(|index| self.set.contains(index)));
+                self.known.insert(current.clone(), stored);
+                if let Some(inputs) = inputs.filter(|_| !stored) {
+                    stack.push((current, true));
+                    stack.extend(inputs.iter().map(|input| (input, false)));
+                }
             }
         }
-        Ok(self.known[want])
+        Ok(self.get(want))
     }
 
     fn get(&self, want: &Want) -> bool {
@@ -426,7 +427,7 @@ impl Served<'_> {
 
 #[test]
 fn coverage_interrupts_are_not_missing_recipes() {
-    use crate::interrupt::{exhausted, install, with_test_plan_budget, CANCELLED};
+    use crate::interrupt::{cancel_after, install, CANCELLED};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let key = CellId::fixture("scalar");
@@ -438,8 +439,8 @@ fn coverage_interrupts_are_not_missing_recipes() {
         inputs: &inputs,
     };
     let covers = || requests.served([&want], &[0]).map(|served| served.get(&want));
-    let error = with_test_plan_budget(1, covers).unwrap_err();
-    assert!(exhausted(&error));
+    let error = cancel_after(1, covers).unwrap_err();
+    assert!(matches!(error, crate::CoreError::Limit(m) if m == CANCELLED));
     let flag = Arc::new(AtomicBool::new(true));
     install(flag.clone());
     let cancelled = covers();
@@ -506,6 +507,18 @@ fn disjoint_recipe_bound_matches_exhaustive_covers() {
     assert!(checked > 0);
 }
 
+enum Rejection {
+    Missing(Want),
+    Reason(String),
+}
+
+struct Selection {
+    decision: Decision,
+    alternatives: usize,
+    approximate: bool,
+    rejected: Vec<(Vec<usize>, Rejection)>,
+}
+
 /// The set of reads of `recovery` for `demand`: one that enumerates the
 /// facts and serves every demanded want, of least cost, then least by the
 /// ordered names of its tables (semantics §5.4.2).
@@ -514,37 +527,32 @@ fn disjoint_recipe_bound_matches_exhaustive_covers() {
 /// a demanded scalar formula, plus the first table of the whole set by name
 /// when none of them enumerates. A candidate that is the only recipe of a
 /// property or a leaf (or the only enumerator) is in every covering set;
-/// the exact search by increasing size, each size in name order, runs over
-/// the others. It stops at the size of the cheapest set unless every
-/// minimal covering set is wanted (`every`, or a forced choice, which takes
-/// digit `forced % alternatives` and leaves the quotient for the next
-/// record). A search that runs out of steps takes a greedy cover with
-/// redundant reads removed and says the choice is approximate. Every
+/// search branches only on providers of an unmet requirement. The first
+/// covering set by size and name wins. A forced probe lists all minimal
+/// covers and takes digit `forced % alternatives`, leaving the quotient
+/// for the next record. When time or memory runs out, keep the best
+/// complete cover or construct a greedy one. Every
 /// demanded stage is read from the chosen reads (their measures are wants);
 /// a forced choice also builds each one from its input in turn.
-pub(crate) fn decide(
-    store: &crate::storage::Store,
+fn legacy(
     recovery: &Recovery,
     demand: &Demand,
+    requests: &Requests<'_>,
+    wanted: &[Want],
+    first: usize,
     forced: Option<&mut usize>,
     every: bool,
-) -> Result<(Decision, Option<crate::sql::MaterializationChoice>)> {
+    deadline: Instant,
+) -> Core<Selection> {
     let reads = &recovery.reads;
-    let first = recovery
-        .enumerators()
-        .next()
-        .map(|(index, _)| index)
-        .ok_or_else(|| crate::CoreError::Internal("a recovery without a read that enumerates its facts".into()))?;
-    planning_charge(1)?;
-    let requests = Requests::new(recovery, demand)?;
-    let wanted = demand.wants.iter().filter(|want| requests.servable(want)).cloned().collect::<Vec<_>>();
+    let single = reads.len() == 1 || reads[first].kind == ReadKind::Partition;
     // Every demanded stage is read from the tables, except the one a forced
     // choice builds from its input.
     let decided = |chosen: Vec<usize>, enumerator: usize, computed: &BTreeSet<CellId>, built: Option<&String>| {
         let stages = demand.stages.iter().filter(|(stage, _)| Some(*stage) != built).map(|(stage, served)| (stage.clone(), served.clone())).collect();
-        let mut decision = Decision { enumerator, reads: chosen, demand: BTreeSet::new(), cells: BTreeMap::new(), stages };
-        for want in &wanted {
-            requests.resolve(want, &mut decision, computed, 0)?;
+        let mut decision = Decision { enumerator, reads: chosen, fields: BTreeMap::new(), demand: BTreeSet::new(), cells: BTreeMap::new(), stages };
+        for want in wanted {
+            requests.resolve(want, &mut decision, computed)?;
         }
         Ok::<_, crate::CoreError>(decision)
     };
@@ -579,7 +587,6 @@ pub(crate) fn decide(
     let stage_variants = demand.stages.len() + 1;
     // A partition is the one read of its record: nothing to choose but
     // whether a toggled formula is computed.
-    let single = reads.len() == 1 || reads[first].kind == ReadKind::Partition;
     let whole = |index: &usize| reads[*index].kind == ReadKind::Whole;
     let mut candidates = requests.recipes.values().flatten().copied().collect::<BTreeSet<_>>();
     if !candidates.iter().any(whole) {
@@ -592,104 +599,39 @@ pub(crate) fn decide(
             _ => None,
         })
         .collect::<BTreeSet<_>>();
-    if let [only] = candidates.iter().copied().filter(whole).collect::<Vec<_>>().as_slice() {
+    let enumerators = candidates.iter().copied().filter(whole).collect::<Vec<_>>();
+    if let [only] = enumerators.as_slice() {
         mandatory.insert(*only);
     }
     let free = candidates.difference(&mandatory).copied().collect::<Vec<_>>();
-    let with = |set: &[usize]| {
-        let mut all = mandatory.iter().copied().chain(set.iter().copied()).collect::<Vec<_>>();
-        all.sort();
-        all
-    };
-    enum Rejection {
-        Missing(Want),
-        Reason(String),
-    }
-    let uncovered = |set: &[usize]| -> Core<Option<Rejection>> {
-        if !set.iter().any(whole) {
-            return Ok(Some(Rejection::Reason("no table of the whole set enumerates the facts".into())));
-        }
-        let served = requests.served(&wanted, set)?;
-        Ok(wanted
-            .iter()
-            .find(|want| !served.get(want))
-            .cloned()
-            .map(Rejection::Missing))
-    };
+    let problem = covers::Problem { requests, wanted, enumerators: &enumerators, mandatory: &mandatory };
     let was_forced = forced.is_some();
-    let every = every || was_forced;
-    let mut best: Option<Vec<usize>> = None;
-    let mut minimal: Vec<Vec<usize>> = Vec::new();
+    // Disjoint recipe families can prove optimality without branching.
+    let mut minimal = Vec::new();
     let mut rejected = Vec::new();
-    let mut steps = 0;
-    // Listing and forcing need the alternatives, not only the least cover.
-    // Leave single-read additions to the ordinary linear scan.
-    if !single && !every && free.len() > 1 {
+    let mut approximate = false;
+    if single || wanted.is_empty() {
+        minimal.push(vec![first]);
+    } else if !every && free.len() > 1 {
         let groups = wanted.iter().filter_map(|want| requests.tables_only(want));
         let candidate = least_at_bound(groups, &mandatory)?;
-        if candidate.len() > mandatory.len() + 1 && uncovered(&candidate)?.is_none() {
-            best = Some(candidate.clone());
+        if candidate.len() > mandatory.len() + 1 && problem.missing(&candidate)?.is_none() {
             minimal.push(candidate);
         }
     }
-    // A single read is the only set; otherwise the sets are searched by
-    // increasing size.
-    let sizes = match single {
-        true => {
-            best = Some(vec![first]);
-            minimal.push(vec![first]);
-            0..0
-        }
-        false => 0..free.len() + 1,
-    };
-    'sizes: for size in sizes {
-        if best.is_some() && !every {
-            break;
-        }
-        let mut chosen = (0..size).collect::<Vec<_>>();
-        loop {
-            steps += 1;
-            if steps > MOST_SETS {
-                break 'sizes;
-            }
-            planning_charge(1)?;
-            let set = with(&chosen.iter().map(|position| free[*position]).collect::<Vec<_>>());
-            let reason = match uncovered(&set)? {
-                Some(reason) => Some(reason),
-                None if minimal.iter().any(|known| known.iter().all(|index| set.contains(index))) => {
-                    Some(Rejection::Reason("not minimal: a smaller set covers the demand".into()))
-                }
-                None => {
-                    minimal.push(set.clone());
-                    match &best {
-                        None => {
-                            best = Some(set.clone());
-                            None
-                        }
-                        Some(cheapest) if cheapest.len() < set.len() => Some(Rejection::Reason(format!("costs {} reads", set.len()))),
-                        Some(_) => Some(Rejection::Reason("same cost, later by table names".into())),
-                    }
-                }
-            };
-            if let Some(reason) = reason {
-                // A forced choice can remove one of these from the report.
-                if rejected.len() <= MOST_REJECTED {
-                    rejected.push((set, reason));
-                }
-            }
-            if !next_combination(&mut chosen, free.len()) {
-                break;
-            }
-        }
+    if minimal.is_empty() {
+        let found = problem.search(every, deadline)?;
+        minimal = found.sets;
+        rejected = found.rejected;
+        approximate = found.approximate || minimal.is_empty();
     }
-    // Without a covering set found before the steps ran out: a greedy
-    // cover in name order, then without the reads the others cover.
-    let approximate = best.is_none();
+    let best = minimal.first().cloned();
+    // Outside the optional search deadline, cancellation still applies.
     let cheapest = match best {
         Some(best) => best,
         None => {
             let mut set = mandatory.iter().copied().collect::<Vec<_>>();
-            while uncovered(&set)?.is_some() {
+            while problem.missing(&set)?.is_some() {
                 // Compare total coverage: the baseline is the same for every
                 // candidate. Keep the first by name on ties.
                 let mut best = None;
@@ -699,7 +641,7 @@ pub(crate) fn decide(
                         continue;
                     }
                     set.push(index);
-                    let served = requests.served(&wanted, &set)?;
+                    let served = requests.served(wanted, &set)?;
                     let score = usize::from(set.iter().any(whole))
                         + wanted.iter().filter(|want| served.get(want)).count();
                     set.pop();
@@ -718,7 +660,7 @@ pub(crate) fn decide(
                     continue;
                 }
                 let without = set.iter().copied().filter(|known| *known != index).collect::<Vec<_>>();
-                if uncovered(&without)?.is_none() {
+                if problem.missing(&without)?.is_none() {
                     set = without;
                 }
             }
@@ -731,6 +673,14 @@ pub(crate) fn decide(
     let mut sets = 0;
     for set in minimal {
         planning_charge(1)?;
+        if set != cheapest && rejected.len() < MOST_REJECTED {
+            let reason = if cheapest.len() < set.len() {
+                format!("costs {} reads", set.len())
+            } else {
+                "same cost, later by table names".into()
+            };
+            rejected.push((set.clone(), Rejection::Reason(reason)));
+        }
         let cells = toggled(&set)?;
         sets += 1usize << cells.len();
         if was_forced {
@@ -766,6 +716,39 @@ pub(crate) fn decide(
         .filter(|(set, _)| *set != chosen)
         .take(MOST_REJECTED)
         .collect::<Vec<_>>();
+    Ok(Selection { decision, alternatives, approximate, rejected })
+}
+
+pub(crate) fn decide(
+    store: &crate::storage::Store,
+    binding: &str,
+    recovery: &Recovery,
+    demand: &Demand,
+    forced: Option<&mut usize>,
+    every: bool,
+    deadline: Instant,
+) -> Result<(Decision, Option<crate::sql::MaterializationChoice>)> {
+    let reads = &recovery.reads;
+    let first = recovery
+        .enumerators()
+        .next()
+        .map(|(index, _)| index)
+        .ok_or_else(|| crate::CoreError::Internal("a recovery without a read that enumerates its facts".into()))?;
+    planning_charge(1)?;
+    let requests = Requests::new(recovery, demand)?;
+    let wanted = demand.wants.iter().filter(|want| requests.servable(want)).cloned().collect::<Vec<_>>();
+    let was_forced = forced.is_some();
+    let every = every || was_forced;
+    let single = reads.len() == 1 || reads[first].kind == ReadKind::Partition;
+    let costed = search::active();
+    let Selection { decision, alternatives, approximate, rejected } = if costed {
+        let enumerators = recovery.enumerators().map(|(index, _)| index).collect::<Vec<_>>();
+        let decision = suppliers::select(binding, &enumerators, demand, &requests, search::choose_for)?;
+        // The global search owns the alternatives, not the legacy mixed radix.
+        Selection { decision, alternatives: 1, approximate: false, rejected: Vec::new() }
+    } else {
+        legacy(recovery, demand, &requests, &wanted, first, forced, every, deadline)?
+    };
     let mut labels = BTreeMap::new();
     for want in decision.demand.iter()
         .chain(demand.stages.values().flat_map(|stage| stage.measures.values()))
@@ -807,8 +790,8 @@ pub(crate) fn decide(
     let explanation = crate::sql::MaterializationChoice {
         set,
         demand: decision.demand.iter().map(label).collect::<BTreeSet<_>>().into_iter().collect(),
-        tables: names(&chosen),
-        enumerator: reads[enumerator].source.clone(),
+        tables: names(&decision.reads),
+        enumerator: reads[decision.enumerator].source.clone(),
         sources,
         alternatives,
         forced: was_forced,
@@ -837,29 +820,16 @@ pub(crate) fn decide(
     };
     // A single read can still have an alternative in another identity
     // group. Check mode keeps it until whole plans have been validated.
-    Ok((decision, (every || !single || alternatives > 1).then_some(explanation)))
-}
-
-/// The next combination of `set.len()` indexes below `n` in lexicographic
-/// order; false after the last.
-fn next_combination(set: &mut [usize], n: usize) -> bool {
-    let k = set.len();
-    for position in (0..k).rev() {
-        if set[position] < n - k + position {
-            set[position] += 1;
-            for next in position + 1..k {
-                set[next] = set[next - 1] + 1;
-            }
-            return true;
-        }
-    }
-    false
+    Ok((decision, (costed || every || !single || alternatives > 1).then_some(explanation)))
 }
 
 impl Decision {
     /// The read of the set `field` is taken from: the enumerator when it
     /// stores it, else the first read of the set by name that does.
     pub(crate) fn source(&self, recovery: &Recovery, field: &str) -> Option<usize> {
+        if let Some(&read) = self.fields.get(field) {
+            return Some(read);
+        }
         let recipes = recovery.recipes(field).map(|(index, _)| index).collect::<Vec<_>>();
         self.preferred(&recipes)
     }
@@ -1047,7 +1017,7 @@ impl Planner<'_> {
         // demand, the first enumerator by name.
         let decision = match self.decisions.records.get(&binding) {
             Some(decision) => decision.clone(),
-            None => decide(self.store, &recovery, &Demand::default(), None, false)?.0,
+            None => decide(self.store, &binding, &recovery, &Demand::default(), None, false, Instant::now())?.0,
         };
         let fields = recovery
             .reads
@@ -1069,15 +1039,24 @@ impl Planner<'_> {
         held: usize,
         key: &str,
     ) -> Result<Option<usize>> {
+        let mut matches = Vec::new();
         for (index, read) in record.recovery.reads.iter().enumerate() {
             if self.read_key(&read.population)?.as_deref() == Some(key) {
-                if index != held && !record.decision.reads.contains(&index) {
-                    self.materialization_misses += 1;
+                matches.push(index);
+                if !search::active() {
+                    break;
                 }
-                return Ok(Some(index));
             }
         }
-        Ok(None)
+        let index = match matches.as_slice() {
+            [] => return Ok(None),
+            [only] => *only,
+            _ => matches[search::choose_for(format!("population:{:?}:{key}", record.binding), matches.len())?],
+        };
+        if index != held && !record.decision.reads.contains(&index) {
+            self.materialization_misses += 1;
+        }
+        Ok(Some(index))
     }
 
     /// The read of `record` that enumerates its facts.
@@ -1095,28 +1074,37 @@ impl Planner<'_> {
         record: &Record,
         current: usize,
         field: &str,
-    ) -> Option<usize> {
+    ) -> Result<Option<usize>> {
+        let decision = &record.decision;
+        if let Some(&read) = decision.fields.get(field) {
+            return Ok(Some(read));
+        }
         let recipes = record.recovery.recipes(field).map(|(index, _)| index).collect::<Vec<_>>();
         if recipes.is_empty() {
-            return None;
+            return Ok(None);
+        }
+        if search::active() {
+            self.materialization_misses += 1;
+            return Ok(Some(suppliers::supplier(
+                &record.binding, decision.enumerator, &Want::Field(field.to_owned()), &recipes, &mut search::choose_for,
+            )?));
         }
         if recipes.contains(&current) {
-            return Some(current);
+            return Ok(Some(current));
         }
-        let decision = &record.decision;
         let preferred = decision.preferred(&recipes);
         if preferred.is_some() && decision.demand.contains(&Want::Field(field.to_owned())) {
-            return preferred;
+            return Ok(preferred);
         }
         self.materialization_misses += 1;
         let joined = self.joined_reads.get(&rows);
-        preferred
+        Ok(preferred
             .or_else(|| {
                 recipes.iter().copied().find(|index| {
                     joined.is_some_and(|joined| joined.contains(&record.recovery.reads[*index].binding))
                 })
             })
-            .or(recipes.first().copied())
+            .or(recipes.first().copied()))
     }
 
     /// The recipes of the stored formula `key` in `record`: each read that
@@ -1150,17 +1138,26 @@ impl Planner<'_> {
         held: usize,
         key: &CellId,
         recipes: &[(usize, CellId)],
-    ) -> Option<usize> {
+    ) -> Result<Option<usize>> {
         let stores = |index: usize| recipes.iter().any(|(read, _)| *read == index);
-        match record.decision.cells.get(key) {
+        Ok(match record.decision.cells.get(key) {
             Some(None) => None,
-            Some(Some(_)) if stores(held) => Some(held),
+            Some(Some(_)) if !search::active() && stores(held) => Some(held),
             Some(Some(source)) => Some(*source),
             None => {
                 // The pass and the planner disagree: always a miss.
                 self.materialization_misses += 1;
+                if search::active() {
+                    if recipes.is_empty() || search::choose_for(format!("formula:{}:{key}", record.binding), 2)? == 1 {
+                        return Ok(None);
+                    }
+                    let reads = recipes.iter().map(|(read, _)| *read).collect::<Vec<_>>();
+                    return Ok(Some(suppliers::supplier(
+                        &record.binding, record.decision.enumerator, &Want::Cell(*key), &reads, &mut search::choose_for,
+                    )?));
+                }
                 if stores(held) {
-                    return Some(held);
+                    return Ok(Some(held));
                 }
                 let joined = self.joined_reads.get(&rows);
                 recipes.iter().map(|(read, _)| *read).find(|read| {
@@ -1168,7 +1165,7 @@ impl Planner<'_> {
                         || joined.is_some_and(|joined| joined.contains(&record.recovery.reads[*read].binding))
                 })
             }
-        }
+        })
     }
 }
 

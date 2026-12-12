@@ -31,6 +31,10 @@ pub(crate) enum Compatibility {
 }
 
 impl Domain {
+    pub(crate) fn population(&self) -> &ResolvedSource {
+        &self.source
+    }
+
     pub(crate) fn upper(&self) -> &Type {
         &self.upper
     }
@@ -189,7 +193,7 @@ impl Domain {
             || other.is_empty()?)
     }
 
-    fn is_empty(&self) -> Result<bool> {
+    pub(crate) fn is_empty(&self) -> Result<bool> {
         Ok(self.upper.is_empty()? || source_empty(&self.source)?)
     }
 

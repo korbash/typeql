@@ -93,7 +93,7 @@ impl Reader {
             max_lag,
         };
         let ExplorerOutput::Compiled(result) =
-            interrupt::with_work_budget(|| self.model.explorer(ExplorerRequest::Compile(request)))?
+            interrupt::with_engine_work(|| self.model.explorer(ExplorerRequest::Compile(request)))?
         else {
             panic!("expected SQL")
         };

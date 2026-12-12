@@ -37,8 +37,13 @@ fn trusted_storage_and_arithmetic_conversions_fail_loudly() {
     assert!(!sql.contains("TRY_"), "{sql}");
 }
 #[test]
-fn printed_bytes_do_not_consume_the_plan_work_budget() {
-    let query = relation::Select::new(vec![Sql::text("x".repeat(1 << 23))]).query();
-    let sql = crate::interrupt::with_planning_budget(|| relation::print(&[], &query)).unwrap();
-    assert!(sql.len() > (1 << 23));
+fn printed_bytes_are_not_plan_steps() {
+    let print = |size| {
+        let query = relation::Select::new(vec![Sql::text("x".repeat(size))]).query();
+        let (sql, steps) = crate::interrupt::measured_plan(|| relation::print(&[], &query));
+        assert!(sql.unwrap().len() > size);
+        assert!(steps > 0);
+        steps
+    };
+    assert_eq!(print(1), print(1 << 23));
 }

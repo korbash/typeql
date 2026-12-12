@@ -15,6 +15,8 @@ mod alternatives;
 mod apply;
 mod calls;
 mod conditions;
+mod data_tests;
+pub(super) use data_tests::{compile_test, Untrusted, Wrap};
 mod display;
 mod guard;
 mod lookups;
@@ -22,6 +24,7 @@ mod parts;
 mod pipeline;
 mod reads;
 mod recoveries;
+pub(crate) mod search;
 pub(crate) use recoveries::QueryRecoveries;
 mod reuse;
 pub(crate) use reuse::Plans;
@@ -144,14 +147,26 @@ fn compile_view(
     view: &View<'_>,
     formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     temporary: &mut LocalCells,
+    started: std::time::Instant,
 ) -> Result<reuse::Plan> {
     let (formulas, display_error) = match formulas {
         Ok(formulas) => (formulas, None),
         Err(error) => (DisplayFormulas::default(), Some(error)),
     };
-    QueryRecoveries::plan(store, |mode| {
-        compile_attempt(store, view, &formulas, display_error.clone(), temporary, mode)
-    })
+    let legacy_deadline = search::deadline(started, search::MAX_BUDGET_MS);
+    let build = |cells: &mut LocalCells| {
+        QueryRecoveries::plan(store, |mode| {
+            compile_attempt(store, view, &formulas, display_error.clone(), cells, mode, legacy_deadline)
+        })
+    };
+    if let Some(options) = &store.query_cost {
+        if display_error.is_none() && crate::interrupt::choice_mode() == (None, false) {
+            // Retain the immutable projection inputs, not the synthetic
+            // conditions of an earlier candidate.
+            return search::plan(store, started, options.budget_ms, || build(&mut temporary.clone()));
+        }
+    }
+    build(temporary)
 }
 
 fn compile_attempt(
@@ -161,6 +176,7 @@ fn compile_attempt(
     display_error: Option<crate::CoreError>,
     temporary: &mut LocalCells,
     mode: materializations::Mode,
+    legacy_deadline: std::time::Instant,
 ) -> Result<reuse::Plan> {
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
@@ -181,6 +197,7 @@ fn compile_attempt(
         ) {
             Ok(collected) => collected,
             Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
+                search::incomplete_demand();
                 crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
                 Default::default()
             }
@@ -188,7 +205,7 @@ fn compile_attempt(
         };
         drop(demand_phase);
         let choice_phase = Phase::Choice.enter();
-        let decisions = materializations::decide_all(store, &demand, mode)?;
+        let decisions = materializations::decide_all(store, &demand, mode, legacy_deadline)?;
         if mode.every {
             store.query_recoveries.borrow_mut().as_mut().unwrap().probe(&decisions);
         }
@@ -223,6 +240,7 @@ fn planner<'a>(
         store,
         display_formulas: formulas,
         diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
+        untrusted: None,
         fetch: CellOverlay {
             store,
             local: temporary,
@@ -302,8 +320,11 @@ fn plan(
     let _phase = Phase::Translation.enter();
     let View { root, columns, places, population_place, diagnostic_path } = *view;
     let mut planner = planner(store, temporary, formulas, reader_conditions, decisions, diagnostic_path)?;
-    let (mut query, result_columns) = planner.display(root, columns, places, population_place, display_error)?;
-    let ctes = planner.finish(&mut query)?;
+    let translated = planner.display(root, columns, places, population_place, display_error)
+        .and_then(|(mut query, columns)| Ok((planner.finish(&mut query)?, query, columns)));
+    // A missing demand can hide a viable branch even if translation fails.
+    search::misses(planner.materialization_misses);
+    let (ctes, query, result_columns) = translated?;
     crate::interrupt::count_work_units(
         crate::interrupt::WorkKind::RestrictedStageInputs,
         planner.restricted_inputs,
@@ -312,6 +333,17 @@ fn plan(
         crate::interrupt::WorkKind::MaterializationMisses,
         planner.materialization_misses,
     );
+    let roles = output_roles(&mut planner);
+    Ok(reuse::Plan {
+        relation: super::relation::normalize(&ctes, &query, &roles, &planner.layouts)?,
+        parameters: std::mem::take(&mut planner.parameters),
+        result_columns,
+        materializations: decisions.explained.clone(),
+        search: None,
+    })
+}
+
+fn output_roles(planner: &mut Planner<'_>) -> super::relation::Roles {
     use crate::{formula::ValueShape, model::FactDomain, semantic_plan::identity::BaseIdentity};
     let mut roles = super::relation::Roles::default();
     let mut entity_names = HashMap::<&str, usize>::new();
@@ -337,13 +369,8 @@ fn plan(
             }
         }
     }
-    roles.names = planner.role_names;
-    Ok(reuse::Plan {
-        relation: super::relation::normalize(&ctes, &query, &roles, &planner.layouts)?,
-        parameters: std::mem::take(&mut planner.parameters),
-        result_columns,
-        materializations: decisions.explained.clone(),
-    })
+    roles.names = std::mem::take(&mut planner.role_names);
+    roles
 }
 
 /// The SQL of a dimension displayed with the given metrics applied to it.
@@ -372,6 +399,7 @@ pub(super) struct Planner<'a> {
     store: &'a Store,
     display_formulas: &'a DisplayFormulas,
     diagnostic_path: String,
+    untrusted: Option<&'a data_tests::Untrusted>,
     fetch: CellOverlay<'a>,
     reads: rows::Reads,
     ctes: Vec<(String, Query)>,
@@ -1041,6 +1069,9 @@ impl Planner<'_> {
             return defect("a select over found rows");
         };
         let relation = self.read_relation(&mut scope, &alias)?;
+        if let Some(key) = &self.rows(scope.rows).whole {
+            select.cost_origin = self.reads.populations.get(key).cloned().unwrap_or_default();
+        }
         select.from = Some(From::aliased(relation, &alias));
         select.joins = std::mem::take(&mut scope.joins);
         if !scope.conditions.is_empty() {
@@ -1074,6 +1105,15 @@ impl Planner<'_> {
         };
         scope.conditions.append(&mut scope.read_conditions);
         let relation = filtered.unwrap_or_else(|| rows.relation.clone());
+        // Only a complete filter pushed into this read can bound the
+        // rows seen by lookup stages shared above the scan.
+        if scope.conditions.is_empty() && scope.joins.is_empty() {
+            if let (Some(key), super::relation::RelationRef::Cte(name)) = (&rows.whole, &relation) {
+                if let Some(origin) = self.reads.populations.get(key) {
+                    self.reads.scan_origins.insert(name.clone(), origin.clone());
+                }
+            }
+        }
         Ok(self.row_input(scope.rows, relation, alias))
     }
 

@@ -6,6 +6,7 @@ use typeql_core::read_model::{
     ExplorerRequest, ExportSite, InspectSelector, InspectTarget, Reference, SavedSource,
     SchemaTable,
 };
+use typeql_core::statistics::{AcceptanceContext, StatisticsManifest};
 use typeql_protocol::lua::{SyntaxPosition, SyntaxRange};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -104,6 +105,52 @@ fn a_panicking_saved_request_returns_an_internal_failure() {
     assert_eq!(catch_request_panic("Saved request", || 7).unwrap(), 7);
 }
 
+/// Send the archive digest first. Only send the actual manifest on a mismatch.
+#[derive(Deserialize, Serialize)]
+pub(crate) enum OriginalManifest {
+    Full(Box<StatisticsManifest>),
+    Digest([u8; 32]),
+}
+
+pub(crate) fn manifest_digest(manifest: &StatisticsManifest) -> Result<[u8; 32], RequestFailure> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(manifest).map_err(|error| error.to_string())?;
+    Ok(Sha256::digest(bytes).into())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StatisticsInput {
+    pub scope: typeql_core::statistics::AccessScope,
+    pub slice: Option<String>,
+    pub max_age: Option<u64>,
+    pub run: typeql_core::statistics::CompletedRun,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<OriginalManifest>,
+}
+
+impl StatisticsInput {
+    pub fn current(
+        &self,
+        model: &typeql_core::PublishedModel,
+    ) -> Result<(StatisticsManifest, AcceptanceContext), RequestFailure> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        // Check the job results on the recorded slice and the caller's
+        // access scope. Eligibility for reuse depends on today's context.
+        let manifest = model.statistics_manifest(self.scope.clone(), self.run.slice.clone())?;
+        let context = AcceptanceContext {
+            scope: self.scope.clone(),
+            slice: self.slice.clone(),
+            max_age: self.max_age,
+            now: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_secs(),
+        };
+        Ok((manifest, context))
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(
     tag = "operation",
@@ -118,6 +165,17 @@ pub(crate) enum SavedRequest {
     Inspect(InspectTarget),
     InspectModel(InspectSelector),
     Schema,
+    DataTests,
+    StatisticsManifest {
+        scope: typeql_core::statistics::AccessScope,
+        slice: Option<String>,
+    },
+    StatisticsReport(Box<StatisticsInput>),
+    CompileWithCost {
+        request: Box<typeql_core::read_model::DisplayRequest>,
+        statistics: Option<Box<StatisticsInput>>,
+        budget_ms: u64,
+    },
     Explorer(Box<ExplorerRequest>),
     Lua(CliRequest),
 }
@@ -137,8 +195,21 @@ pub(crate) enum SavedReply {
     Inspection(Value),
     ModelInspection(Value),
     Schema(Vec<SchemaTable>),
+    DataTests(Vec<typeql_core::data_tests::DataTest>),
+    StatisticsManifest(Box<typeql_core::statistics::StatisticsManifest>),
+    StatisticsReport(Value),
+    OriginalManifestRequired,
     Explorer(Value),
     Lua(Value),
+}
+
+impl SavedRequest {
+    pub fn original_manifest(&mut self) -> Option<&mut OriginalManifest> {
+        match self {
+            Self::CompileWithCost { statistics: Some(input), .. } => input.original.as_mut(),
+            _ => None,
+        }
+    }
 }
 
 impl SavedReply {
@@ -148,10 +219,14 @@ impl SavedReply {
             | Self::Lua(reply)
             | Self::Inspection(reply)
             | Self::ModelInspection(reply)
+            | Self::StatisticsReport(reply)
             | Self::Explorer(reply)
             | Self::Checked(reply) => Ok(reply),
             Self::Diagnostic(reply) => wire(reply),
             Self::Schema(reply) => wire(reply),
+            Self::DataTests(reply) => wire(reply),
+            Self::StatisticsManifest(reply) => wire(reply),
+            Self::OriginalManifestRequired => Err("Missing statistics manifest".into()),
         }
     }
 }

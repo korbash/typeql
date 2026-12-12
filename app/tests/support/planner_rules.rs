@@ -2452,24 +2452,30 @@ return I
     );
 }
 
-#[test]
-fn an_image_metric_on_recovered_scalar_rows_is_diagnosed_on_return() {
-    let source = format!(
-        "{MODEL}{}",
-        r#"
+const RECOVERED_SCALAR_WITH_IMAGE: &str = r#"
 local I=user.id:image{'key'}
 I.double=I.key*2
 s.Image=I
 s.N=tq.dimension(tq.Integer)
 local N=s.N:with_namespace(s)
 N:declare('native',tq.Integer,{inverse=true})
-local t=tq.catalog{schema=s.N,rows={{ID=42},{ID=7}}};t.ID=N.native;dwh.N=t
+local t=tq.catalog{schema=s.N,rows={{ID=42},{ID=7},{ID=8}}};t.ID=N.native;dwh.N=t
 N:with_namespace(s:only{'native'}):require_storage{from={dwh.N}}
 local out=s.N:with_namespace(O)
-out.result=N.double
-return out
-"#
+out.native=N.native
+"#;
+
+#[test]
+fn a_visible_image_projection_is_not_the_identity_of_another_scalar_set() {
+    rows(
+        &format!("{RECOVERED_SCALAR_WITH_IMAGE}return out"),
+        json!([{"native":42},{"native":7},{"native":8}]),
     );
+}
+
+#[test]
+fn an_image_metric_on_recovered_scalar_rows_is_diagnosed_on_return() {
+    let source = format!("{MODEL}{RECOVERED_SCALAR_WITH_IMAGE}out.result=N.double\nreturn out\n");
     let model = Model::new(&[("demo/model.lua", &source)]);
     let report = model.check();
     let errors = report["errors"].as_array().unwrap();

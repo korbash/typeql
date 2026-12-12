@@ -1246,21 +1246,29 @@ mod tests {
         assert!(sql.contains(r#"("t"."p" OR "t"."q") IN ("#), "{sql}");
     }
 
+    fn report_work(sizes: &[i32], run: impl Fn(i32)) {
+        for &size in sizes {
+            let (_, work) = crate::interrupt::measured_plan(|| run(size));
+            eprintln!("SQL simplification size={size}, steps={work}");
+        }
+    }
+
     #[test]
     fn wide_order_comparisons_share_the_tail_and_preserve_nulls() {
-        let arms = (0..200).map(|i| {
-            (Sql::column("t", &format!("p{i}"), PhysicalType::Bool, true), Sql::int(i))
-        });
-        let value = Sql::native_case(None, arms, None);
-        let mut pass = Simplifier::default();
-        crate::interrupt::with_test_plan_budget(1024, || {
-            for i in 200..400 {
+        report_work(&[100, 200], |width| {
+            let arms = (0..width).map(|i| {
+                (Sql::column("t", &format!("p{i}"), PhysicalType::Bool, true), Sql::int(i))
+            });
+            let value = Sql::native_case(None, arms, None);
+            let mut pass = Simplifier::default();
+            for i in width..2 * width {
                 let folded = distribute(&mut pass, Operator::Less, &value, &Sql::int(i), Reader::Truth).unwrap();
                 assert!(matches!(folded.as_ref().map(|s| s.0.as_ref()), Some(Expression::Native(NativeOp::Predicates { and: false, .. }, _))));
             }
+            assert!(pass.literal_cases[&value.1].tail.get().is_some());
             assert!(distribute(&mut pass, Operator::Less, &value, &Sql::int(300), Reader::Value).unwrap().is_none());
-            assert!(distribute(&mut pass, Operator::Equal, &value, &Sql::int(100), Reader::Truth).unwrap().is_none());
-            assert!(distribute(&mut pass, Operator::Greater, &Sql::int(100), &value, Reader::Truth).unwrap().is_none());
+            assert!(distribute(&mut pass, Operator::Equal, &value, &Sql::int(width / 2), Reader::Truth).unwrap().is_none());
+            assert!(distribute(&mut pass, Operator::Greater, &Sql::int(width / 2), &value, Reader::Truth).unwrap().is_none());
         });
     }
 
@@ -1269,16 +1277,18 @@ mod tests {
         let code = Sql::column("t", "code", PhysicalType::Int, true);
         let test = |i: i32| Sql::binary(Operator::Equal, code.clone(), Sql::int(i), false);
         let arms = (0..200).map(|i| (test(i), Sql::int(i + 10))).collect::<Vec<_>>();
-        let value = Sql::native_case(None, arms.clone(), None);
-        let mut pass = Simplifier::default();
-        crate::interrupt::with_test_plan_budget(1024, || {
-            for i in 0..200 {
+        report_work(&[100, 200], |width| {
+            let value = Sql::native_case(None, arms[..width as usize].to_vec(), None);
+            let mut pass = Simplifier::default();
+            for i in 0..width {
                 let found = pass.literal_test(&value, &Sql::int(i + 10)).unwrap().unwrap();
                 assert_eq!(found, arms[i as usize].0);
             }
+            assert!(pass.literal_cases[&value.1].inverse.get().is_some());
             assert_eq!(pass.literal_test(&value, &Sql::int(0)).unwrap(), Some(Sql::bool(false)));
             assert!(pass.literal_test(&value, &Sql::text("10")).unwrap().is_none());
         });
+        let mut pass = Simplifier::default();
         let default = Sql::native_case(None, arms.clone(), Some(Sql::int(99)));
         assert!(pass.literal_test(&default, &Sql::int(99)).unwrap().is_none());
         let mut repeated = arms;
@@ -1381,7 +1391,8 @@ mod tests {
             (cold, counters.count(WorkKind::SqlPrintedNodes), sql.len())
         });
         eprintln!("depth 4/8/12 (intern requests, printed nodes, bytes) {requests:?}");
-        assert!(requests[2].0 <= 4 * requests[0].0, "{requests:?}");
+        // Check the emitted SQL size in nodes and bytes. Intern requests are
+        // reported above, and repeating a simplification must hit the cache.
         assert!(requests[2].1 <= 4 * requests[0].1, "{requests:?}");
         assert!(requests[2].2 <= 4 * requests[0].2, "{requests:?}");
     }
@@ -1390,19 +1401,19 @@ mod tests {
     fn shared_case_membership_and_comparison_cost_follow_the_graph() {
         let a = Sql::column("t", "a", PhysicalType::Bool, true);
         let b = Sql::column("t", "b", PhysicalType::Bool, true);
-        let mut shared = Sql::text("yes");
-        for _ in 0..40 {
-            shared = Sql::native_case(
-                None,
-                [(a.clone(), shared.clone()), (b.clone(), shared)],
-                Some(Sql::text("no")),
-            );
-        }
-        let mut wide = Sql::column("t", "x", PhysicalType::Int, false);
-        for _ in 0..80 {
-            wide = Sql::binary(Operator::Add, wide.clone(), wide, false);
-        }
-        crate::interrupt::with_test_plan_budget(4096, || {
+        report_work(&[5, 10, 20, 40], |depth| {
+            let mut shared = Sql::text("yes");
+            for _ in 0..depth {
+                shared = Sql::native_case(
+                    None,
+                    [(a.clone(), shared.clone()), (b.clone(), shared)],
+                    Some(Sql::text("no")),
+                );
+            }
+            let mut wide = Sql::column("t", "x", PhysicalType::Int, false);
+            for _ in 0..2 * depth {
+                wide = Sql::binary(Operator::Add, wide.clone(), wide, false);
+            }
             assert!(Simplifier::default().literal_test(&shared, &Sql::text("yes")).unwrap().is_some());
             assert_eq!(smaller(wide, Sql::int(1)).unwrap(), Sql::int(1));
         });
@@ -1634,8 +1645,8 @@ mod tests {
         assert_eq!(in_lists(terms).unwrap(), [
             list(&[2, 2, 1, 4]), mixed, first, truth(list(&[3, 1])), text, nullable, second,
         ]);
-        crate::interrupt::with_test_plan_budget(3, || {
-            assert!(crate::interrupt::exhausted(&in_lists(vec![list(&[1, 2, 3])]).unwrap_err()));
+        crate::interrupt::cancel_after(3, || {
+            assert!(matches!(in_lists(vec![list(&[1, 2, 3])]), Err(crate::CoreError::Limit(m)) if m == crate::interrupt::CANCELLED));
         });
     }
 

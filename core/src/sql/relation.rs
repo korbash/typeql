@@ -8,6 +8,7 @@ mod bodies;
 #[path = "relation/facts.rs"]
 mod facts;
 mod pairs;
+pub(crate) mod cost;
 #[path = "relation/names.rs"]
 mod names;
 #[path = "relation/presence.rs"]
@@ -993,7 +994,7 @@ impl std::convert::From<&Sql> for Sql {
 }
 
 #[path = "flat.rs"]
-mod flat;
+pub(super) mod flat;
 pub(super) use flat::{Roles, TypeLayout};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1227,6 +1228,8 @@ pub(super) struct Select {
     pub(super) shared_rows: bool,
     /// The WHERE still qualifies physical rows, even through a shared scan CTE.
     pub(super) scan_filter: bool,
+    /// Proof for estimating these rows. Never part of SQL identity.
+    pub(super) cost_origin: cost::Origin,
 }
 
 impl Select {
@@ -1240,6 +1243,7 @@ impl Select {
             inline: false,
             shared_rows: false,
             scan_filter: false,
+            cost_origin: cost::Origin::default(),
         }
     }
 
@@ -2692,12 +2696,10 @@ mod tests;
 mod equality_tests {
     use super::*;
     #[test]
-    fn printing_expanded_nodes_spends_the_plan_budget() {
-        let query = Select::new(vec![dag(8).aliased("value")]).query();
-        let error =
-            crate::interrupt::with_test_plan_budget(16, || printer::print_query(&[], &query))
-                .unwrap_err();
-        assert!(crate::interrupt::exhausted(&error), "{error}");
+    fn printing_rejects_an_oversized_expansion_before_rendering() {
+        let query = Select::new(vec![dag(40).aliased("value")]).query();
+        let error = printer::print_query(&[], &query).unwrap_err();
+        assert_eq!(error, crate::CoreError::Limit(crate::interrupt::sql_output_limit_message()));
     }
 
     fn dag(depth: usize) -> Sql {

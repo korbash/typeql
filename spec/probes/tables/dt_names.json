@@ -1,0 +1,4 @@
+[
+ {"database":"fixture","name":"RV_N_USERS","fields":[{"name":"ROWS","kind":"integer"},{"name":"check","kind":"string"}],
+  "rows":[{"ROWS":1,"check":"2020-01-01"},{"ROWS":1,"check":"bad"},{"ROWS":2,"check":"2020-01-02"},{"ROWS":3,"check":null}]}
+]

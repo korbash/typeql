@@ -3075,7 +3075,7 @@ fn lower(
     }
 }
 
-pub(super) fn normalize(
+pub(in crate::sql) fn normalize(
     ctes: &[(String, Query)],
     output: &Query,
     roles: &Roles,
@@ -3143,10 +3143,10 @@ mod tests {
                 (format!("v{i}"), Value::Scalar(shared.clone(), None))
             }).collect::<Vec<_>>();
             let mut stages = LookupStages::default();
-            let exhausted = crate::interrupt::with_test_plan_budget(0, || {
+            let cancelled = crate::interrupt::cancel_after(0, || {
                 stages.project_probes(&mut select, &mut values)
             });
-            assert!(matches!(exhausted, Err(error) if crate::interrupt::exhausted(&error)));
+            assert!(matches!(cancelled, Err(crate::CoreError::Limit(m)) if m == crate::interrupt::CANCELLED));
             assert!(stages.ctes.is_empty());
             let work = WorkCounters::default();
             {
@@ -3172,14 +3172,14 @@ mod tests {
     }
 
     #[test]
-    fn cte_and_projection_context_preserve_budget_errors() {
+    fn cte_and_projection_context_preserve_cancellation() {
         let query = Select::new(vec![Sql::int(1)]).query();
         let ctes = [("one".to_owned(), query.clone())];
-        for budget in [0, 1] {
-            let result = crate::interrupt::with_test_plan_budget(budget, || {
+        for start in [0, 1] {
+            let result = crate::interrupt::cancel_after(start, || {
                 normalize(&ctes, &query, &Roles::default(), &[])
             });
-            assert!(matches!(result, Err(error) if crate::interrupt::exhausted(&error)));
+            assert!(matches!(result, Err(crate::CoreError::Limit(m)) if m == crate::interrupt::CANCELLED));
         }
     }
 

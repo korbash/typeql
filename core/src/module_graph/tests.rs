@@ -956,3 +956,146 @@ fn resolved_object_aliases_do_not_build_a_temporary_reader_before_repair() -> Re
     assert_eq!(wrappers, 0);
     engine.command(crate::Transaction::Commit)
 }
+
+#[test]
+fn shared_scalar_cases_keep_their_own_projection_scope() -> Result<()> {
+    use super::identity_tests::proven_fixture;
+    use crate::interrupt::{WorkCounters, WorkKind};
+
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("probe")?;
+    append_fixture(&engine, proven_fixture(json!({"builtins":[
+        {"input":"number","name":"Number"},{"input":"integer","name":"Integer"},
+        {"input":"null","name":"Null"},{"input":"record","name":"Record"},{"input":"boolean","name":"Bool"}
+    ],"records":[
+        {"kind":"dimension","ref":"@typeql:d","name":"Deal","arguments":0},
+        {"kind":"dimension","ref":"@typeql:p","name":"P","arguments":0},
+        {"kind":"dimension","ref":"@typeql:q","name":"Q","arguments":0},
+        {"kind":"sdk","name":"set_operation","operator":"public_union","ref":"@typeql:nullable","left":{"dimension":"integer"},"right":{"dimension":"null"}},
+        {"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id","returns":"integer"},
+        {"kind":"field","ref":"@typeql:g","domain":"@typeql:d","name":"g","returns":"@typeql:nullable"},
+        {"kind":"field","ref":"@typeql:amt","domain":"@typeql:d","name":"amt","returns":"@typeql:nullable"},
+        {"kind":"field","ref":"@typeql:p_ref","domain":"@typeql:d","name":"p","returns":"@typeql:p"},
+        {"kind":"field","ref":"@typeql:q_ref","domain":"@typeql:d","name":"q","returns":"@typeql:q"},
+        {"kind":"sdk","name":"tuple","ref":"@typeql:p_pair","values":[{"kind":"table","entries":{"s:a":{"reference":"@typeql:p_ref"},"s:b":{"reference":"@typeql:g"}}}]},
+        {"kind":"sdk","name":"tuple","ref":"@typeql:q_pair","values":[{"kind":"table","entries":{"s:a":{"reference":"@typeql:q_ref"},"s:b":{"reference":"@typeql:amt"}}}]}
+    ]})))?;
+    engine.validate_declarations()?;
+    // Each layer reuses the previous scalar case in all three arms. Repeating
+    // the tuple guards must not copy earlier projections under new assumptions.
+    let mut first_cycle = 0;
+    let counters = WorkCounters::default();
+    let _guard = counters.enter();
+    let mut prev = "@typeql:id".to_owned();
+    for i in 1..=8 {
+        let f = |name: &str| format!("@typeql:{name}_{i}");
+        let records = vec![
+            json!({"kind":"call","ref":f("c"),"callee":"@typeql:id","method":"lte","arguments":[{"value":i%4}]}),
+            json!({"kind":"call","ref":f("t"),"callee":"@typeql:d","method":"case","arguments":[{"kind":"table","entries":{
+                "n:1":{"kind":"table","entries":{"n:1":{"reference":f("c")},"n:2":{"reference":"@typeql:p_pair"}}},
+                "s:default":{"reference":"@typeql:q_pair"}
+            }}]}),
+            json!({"kind":"member","ref":f("a"),"receiver":f("t"),"name":"a"}),
+            json!({"kind":"member","ref":f("b"),"receiver":f("t"),"name":"b"}),
+            json!({"kind":"call","ref":f("p"),"callee":f("a"),"method":"is","arguments":[{"dimension":"@typeql:p"}]}),
+            json!({"kind":"call","ref":f("q"),"callee":f("a"),"method":"is","arguments":[{"dimension":"@typeql:q"}]}),
+            json!({"kind":"call","ref":f("val"),"callee":f("b"),"method":"coalesce","arguments":[{"value":0}]}),
+            json!({"kind":"binary","ref":f("plus"),"operator":"+","left":{"reference":prev},"right":{"reference":f("val")}}),
+            json!({"kind":"binary","ref":f("minus"),"operator":"-","left":{"reference":prev},"right":{"reference":f("val")}}),
+            json!({"kind":"call","ref":f("e"),"callee":"@typeql:d","method":"case","arguments":[{"kind":"table","entries":{
+                "n:1":{"kind":"table","entries":{"n:1":{"reference":f("p")},"n:2":{"reference":f("plus")}}},
+                "n:2":{"kind":"table","entries":{"n:1":{"reference":f("q")},"n:2":{"reference":f("minus")}}},
+                "s:default":{"reference":prev}
+            }}]})
+        ];
+        append_fixture(&engine, json!({"records":records}))?;
+        prev = f("e");
+        engine.check_references(std::slice::from_ref(&prev))?;
+        if i == 4 {
+            first_cycle = counters.count(WorkKind::TemporaryEvaluations);
+        }
+    }
+    assert!(counters.count(WorkKind::TemporaryEvaluations) <= 2 * first_cycle);
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.command(crate::Transaction::Commit)
+}
+
+#[test]
+fn crosschecks_follow_logical_keys_and_the_exact_referenced_image() -> Result<()> {
+    use crate::statistics::{CheckKind, Evidence};
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("model")?;
+    let mut records = vec![
+        json!({"kind":"dimension","ref":"@typeql:party","name":"Party","arguments":0}),
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+            "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
+        json!({"kind":"field","ref":"@typeql:code","domain":"@typeql:party","name":"code",
+            "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
+        json!({"kind":"field","ref":"@typeql:label","domain":"@typeql:party","name":"label",
+            "returns":"string"}),
+        json!({"kind":"sdk","name":"set_operation","operator":"public_union","ref":"@typeql:nullable",
+            "left":{"dimension":"@typeql:party"},"right":{"dimension":"null"}}),
+        json!({"kind":"field","ref":"@typeql:owner","domain":"@typeql:d","name":"owner",
+            "returns":"@typeql:nullable"}),
+        json!({"kind":"member","ref":"@typeql:link","receiver":"@typeql:owner",
+            "name":"code","scope":{"namespace":"fixture"}}),
+        json!({"kind":"member","ref":"@typeql:copy","receiver":"@typeql:owner",
+            "name":"label","scope":{"namespace":"fixture"}}),
+    ];
+    records.extend(table_with_key(
+        "entries",
+        json!([
+            {"name":"ENTRY","value":{"reference":"@typeql:id"}},
+            {"name":"LINK","value":{"reference":"@typeql:link"}}
+        ]),
+        json!({"n:1":{"value":"ENTRY"}}),
+    ));
+    records.extend(table_with_key(
+        "flattened",
+        json!([
+            {"name":"ROW_ID","value":{"reference":"@typeql:id"}},
+            {"name":"COPIED","value":{"reference":"@typeql:copy"}}
+        ]),
+        json!({"n:1":{"value":"ROW_ID"}}),
+    ));
+    let mut parties = table_with_key(
+        "parties",
+        json!([
+            {"name":"CODE","value":{"reference":"@typeql:code"}},
+            {"name":"LABEL","value":{"reference":"@typeql:label"}}
+        ]),
+        json!({"n:1":{"value":"CODE"}}),
+    );
+    parties[1]["table"]["domain"] = json!("@typeql:party");
+    records.extend(parties);
+    append_fixture(&engine, row_fixture(records))?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    let batch = engine.with(|| {
+        crate::context::with(|context| crate::data_tests::batch::Batch::build(&context.store))
+    })?;
+    for (kind, sources) in [
+        (CheckKind::Reference, &["entries", "parties"][..]),
+        (CheckKind::Coverage, &["entries", "flattened"][..]),
+        (CheckKind::StoredFormula, &["entries", "flattened", "parties"][..]),
+    ] {
+        let job = batch.jobs.iter().find(|job| {
+            job.inputs.len() == sources.len()
+                && sources.iter().all(|t| job.inputs.contains_key(&format!("main.{t}")))
+                && job.columns.iter().any(|column| {
+                    let crate::statistics::CounterSource::Violations { checks } = &column.source
+                    else { return false; };
+                    batch.checks.iter().any(|check| {
+                        check.kind == kind && checks.contains(&check.id)
+                            && matches!(&check.evidence, Evidence::Sql { sql, .. }
+                                if sources.iter().all(|source| sql.contains(*source)))
+                    })
+                })
+        });
+        assert!(job.is_some(), "{kind:?}: {:?}", batch.checks);
+    }
+    engine.command(crate::Transaction::Commit)
+}

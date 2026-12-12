@@ -350,7 +350,7 @@ fn maximal_partitions(
 
 #[cfg(test)]
 #[test]
-fn overlapping_partitions_enumerate_all_maximal_groups_within_budget() -> Result<()> {
+fn overlapping_partitions_enumerate_all_maximal_groups_and_allow_cancellation() -> Result<()> {
     // The middle branch overlaps both outside branches. An independent
     // pair of copies must combine with either resolution of that overlap.
     use crate::recoverability::Term;
@@ -381,7 +381,7 @@ fn overlapping_partitions_enumerate_all_maximal_groups_within_budget() -> Result
     );
     let family: Vec<_> = (0..40).collect();
     let copies: Vec<_> = family.iter().map(|i| vec![i ^ 1]).collect();
-    let error = crate::interrupt::with_test_plan_budget(1024, || {
+    let error = crate::interrupt::cancel_after(1024, || {
         maximal_partitions(&family, &copies, &mut BTreeSet::new())
     })
     .unwrap_err();
@@ -1613,7 +1613,7 @@ pub(super) struct DerivedStored {
 /// The stored columns of a table for the deriver. Of several slots storing
 /// one formula the first is read: a column before an expression, then by
 /// name or label (semantics §5.4.1, rule 1), never by declaration order.
-fn stored_columns(
+pub(crate) fn stored_columns(
     store: &crate::storage::Store,
     members: &[(String, CellId)],
     slots: &BTreeMap<String, CellId>,
@@ -1666,7 +1666,7 @@ fn decoded_parent(
 
 /// The predicates of the chain `D:filter(a):filter(b)` of a stored set,
 /// innermost first.
-fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Result<Vec<CellId>> {
+pub(crate) fn filter_chain(store: &crate::storage::Store, cell: &CellId) -> Result<Vec<CellId>> {
     let mut predicates = Vec::new();
     let mut cell = *cell;
     while let Some((receiver, predicate)) = filter_of(store, &cell)? {

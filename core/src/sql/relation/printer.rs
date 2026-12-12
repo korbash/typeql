@@ -4,7 +4,7 @@ use super::{
     share, Call, Clause, Expression, From, JoinClause, Literal, NativeOp, Node, Query, RelationRef,
     Result, Sql, SqlId, Unary, ValueOp,
 };
-use crate::interrupt::{check_plan_capacity, count_work_units, planning_charge, WorkKind};
+use crate::interrupt::{count_work_units, planning_charge, WorkKind};
 use crate::model::PhysicalType as P;
 use std::collections::HashMap;
 use std::fmt;
@@ -512,7 +512,7 @@ pub(super) struct Summary {
 }
 
 /// Charge the unique DAG traversal once at finalization. Each print still
-/// checks the expansion against its own budget and charges actual visits.
+/// checks the byte limit and counts actual visits.
 pub(super) fn preflight(reversed_ctes: &[(String, Query)], query: &Query) -> Result<Summary> {
     let mut walk = Walk::default();
     let mut size = Expanded::default();
@@ -572,7 +572,7 @@ impl Expanded {
     }
 
     fn check(self) -> Result<()> {
-        check_plan_capacity(self.nodes)?;
+        crate::interrupt::poll()?;
         if self.minimum_bytes > MAX_MESSAGE_BYTES {
             return Err(output_limit());
         }
@@ -587,8 +587,7 @@ struct Walk {
     weight: usize,
 }
 
-/// Count repeated visits using the interned DAG, in the same units as the
-/// printer's work budget. No expanded expression or text is built here.
+/// Count repeated visits using the interned DAG. No expanded expression or text is built here.
 fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
     fn expanded(value: &Sql, walk: &mut Walk) -> Result<Expanded> {
         if let Some(&size) = walk.nodes.get(&value.1) {

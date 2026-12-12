@@ -1,0 +1,7 @@
+[
+ {"database":"fixture","name":"RV_O_DEALS","fields":[{"name":"ID","kind":"integer"}],"rows":[{"ID":1},{"ID":2},{"ID":3}]},
+ {"database":"fixture","name":"RV_O_BONUS","fields":[{"name":"ID","kind":"integer"},{"name":"B","kind":"number"},{"name":"C","kind":"string"}],
+  "rows":[{"ID":1,"B":5,"C":"x"},{"ID":2,"B":null,"C":null},{"ID":9,"B":1,"C":"y"},{"ID":null,"B":1,"C":"z"},{"ID":1,"B":3,"C":"w"}]},
+ {"database":"fixture","name":"RV_S_USERS","fields":[{"name":"UID","kind":"integer"},{"name":"CODE","kind":"string"}],
+  "rows":[{"UID":1,"CODE":"a"},{"UID":2,"CODE":"a"},{"UID":3,"CODE":null},{"UID":3,"CODE":"b"}]}
+]

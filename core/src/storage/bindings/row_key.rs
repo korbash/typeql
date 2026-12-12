@@ -520,10 +520,32 @@ pub(crate) fn fact_projections(
     members: &[(String, CellId)],
     fetch: &mut Fetch,
 ) -> Result<Option<Vec<(usize, Vec<String>)>>> {
+    fact_projections_on(dtype, members, None, fetch)
+}
+
+/// A recovery view can also contain metrics applicable to only some of
+/// its facts. A projection identifies a target only if it covers the whole
+/// target. In particular, two scalar images can share a type without
+/// enumerating the same values.
+pub(crate) fn fact_projections_on(
+    dtype: &Type,
+    members: &[(String, CellId)],
+    target: Option<&crate::semantic_plan::domains::Domain>,
+    fetch: &mut Fetch,
+) -> Result<Option<Vec<(usize, Vec<String>)>>> {
+    use crate::semantic_plan::domains::Domain;
     let null = Type::builtin(BuiltinKind::Null);
     let mut stored = BTreeMap::<Vec<String>, usize>::new();
     for (index, (_, metric)) in members.iter().enumerate() {
         if let Some(path) = projection(dtype, metric, &null, fetch)? {
+            if let Some(target) = target {
+                let Some(domain) = Domain::metric_cell(metric, fetch)? else {
+                    continue;
+                };
+                if !domain.covers(target)? {
+                    continue;
+                }
+            }
             stored.entry(path).or_insert(index);
         }
     }

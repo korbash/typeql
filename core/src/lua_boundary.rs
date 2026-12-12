@@ -131,33 +131,6 @@ pub(crate) enum NameFact {
     Formula(FormulaPublication),
 }
 
-impl NameFact {
-    /// Where the declaration was made, for a diagnostic of the whole fact.
-    pub(crate) fn location(&self) -> Option<DeclarationLocation> {
-        match self {
-            Self::Dimension(declaration) => Some(declaration.location.clone()),
-            Self::Binary(BinaryConstruction { site, .. })
-            | Self::Unary(UnaryConstruction { site, .. })
-            | Self::Member(MemberConstruction { site, .. })
-            | Self::Call(CallConstruction { site, .. })
-            | Self::Sdk(SdkConstruction { site, .. }) => site.location.clone(),
-            Self::FileScope { path, .. } => Some(DeclarationLocation {
-                path: path.clone(),
-                line: 1,
-            }),
-            Self::DefaultNamespace { location, .. }
-            | Self::NamespaceInclude { location, .. }
-            | Self::NamespaceView { location, .. }
-            | Self::Export(ExportDeclaration { location, .. })
-            | Self::Namespace(NamespaceDeclaration { location, .. }) => Some(location.clone()),
-            Self::Field(FieldPublication { declaration, .. })
-            | Self::Formula(FormulaPublication { declaration, .. }) => {
-                Some(declaration.location.clone())
-            }
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct ExpressionSite {
     #[serde(rename = "ref")]
@@ -1124,9 +1097,6 @@ impl crate::Engine {
     pub fn execute(&self, request: LuaRequest) -> Result<LuaResponse, crate::CoreError> {
         let acknowledge = |()| LuaResponse::Acknowledged(true);
         match request {
-            LuaRequest::Storage(_) if self.pending_module_failure().is_err() => {
-                self.pending_module_failure().map(acknowledge)
-            }
             LuaRequest::Storage(request) => match request {
                 StorageRequest::File {
                     path,

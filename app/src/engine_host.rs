@@ -444,7 +444,7 @@ impl Host {
 }
 
 fn guard<T>(request: impl FnOnce() -> Result<T, CoreError>) -> Result<T, CoreError> {
-    typeql_core::interrupt::with_work_budget(|| {
+    typeql_core::interrupt::with_engine_work(|| {
         crate::saved::catch_request_panic("Semantic engine", request)
             .map_err(|failure| CoreError::Internal(failure.message))?
     })

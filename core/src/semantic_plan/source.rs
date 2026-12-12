@@ -99,7 +99,7 @@ impl ResolvedSource {
         self.0.text.get_or_init(|| format!("owned:{}", self.0.address))
     }
 
-    pub(super) fn id(&self) -> CellId {
+    pub(crate) fn id(&self) -> CellId {
         self.0.address
     }
 
@@ -240,6 +240,17 @@ impl ResolvedSource {
         matches!(self.kind(), Kind::Image { .. })
     }
 
+    pub(crate) fn product_parts(&self) -> Option<&[(Self, usize)]> {
+        match self.kind() {
+            Kind::Product { parts, .. } => Some(parts),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_unit(&self) -> bool {
+        matches!(self.kind(), Kind::Unit)
+    }
+
     pub(crate) fn is_group(&self) -> bool {
         matches!(self.kind(), Kind::Group { .. })
     }
@@ -279,7 +290,7 @@ impl ResolvedSource {
         }
     }
 
-    pub(super) fn observed_key(&self) -> Option<(&Self, &Expr)> {
+    pub(crate) fn observed_key(&self) -> Option<(&Self, &Expr)> {
         match self.kind() {
             Kind::Image { input, key } | Kind::Group { input, key: Some(key) } => Some((input, key)),
             _ => None,

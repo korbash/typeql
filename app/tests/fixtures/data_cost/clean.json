@@ -1,0 +1,56 @@
+[
+  {
+    "database": "dwh",
+    "name": "DEALS",
+    "fields": [
+      {"name": "ID", "kind": "integer"},
+      {"name": "STATUS", "kind": "string"},
+      {"name": "HAS_RECEIPT", "kind": "boolean"},
+      {"name": "BUYER_ID", "kind": "integer"},
+      {"name": "RAW_AMOUNT", "kind": "number"},
+      {"name": "CHANNEL", "kind": "string"}
+    ],
+    "rows": [
+      {"ID": 1, "STATUS": "paid", "HAS_RECEIPT": true, "BUYER_ID": 10, "RAW_AMOUNT": 12.5, "CHANNEL": "Web"},
+      {"ID": 2, "STATUS": "paid", "HAS_RECEIPT": true, "BUYER_ID": null, "RAW_AMOUNT": null, "CHANNEL": null},
+      {"ID": 3, "STATUS": "paid", "HAS_RECEIPT": true, "BUYER_ID": 20, "RAW_AMOUNT": 0, "CHANNEL": ""},
+      {"ID": 4, "STATUS": "paid", "HAS_RECEIPT": true, "BUYER_ID": 10, "RAW_AMOUNT": 4, "CHANNEL": "APP"},
+      {"ID": 5, "STATUS": "failed", "HAS_RECEIPT": false, "BUYER_ID": 30, "RAW_AMOUNT": 7, "CHANNEL": "Web"},
+      {"ID": 6, "STATUS": "pending", "HAS_RECEIPT": false, "BUYER_ID": 20, "RAW_AMOUNT": 10, "CHANNEL": "APP"}
+    ]
+  },
+  {
+    "database": "dwh",
+    "name": "USERS",
+    "fields": [
+      {"name": "ID", "kind": "integer"},
+      {"name": "COUNTRY", "kind": "string"}
+    ],
+    "rows": [
+      {"ID": 10, "COUNTRY": "DE"},
+      {"ID": 20, "COUNTRY": null},
+      {"ID": 30, "COUNTRY": ""}
+    ]
+  },
+  {
+    "database": "dwh",
+    "name": "EVENTS_WIDE",
+    "fields": [
+      {"name": "ID", "kind": "integer"},
+      {"name": "KIND", "kind": "string"},
+      {"name": "STATUS", "kind": "string"},
+      {"name": "COUNTRY", "kind": "string"}
+    ],
+    "rows": [
+      {"ID": 1, "KIND": "deal", "STATUS": "paid", "COUNTRY": "DE"},
+      {"ID": 2, "KIND": "deal", "STATUS": "paid", "COUNTRY": null},
+      {"ID": 3, "KIND": "deal", "STATUS": "paid", "COUNTRY": null},
+      {"ID": 4, "KIND": "deal", "STATUS": "paid", "COUNTRY": "DE"},
+      {"ID": 5, "KIND": "deal", "STATUS": "failed", "COUNTRY": ""},
+      {"ID": 6, "KIND": "deal", "STATUS": "pending", "COUNTRY": null},
+      {"ID": 101, "KIND": "invoice", "STATUS": "paid", "COUNTRY": "JP"},
+      {"ID": 102, "KIND": "invoice", "STATUS": "pending", "COUNTRY": "FR"},
+      {"ID": 103, "KIND": "subscription", "STATUS": "paid", "COUNTRY": "ES"}
+    ]
+  }
+]

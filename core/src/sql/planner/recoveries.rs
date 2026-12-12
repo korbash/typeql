@@ -1,6 +1,7 @@
 //! An automatic recovery is one compatible group of reads, e.g. tables
 //! sharing an identity, or a complete partition. Never mix groups in one
 //! population. The existing choice pass still decides the reads within it.
+mod independent;
 use super::materializations::{Decision, Decisions, Mode};
 use super::reuse::Plan;
 use super::scope::RowsId;
@@ -57,7 +58,7 @@ impl Checked {
             }
         }
         plan.materializations
-            .retain(|choice| choice.alternatives > 1);
+            .retain(|choice| choice.approximate || choice.alternatives > 1);
         Some(plan)
     }
 }
@@ -79,6 +80,7 @@ pub(crate) struct QueryRecoveries {
     decoding: BTreeSet<CellId>,
     failed_recipe: Option<CellId>,
     excluded: BTreeSet<CellId>,
+    reference_inputs: Option<std::sync::Arc<BTreeSet<String>>>,
 }
 
 impl QueryRecoveries {
@@ -101,6 +103,9 @@ impl QueryRecoveries {
         population: &str,
         mut eligible: Vec<(String, Recovery)>,
     ) -> Core<Option<(String, Recovery)>> {
+        if let Some(inputs) = &self.reference_inputs {
+            independent::restrict(&mut eligible, inputs);
+        }
         // A stored filter or image can be incomplete for this request.
         // Its logical computation is still an alternative.
         let compute = if let Some((_, record)) = eligible.first() {
@@ -115,7 +120,9 @@ impl QueryRecoveries {
             false
         };
         let count = eligible.len() + usize::from(compute);
-        let index = if count > 1 {
+        let index = if count > 1 && super::search::active() {
+            super::search::choose_for(format!("group:{population}"), count)?
+        } else if count > 1 {
             match self
                 .choices
                 .iter()
@@ -238,6 +245,11 @@ impl QueryRecoveries {
             }
         }
         let _reset = Reset(store, store.query_recoveries.replace(Some(Self::default())));
+        if super::search::active() {
+            // The outer frontier owns retries. Each probe must start with
+            // fresh selections, including dependencies discovered in decode.
+            return attempt(Mode::default());
+        }
         let (forced, every) = crate::interrupt::choice_mode();
         let mut direct = every;
         let mut checked = Checked::default();
@@ -257,7 +269,7 @@ impl QueryRecoveries {
                 }
             };
             // Probe plans are independent DAGs. Release each temporary
-            // interner while charging all attempts to the request budget.
+            // interner while measuring work across attempts.
             let result = if every {
                 crate::sql::relation::with_interning(|| attempt(mode))
             } else {
@@ -270,12 +282,12 @@ impl QueryRecoveries {
                 match result {
                     Ok(mut plan) if query.choices.iter().all(|group| group.physical <= 1) => {
                         plan.materializations
-                            .retain(|choice| choice.alternatives > 1);
+                            .retain(|choice| choice.approximate || choice.alternatives > 1);
                         return Ok(plan);
                     }
                     // A nonzero global index is not the first local choice.
                     // Restart in canonical order, including choices discovered
-                    // by late reads. Never retry a compiler or budget error.
+                    // by late reads. Never retry a compiler or resource error.
                     Ok(_) | Err(Failure::NoStorage { .. } | Failure::Unsupported(..))
                         if forced.is_some_and(|k| k != 0) =>
                     {

@@ -221,8 +221,10 @@ fn a_daily_image_is_recovered_by_its_key_without_an_identity() {
         json!({"field":name,"rule":"direct read","source":"dwh.DAILY",
             "columns":[column],"row_key":["COUNTRY","DAY"],"premises":[]})
     };
+    let mut recoveries = daily["recoveries"].clone();
+    sort_recovery_fields(&mut recoveries);
     assert_eq!(
-        daily["recoveries"],
+        recoveries,
         json!([{"target":"{ country: String, day: Day }","identity":"(country, day)",
             "sources":{"dwh.DAILY":"dwh.DAILY_REVENUE"},
             "enumerators":["dwh.DAILY"],

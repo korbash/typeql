@@ -62,6 +62,26 @@ impl Planner<'_> {
             Some(address) => address.to_owned(),
             None => self.population_key(source, formula)?,
         };
+        // Keep the canonical logical identity while temporary cells are
+        // available. A nested source can share its enclosing formula, so
+        // verify the exact population before using that formula's bound.
+        if self.store.query_cost.is_some() && !self.reads.populations.contains_key(&key) {
+            let id = match source {
+                Source::Input(id) => *id,
+                _ => formula.id()?,
+            };
+            if let Some(cell) = self.fetch.get(&id) {
+                if matches!(cell.result.value, Plan::Set { .. })
+                    && crate::semantic_plan::source::cell_source(&cell, self.fetch())?
+                        .is_some_and(|resolved| resolved.address() == key)
+                {
+                    if let Some(domain) = crate::semantic_plan::domains::Domain::dimension_cell(&id, self.fetch())? {
+                        let origin = crate::sql::relation::cost::Origin::population(id, domain.key()?);
+                        self.reads.populations.insert(key.clone(), origin);
+                    }
+                }
+            }
+        }
         let identity = PopulationRows {
             population: key.clone(),
             // A terminal storage read has no parts to choose. Outer
@@ -1338,7 +1358,13 @@ impl Planner<'_> {
             return defect("implementation read is not a representation");
         };
         // Also guard terminal reads discovered outside the demand pass.
-        if !source.meets_lag(store.query_max_lag) {
+        // Validation reads exactly one specified physical publication.
+        if self.untrusted.is_some_and(|test| test.binding != binding) {
+            return Err(crate::CoreError::UnavailableReference(
+                "условие проверки требует другую таблицу".into(),
+            ).into());
+        }
+        if self.untrusted.is_none() && !source.meets_lag(store.query_max_lag) {
             return Err(super::Failure::NoStorage {
                 message: super::recoveries::storage_message(store, &format!("table {}", source.name)),
                 population: source.name,
@@ -1358,6 +1384,12 @@ impl Planner<'_> {
             else {
                 return defect("physical column is not a metric");
             };
+            // The test's temporary row carries the same widened physical
+            // types. No predicate may rely on the promise it checks.
+            let (mut dtype, mut nullable) = (dtype, plan.properties.nullable);
+            if let Some(result) = self.untrusted.and_then(|test| test.column(binding, &name)) {
+                (dtype.result, nullable) = (result, true);
+            }
             let physical = PhysicalType::logical(&dtype.result)?;
             // A column of values of different physical types is read with
             // the kind of each value (`TYPEOF`) in the read.
@@ -1372,7 +1404,7 @@ impl Planner<'_> {
                 Column {
                     name: name.clone(),
                     kind: dtype.result.storage_kind()?,
-                    nullable: plan.properties.nullable,
+                    nullable,
                     physical_type: Some(physical),
                     physical: Some(name),
                     stored_key,
@@ -1380,6 +1412,8 @@ impl Planner<'_> {
                 },
             );
         }
+        let scan = source.storage.table().filter(|_| store.query_cost.is_some())
+            .map(|(database, table)| (database.to_owned(), table.to_owned()));
         let (storage, key) = match source.storage {
             Storage::Table {
                 database, table, ..
@@ -1395,6 +1429,12 @@ impl Planner<'_> {
                     .into_iter()
                     .map(|part| part.name)
                     .collect();
+                // The fact_key counterexample is precisely a missing key.
+                let key = if self.untrusted.is_some_and(|test| test.null_keys(binding)) {
+                    Vec::new()
+                } else {
+                    key
+                };
                 (ReadStorage::Table(format!("{database}.{table}")), key)
             }
             Storage::Finite { rows } => (ReadStorage::Rows(rows), Vec::new()),
@@ -1440,6 +1480,7 @@ impl Planner<'_> {
             binding.to_owned(),
             Read {
                 name: name.clone(),
+                scan,
                 storage,
                 key,
                 members,
@@ -1563,6 +1604,8 @@ impl Planner<'_> {
 
 #[derive(Default)]
 pub(super) struct Reads {
+    pub(super) populations: HashMap<String, crate::sql::relation::cost::Origin>,
+    pub(super) scan_origins: HashMap<String, crate::sql::relation::cost::Origin>,
     reads: BTreeMap<String, Read>,
     catalogs: HashMap<Vec<u8>, String>,
     /// The binding owning the read of each stored table.
@@ -1572,6 +1615,7 @@ pub(super) struct Reads {
 
 struct Read {
     name: String,
+    scan: Option<(String, String)>,
     storage: ReadStorage,
     /// Physical names of the row key.
     key: Vec<String>,
@@ -1658,7 +1702,7 @@ impl Reads {
                                 .cloned(),
                         );
                     }
-                    let base = read.query(&common, &mut shape)?;
+                    let base = read.query(&common, &mut shape, self.scan_origins.get(&read.name))?;
                     if !variants.is_empty() {
                         forwarded = base.forward_projection(alias)?;
                     }
@@ -1683,6 +1727,7 @@ impl Reads {
                             (column.relation == raw).then(|| column.at(alias, &column.name))
                         }));
                         let mut select = Select::new(forwarded.clone());
+                        select.cost_origin = self.scan_origins.get(name).cloned().unwrap_or_default();
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
                         if !residual.is_empty() {
@@ -1691,7 +1736,7 @@ impl Reads {
                         }
                         select.query()
                     } else {
-                        read.query(predicates, &mut shape)?
+                        read.query(predicates, &mut shape, self.scan_origins.get(name))?
                     };
                     ctes.push((name.clone(), input));
                 }
@@ -1731,6 +1776,7 @@ fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
             Read {
                 name: "items".into(),
                 storage: ReadStorage::Table(table.into()),
+                scan: None,
                 key: vec!["id".into()],
                 members,
                 demanded: ["id".into(), "amount".into()].into(),
@@ -1788,6 +1834,7 @@ impl Read {
         &self,
         predicates: &[Sql],
         shape: &mut impl FnMut(&[String]) -> crate::sql::relation::Shape,
+        origin: Option<&crate::sql::relation::cost::Origin>,
     ) -> std::result::Result<Query, crate::CoreError> {
         let demanded = self
             .demanded
@@ -1814,6 +1861,13 @@ impl Read {
                 }
                 let mut select = Select::new(projection);
                 select.from = Some(From::aliased(RelationRef::Table(table.clone()), &alias));
+                if let Some((database, table)) = &self.scan {
+                    // Decoding the mandatory key is part of reading the
+                    // table. A nullable physical key needs a real filter.
+                    let key_only = predicates.is_empty()
+                        && matches!(self.key.as_slice(), [name] if self.members.get(name).is_some_and(|column| !column.nullable));
+                    select.cost_origin = crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
+                }
                 // A row whose whole scalar key is null is not a fact.
                 let mut conditions = predicates.to_vec();
                 if let [key] = self.key.as_slice() {

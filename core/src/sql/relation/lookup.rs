@@ -1583,7 +1583,7 @@ pub(in crate::sql) fn hoist_lookups(
     resolve.use_sites = specialize_uses(&graph, &conditions, &mut coverage, &joined)?;
     #[cfg(debug_assertions)]
     if staged {
-        crate::interrupt::with_planning_budget(|| verify_staged_reads(&expressions, &joined, &mut coverage))?;
+        crate::interrupt::with_planning_work(|| verify_staged_reads(&expressions, &joined, &mut coverage))?;
     }
     select.expressions_mut(|value| {
         if graph.expressions.contains_key(&value.1) {

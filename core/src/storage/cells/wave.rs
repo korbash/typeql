@@ -1,7 +1,7 @@
 //! A saved graph wave over the two users indexes. Name candidates are users,
 //! so retarget and candidate reselection never scan the Names table.
 use super::*;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 #[derive(Default)]
 pub(crate) struct Wave {
     pub replacements: BTreeMap<CellId, CellId>,
@@ -55,8 +55,7 @@ impl DiagnosticUpdates {
                     current,
                     &name.metadata,
                     subject,
-                )
-                .map_err(|error| store.cell_wave_error(error, current))?;
+                )?;
             }
         }
         for (key, module) in self.refresh {
@@ -68,8 +67,7 @@ impl DiagnosticUpdates {
                     &name.cell,
                     &name.metadata,
                     DiagnosticSubject::Name(key),
-                )
-                .map_err(|error| store.cell_wave_error(error, &name.cell))?;
+                )?;
             }
         }
         Ok(())
@@ -255,46 +253,6 @@ fn extend_subscriptions(names: &mut BTreeSet<NameKey>) {
 }
 
 impl Store {
-    fn cell_wave_error(&self, error: crate::CoreError, cell: &CellId) -> crate::CoreError {
-        if !matches!(&error, crate::CoreError::Limit(_)) || !crate::interrupt::exhausted(&error) {
-            return error;
-        }
-        let mut pending = VecDeque::from([*cell]);
-        let mut seen = BTreeSet::from([*cell]);
-        while let Some(cell) = pending.pop_front() {
-            for user in self.cell_users(&cell).unwrap_or_default() {
-                match user {
-                    User::Name { key, .. } => {
-                        if let Ok(Some(name)) = self.cell_get_name(&key) {
-                            if let Some(site) = name.metadata.definition() {
-                                return error.at_work_budget_location(|| {
-                                    format!("{}:{}", site.path, site.line)
-                                });
-                            }
-                        }
-                    }
-                    User::Cell(child) if seen.insert(child) => pending.push_back(child),
-                    _ => {}
-                }
-            }
-        }
-        let scope = self.cell(cell).and_then(|stored| {
-            let access = match &stored.formula.operation {
-                operation::Operation::Member(member) => member.scope.as_ref()?,
-                operation::Operation::Interface(interface) => &interface.scope,
-                _ => return None,
-            };
-            match &access.key {
-                NameKey::FileScope(path) => Some(path.clone()),
-                _ => None,
-            }
-        });
-        match scope {
-            Some(path) => error.at_work_budget_location(|| path),
-            None => error,
-        }
-    }
-
     fn cell_root_users(&self, id: &CellId) -> Result<Vec<(NameKey, String)>> {
         Ok(self
             .cell_users(id)?
@@ -639,8 +597,7 @@ impl Store {
                 continue;
             }
             wave.substitute_inputs(&mut formula);
-            let selected = select(&formula, Some(wave))
-                .map_err(|error| self.cell_wave_error(error, cell))?;
+            let selected = select(&formula, Some(wave))?;
             if matches!(
                 selected.operation.condition(),
                 Some(crate::semantic_plan::evaluation::SelectionCondition::RejectedNameCycle { .. })
@@ -793,7 +750,7 @@ impl Store {
                 validations.insert(old);
                 continue;
             }
-            crate::interrupt::check().map_err(|error| self.cell_wave_error(error, &old))?;
+            crate::interrupt::check()?;
             let substituted = wave.substitute_inputs(&mut formula);
             let checked_at = selected_at.get(&old).copied().unwrap_or_default();
             let name_changed = recheck.contains(&old) || formula.inputs.iter().any(|input| {
@@ -803,7 +760,7 @@ impl Store {
             let selected = if cycle.is_some() {
                 cycle
             } else if substituted || name_changed {
-                Some(select(&formula, None).map_err(|error| self.cell_wave_error(error, &old))?)
+                Some(select(&formula, None)?)
             } else {
                 None
             };
@@ -824,8 +781,7 @@ impl Store {
                 let new = if reselect && !substituted && selected == formula {
                     old
                 } else {
-                    complete(selected, Some(&old))
-                        .map_err(|error| self.cell_wave_error(error, &old))?
+                    complete(selected, Some(&old))?
                 };
                 selected_at.insert(new, revision);
                 if old != new {

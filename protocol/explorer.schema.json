@@ -3128,6 +3128,1454 @@
       "items": {
         "$ref": "#/$defs/SchemaTable"
       }
+    },
+    "DataTestStorage": {
+      "type": "object",
+      "properties": {
+        "database": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "database",
+        "table"
+      ],
+      "additionalProperties": false
+    },
+    "DataTestOrigin": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "path",
+        "line"
+      ],
+      "additionalProperties": false
+    },
+    "DataTestColumn": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "nullable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "nullable"
+      ],
+      "additionalProperties": false
+    },
+    "DataTest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Stable semantic fingerprint encoded as 64 lowercase hexadecimal digits."
+        },
+        "check": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "storage": {
+          "$ref": "#/$defs/DataTestStorage"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "subject": {
+          "type": "string"
+        },
+        "premises": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/DataTestOrigin"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "const": "query"
+            },
+            {
+              "const": "no_evidence"
+            },
+            {
+              "const": "static"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sql": {
+          "type": "string"
+        },
+        "result_columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DataTestColumn"
+          }
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "fingerprint",
+        "check",
+        "table",
+        "storage",
+        "columns",
+        "premises",
+        "description",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "DataTests": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DataTest"
+      }
+    },
+    "AccessScope": {
+      "type": "object",
+      "properties": {
+        "connection": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "policy": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "connection",
+        "role",
+        "policy"
+      ],
+      "additionalProperties": false
+    },
+    "ObservationKey": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "physical"
+            },
+            "database": {
+              "type": "string"
+            },
+            "table": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "database",
+            "table"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "logical"
+            },
+            "population": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "population"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "ObservationOrigin": {
+      "anyOf": [
+        {
+          "const": "full_count"
+        },
+        {
+          "const": "exact_metadata"
+        },
+        {
+          "const": "summary"
+        }
+      ]
+    },
+    "SqlParameter": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "binding": {
+          "type": "string"
+        },
+        "value_type": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "const": "value"
+            },
+            {
+              "const": "range_start"
+            },
+            {
+              "const": "range_end"
+            },
+            {
+              "const": "set"
+            }
+          ]
+        },
+        "parameter": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "encoding": {
+          "const": "json_array"
+        }
+      },
+      "required": [
+        "name",
+        "binding",
+        "value_type",
+        "role",
+        "parameter"
+      ],
+      "additionalProperties": false
+    },
+    "StatisticsCheck": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "const": "schema"
+            },
+            {
+              "const": "fact_key"
+            },
+            {
+              "const": "row_key"
+            },
+            {
+              "const": "not_null"
+            },
+            {
+              "const": "value_type"
+            },
+            {
+              "const": "unique"
+            },
+            {
+              "const": "equation"
+            },
+            {
+              "const": "reference"
+            },
+            {
+              "const": "coverage"
+            },
+            {
+              "const": "subset"
+            },
+            {
+              "const": "partition"
+            },
+            {
+              "const": "inverse"
+            },
+            {
+              "const": "stored_formula"
+            },
+            {
+              "const": "aggregate"
+            },
+            {
+              "const": "image"
+            },
+            {
+              "const": "window"
+            },
+            {
+              "const": "freshness"
+            }
+          ]
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Definition"
+          }
+        },
+        "guarantee": {
+          "type": "string"
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "const": "rows"
+            },
+            {
+              "const": "facts"
+            },
+            {
+              "const": "keys"
+            },
+            {
+              "const": "groups"
+            },
+            {
+              "const": "values"
+            },
+            {
+              "const": "tables"
+            },
+            {
+              "const": "columns"
+            },
+            {
+              "const": "seconds"
+            }
+          ]
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "sql"
+                },
+                "sql": {
+                  "type": "string"
+                },
+                "parameters": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/SqlParameter"
+                  }
+                }
+              },
+              "required": [
+                "kind",
+                "sql",
+                "parameters"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "schema"
+                },
+                "input": {
+                  "type": "string"
+                },
+                "columns": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "kind",
+                "input",
+                "columns"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "freshness"
+                },
+                "input": {
+                  "type": "string"
+                },
+                "max_lag": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "kind",
+                "input",
+                "max_lag"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "no_evidence"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "declarations",
+        "guarantee",
+        "prerequisites",
+        "unit",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "CounterSource": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "violations"
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "checks"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "observation"
+            },
+            "key": {
+              "$ref": "#/$defs/ObservationKey"
+            },
+            "fingerprint": {
+              "type": "string"
+            },
+            "prerequisites": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "origin": {
+              "$ref": "#/$defs/ObservationOrigin"
+            }
+          },
+          "required": [
+            "kind",
+            "key",
+            "fingerprint",
+            "prerequisites",
+            "origin"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "StatisticsJob": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "sql": {
+          "type": "string"
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SqlParameter"
+          }
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/$defs/CounterSource"
+              }
+            },
+            "required": [
+              "column",
+              "source"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "id",
+        "fingerprint",
+        "sql",
+        "parameters",
+        "inputs",
+        "columns"
+      ],
+      "additionalProperties": false
+    },
+    "StatisticsManifest": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "compiler": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "dialect": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/AccessScope"
+        },
+        "slice": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatisticsCheck"
+          }
+        },
+        "jobs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatisticsJob"
+          }
+        },
+        "subsets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "child": {
+                "$ref": "#/$defs/ObservationKey"
+              },
+              "parent": {
+                "$ref": "#/$defs/ObservationKey"
+              }
+            },
+            "required": [
+              "child",
+              "parent"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "version",
+        "compiler",
+        "model",
+        "dialect",
+        "scope",
+        "slice",
+        "checks",
+        "jobs",
+        "subsets"
+      ],
+      "additionalProperties": false
+    },
+    "JobResult": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "slice": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "summary"
+                },
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "type": "array",
+                    "items": {}
+                  }
+                }
+              },
+              "required": [
+                "kind",
+                "columns",
+                "rows"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "anyOf": [
+                    {
+                      "const": "error"
+                    },
+                    {
+                      "const": "no_evidence"
+                    }
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "job",
+        "fingerprint",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "CompletedRun": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "compiler": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "dialect": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/AccessScope"
+        },
+        "slice": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "observed_at": {
+          "type": "number"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobResult"
+          }
+        },
+        "sources": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceEvidence"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "compiler",
+        "model",
+        "dialect",
+        "scope",
+        "observed_at",
+        "results"
+      ],
+      "additionalProperties": false
+    },
+    "Rejection": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "anyOf": [
+                {
+                  "const": "invalid_manifest"
+                },
+                {
+                  "const": "error"
+                },
+                {
+                  "const": "no_evidence"
+                }
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "anyOf": [
+                {
+                  "const": "version"
+                },
+                {
+                  "const": "model"
+                },
+                {
+                  "const": "dialect"
+                },
+                {
+                  "const": "scope"
+                },
+                {
+                  "const": "slice"
+                },
+                {
+                  "const": "future"
+                },
+                {
+                  "const": "expired"
+                },
+                {
+                  "const": "unknown_age_policy"
+                },
+                {
+                  "const": "fingerprint"
+                },
+                {
+                  "const": "shape"
+                },
+                {
+                  "const": "invalid_count"
+                },
+                {
+                  "const": "inconsistent_retry"
+                },
+                {
+                  "const": "conflict"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "anyOf": [
+                {
+                  "const": "missing_job"
+                },
+                {
+                  "const": "unknown_job"
+                }
+              ]
+            },
+            "job": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "job"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "prerequisite"
+            },
+            "check": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "check"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "CheckResult": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "anyOf": [
+                {
+                  "const": "pass"
+                },
+                {
+                  "const": "fail"
+                }
+              ]
+            },
+            "violations": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "status",
+            "violations"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "anyOf": [
+                {
+                  "const": "error"
+                },
+                {
+                  "const": "no_evidence"
+                }
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/Rejection"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Measurement": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "key": {
+          "$ref": "#/$defs/ObservationKey"
+        },
+        "origin": {
+          "$ref": "#/$defs/ObservationOrigin"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "estimated": {
+          "type": "boolean"
+        },
+        "rejection": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Rejection"
+            }
+          ]
+        }
+      },
+      "required": [
+        "job",
+        "column",
+        "key",
+        "origin",
+        "fingerprint",
+        "prerequisites",
+        "value",
+        "estimated",
+        "rejection"
+      ],
+      "additionalProperties": false
+    },
+    "AcceptanceReport": {
+      "type": "object",
+      "properties": {
+        "rejection": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Rejection"
+            }
+          ]
+        },
+        "jobs": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Rejection"
+          }
+        },
+        "checks": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/CheckResult"
+          }
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Measurement"
+          }
+        },
+        "freshness": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "max_lag": {
+                "type": "number"
+              },
+              "age": {
+                "type": "number"
+              },
+              "complete_through": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "max_lag",
+              "age",
+              "complete_through"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "rejection",
+        "jobs",
+        "checks",
+        "observations",
+        "freshness"
+      ],
+      "additionalProperties": false
+    },
+    "OperationCost": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "table": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "population": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "left": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "right": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "basis": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "table",
+        "population",
+        "left",
+        "right",
+        "output",
+        "cost",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "PlanCost": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "known": {
+          "type": "number"
+        },
+        "unknown": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "overflow": {
+          "type": "boolean"
+        },
+        "reads": {
+          "type": "number"
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OperationCost"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "total",
+        "known",
+        "unknown",
+        "overflow",
+        "reads",
+        "operations"
+      ],
+      "additionalProperties": false
+    },
+    "ComparisonMode": {
+      "anyOf": [
+        {
+          "const": "rows"
+        },
+        {
+          "const": "structural"
+        }
+      ]
+    },
+    "SearchReport": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "anyOf": [
+            {
+              "const": "optimal"
+            },
+            {
+              "const": "best_found"
+            }
+          ]
+        },
+        "stop_reason": {
+          "anyOf": [
+            {
+              "const": "exhausted"
+            },
+            {
+              "const": "time"
+            },
+            {
+              "const": "memory"
+            },
+            {
+              "const": "incomplete_demand"
+            }
+          ]
+        },
+        "comparison": {
+          "$ref": "#/$defs/ComparisonMode"
+        },
+        "cost": {
+          "$ref": "#/$defs/PlanCost"
+        },
+        "runner_up": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "cost": {
+                  "$ref": "#/$defs/PlanCost"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "difference": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "cost",
+                "reason",
+                "difference"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "scope": {
+          "type": "string"
+        },
+        "budget_ms": {
+          "type": "number"
+        },
+        "first_us": {
+          "type": "number"
+        },
+        "elapsed_us": {
+          "type": "number"
+        },
+        "attempts": {
+          "type": "number"
+        },
+        "feasible": {
+          "type": "number"
+        },
+        "expanded": {
+          "type": "number"
+        },
+        "pruned": {
+          "type": "number"
+        },
+        "pending": {
+          "type": "number"
+        },
+        "peak_queue_bytes": {
+          "type": "number"
+        },
+        "materialization_misses": {
+          "type": "number"
+        },
+        "lower_bound": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "relative_gap": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "count": {
+                "type": "number"
+              },
+              "examples": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "reason",
+              "count",
+              "examples"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "status",
+        "stop_reason",
+        "comparison",
+        "cost",
+        "runner_up",
+        "scope",
+        "budget_ms",
+        "first_us",
+        "elapsed_us",
+        "attempts",
+        "feasible",
+        "expanded",
+        "pruned",
+        "pending",
+        "peak_queue_bytes",
+        "materialization_misses",
+        "lower_bound",
+        "relative_gap",
+        "exclusions"
+      ],
+      "additionalProperties": false
+    },
+    "SourceEvidence": {
+      "type": "object",
+      "properties": {
+        "slice": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "complete_through": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "schema": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "exists": {
+                  "type": "boolean"
+                },
+                "columns": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "exists",
+                "columns"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [],
+      "additionalProperties": false
     }
   }
 }

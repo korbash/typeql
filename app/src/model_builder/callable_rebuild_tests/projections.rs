@@ -116,7 +116,7 @@ impl Snapshot {
             scope: None,
         });
         let ExplorerOutput::Compiled(projection) =
-            interrupt::with_work_budget(|| self.model.explorer(request))?
+            interrupt::with_engine_work(|| self.model.explorer(request))?
         else {
             panic!("expected a compiled projection")
         };

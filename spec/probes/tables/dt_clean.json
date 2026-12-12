@@ -1,0 +1,266 @@
+[
+ {
+  "database": "fixture",
+  "name": "DT_USERS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "EMAIL",
+    "kind": "string"
+   },
+   {
+    "name": "BORN",
+    "kind": "string"
+   },
+   {
+    "name": "RATE",
+    "kind": "number"
+   },
+   {
+    "name": "LEVEL",
+    "kind": "number"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "EMAIL": "a@x",
+    "BORN": "2020-01-02",
+    "RATE": 1.5,
+    "LEVEL": 3
+   },
+   {
+    "ID": 2,
+    "EMAIL": "b@x",
+    "BORN": "2021-01-01",
+    "RATE": -2,
+    "LEVEL": null
+   },
+   {
+    "ID": 3,
+    "EMAIL": "c@x",
+    "BORN": "2022-02-28",
+    "RATE": 2,
+    "LEVEL": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "DT_EVENTS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "CODE",
+    "kind": "string"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "number"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "KIND": "a",
+    "CODE": "x",
+    "AMOUNT": 1
+   },
+   {
+    "ID": 3,
+    "KIND": "a",
+    "CODE": "z",
+    "AMOUNT": null
+   },
+   {
+    "ID": 3,
+    "KIND": "skip",
+    "CODE": null,
+    "AMOUNT": 5
+   },
+   {
+    "ID": null,
+    "KIND": "skip",
+    "CODE": "q",
+    "AMOUNT": 1
+   },
+   {
+    "ID": 4,
+    "KIND": null,
+    "CODE": null,
+    "AMOUNT": null
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "DT_PARTS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "KIND",
+    "kind": "string"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "number"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "KIND": "a",
+    "AMOUNT": 5
+   },
+   {
+    "ID": 2,
+    "KIND": "b",
+    "AMOUNT": -1
+   },
+   {
+    "ID": 3,
+    "KIND": "c",
+    "AMOUNT": null
+   },
+   {
+    "ID": 3,
+    "KIND": "c",
+    "AMOUNT": 0
+   },
+   {
+    "ID": null,
+    "KIND": "c",
+    "AMOUNT": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "DT_DEALS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "BUYER",
+    "kind": "integer"
+   },
+   {
+    "name": "CHANNEL",
+    "kind": "string"
+   },
+   {
+    "name": "AMOUNT",
+    "kind": "number"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "BUYER": 1,
+    "CHANNEL": "x",
+    "AMOUNT": 10
+   },
+   {
+    "ID": 2,
+    "BUYER": 1,
+    "CHANNEL": null,
+    "AMOUNT": 5
+   },
+   {
+    "ID": 3,
+    "BUYER": 2,
+    "CHANNEL": "x",
+    "AMOUNT": 7
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "DT_PAIRS",
+  "fields": [
+   {
+    "name": "BUYER",
+    "kind": "integer"
+   },
+   {
+    "name": "CHANNEL",
+    "kind": "string"
+   },
+   {
+    "name": "DEALS",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "BUYER": 1,
+    "CHANNEL": "x",
+    "DEALS": 1
+   },
+   {
+    "BUYER": 1,
+    "CHANNEL": null,
+    "DEALS": 1
+   },
+   {
+    "BUYER": 2,
+    "CHANNEL": "x",
+    "DEALS": 1
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "DT_BONUS",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "B",
+    "kind": "number"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "B": 5
+   },
+   {
+    "ID": 3,
+    "B": 0
+   }
+  ]
+ },
+ {
+  "database": "fixture",
+  "name": "DT_TOTAL",
+  "fields": [
+   {
+    "name": "DEALS",
+    "kind": "integer"
+   }
+  ],
+  "rows": [
+   {
+    "DEALS": 3
+   }
+  ]
+ }
+]

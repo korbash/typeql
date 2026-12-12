@@ -28,10 +28,12 @@ impl Store {
         }
         if max_lag.is_some() {
             let mut eligible = BTreeSet::new();
-            for binding in recovery.sources.values() {
+            for (name, binding) in &recovery.sources {
                 crate::interrupt::check()?;
                 if self.source_meets_lag(binding, max_lag) {
                     eligible.insert(binding.clone());
+                } else {
+                    crate::sql::planner::search::excluded_lag(name);
                 }
             }
             if recovery

@@ -606,6 +606,56 @@ impl Worker {
                 .schema()
                 .map(SavedReply::Schema)
                 .map_err(core_error),
+            SavedRequest::DataTests => host
+                .published()?
+                .data_tests()
+                .map(SavedReply::DataTests)
+                .map_err(core_error),
+            SavedRequest::StatisticsManifest { scope, slice } => host
+                .published()?
+                .statistics_manifest(scope, slice)
+                .map(Box::new)
+                .map(SavedReply::StatisticsManifest)
+                .map_err(core_error),
+            SavedRequest::StatisticsReport(input) => {
+                let (current, context) = input.current(&host.published()?)?;
+                let report = current.accept(&input.run, &context);
+                Ok(SavedReply::StatisticsReport(crate::saved::wire(report)?))
+            }
+            SavedRequest::CompileWithCost {
+                request,
+                statistics,
+                budget_ms,
+            } => {
+                // Both acceptance and planning see exactly the same saved model.
+                let model = host.published()?;
+                let snapshot = match statistics {
+                    Some(input) => {
+                        let (current, context) = input.current(&model)?;
+                        let original = match &input.original {
+                            Some(crate::saved::OriginalManifest::Full(manifest)) => Some(manifest.as_ref()),
+                            Some(crate::saved::OriginalManifest::Digest(key)) => {
+                                // A local model revision alone does not identify a manifest.
+                                if *key != crate::saved::manifest_digest(&current)? {
+                                    return Ok(SavedReply::OriginalManifestRequired);
+                                }
+                                Some(&current)
+                            }
+                            None => None,
+                        };
+                        match original {
+                            Some(original) => current.planning_snapshot(original, &input.run, &context),
+                            None => current.accept(&input.run, &context).snapshot,
+                        }
+                    }
+                    None => Default::default(),
+                };
+                let result = model.explorer_with_cost(
+                    typeql_core::read_model::ExplorerRequest::Compile(*request),
+                    typeql_core::statistics::PlanningOptions { snapshot, budget_ms },
+                )?;
+                Ok(SavedReply::Explorer(crate::saved::wire(result)?))
+            }
             SavedRequest::Explorer(request) => host
                 .published()?
                 .explorer(*request)

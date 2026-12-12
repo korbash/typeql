@@ -30,6 +30,7 @@ pub struct PublishedModel {
     pub(crate) snapshot: Arc<redb::ReadTransaction>,
     pub(crate) plans: Arc<crate::sql::planner::Plans>,
     pub(crate) publication: Arc<()>,
+    pub(crate) statistics: Arc<std::sync::Mutex<Option<crate::data_tests::batch::Batch>>>,
     pub(crate) configuration: Option<(String, String)>,
 }
 mod request;
@@ -127,11 +128,29 @@ impl PublishedModel {
     }
 
     pub fn explorer(&self, request: ExplorerRequest) -> Result<ExplorerOutput, CoreError> {
-        let max_lag = match &request {
-            ExplorerRequest::Compile(request) => request.max_lag,
-            _ => None,
+        self.explore(request, None)
+    }
+
+    /// Compile with a snapshot accepted for this request. Opening and displaying
+    /// model objects do not consult physical planning options.
+    pub fn explorer_with_cost(
+        &self,
+        request: ExplorerRequest,
+        options: crate::statistics::PlanningOptions,
+    ) -> Result<ExplorerOutput, CoreError> {
+        self.explore(request, Some(options))
+    }
+
+    fn explore(
+        &self,
+        request: ExplorerRequest,
+        options: Option<crate::statistics::PlanningOptions>,
+    ) -> Result<ExplorerOutput, CoreError> {
+        let (max_lag, cost) = match &request {
+            ExplorerRequest::Compile(request) => (request.max_lag, options),
+            _ => (None, None),
         };
-        self.with_reader_lag(max_lag, |store, engine| match request {
+        self.with_reader_options(max_lag, cost, |store, engine| match request {
             ExplorerRequest::Open(request) => open_saved(store, engine, request)
                 .map(Box::new)
                 .map(ExplorerOutput::Document),
@@ -152,15 +171,16 @@ impl PublishedModel {
         &self,
         read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        self.with_reader_lag(None, read)
+        self.with_reader_options(None, None, read)
     }
 
-    fn with_reader_lag<T>(
+    fn with_reader_options<T>(
         &self,
         max_lag: Option<u64>,
+        cost: Option<crate::statistics::PlanningOptions>,
         read: impl FnOnce(&Store, &crate::Engine) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        let store = Store::reader_with_lag(self, max_lag)?;
+        let store = Store::reader_with_cost(self, max_lag, cost)?;
         let engine = crate::Engine(std::rc::Rc::new(crate::context::CoreContext::new(
             store.clone(),
         )));
@@ -332,6 +352,30 @@ impl PublishedModel {
 
     pub fn schema(&self) -> Result<Vec<SchemaTable>, CoreError> {
         self.with_reader(|store, _| inspect_schema(store))
+    }
+
+    /// Generate SQL for each published table without executing it or
+    /// consulting the ordinary query plan cache.
+    pub fn data_tests(&self) -> Result<Vec<crate::data_tests::DataTest>, CoreError> {
+        self.with_reader(|store, _| crate::data_tests::data_tests(store))
+    }
+
+    /// Reuse compiled checks across readers of this immutable publication.
+    /// Access credentials, source slice and run results never enter the template.
+    pub fn statistics_manifest(
+        &self,
+        scope: crate::statistics::AccessScope,
+        slice: Option<String>,
+    ) -> Result<crate::statistics::StatisticsManifest, CoreError> {
+        let mut memo = self
+            .statistics
+            .lock()
+            .map_err(|_| CoreError::Internal("statistics template lock poisoned".into()))?;
+        if memo.is_none() {
+            *memo =
+                Some(self.with_reader(|store, _| crate::data_tests::batch::Batch::build(store))?);
+        }
+        Ok(memo.as_ref().unwrap().manifest(scope, slice))
     }
 
     pub fn inspect_model(&self, selector: InspectSelector) -> Result<ModelInspection, CoreError> {

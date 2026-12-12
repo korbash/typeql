@@ -567,8 +567,8 @@ fn opposite_outcomes_share_the_live_proof_without_changing_the_subject() -> Resu
     let proof = e.predicate_proof(test, &mut reader)?;
     let subject = crate::recoverability::term(&x, &mut reader)?;
     assert!(positive.bound_of(&subject)?.unwrap().disjoint(&expected)?);
-    // A cold rejected proof may be retried after a budget failure.
-    assert!(matches!(crate::interrupt::with_test_plan_budget(0, || proof.decision(false)),
+    // A cold rejected proof may be retried after cancellation.
+    assert!(matches!(crate::interrupt::cancel_after(0, || proof.decision(false)),
         Err(crate::CoreError::Limit(_))));
     let mut other = Evaluator::new(&types)?;
     let mut negative = FilterAssumptions::default();
@@ -579,7 +579,7 @@ fn opposite_outcomes_share_the_live_proof_without_changing_the_subject() -> Resu
     let again = other.predicate_proof(test, &mut reader)?;
     assert!(Arc::ptr_eq(&proof, &again));
     for accepted in [true, false] {
-        assert!(matches!(crate::interrupt::with_test_plan_budget(0, || proof.decision(accepted)),
+        assert!(matches!(crate::interrupt::cancel_after(0, || proof.decision(accepted)),
             Err(crate::CoreError::Limit(_))));
         assert!(std::ptr::eq(
             proof.decision(accepted)?.unwrap(),

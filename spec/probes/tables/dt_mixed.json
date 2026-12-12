@@ -1,0 +1,4 @@
+[
+ {"database":"fixture","name":"RV_M_USERS","fields":[{"name":"ID","kind":"integer"},{"name":"V","kind":"any"},{"name":"K","kind":"string"}],
+  "rows":[{"ID":1,"V":3,"K":"a"},{"ID":2,"V":"2020-01-01","K":null},{"ID":3,"V":1.5,"K":"c"},{"ID":4,"V":"nope","K":"b"},{"ID":5,"V":null,"K":null}]}
+]

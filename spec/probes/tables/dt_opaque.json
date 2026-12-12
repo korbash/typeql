@@ -1,0 +1,43 @@
+[
+ {
+  "database": "fixture",
+  "name": "DT_OPAQUE",
+  "fields": [
+   {
+    "name": "ID",
+    "kind": "integer"
+   },
+   {
+    "name": "PAIR",
+    "kind": "any"
+   },
+   {
+    "name": "LEVEL",
+    "kind": "any"
+   }
+  ],
+  "rows": [
+   {
+    "ID": 1,
+    "PAIR": [
+     1,
+     "a"
+    ],
+    "LEVEL": 3
+   },
+   {
+    "ID": 2,
+    "PAIR": [
+     1,
+     "a"
+    ],
+    "LEVEL": null
+   },
+   {
+    "ID": 3,
+    "PAIR": null,
+    "LEVEL": 4
+   }
+  ]
+ }
+]

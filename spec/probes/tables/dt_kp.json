@@ -1,0 +1,1 @@
+[{"database":"fixture","name":"RV_X","fields":[{"name":"CODE","kind":"string"},{"name":"ID","kind":"integer"}],"rows":[{"CODE":"a","ID":1},{"CODE":"b","ID":1},{"CODE":"c","ID":2}]}]

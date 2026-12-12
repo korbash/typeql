@@ -136,4 +136,42 @@ mod tests {
         )
         .is_err());
     }
+
+    #[test]
+    fn statistics_wire_distinguishes_input_evidence_from_accepted_measurements() {
+        let run = json!({
+            "version": 1, "compiler": "sdk", "model": "m", "dialect": "snowflake",
+            "scope": {"connection": "test", "role": "reader", "policy": "p"},
+            "slice": "data", "observed_at": 42, "sources": {"Events": {"slice": "data"}},
+            "results": [{"job": "count", "fingerprint": "hash",
+                "slice": "data", "outcome": {"kind": "summary", "columns": ["r"], "rows": [[0]]}}]
+        });
+        validate("CompletedRun", &run).unwrap();
+        assert!(validate("AcceptanceReport", &run).is_err());
+        let mut report = json!({
+            "rejection": null, "checks": {"key": {"status": "fail", "violations": 1}},
+            "jobs": {}, "freshness": {}, "observations": [{
+                "job": "count", "column": "n", "key": {"kind": "logical", "population": "events"},
+                "origin": "summary", "fingerprint": "hash", "prerequisites": ["key"],
+                "value": null, "estimated": false, "rejection": {"kind": "prerequisite", "check": "key"}
+            }]
+        });
+        validate("AcceptanceReport", &report).unwrap();
+        report["observations"][0]["key"]["table"] = json!("Events");
+        assert!(validate("AcceptanceReport", &report).is_err());
+    }
+
+    #[test]
+    fn search_wire_preserves_unpriced_work_without_inventing_a_total() {
+        let mut cost = json!({
+            "version": 1, "total": null, "known": 0, "unknown": {"Events": 1},
+            "overflow": false, "reads": 1, "operations": [{
+                "kind": "read", "table": "Events", "population": null, "left": null,
+                "right": null, "output": null, "cost": null, "basis": "unknown"
+            }]
+        });
+        validate("PlanCost", &cost).unwrap();
+        cost["unknown"]["Events"] = json!("one");
+        assert!(validate("PlanCost", &cost).is_err());
+    }
 }

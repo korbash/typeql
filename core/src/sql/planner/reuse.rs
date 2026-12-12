@@ -21,10 +21,11 @@ struct Projection {
     display: Vec<(TypeId, CellId, bool)>,
     choice: (Option<usize>, bool),
     max_lag: Option<u64>,
+    cost_search: bool,
 }
 
 impl Projection {
-    fn new(view: &View<'_>, formulas: &DisplayFormulas, max_lag: Option<u64>) -> Self {
+    fn new(view: &View<'_>, formulas: &DisplayFormulas, store: &Store) -> Self {
         let mut display = formulas
             .bindings()
             .map(|(dtype, f)| (dtype.identity(), f.cell, f.explicit))
@@ -36,7 +37,8 @@ impl Projection {
             row: formulas.row.as_ref().map(|f| (f.cell, f.explicit)),
             display,
             choice: choice_mode(),
-            max_lag,
+            max_lag: store.query_max_lag,
+            cost_search: store.query_cost.is_some(),
         }
     }
 }
@@ -46,6 +48,7 @@ pub(super) struct Plan {
     pub(super) parameters: Vec<Parameter>,
     pub(super) result_columns: Vec<ResultColumn>,
     pub(super) materializations: Vec<MaterializationChoice>,
+    pub search: Option<crate::statistics::search::SearchReport>,
 }
 
 impl Plan {
@@ -56,6 +59,7 @@ impl Plan {
             parameters: self.parameters.clone(),
             result_columns: self.result_columns.clone(),
             materializations: self.materializations.clone(),
+            search: self.search.clone(),
         })
     }
 }
@@ -69,7 +73,6 @@ struct Entry {
     weight: usize,
 }
 
-// An admission policy, independent of engine and printer work budgets.
 // Plans larger than the pool still compile without evicting any entry.
 const MAX_WEIGHT: usize = 64 << 20;
 const MAX_ENTRIES: usize = 64;
@@ -90,6 +93,10 @@ struct Pool {
 
 #[derive(Default)]
 pub(crate) struct Plans(Mutex<Pool>);
+
+fn reusable_search(previous_ms: u64, requested_ms: u64, best_found: bool) -> bool {
+    !best_found || requested_ms <= previous_ms
+}
 
 impl Plans {
     pub(crate) fn root(&self, sdk: TypeId, id: CellId) -> Option<Arc<GraphCell>> {
@@ -116,6 +123,16 @@ impl Plans {
             entry
         };
         // Validation and printing never run under the owner's lock.
+        if let Some(options) = &store.query_cost {
+            let (Some(report), Some(budget)) =
+                (&candidate.plan.search, candidate.manifest.budget_ms)
+            else {
+                return Ok(None);
+            };
+            if !reusable_search(budget, options.budget_ms, report.best_found()) {
+                return Ok(None);
+            }
+        }
         Ok(candidate.manifest.valid(store)?.then_some(candidate))
     }
 
@@ -229,15 +246,34 @@ pub(super) fn compile(
     formulas: std::result::Result<DisplayFormulas, crate::CoreError>,
     mut temporary: LocalCells,
 ) -> Result<CompiledQuery> {
+    let started = std::time::Instant::now();
     planning_charge(0)?;
     // Resolution failures must follow the ordinary planner's diagnostic
     // ordering. Never consult a previous plan on an incomplete request.
     let key = match (&store.publication, &formulas) {
-        (Some(_), Ok(formulas)) => Some(Projection::new(view, formulas, store.query_max_lag)),
+        (Some(_), Ok(formulas)) => Some(Projection::new(view, formulas, store)),
         _ => None,
     };
     if let Some(key) = &key {
-        if let Some(entry) = store.plans.lookup(store, key)? {
+        let lookup = || store.plans.lookup(store, key);
+        let entry = match &store.query_cost {
+            Some(options) if key.choice == (None, false) => {
+                let deadline = super::search::deadline(started, options.budget_ms);
+                match crate::interrupt::with_search_deadline(deadline, lookup) {
+                    Err(super::Failure::Error(crate::CoreError::Limit(s)))
+                        if s == crate::interrupt::SEARCH_TIMEOUT =>
+                    {
+                        return Err(crate::CoreError::Invalid(
+                            "search_incomplete: timeout validating previous plan".into(),
+                        )
+                        .into());
+                    }
+                    result => result?,
+                }
+            }
+            _ => lookup()?,
+        };
+        if let Some(entry) = entry {
             let query = entry.plan.print()?;
             count_work(WorkKind::SqlPlanHits);
             return Ok(query);
@@ -249,8 +285,11 @@ pub(super) fn compile(
     let roots = key
         .as_ref()
         .map(|_| temporary.keys().copied().collect::<Box<[_]>>());
-    let build =
-        || relation::with_interning(|| super::compile_view(store, view, formulas, &mut temporary));
+    let build = || {
+        relation::with_interning(|| {
+            super::compile_view(store, view, formulas, &mut temporary, started)
+        })
+    };
     let (plan, manifest) = if key.is_some() {
         Manifest::capture(store, build)?
     } else {
@@ -282,6 +321,7 @@ impl Plan {
         }
         let mut bytes =
             size_of::<Entry>() - size_of::<Manifest>() + array(&key.columns) + array(&key.display);
+        bytes = bytes.saturating_add(self.search.as_ref().map_or(0, |report| report.weight()));
         for (name, _) in &key.columns {
             bytes += name.capacity();
         }
@@ -321,7 +361,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interrupt::{with_test_plan_budget, WorkCounters};
+    use crate::interrupt::{cancel_after, WorkCounters};
     use crate::semantic_plan::identity::{BaseIdentity, BuiltinKind};
     use crate::storage::{
         cell_operation::{Datum, Operation, SetRecipe},
@@ -385,6 +425,46 @@ mod tests {
         reader.with(|| {
             super::super::compile_metrics(&store, &root, vec![(name.into(), metric)]).unwrap()
         })
+    }
+
+    #[test]
+    fn more_time_reopens_only_unfinished_searches() {
+        assert!(reusable_search(20, 200, false));
+        assert!(reusable_search(20, 20, true));
+        assert!(reusable_search(20, 1, true));
+        assert!(!reusable_search(20, 21, true));
+    }
+
+    #[test]
+    fn reuse_checks_missing_and_losing_observations_on_the_same_publication() {
+        use crate::statistics::{ObservationKey, PlanningOptions, StatisticsSnapshot};
+        let (model, _, _) = model();
+        let key = |name: &str| ObservationKey::Logical {
+            population: name.to_owned(),
+        };
+        let reader = |values: &[(&str, u64)]| {
+            let options = PlanningOptions {
+                snapshot: StatisticsSnapshot::fixture(
+                    values.iter().map(|(name, n)| (key(name), *n)),
+                ),
+                budget_ms: 100,
+            };
+            Store::reader_with_cost(&model, None, Some(options)).unwrap()
+        };
+        let original = reader(&[("winner", 5), ("loser", 10)]);
+        let (_, manifest) = Manifest::capture(&original, || {
+            assert_eq!(original.observation(&key("winner")), Some(5));
+            assert_eq!(original.observation(&key("loser")), Some(10));
+            assert_eq!(original.observation(&key("missing")), None);
+            Ok::<_, crate::CoreError>(())
+        })
+        .unwrap();
+        let valid =
+            |values: &[(&str, u64)]| manifest.as_ref().unwrap().valid(&reader(values)).unwrap();
+        assert!(valid(&[("winner", 5), ("loser", 10), ("other", 2)]));
+        assert!(!valid(&[("winner", 5), ("loser", 1)]));
+        assert!(!valid(&[("winner", 5), ("loser", 10), ("missing", 0)]));
+        assert!(!valid(&[("loser", 10)]));
     }
 
     #[test]
@@ -547,7 +627,7 @@ mod tests {
             population_place: None,
             diagnostic_path: None,
         };
-        let mut key = Projection::new(&view, &DisplayFormulas::default(), None);
+        let mut key = Projection::new(&view, &DisplayFormulas::default(), &reader);
         let (plan, manifest) = staged
             .with(|| {
                 Manifest::capture(&reader, || {
@@ -557,6 +637,7 @@ mod tests {
                             &view,
                             Ok(Default::default()),
                             &mut temporary,
+                            std::time::Instant::now(),
                         )
                     })
                 })
@@ -622,12 +703,11 @@ mod tests {
         assert!(snapshot.upgrade().is_none());
         let entry = plans.0.lock().unwrap().entries.front().unwrap().clone();
         assert!(entry.weight > size_of::<Entry>());
-        assert!(with_test_plan_budget(0, || entry.plan.print()).is_err());
-        // Preflight rejects even a positive budget too small for a full
-        // print before it can return any prefix or count a completed print.
+        assert!(cancel_after(0, || entry.plan.print()).is_err());
+        // An interrupted print must not count as a completed print.
         let partial = WorkCounters::default();
         let _guard = partial.enter();
-        assert!(with_test_plan_budget(1, || entry.plan.print()).is_err());
+        assert!(cancel_after(1, || entry.plan.print()).is_err());
         assert_eq!(partial.count(WorkKind::SqlPrintedNodes), 0);
         let cancelled = entry.clone();
         std::thread::spawn(move || {
@@ -695,9 +775,8 @@ mod tests {
             let counters = WorkCounters::default();
             let _guard = counters.enter();
             let columns = (0..width).map(|i| (format!("v{i}"), metric)).collect();
-            let query = reader.with(|| {
-                super::super::compile_metrics(&store, &root, columns).unwrap()
-            });
+            let query =
+                reader.with(|| super::super::compile_metrics(&store, &root, columns).unwrap());
             assert_eq!(query.result_columns.len(), width);
             assert_eq!(counters.count(WorkKind::SqlPlanHits), 0);
             counters.count(WorkKind::SqlTranslations)

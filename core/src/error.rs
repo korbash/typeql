@@ -47,18 +47,6 @@ impl ReadFailure {
 }
 
 impl CoreError {
-    pub(crate) fn at_work_budget_location(self, location: impl FnOnce() -> String) -> Self {
-        if crate::interrupt::exhausted(&self) {
-            if let Self::Limit(message) = self {
-                return Self::LocatedLimit {
-                    message,
-                    location: location(),
-                };
-            }
-        }
-        self
-    }
-
     pub fn code(&self) -> &'static str {
         match self {
             Self::Read(ReadFailure::SqlPlannerDefect { .. }) => "internal",
@@ -82,11 +70,6 @@ impl CoreError {
             .or_else(|| failure.downcast_ref::<&str>().map(|s| (*s).to_owned()))
             .unwrap_or_else(|| "TypeQL core encountered an internal error".into());
         Self::Internal(text)
-    }
-    /// A failure of the executing module, located at its declaration, that
-    /// neither aborts the rebuild nor poisons the semantic command.
-    pub fn fails_module(&self) -> bool {
-        matches!(self, Self::Semantic(error) if error.kind == SemanticErrorKind::WorkBudget)
     }
     pub(crate) fn invalidates_command(&self) -> bool {
         !matches!(
@@ -174,9 +157,6 @@ pub(crate) enum SemanticErrorKind {
     InvalidBaseDimension,
     /// A formula chain beyond `semantic_plan::depth::MAX_FORMULA_DEPTH`.
     NestingDepth,
-    /// The engine work budget ran out on a declaration. The module fails at
-    /// that declaration; the command and the other modules continue.
-    WorkBudget,
 }
 impl SemanticError {
     pub(crate) fn new(kind: SemanticErrorKind, message: String) -> Self {

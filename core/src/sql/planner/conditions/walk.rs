@@ -18,7 +18,8 @@
 //! on rows of a stored subset, the record of those rows. A read the walk
 //! cannot attribute is not demanded; the planner serves it and counts it.
 use crate::sql::planner::materializations::{Demand, Want};
-use super::Conjunction;
+use crate::sql::planner::search;
+use super::{Conjunction, Result};
 use crate::dimension_display::DisplayFormulas;
 use crate::semantic_plan::evaluation::{Evaluator, FilterAssumptions};
 use crate::semantic_plan::values::{Source, Value as Plan};
@@ -37,39 +38,6 @@ macro_rules! fetch {
 
 /// More disjuncts than this leave the stage whole.
 const MOST_DISJUNCTS: usize = 16;
-const MAX_WALK_STEPS: usize = 1 << 16;
-
-#[derive(Debug)]
-enum Stop {
-    Whole,
-    Error(crate::CoreError),
-}
-
-impl From<crate::CoreError> for Stop {
-    fn from(error: crate::CoreError) -> Self {
-        Self::Error(error)
-    }
-}
-
-type Result<T> = std::result::Result<T, Stop>;
-
-fn step(left: &mut usize) -> Result<()> {
-    crate::interrupt::planning_charge(1)?;
-    *left = left.checked_sub(1).ok_or(Stop::Whole)?;
-    Ok(())
-}
-
-// An unfinished pass has no safe partial answer.
-fn optional<T: Default>(pass: impl FnOnce() -> Result<T>) -> super::Result<T> {
-    match pass() {
-        Ok(value) => Ok(value),
-        Err(Stop::Whole) => {
-            crate::interrupt::count_work(crate::interrupt::WorkKind::MaterializationMisses);
-            Ok(T::default())
-        }
-        Err(Stop::Error(error)) => Err(error),
-    }
-}
 
 /// The rows a stage input must keep: all, or the facts satisfying one of
 /// the conjunctions.
@@ -191,7 +159,6 @@ struct WalkRecord {
 
 struct Walk<'a> {
     whole: &'a HashSet<StageInput>,
-    left: usize,
     store: &'a Store,
     /// Cells of the query, extended by the identity roles of reference keys.
     cells: &'a mut BTreeMap<CellId, Arc<GraphCell>>,
@@ -240,10 +207,10 @@ pub(in crate::sql::planner) fn collect(
     display: &DisplayFormulas,
     whole: &HashSet<StageInput>,
 ) -> super::Result<(HashMap<StageInput, super::Restricted>, BTreeMap<String, Demand>)> {
-    let (restrictions, demand) = optional(|| {
+    crate::interrupt::planning_charge(1)?;
+    let (restrictions, demand) = {
         let mut walk = Walk {
             whole,
-            left: MAX_WALK_STEPS,
             store,
             cells: &mut *cells,
             evaluator: &mut *evaluator,
@@ -277,7 +244,7 @@ pub(in crate::sql::planner) fn collect(
         for (stage, entry) in walk.stages {
             if let Some(Serving { server, read }) = entry.serving.filter(|serving| !serving.read.is_empty()) {
                 let wanted = demand.entry(server.binding.clone()).or_default();
-                wanted.wants.extend(read.values().cloned());
+                demand_measures(wanted, &read);
                 wanted.stages.insert(
                     stage.population().to_owned(),
                     super::super::materializations::StageDemand { image: server.image.clone(), measures: read },
@@ -288,9 +255,21 @@ pub(in crate::sql::planner) fn collect(
                 restrictions.push((stage, conjunctions));
             }
         }
-        Ok((restrictions, demand))
-    })?;
+        (restrictions, demand)
+    };
     Ok((super::synthesize(store, cells, evaluator, restrictions)?, demand))
+}
+
+/// A measure reached through an image's stored formula was expanded to
+/// collect all readers. Only a stage that survived every reader takes
+/// those measures from the record, overriding the provisional expansion.
+fn demand_measures(demand: &mut Demand, read: &BTreeMap<CellId, Want>) {
+    for want in read.values() {
+        if let Want::Cell(key) = want {
+            demand.computed.remove(key);
+        }
+        demand.wants.insert(want.clone());
+    }
 }
 
 impl Walk<'_> {
@@ -400,7 +379,7 @@ impl Walk<'_> {
     /// groups they admit. The predicate of a filter is read on the rows of
     /// its input. One walk per population and readers above.
     fn population(&mut self, formula: &CellFormula, source: &Source, above: &Above) -> Result<usize> {
-        step(&mut self.left)?;
+        crate::interrupt::planning_charge(1)?;
         let key = self.key(source, formula)?;
         let walked = (key.clone(), above.chain);
         if let Some(&known) = self.populations.get(&walked) {
@@ -409,9 +388,9 @@ impl Walk<'_> {
         let (mut keys, image) = match source {
             // A population with a selected implementation is read from it.
             _ if !matches!(source, Source::Read { .. }) && self.record(&key)?.is_some() => {
-                // Enumeration alone (e.g. a fact count) also needs a group
-                // choice in the row-independence check.
-                if crate::interrupt::choice_mode().1 {
+                // Enumeration alone (e.g. a fact count) also needs a
+                // choice in the row-independence check and cost search.
+                if search::active() || crate::interrupt::choice_mode().1 {
                     if let Some(record) = self.record(&key)? {
                         self.demand.entry(record.binding.clone()).or_default();
                     }
@@ -505,7 +484,7 @@ impl Walk<'_> {
         if self.stages.contains_key(stage) {
             return Ok(());
         }
-        step(&mut self.left)?;
+        crate::interrupt::planning_charge(1)?;
         let components = match key {
             Some(key) => {
                 super::prepare_identity_roles(self.store, self.cells, self.evaluator, key)?;
@@ -630,8 +609,17 @@ impl Walk<'_> {
         let Some(entry) = self.stages.get_mut(stage) else { return Ok(()) };
         let Some(restriction) = entry.restriction.clone() else { return Ok(()) };
         // A served stage reads no input (until withdrawn).
-        if entry.walked || entry.serving.is_some() {
+        if entry.walked {
             return Ok(());
+        }
+        if entry.serving.is_some() {
+            // A single choice for the whole population and key. A later
+            // reader with a missing measure still withdraws the server and
+            // reopens every operand through the ordinary pending queue.
+            if !search::active() || search::choose_for(format!("stage:{}", stage.population()), 2)? == 0 {
+                return Ok(());
+            }
+            entry.serving = None;
         }
         entry.walked = true;
         let (formula, input) = (entry.formula.clone(), entry.input.clone());
@@ -659,7 +647,7 @@ impl Walk<'_> {
     /// A cell read on the current fact of `context` (`None`: on facts the
     /// walk does not know).
     fn visit(&mut self, cell: &CellId, context: Option<usize>) -> Result<()> {
-        step(&mut self.left)?;
+        crate::interrupt::planning_charge(1)?;
         if !self.visited.insert((*cell, context)) {
             return Ok(());
         }
@@ -917,8 +905,15 @@ impl Walk<'_> {
             return Ok(known.clone());
         }
         let mut records = Vec::new();
-        for key in self.contexts[context].keys.clone() {
-            if let Some(record) = self.record(&key)? {
+        // Resolving a record can be a search branch. Visit populations in
+        // a stable order even when their bindings are not known yet.
+        let keys = self.contexts[context].keys.clone();
+        let mut keys = keys.iter().collect::<Vec<_>>();
+        if search::active() {
+            keys.sort_unstable();
+        }
+        for key in keys {
+            if let Some(record) = self.record(key)? {
                 records.push(record);
             }
         }
@@ -1056,9 +1051,49 @@ impl Walk<'_> {
             if !self.record_stores(record, &key) {
                 continue;
             }
+            if search::active() {
+                // A stored measure of this image belongs to its stage, not
+                // to an independent per-measure choice. In both cases the
+                // normal visitor reopens the expression in its own context,
+                // including reference lookups and their promised subsets.
+                let expand = self.stage_measure(&key, record)?
+                    || search::choose_for(format!("formula:{}:{key}", record.binding), 2)? == 1;
+                if expand {
+                    self.demand.entry(record.binding.clone()).or_default().computed.insert(key);
+                    return Ok(false);
+                }
+            } else {
+                self.classify(record, key)?;
+            }
             self.demand.entry(record.binding.clone()).or_default().wants.insert(Want::Cell(key));
-            self.classify(record, key)?;
             return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Follow publications and applications on a set only. The existing
+    /// stage server checks the exact image, coverage and measure identity.
+    /// A composition through another fact remains a separate choice.
+    fn stage_measure(&mut self, key: &CellId, record: &WalkRecord) -> Result<bool> {
+        let mut cell = *key;
+        let mut seen = HashSet::new();
+        while seen.insert(cell) {
+            crate::interrupt::planning_charge(1)?;
+            let (formula, value) = fetch!(self).read(&cell)?;
+            let Plan::Metric(plan) = value.value else { break };
+            if let Source::Group { input, group_key } = &plan.source {
+                let stage = StageInput::grouped_cell(&cell, fetch!(self))?;
+                let server = self.server(stage.population(), &formula, input, group_key.as_ref())?;
+                return Ok(server.is_some_and(|server| {
+                    server.binding == record.binding && server.measures.contains_key(&cell)
+                }));
+            }
+            cell = match plan.expression {
+                Expr::Input(inner) => inner,
+                Expr::Apply { function, receiver }
+                    if matches!(fetch!(self).read(&receiver)?.1.value, Plan::Set { .. }) => function,
+                _ => break,
+            };
         }
         Ok(false)
     }
@@ -1073,7 +1108,7 @@ impl Walk<'_> {
     fn classify(&mut self, record: &Arc<WalkRecord>, key: CellId) -> Result<()> {
         let mut pending = vec![key];
         while let Some(key) = pending.pop() {
-            step(&mut self.left)?;
+            crate::interrupt::planning_charge(1)?;
             if !self.classified.insert((record.binding.clone(), key)) {
                 continue;
             }
@@ -1205,23 +1240,34 @@ impl crate::sql::planner::materializations::ScalarRecord for Classify<'_> {
 }
 
 #[test]
-fn only_a_local_walk_limit_discards_the_restrictions() {
-    let mut left = 1;
-    let result = optional(|| {
-        step(&mut left)?;
-        let partial = (vec![1], BTreeMap::from([("record", Demand::default())]));
-        step(&mut left)?;
-        Ok(partial)
-    }).unwrap();
-    assert!(result.0.is_empty());
-    assert!(result.1.is_empty());
-    crate::interrupt::with_test_plan_budget(0, || {
-        let error = optional::<Vec<usize>>(|| {
-            step(&mut left)?;
-            Ok(Vec::new())
-        }).unwrap_err();
-        assert!(crate::interrupt::exhausted(&error));
+fn a_served_stage_claims_its_measures_without_reinstating_other_stored_reads() {
+    let stored = CellId::fixture("daily.sum");
+    let composition = CellId::fixture("buyer.country");
+    let mut demand = Demand::default();
+    demand.computed.extend([stored, composition]);
+    let read = BTreeMap::from([
+        (CellId::fixture("sum(amount)"), Want::Cell(stored)),
+        (CellId::fixture("count()"), Want::Field("count".into())),
+    ]);
+    demand_measures(&mut demand, &read);
+    assert_eq!(demand.wants, read.into_values().collect());
+    assert_eq!(demand.computed, [composition].into_iter().collect());
+}
+
+#[test]
+fn cancellation_stops_demand_before_reading_any_cells() {
+    let store = Store::memory().unwrap();
+    let mut evaluator = Evaluator::new(&Default::default()).unwrap();
+    let result = crate::interrupt::cancel_after(0, || {
+        collect(
+            &store,
+            &mut BTreeMap::new(),
+            &mut evaluator,
+            &CellId::fixture("unread root"),
+            &[],
+            &DisplayFormulas::default(),
+            &HashSet::new(),
+        )
     });
-    let error = optional::<Vec<usize>>(|| Err(crate::CoreError::Internal("defect".into()).into()));
-    assert!(matches!(error, Err(crate::CoreError::Internal(_))));
+    assert!(matches!(result, Err(crate::CoreError::Limit(m)) if m == crate::interrupt::CANCELLED));
 }
