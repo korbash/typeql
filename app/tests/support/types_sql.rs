@@ -591,3 +591,26 @@ v.f = Deal:case{{Deal.flag, Deal.day}, default=tq.value(tq.Time, '2024-01-01T10:
     ));
     assert_errors(&model.rebuild(), &[]);
 }
+
+#[test]
+fn guarded_set_application_does_not_constrain_the_total_body() {
+    let model = rows(
+        r#"
+ns.Active = Row:filter(Row.flag)
+ns.Active:with_namespace(ns).active_id = Row.id
+local v = Row:with_namespace(out)
+v.id = Row.id
+v.inactive = Row:case{{Row.active_id:is(), Row.id}, default = 0}
+v.active = Row:case{{Row.id:eq(2), Row.active_id}, default = Row.id}:coalesce(0)
+return v
+"#,
+    );
+    assert_errors(&model.rebuild(), &[]);
+    execute(
+        &model,
+        json!([
+            {"id": 1, "inactive": 0, "active": 1},
+            {"id": 2, "inactive": 2, "active": 0}
+        ]),
+    );
+}

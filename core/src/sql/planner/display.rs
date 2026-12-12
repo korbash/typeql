@@ -67,16 +67,16 @@ impl Planner<'_> {
     /// The displayed row fact of `root`: its dimension's display setting
     /// read on the row, or the fact shown by its type.
     pub(super) fn displayed_fact(&mut self, root: &CellId, rows: RowsId) -> Result<Sql> {
-        let (formula, value) = self.fetch().read(root)?;
-        let StaticType::Set(dtype) = value.r#type.clone() else {
+        let cell = self.fetch().cell(root)?;
+        let StaticType::Set(dtype) = &cell.result.r#type else {
             return super::defect("display of a non-set");
         };
-        let fact = self.fact(&formula, &value, rows)?;
+        let fact = self.fact(&cell, rows)?;
         if let Some(formula) = &self.display_formulas.row {
             let label = self.cell(&formula.cell, rows)?;
             return self.shown_label(Some(&fact), label, formula, rows, false);
         }
-        self.displayed(fact, &dtype, rows)
+        self.displayed(fact, dtype, rows)
     }
 
     /// `value` of type `dtype` as it is shown.

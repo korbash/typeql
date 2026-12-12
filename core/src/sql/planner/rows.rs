@@ -441,6 +441,7 @@ impl Planner<'_> {
                     let applied = Term::Apply {
                         function: Arc::new(subject.clone()),
                         selected: *selected,
+                        domain: crate::recoverability::application_domain(selected, &mut self.fetch)?,
                         receiver: receiver.clone(),
                     };
                     facts.push((applied, bound.clone()));

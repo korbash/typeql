@@ -126,13 +126,20 @@ fn called(text: &str) -> String {
 }
 
 fn snapshot(root: &Path, store: &str, view: &str) -> Snapshot {
+    snapshot_from_report(root, store, view, &rebuild(root, store))
+}
+
+fn rebuild(root: &Path, store: &str) -> Value {
     let output = command(root, &["rebuild"], store);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn snapshot_from_report(root: &Path, store: &str, view: &str, report: &Value) -> Snapshot {
     let names = if report["errors"]
         .as_array()
         .unwrap()
@@ -548,6 +555,198 @@ fn deals() -> [(&'static str, Option<&'static str>); 4] {
     ]
 }
 
+/// Time the CLI rebuild including the report, separately from SQL, schema and the cold oracle.
+fn formula_and_binding_edits(background_modules: usize) -> [std::time::Duration; 5] {
+    let warm = root("project");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    let mut files: Vec<_> = deals()
+        .into_iter()
+        .map(|(path, source)| (path.to_owned(), source.unwrap().to_owned()))
+        .collect();
+    for i in 0..background_modules {
+        files.push((
+            format!("extra{i}.lua"),
+            format!(
+                "local ns=tq.namespace('extra{i}'); ns.Item=tq.dimension()
+             local item=ns.Item:with_namespace(ns)
+             for j=1,100 do item:declare('field'..j, tq.String) end"
+            ),
+        ));
+    }
+    for (path, source) in &files {
+        write(&warm, &[(path, Some(source))]);
+    }
+    let measure = |phase: &str| {
+        let start = std::time::Instant::now();
+        let report = rebuild(&warm, &store);
+        let elapsed = start.elapsed();
+        let attempt = &report["attempt"];
+        eprintln!("background={background_modules} phase={phase} rebuild={elapsed:?} {attempt}");
+        assert_eq!(report["errors"], json!([]), "{phase}");
+        let snapshot = snapshot_from_report(&warm, &store, "project.lua", &report);
+        assert!(
+            snapshot.sql.starts_with("status Some(0)"),
+            "{}",
+            snapshot.sql
+        );
+        if matches!(phase, "noop" | "reopen") {
+            for key in ["modules_executed", "new_cells", "deleted_cells", "writes"] {
+                assert_eq!(attempt[key], 0, "{phase}: {attempt}");
+            }
+        }
+        (snapshot, elapsed)
+    };
+    let (initial, cold_time) = measure("cold");
+    assert!(initial.sql.contains("AMOUNT"), "{}", initial.sql);
+    let (repeat, noop_time) = measure("noop");
+    assert_same(&repeat, &initial, "no-op");
+
+    let mut edit = |path: &str, old: &str, new: &str, phase: &str| {
+        let (_, source) = files.iter_mut().find(|(p, _)| p == path).unwrap();
+        *source = source.replace(old, new);
+        write(&warm, &[(path, Some(source))]);
+        let (built, elapsed) = measure(phase);
+        assert_same(&built, &cold("project", &files), phase);
+        (built, elapsed)
+    };
+    let (formula, formula_time) = edit(
+        "metrics.lua",
+        "Deal.amount * 2",
+        "Deal.amount * 3",
+        "formula",
+    );
+    assert_ne!(formula.sql, initial.sql);
+    let (binding, binding_time) = edit("tables.lua", "t.AMOUNT =", "t.PRICE =", "binding");
+    assert!(
+        binding.sql.contains("PRICE") && !binding.sql.contains("AMOUNT"),
+        "{}",
+        binding.sql
+    );
+
+    // Storage declarations can have their own cells. Compare every published logical cell.
+    let logical = |snapshot: &Snapshot| {
+        let cells: Value = serde_json::from_str(&snapshot.cells).unwrap();
+        cells
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|module| module.as_object().unwrap())
+            .filter(|(key, _)| !key.starts_with("dwh::"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let mut before = logical(&initial);
+    let after = logical(&formula);
+    let double = after
+        .keys()
+        .find(|k| k.starts_with("fin::double\0"))
+        .unwrap();
+    assert_ne!(before[double], after[double]);
+    before.insert(double.clone(), after[double].clone());
+    assert_eq!(before, after);
+    assert_eq!(logical(&binding), after);
+    assert!(command(&warm, &["owner", "stop"], &store).status.success());
+    let (reopened, reopen_time) = measure("reopen");
+    assert_same(&reopened, &binding, "reopen after binding change");
+    [
+        cold_time,
+        noop_time,
+        formula_time,
+        binding_time,
+        reopen_time,
+    ]
+}
+
+#[test]
+fn formula_and_binding_edits_match_cold_and_reopened_models() {
+    formula_and_binding_edits(1);
+}
+
+#[test]
+#[ignore = "measurement: three release runs with 2000 unrelated declarations"]
+fn measure_formula_and_binding_edits() {
+    let runs = [(); 3].map(|_| formula_and_binding_edits(20));
+    for (i, phase) in ["cold", "noop", "formula", "binding", "reopen"]
+        .iter()
+        .enumerate()
+    {
+        let mut samples = runs.map(|run| run[i]);
+        samples.sort_unstable();
+        eprintln!("phase={phase} CLI rebuild median={:?}", samples[1]);
+    }
+}
+
+#[test]
+fn removing_a_conflicting_from_republishes_the_unchanged_recovery() {
+    let schema = "local n=tq.use('n')
+n.User=tq.dimension()
+n.User:with_namespace(n):declare('id',tq.Integer,{inverse=true})
+local a=n.User:materialized_as{database='main',table='people_a'}
+a.ID=a.id
+n.A=a
+local b=n.User:materialized_as{database='main',table='people_b'}
+b.ID=b.id
+n.B=b
+return true";
+    let a = "local n=tq.namespace('n'); n.User:with_namespace(n):from{n.A}";
+    let b = "local n=tq.namespace('n'); n.User:with_namespace(n):from{n.B}";
+    let base = [
+        ("schema.lua", Some(schema)),
+        ("a.lua", Some(a)),
+        ("main.lua", Some("local n=tq.use('n'); return n.User")),
+    ];
+    let warm = root("main");
+    let store = warm.join("warm.redb").to_string_lossy().into_owned();
+    write(&warm, &base);
+    for source in [Some(b), Some("return true"), Some(b), None, Some(b)] {
+        write(&warm, &[("b.lua", source)]);
+        let files = base.into_iter().chain([("b.lua", source)])
+            .filter_map(|(path, text)| Some((path.to_owned(), text?.to_owned())))
+            .collect::<Vec<_>>();
+        let expected = cold("main", &files);
+        let built = snapshot(&warm, &store, "main.lua");
+        let conflict = source == Some(b);
+        if conflict {
+            let message = "User: у множества несколько from; перечислите все его таблицы в одном from";
+            assert_eq!(expected.errors, [format!("a.lua:1 {message}"), format!("b.lua:1 {message}")]);
+        } else {
+            assert!(expected.errors.is_empty(), "{:?}", expected.errors);
+            assert!(expected.sql.starts_with("status Some(0)") && expected.sql.contains("people_a")
+                && !expected.sql.contains("people_b"), "{}", expected.sql);
+        }
+        assert_same(&built, &expected, &format!("b.lua = {source:?}"));
+        if !conflict {
+            assert!(command(&warm, &["owner", "stop"], &store).status.success());
+            assert_same(&snapshot(&warm, &store, "main.lua"), &expected, "reopened recovery");
+        }
+    }
+}
+
+#[test]
+fn unchanged_from_follows_table_owner_and_column_changes() {
+    let (tables, from) = DEALS_TABLES.split_once("deals.Deal:from").unwrap();
+    let from = format!("local deals=tq.use('deals')\nlocal dwh=tq.namespace('dwh')\ndeals.Deal:from{from}");
+    let renamed = tables.replace("t.AMOUNT =", "t.PRICE =");
+    assert_steps(
+        "project",
+        &[
+            (
+                &[
+                    ("project.lua", Some(DEALS_PROJECT)),
+                    ("schema.lua", Some(DEALS_SCHEMA)),
+                    ("tables.lua", Some(tables)),
+                    ("from.lua", Some(&from)),
+                    ("metrics.lua", Some(DEALS_METRICS)),
+                ],
+                &[],
+            ),
+            (&[("tables.lua", None), ("moved.lua", Some(tables))], &[]),
+            (&[("moved.lua", Some(&renamed))], &[]),
+            (&[("moved.lua", None), ("tables.lua", Some(tables))], &[]),
+        ],
+    );
+}
+
 /// Review 8, 3.1: the tables and their `from` move to a module that executes
 /// before the old holder re-executes, and back.
 #[test]
@@ -782,6 +981,49 @@ return tq.namespace('A').X
             ),
             (&[("a.lua", Some(&failing))], &["a.lua:6 boom","b.lua:3 no namespace export A.X"]),
             (&[("a.lua", Some(a))], &[]),
+        ],
+    );
+}
+
+#[test]
+fn rewiring_an_alias_between_equal_formulas_matches_a_cold_build() {
+    let schema = "local n = tq.namespace('demo')
+tq.use(n)
+n.Row = tq.dimension()
+local r = n.Row:with_namespace(n)
+r:declare('id', tq.Integer, {inverse=true})
+r.a = r.id + 1
+r.b = r.id + 1
+local t = n.Row:materialized_as{database='demo',table='rows'}
+t.ID = t.id
+n.Rows = t
+n.Row:from{n.Rows}
+return true";
+    let aliases = "local n = tq.namespace('demo')
+local r = n.Row:with_namespace(n)
+local out = n.Row:with_namespace(tq.namespace('out'))
+out.fixed = r.a
+out.selected = r.a
+out.follow = out.selected + 1
+return true";
+    let main = "tq.use('out')\nreturn tq.namespace('demo').Row";
+    let rewired = aliases.replace("selected = r.a", "selected = r.b");
+    let changed = schema.replace("r.b = r.id + 1", "r.b = r.id + 2");
+    assert_steps(
+        "main",
+        &[
+            (
+                &[
+                    ("a_schema.lua", Some(schema)),
+                    ("aliases.lua", Some(aliases)),
+                    ("main.lua", Some(main)),
+                ],
+                &[],
+            ),
+            (&[("aliases.lua", Some(&rewired))], &[]),
+            (&[("a_schema.lua", Some(&changed))], &[]),
+            (&[("aliases.lua", None)], &[]),
+            (&[("aliases.lua", Some(&rewired))], &[]),
         ],
     );
 }

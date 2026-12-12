@@ -36,6 +36,7 @@ fn parked_contract(key: &NameKey) -> Option<String> {
 pub(in crate::storage) struct Draft {
     pub(in crate::storage) depth: usize,
     pub(in crate::storage) wave: bool,
+    cycle_visits: crate::semantic_plan::evaluation::CycleVisits,
     retiring: BTreeMap<(String, bool), BTreeSet<NameKey>>,
     modules_replaced: std::collections::HashSet<String>,
     factories_replaced: std::collections::HashSet<String>,
@@ -162,23 +163,49 @@ impl Store {
         }
     }
 
-    pub(crate) fn name_epoch(&self) -> u64 {
-        self.name_epoch.get()
+    pub(crate) fn swap_draft_visits(&self, visits: &mut crate::semantic_plan::evaluation::CycleVisits) {
+        if let Some(draft) = self.name_draft.borrow_mut().as_mut() {
+            std::mem::swap(&mut draft.cycle_visits, visits);
+        }
     }
 
-    pub(crate) fn name_revision(&self, key: &NameKey) -> u64 {
-        let revisions = self.name_revisions.borrow();
-        revisions.changed.get(key).copied().unwrap_or(revisions.baseline)
+    // Only the cycle checker reuses reachability during a request. Its
+    // searches watch exact keys and ranges, including unsuccessful reads.
+    pub(crate) fn cycle_epoch(&self) -> u64 {
+        self.name_revisions.borrow().epoch
+    }
+
+    pub(crate) fn watch_cycle_name(&self, key: &NameKey) -> u64 {
+        let mut revisions = self.name_revisions.borrow_mut();
+        if let Some(revision) = revisions.watched.get(key) {
+            return *revision;
+        }
+        let epoch = revisions.epoch;
+        revisions.watched.insert(key.clone(), epoch);
+        epoch
     }
 
     fn names_changed(&self, key: &NameKey) {
         // A diagnostic is not a candidate or an alias in the name graph.
         if !matches!(key, NameKey::Diagnostic { .. }) {
-            let epoch = self.name_epoch.get().wrapping_add(1);
-            self.name_epoch.set(epoch);
             let mut revisions = self.name_revisions.borrow_mut();
-            revisions.changed.insert(key.clone(), epoch);
-            revisions.changed.extend(key.subscriptions().map(|key| (key, epoch)));
+            if revisions.watched.is_empty() {
+                return;
+            }
+            // An unobserved publication cannot change a previously selected
+            // edge. A watched change may affect transitive callers, so retire
+            // all name-dependent DFS marks but only the affected edge lists.
+            let next = revisions.epoch.wrapping_add(1);
+            let mut invalidate = |address: &NameKey| {
+                if let Some(revision) = revisions.watched.get_mut(address) {
+                    *revision = next;
+                    revisions.epoch = next;
+                }
+            };
+            invalidate(key);
+            for range in key.subscriptions() {
+                invalidate(&range);
+            }
         }
     }
 
@@ -398,6 +425,8 @@ impl Store {
                             .remove(&key);
                         // Memo roots stay live until this wave knows which calls were used.
                         if !key.call_output() {
+                            // Selectors already hide a retiring declaration.
+                            self.names_changed(&key);
                             draft
                                 .retiring
                                 .entry((module.into(), factory))
@@ -2513,6 +2542,34 @@ mod saved_wave_tests {
         assert_eq!(store.cell_diagnostic_names(Some("b")).unwrap().len(), 2);
     }
     #[test]
+    fn name_cycle_revisions_cover_empty_ranges() {
+        let store = Store::memory().unwrap();
+        let family = NameKey::MetricFamily {
+            namespace: "demo".into(),
+            name: "value".into(),
+        };
+        let includes = NameKey::NamespaceIncludes {
+            namespace: "demo".into(),
+        };
+        let first = store.watch_cycle_name(&family);
+        store.watch_cycle_name(&includes);
+        let domain = CellId::fixture("domain");
+        store.names_changed(&NameKey::metric("demo", "other", domain));
+        assert_eq!(store.cycle_epoch(), first);
+        store.names_changed(&NameKey::metric("demo", "value", domain));
+        let second = store.cycle_epoch();
+        assert_ne!(second, first);
+        assert_eq!(store.watch_cycle_name(&family), second);
+        assert_eq!(store.watch_cycle_name(&includes), first);
+        store.names_changed(&NameKey::Include {
+            namespace: "demo".into(),
+            view: domain,
+        });
+        assert_ne!(store.watch_cycle_name(&includes), first);
+        assert_eq!(store.watch_cycle_name(&family), second);
+    }
+
+    #[test]
     fn saved_wave_ownership_preserves_other_modules_and_new_top_level_names() {
         let store = Store::memory().unwrap();
         let cell = store
@@ -2552,7 +2609,10 @@ mod saved_wave_tests {
         store.commit().unwrap();
         store.start_command().unwrap();
         store.saved_names_begin("entry").unwrap();
+        let old = NameKey::fixture("shared", "a_old");
+        let revision = store.watch_cycle_name(&old);
         store.saved_name_scope("a", false, true).unwrap();
+        assert_ne!(store.watch_cycle_name(&old), revision);
         store.cell_bind("shared", "a_top", &value).unwrap();
         store.saved_name_scope("a", true, true).unwrap();
         store.cell_bind("shared", "a_factory_new", &value).unwrap();

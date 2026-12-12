@@ -1889,3 +1889,78 @@ fn exact_null_strict_operands_produce_only_a_null_expression_at_the_same_grain()
         );
     }
 }
+
+#[test]
+fn name_cycle_visits_follow_new_alias_edges() {
+    use crate::interrupt::{WorkCounters, WorkKind};
+    use crate::storage::{CellName, CellNameKey, NameMetadata};
+    let (types, item) = setup();
+    let mut cells = Cells::new();
+    let cell = domain(&mut cells, &item);
+    let db = &crate::context::current().store;
+    db.cell_put(&cells[&cell].0).unwrap();
+    db.cell_complete(&cell, &cells[&cell].1).unwrap();
+    let evaluator = || {
+        Evaluator::new(&types).unwrap().with_name_index(
+            |key, roots| crate::context::with(|c| c.store.nominal_selection_bindings(key, roots)),
+            |key| crate::context::with(|c| c.store.metric_validation_bindings(key)),
+        )
+    };
+    let publish = |key: &CellNameKey, source| {
+        db.cell_put_name(key, &CellName {
+            cell,
+            source,
+            metadata: NameMetadata::fixture("fixture", None, None),
+        }).unwrap();
+    };
+    let check = |eval: &mut Evaluator, key: &CellNameKey| {
+        eval.name_cycle_condition(
+            &[(key.clone(), cell)],
+            &mut |key| db.cell_selector_bindings(key),
+            &mut db.fetch(),
+        ).unwrap()
+    };
+    let mut warm = evaluator();
+    let key = |n: usize| CellNameKey::object("demo", format!("alias_{n}"));
+    let counters = WorkCounters::default();
+    let guard = counters.enter();
+    publish(&key(0), None);
+    assert_eq!(check(&mut warm, &key(0)), None);
+    let initial = counters.count(WorkKind::NameCycleVisits);
+    let mut visits = Vec::new();
+    for n in 1..=64 {
+        publish(&key(n), Some(key(n - 1)));
+        assert_eq!(check(&mut warm, &key(n)), None);
+        if matches!(n, 8 | 16 | 32 | 64) {
+            visits.push(counters.count(WorkKind::NameCycleVisits) - initial);
+        }
+    }
+    let before = counters.count(WorkKind::NameCycleVisits);
+    assert_eq!(check(&mut warm, &key(64)), None);
+    assert_eq!(counters.count(WorkKind::NameCycleVisits), before);
+    drop(guard);
+
+    // All publications share the same CellId. Only the alias target changes.
+    let verify = |warm: &mut Evaluator, cycle| {
+        let current = check(warm, &key(64));
+        assert_eq!(current, check(&mut evaluator(), &key(64)));
+        assert_eq!(current.is_some(), cycle);
+        assert_eq!(check(warm, &key(0)), None);
+    };
+    db.cell_delete_name(&key(60)).unwrap();
+    verify(&mut warm, false);
+    publish(&key(60), Some(key(64)));
+    verify(&mut warm, true);
+    db.cell_delete_name(&key(60)).unwrap();
+    verify(&mut warm, false);
+    publish(&key(60), Some(key(0)));
+    verify(&mut warm, false);
+    db.reset_request();
+    let guard = counters.enter();
+    assert_eq!(check(&mut warm, &key(64)), None);
+    assert!(counters.count(WorkKind::NameCycleVisits) > before);
+    drop(guard);
+    eprintln!("name cycle visits at 8/16/32/64 added aliases: {visits:?}");
+    assert!(visits[0] > 0);
+    assert!(visits.windows(2).all(|pair| pair[1] <= 3 * pair[0]), "{visits:?}");
+}

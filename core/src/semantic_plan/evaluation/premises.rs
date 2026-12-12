@@ -7,6 +7,7 @@
 use super::case::{FilterAssumptions, Fetch};
 use super::*;
 use crate::datum::Datum;
+use crate::sets::Node;
 use crate::recoverability::Term;
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -273,6 +274,184 @@ impl Evaluator {
             Source::Filter { input, .. } => self.source_premises(input, fetch),
             _ => Ok(Arc::default()),
         }
+    }
+}
+
+pub(super) fn bound_from_facts<'a>(
+    subject: &Term,
+    null: &Type,
+    facts: impl Iterator<Item = &'a (Term, Type)>,
+) -> Result<Option<Type>> {
+    let bounds = facts.map(|(term, bound)| (term, Some(bound), None));
+    intersect_bounds(subject, null, None, bounds, &mut Vec::new())
+}
+
+/// Apply all positive bounds before subtracting finite exclusions. A later
+/// projection can make an open carrier finite. Excluding a pair does not
+/// exclude either component on its own.
+fn intersect_bounds<'a>(
+    subject: &Term,
+    null: &Type,
+    mut current: Option<Type>,
+    facts: impl Iterator<Item = (&'a Term, Option<&'a Type>, Option<&'a BranchType>)>,
+    direct: &mut Vec<&'a BranchType>,
+) -> Result<Option<Type>> {
+    fn include(current: &mut Option<Type>, bound: &Type) -> Result<()> {
+        *current = Some(match current.as_ref() {
+            Some(dtype) => dtype.restrict(bound)?,
+            None => bound.clone(),
+        });
+        Ok(())
+    }
+
+    let mut path = Vec::new();
+    let mut roles = Vec::new();
+    let mut parents = Vec::new();
+    for (parent, bound, fact) in facts {
+        crate::interrupt::check()?;
+        path.clear();
+        if !super::projection_relative_to(subject, parent, &mut path) {
+            continue;
+        }
+        if path.is_empty() {
+            if let Some(fact) = fact.filter(|fact| fact.has_exclusions()) {
+                direct.push(fact);
+            }
+            if let Some(bound) = bound {
+                include(&mut current, bound)?;
+            }
+        } else if let Some(bound) = bound {
+            // Every matching path is a suffix of the longest one.
+            parents.push((path.len(), bound));
+            if path.len() > roles.len() {
+                std::mem::swap(&mut path, &mut roles);
+            }
+        }
+    }
+
+    // Intersect at each parent before projecting. Independent projections
+    // would lose correlations between sibling fields of a union of tuples.
+    parents.sort_by_key(|&(depth, _)| std::cmp::Reverse(depth));
+    let mut inherited: Option<Type> = None;
+    let mut next = 0;
+    for (depth, bound) in parents {
+        let start = roles.len() - depth;
+        if let Some(dtype) = inherited.take() {
+            inherited = dtype.project_roles(&roles[next..start], null)?;
+        }
+        include(&mut inherited, bound)?;
+        next = start;
+    }
+    if let Some(dtype) = inherited {
+        if let Some(bound) = dtype.project_roles(&roles[next..], null)? {
+            include(&mut current, &bound)?;
+        }
+    }
+    Ok(current)
+}
+
+/// Restrictions of one subject. Finite exclusions share their prefix
+/// between sibling decisions and never enlarge the accumulated bound.
+#[derive(Clone, PartialEq)]
+pub(crate) struct BranchType {
+    pub(super) subject: Term,
+    pub(super) bound: Option<Type>,
+    pub(super) excluded: im::HashSet<Type>,
+}
+
+impl BranchType {
+    pub(crate) fn applies_to(&self, term: &Term) -> bool {
+        super::projection_relative_to(term, &self.subject, &mut Vec::new())
+    }
+
+    pub(crate) fn has_exclusions(&self) -> bool {
+        !self.excluded.is_empty()
+    }
+
+    /// Keep a persistent prefix of rejected literals. Test contradictions
+    /// on the subject affected by this decision without replaying the prefix.
+    pub(crate) fn add(
+        types: &mut Vec<Self>,
+        proof: PredicateBound,
+        may_keep_open: impl Fn(&Type) -> bool,
+    ) -> Result<bool> {
+        let PredicateBound { term, bound, mut ancestors, excluded } = proof;
+        let mut impossible = false;
+        ancestors.push((term, bound));
+        let last = ancestors.len() - 1;
+        for (index, (subject, bound)) in ancestors.into_iter().enumerate() {
+            let entry = match types.iter().position(|entry| entry.subject == subject) {
+                Some(index) => &mut types[index],
+                None => {
+                    types.push(BranchType { subject, bound: None, excluded: im::HashSet::new() });
+                    types.last_mut().expect("new branch subject")
+                }
+            };
+            if index == last && !excluded.is_empty() {
+                entry.excluded.extend(excluded.iter().cloned());
+            } else {
+                entry.bound = Some(match &entry.bound {
+                    Some(current) => current.restrict(&bound)?,
+                    None => bound,
+                });
+            }
+            if let Some(bound) = &entry.bound {
+                impossible |= entry.remove_excluded(bound.clone(), &may_keep_open)?.is_empty()?;
+            }
+        }
+        Ok(impossible)
+    }
+
+    pub(crate) fn narrow(
+        facts: &[Self],
+        subject: &Term,
+        dtype: Type,
+        may_keep_open: impl Fn(&Type) -> bool,
+    ) -> Result<Type> {
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let mut direct = Vec::new();
+        let bounds = facts.iter().map(|fact| (&fact.subject, fact.bound.as_ref(), Some(fact)));
+        let mut result = intersect_bounds(subject, &null, Some(dtype), bounds, &mut direct)?
+            .expect("declared type supplied");
+        for fact in direct {
+            result = fact.remove_excluded(result, &may_keep_open)?;
+        }
+        Ok(result)
+    }
+
+    fn remove_excluded(&self, dtype: Type, may_keep_open: &impl Fn(&Type) -> bool) -> Result<Type> {
+        if self.excluded.is_empty() {
+            return Ok(dtype);
+        }
+        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
+        let clean = dtype.without_null(&null)?;
+        if let Some(literals) = clean.finite_literals() {
+            let removed = literals.into_iter()
+                .map(|(primitive, value)| primitive.literal(&value))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter(|literal| self.excluded.contains(literal))
+                .collect::<Vec<_>>();
+            return match removed.as_slice() {
+                [] => Ok(dtype),
+                [literal] => Ok(dtype.restrict(&literal.negate())?),
+                _ => Ok(dtype.restrict(&Type::from(Node::Union { parts: removed }).negate())?),
+            };
+        }
+        // Open ranges keep their carrier under finite exclusions. Only
+        // readers proving a value constraint need the exact remaining range.
+        if may_keep_open(&clean) {
+            return Ok(dtype);
+        }
+        let mut removed = self.excluded.iter().cloned();
+        let bound = match (removed.next(), removed.next()) {
+            (Some(literal), None) => literal,
+            (Some(first), Some(second)) => Type::from(Node::Union {
+                parts: [first, second].into_iter().chain(removed).collect(),
+            }),
+            _ => unreachable!("nonempty exclusions"),
+        };
+        Ok(dtype.restrict(&bound.negate())?)
     }
 }
 

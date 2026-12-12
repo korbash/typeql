@@ -182,12 +182,7 @@ impl Graph {
                 crate::storage::CellInput::Name(scope_key),
             ],
         };
-        let mut evaluator = cell_evaluator()?;
-        let decision = evaluator.select_decision(
-            &formula,
-            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            crate::storage::CURRENT_CELLS,
-        )?;
+        let decision = cell_evaluator()?.select_declaration(&formula)?;
         Ok((decision, file_scope))
     }
 }

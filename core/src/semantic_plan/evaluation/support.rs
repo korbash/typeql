@@ -146,14 +146,8 @@ pub(super) fn filter_observes(
                             (null_only, formula.inputs.first())
                         {
                             let (_, tested) = fetch.read(subject)?;
-                            if let Value::Metric(MetricPlan {
-                                expression: Expr::Apply { function: read, .. },
-                                ..
-                            }) = &tested.value
-                            {
-                                if read == function {
-                                    return Ok(true);
-                                }
+                            if super::super::application::direct_set_metric(&tested.value, fetch)? == Some(*function) {
+                                return Ok(true);
                             }
                         }
                     }

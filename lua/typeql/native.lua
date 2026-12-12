@@ -155,10 +155,15 @@ function M.nominal_references(send)
   local current={roots={}}
   local pending,waiting={},{}
   local function ready(record)
+    -- Waiting changes between attempts. Within one attempt visit shared
+    -- syntax once, including all children that mark roots as referenced.
+    local seen={}
     local function known(value)
       if type(value)=="table" then
+        if seen[value]~=nil then return seen[value] end
         local complete=true
         for _,child in pairs(value) do if not known(child) then complete=false end end
+        seen[value]=complete
         return complete
       end
       if type(value)=="string" then

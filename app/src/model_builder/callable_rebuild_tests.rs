@@ -1063,3 +1063,69 @@ fn a_new_publication_replaces_a_missing_call_after_an_unrelated_save() {
         ],
     );
 }
+
+fn check_memo_transport(provider: &str, assertions: &str, executions: u64, hits: u64) {
+    let mut project = Project::new();
+    project.write(
+        "a_provider.lua",
+        Some(&format!("local fx = tq.namespace('fx')\n{provider}")),
+    );
+    project.write(
+        "b_consumer.lua",
+        Some(&format!(
+            "local fx = tq.use('fx')\nfor i=1,2 do\n{assertions}\nend"
+        )),
+    );
+    let report = project.model().rebuild(|| false).unwrap();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    assert_eq!(report["attempt"]["constructor_calls"], executions, "{report}");
+    assert_eq!(report["attempt"]["memo_hits"], hits, "{report}");
+}
+
+#[test]
+fn memo_transport_bypasses_unrepresentable_arguments() {
+    check_memo_transport(
+        r#"fx.kind = function(x) return x == math.huge end
+fx.nan = function(x) return x ~= x end
+fx.byte = function(x) return x:byte() end
+fx.self = function(x) return rawequal(x, x.self) end"#,
+        r#"assert(fx.kind(math.huge))
+assert(fx.nan(0/0))
+assert(fx.byte(string.char(255)) == 255)
+local t = {}
+t.self = t
+assert(fx.self(t))"#,
+        8,
+        0,
+    );
+}
+
+#[test]
+fn memo_transport_cancels_only_the_write_for_unrepresentable_results() {
+    check_memo_transport(
+        r#"fx.bytes = function() return string.char(255) end
+fx.keys = function() return {[string.char(255)] = 9} end
+fx.numbers = function() return -math.huge, nil, {0/0} end
+fx.deep = function()
+    local t = 42
+    for i=1,256 do t = {t} end
+    return t
+end
+fx.cycle = function()
+    local t = {}
+    t.self = t
+    return t, t
+end"#,
+        r#"assert(fx.bytes():byte() == 255)
+assert(fx.keys()[string.char(255)] == 9)
+local a, b, c = fx.numbers()
+assert(a == -math.huge and b == nil and c[1] ~= c[1])
+local t = fx.deep()
+for j=1,256 do t = t[1] end
+assert(t == 42)
+local x, y = fx.cycle()
+assert(rawequal(x, y) and rawequal(x, x.self))"#,
+        9,
+        1,
+    );
+}

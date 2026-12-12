@@ -8,6 +8,19 @@ use crate::formula::ExpressionKind;
 use crate::formula::{Branch, Expression, Metadata};
 type Result<T> = std::result::Result<T, crate::CoreError>;
 
+/// Only an unguarded application on the current set is the selected
+/// metric itself. A guarded application may be Null outside its domain,
+/// and a relation evaluates the function on a different fact.
+pub(crate) fn direct_set_metric(
+    value: &super::values::Value,
+    fetch: &mut dyn crate::storage::ReadCells,
+) -> Result<Option<crate::storage::CellId>> {
+    use super::values::Value;
+    let Value::Metric(plan) = value else { return Ok(None) };
+    let Expr::Apply { function, receiver } = &plan.expression else { return Ok(None) };
+    Ok(matches!(fetch.cell(receiver)?.result.value, Value::Set { .. }).then_some(*function))
+}
+
 pub(crate) struct Analysis {
     pub returns: Type,
     pub nullable: bool,

@@ -192,17 +192,14 @@ struct View<'a> {
     diagnostic_path: Option<&'a str>,
 }
 
-/// One plan of a view with the given restrictions of stage inputs.
-fn plan(
-    store: &Store,
-    temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
-    formulas: &DisplayFormulas,
-    reader_conditions: &HashMap<scope::StageInput, conditions::Restricted>,
-    view: &View<'_>,
-    display_error: Option<crate::CoreError>,
-) -> Result<CompiledQuery> {
-    let View { root, columns, places, population_place, diagnostic_path } = *view;
-    let mut planner = Planner {
+fn planner<'a>(
+    store: &'a Store,
+    temporary: &'a BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
+    formulas: &'a DisplayFormulas,
+    reader_conditions: &'a HashMap<scope::StageInput, conditions::Restricted>,
+    diagnostic_path: Option<&str>,
+) -> Result<Planner<'a>> {
+    Ok(Planner {
         store,
         display_formulas: formulas,
         diagnostic_path: diagnostic_path.unwrap_or("").to_owned(),
@@ -266,7 +263,20 @@ fn plan(
         type_slots: HashMap::new(),
         logical_layouts: HashMap::new(),
         layouts: Vec::new(),
-    };
+    })
+}
+
+/// One plan of a view with the given restrictions of stage inputs.
+fn plan(
+    store: &Store,
+    temporary: &BTreeMap<CellId, Arc<crate::storage::GraphCell>>,
+    formulas: &DisplayFormulas,
+    reader_conditions: &HashMap<scope::StageInput, conditions::Restricted>,
+    view: &View<'_>,
+    display_error: Option<crate::CoreError>,
+) -> Result<CompiledQuery> {
+    let View { root, columns, places, population_place, diagnostic_path } = *view;
+    let mut planner = planner(store, temporary, formulas, reader_conditions, diagnostic_path)?;
     let (mut query, result_columns) = planner.display(root, columns, places, population_place, display_error)?;
     let ctes = planner.finish(&mut query)?;
     crate::interrupt::count_work_units(

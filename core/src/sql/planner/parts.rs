@@ -7,57 +7,13 @@ use crate::formula::ExpressionKind;
 use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::{Expr, Type};
 use crate::storage::{CellFormula, CellId};
-use crate::{recoverability::Term, sets::Node};
+pub(super) use crate::semantic_plan::evaluation::{BranchType, PredicateBound};
 
-pub(super) use crate::semantic_plan::evaluation::PredicateBound;
-
-/// Restrictions of one subject. Finite exclusions share their prefix
-/// between sibling decisions and never enlarge the accumulated bound.
-#[derive(Clone, PartialEq)]
-pub(super) struct BranchType {
-    subject: Term,
-    bound: Option<Type>,
-    excluded: im::HashSet<Type>,
-}
-
-impl BranchType {
-    fn restrict(&self, dtype: Type, exact: bool) -> Result<Type> {
-        if self.excluded.is_empty() {
-            return Ok(dtype);
-        }
-        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-        let clean = dtype.without_null(&null)?;
-        if let Some(literals) = clean.finite_literals() {
-            let removed = literals.into_iter()
-                .map(|(primitive, value)| primitive.literal(&value))
-                .collect::<std::result::Result<Vec<_>, _>>()?
-                .into_iter()
-                .filter(|literal| self.excluded.contains(literal))
-                .collect::<Vec<_>>();
-            return match removed.as_slice() {
-                [] => Ok(dtype),
-                [literal] => Ok(dtype.restrict(&literal.negate())?),
-                _ => Ok(dtype.restrict(&Type::from(Node::Union { parts: removed }).negate())?),
-            };
-        }
-        // Open ranges keep their carrier under finite exclusions. Only
-        // readers proving a value constraint need the exact remaining range.
-        if !exact
-            && crate::sql::scalar::PhysicalType::logical(&clean)
-                .is_ok_and(|carrier| carrier != crate::sql::scalar::PhysicalType::Variant)
-        {
-            return Ok(dtype);
-        }
-        let mut removed = self.excluded.iter().cloned();
-        let bound = match (removed.next(), removed.next()) {
-            (Some(literal), None) => literal,
-            (Some(first), Some(second)) => Type::from(Node::Union {
-                parts: [first, second].into_iter().chain(removed).collect(),
-            }),
-            _ => unreachable!("nonempty exclusions"),
-        };
-        Ok(dtype.restrict(&bound.negate())?)
-    }
+/// A fixed scalar carrier can represent an open range after literal exclusions.
+/// A variant or a value proof still needs the exact logical range.
+fn fixed_carrier(clean: &Type) -> bool {
+    use crate::sql::scalar::PhysicalType;
+    PhysicalType::logical(clean).is_ok_and(|carrier| carrier != PhysicalType::Variant)
 }
 
 impl Planner<'_> {
@@ -107,31 +63,9 @@ impl Planner<'_> {
         let key = (rows, proof);
         if let Some(&known) = self.branch_rows.get(&key) { return Ok(known); }
 
-        let PredicateBound { term, bound, mut ancestors, excluded } = self.branch_proofs[proof].clone();
         let mut context = self.rows(rows).clone();
         let mut types = context.branch_types.to_vec();
-        ancestors.push((term, bound));
-        let last = ancestors.len() - 1;
-        for (index, (subject, bound)) in ancestors.into_iter().enumerate() {
-            let entry = match types.iter().position(|entry| entry.subject == subject) {
-                Some(index) => &mut types[index],
-                None => {
-                    types.push(BranchType { subject, bound: None, excluded: im::HashSet::new() });
-                    types.last_mut().expect("new branch subject")
-                }
-            };
-            if index == last && !excluded.is_empty() {
-                entry.excluded.extend(excluded.iter().cloned());
-            } else {
-                entry.bound = Some(match &entry.bound {
-                    Some(current) => current.restrict(&bound)?,
-                    None => bound,
-                });
-            }
-            if let Some(bound) = &entry.bound {
-                context.impossible |= entry.restrict(bound.clone(), false)?.is_empty()?;
-            }
-        }
+        context.impossible |= BranchType::add(&mut types, self.branch_proofs[proof].clone(), fixed_carrier)?;
         context.branch_start = Some(context.branch_start.unwrap_or(rows));
         context.branch_types = types.into();
         let next = self.add_rows(context);
@@ -240,7 +174,6 @@ impl Planner<'_> {
         base: super::scope::RowsId,
         rows: super::scope::RowsId,
     ) -> Result<bool> {
-        use crate::semantic_plan::evaluation::projection_relative_to;
         use std::sync::Arc;
         let branch = self.rows(rows);
         let base = self.rows(base);
@@ -255,7 +188,7 @@ impl Planner<'_> {
         }
         let term = crate::recoverability::term(&cell, &mut self.fetch)?;
         Ok(self.rows(rows).branch_types.iter().any(|entry| {
-            projection_relative_to(&term, &entry.subject, &mut Vec::new())
+            entry.applies_to(&term)
         }))
     }
 
@@ -282,7 +215,7 @@ impl Planner<'_> {
         match rows.filter(|_| actual_rows) {
             Some(rows) => {
                 let dtype = self.type_on_rows(cell, dtype, rows)?;
-                if self.rows(rows).branch_types.iter().any(|entry| !entry.excluded.is_empty()) {
+                if self.rows(rows).branch_types.iter().any(|entry| entry.has_exclusions()) {
                     let term = crate::recoverability::term(cell, &mut self.fetch)?;
                     Ok(Some(self.type_in_branch(&term, dtype, rows, true)?))
                 } else {
@@ -369,23 +302,13 @@ impl Planner<'_> {
     pub(super) fn type_in_branch(
         &self,
         term: &crate::recoverability::Term,
-        mut dtype: Type,
+        dtype: Type,
         rows: super::scope::RowsId,
         exact: bool,
     ) -> Result<Type> {
-        use crate::semantic_plan::evaluation::{projected_bound, ProjectedBound};
-        let null = Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-        let mut path = Vec::new();
-        for entry in self.rows(rows).branch_types.iter() {
-            let Some(projected) = projected_bound(term, &entry.subject, entry.bound.as_ref(), &null, &mut path)? else {
-                continue;
-            };
-            dtype = projected.restrict(dtype)?;
-            if matches!(projected, ProjectedBound::Direct(_)) {
-                dtype = entry.restrict(dtype, exact)?;
-            }
-        }
-        Ok(dtype)
+        Ok(BranchType::narrow(&self.rows(rows).branch_types, term, dtype, |clean| {
+            !exact && fixed_carrier(clean)
+        })?)
     }
 
     /// The branches of a `case` that the facts of `part` can take, and the
@@ -558,5 +481,3 @@ impl Planner<'_> {
         Ok(all_outside.then_some(false))
     }
 }
-
-

@@ -28,30 +28,32 @@ fn part_facts_of(recovery: &Recovery, fetch: &mut dyn ReadCells) -> Result<Optio
     let StaticType::Metric(declared) = fetch.read(&discriminator.metric)?.1.r#type else {
         return Ok(None);
     };
-    let null = Type::builtin(BuiltinKind::Null);
-    let mut discriminated = declared.result.clone();
-    for role in &discriminator.roles {
-        let Some(projection) = discriminated.role_projection(role, &null)? else {
-            return Ok(None);
-        };
-        discriminated = projection.dtype;
-    }
-    let mut facts = Vec::new();
-    for part in &recovery.parts {
-        facts.push(match part_values(part, &discriminated)? {
-            Some(values) => Some(part_facts(
-                &declared.result,
-                &discriminator.roles,
-                &values,
-                &null,
-            )?),
-            None => None,
-        });
-    }
+    let Some(facts) = part_bounds(&declared.result, &discriminator.roles, &recovery.parts)? else {
+        return Ok(None);
+    };
     Ok(Some(PartFacts {
         subject: crate::recoverability::term(&discriminator.metric, fetch)?,
         facts,
     }))
+}
+
+fn part_bounds(
+    declared: &Type,
+    roles: &[String],
+    parts: &[RecoveryPart],
+) -> Result<Option<Vec<Option<Type>>>> {
+    let null = Type::builtin(BuiltinKind::Null);
+    let Some(discriminated) = declared.project_roles(roles, &null)? else {
+        return Ok(None);
+    };
+    let mut facts = Vec::with_capacity(parts.len());
+    for part in parts {
+        facts.push(match part_values(part, &discriminated)? {
+            Some(values) => Some(declared.restrict_projection(roles, &values, &null)?),
+            None => None,
+        });
+    }
+    Ok(Some(facts))
 }
 
 pub(super) struct Parts {
@@ -76,6 +78,51 @@ pub(super) fn inverse_parts(
     select_parts(recovery, &[*key], evaluator, fetch, |dtype| {
         Ok(!inverse_keys_overlap(&dtype, probe)?)
     })
+}
+
+#[test]
+fn nested_discriminator_preserves_correlated_parts_and_rejects_null() -> Result<()> {
+    use crate::storage::bindings::BindingCell;
+
+    let null = Type::builtin(BuiltinKind::Null);
+    let string = Type::builtin(BuiltinKind::String);
+    let number = Type::builtin(BuiltinKind::Number);
+    let path = ["key".into(), "kind".into()];
+    let mut previous = None;
+    for width in [16, 32, 64] {
+        let mut declared = null.clone();
+        let mut selected = Type::empty();
+        let mut expected = Type::empty();
+        for index in 0..width {
+            let tag = string.literal(&format!("tag-{index}").into())?;
+            let (role, payload) = if index % 2 == 0 { ("left", &string) } else { ("right", &number) };
+            let key = Type::named_product(&[("kind".into(), tag.clone()), ("value".into(), payload.clone())])?;
+            let part = Type::named_product(&[("key".into(), key), (role.into(), payload.clone())])?;
+            declared = declared.union(&part)?;
+            if index < 2 {
+                selected = selected.union(&tag)?;
+                expected = expected.union(&part)?;
+            }
+        }
+        let part = RecoveryPart {
+            population: BindingCell::named("table", "part"),
+            binding: "table".into(),
+            bound: Some(selected),
+            literals: Vec::new(),
+        };
+        let (actual, work) = crate::interrupt::measured_work(|| {
+            part_bounds(&declared, &path, &[part])
+        });
+        let narrowed = actual?.unwrap().pop().unwrap().unwrap();
+        assert!(narrowed.disjoint(&null)?);
+        assert!(narrowed.subtype(&expected)? && expected.subtype(&narrowed)?);
+        eprintln!("nested discriminator width={width}, work={work}");
+        if let Some(last) = previous {
+            assert!(work <= 3 * last, "width={width}, work={work}, previous={last}");
+        }
+        previous = Some(work);
+    }
+    Ok(())
 }
 
 #[test]
@@ -146,34 +193,6 @@ fn select_parts(
         selection.push(index);
     }
     Ok(Parts { selection, facts })
-}
-
-/// The values of the discriminator metric on the facts of a part: the
-/// alternatives of its declared union whose discriminator meets `values`.
-fn part_facts(declared: &Type, roles: &[String], values: &Type, null: &Type) -> Result<Type> {
-    use crate::sets::Node;
-    let Some(Node::Union { parts }) = declared.logical_node() else {
-        return declared.restrict_projection(roles, values, null);
-    };
-    let mut facts = Type::empty();
-    for alternative in parts {
-        let mut discriminator = Some(alternative.clone());
-        for role in roles {
-            discriminator = match discriminator {
-                Some(value) => value.role_projection(role, null)?.map(|role| role.dtype),
-                None => None,
-            };
-        }
-        let kept = match discriminator {
-            Some(discriminator) if discriminator.disjoint(values)? => None,
-            Some(_) => Some(alternative.restrict_projection(roles, values, null)?),
-            None => Some(alternative.clone()),
-        };
-        if let Some(kept) = kept {
-            facts = facts.union(&kept)?;
-        }
-    }
-    Ok(facts)
 }
 
 /// The discriminator values of a part: its literals in the carrier of the

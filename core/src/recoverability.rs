@@ -51,6 +51,8 @@ pub(crate) enum Term {
         function: Arc<Term>,
         /// The selected metric cell, usable as an inverse lookup key.
         selected: CellId,
+        /// Exact declaration population of the selected metric, for comparing projections.
+        domain: Option<CellId>,
         receiver: Arc<Term>,
     },
     /// A named role of a tuple value.
@@ -123,11 +125,13 @@ impl PartialEq for Term {
                         function,
                         selected,
                         receiver,
+                        ..
                     },
                     Self::Apply {
                         function: other,
                         selected: key,
                         receiver: argument,
+                        ..
                     },
                 ) => {
                     pending.extend([
@@ -302,6 +306,7 @@ pub(crate) fn prepare(
     entry: &crate::storage::GraphCell,
     fetch: &mut Fetch,
 ) -> Result<()> {
+    crate::interrupt::charge(0)?;
     term_for(cell, entry, fetch, 0).map(drop)
 }
 
@@ -413,6 +418,11 @@ fn recovery_term_shares_each_immutable_graph_input() {
     }
 }
 
+pub(crate) fn application_domain(selected: &CellId, fetch: &mut Fetch) -> Result<Option<CellId>> {
+    crate::semantic_plan::domains::Domain::metric_cell(selected, fetch)?
+        .map(|domain| domain.key()).transpose()
+}
+
 fn term_node(
     cell: &CellId,
     entry: &crate::storage::GraphCell,
@@ -461,10 +471,19 @@ fn term_node(
             };
             let (_, receiver) = fetch.read(&receiver_cell)?;
             match receiver.value {
-                Value::Set { .. } => nested(&selected, fetch)?.as_ref().clone(),
+                Value::Set { .. } => {
+                    if crate::semantic_plan::application::direct_set_metric(&entry.result.value, fetch)? == Some(selected) {
+                        nested(&selected, fetch)?.as_ref().clone()
+                    } else {
+                        // This read includes a membership guard. Its underlying
+                        // formula need not be Null when the guard rejects a fact.
+                        Term::Leaf(*cell)
+                    }
+                }
                 Value::Metric(_) => Term::Apply {
                     function: nested(&selected, fetch)?,
                     selected,
+                    domain: application_domain(&selected, fetch)?,
                     receiver: nested(&receiver_cell, fetch)?,
                 },
                 _ => Term::Leaf(*cell),

@@ -217,21 +217,115 @@ fn saved_and_reloaded_read_sources_share_the_same_recipe() -> Result<()> {
     let _guard = work.enter();
     let get = |id| source::for_cell(&id, &mut db.fetch());
     let saved = get(filtered)?;
-    assert_eq!(saved.read_binding(), Some("table"));
-    assert_ne!(saved.address(), get(read)?.address());
+    let read_key = get(read)?.address().to_owned();
+    assert_eq!(saved.terminal_read(), Some(("table", read_key.as_str())));
+    assert_ne!(saved.address(), read_key);
     assert_eq!(work.count(WorkKind::SourceRecipes), 0);
     let flag = Arc::new(AtomicBool::new(true));
     crate::interrupt::install(flag.clone());
     let cancelled = get(filtered);
+    let input = source::resolve(&Source::Input(read), &db.require_cell(&filtered)?.formula, db.fetch());
     flag.store(false, Ordering::Release);
-    assert!(matches!(cancelled, Err(crate::CoreError::Limit(message)) if message == crate::interrupt::CANCELLED));
+    for result in [cancelled, input] {
+        assert!(matches!(result, Err(crate::CoreError::Limit(message)) if message == crate::interrupt::CANCELLED));
+    }
+    let input = source::resolve(&Source::Input(read), &db.require_cell(&filtered)?.formula, db.fetch())?;
+    assert_eq!(input.address(), read_key);
+    assert!(source::resolve(&Source::Input(read), &db.require_cell(&read)?.formula, db.fetch()).is_err());
     db.load_cells()?;
     assert!(with_test_plan_budget(0, || get(filtered)).is_err());
     assert!(db.require_cell(&filtered)?.source.get().is_none());
     assert_eq!(get(filtered)?.address(), saved.address());
-    assert_eq!(get(filtered)?.read_binding(), Some("table"));
-    assert_eq!(get(read)?.read_binding(), Some("table"));
+    assert_eq!(get(filtered)?.terminal_read(), Some(("table", read_key.as_str())));
+    assert_eq!(get(read)?.terminal_read(), Some(("table", read_key.as_str())));
     assert_eq!(work.count(WorkKind::SourceRecipes), 2);
+    Ok(())
+}
+
+#[test]
+fn metric_properties_reopen_lazily_and_retry_after_interruption() -> Result<()> {
+    use crate::interrupt::{with_test_plan_budget, WorkCounters, WorkKind, CANCELLED};
+    use crate::semantic_plan::{
+        identity::BuiltinKind, source,
+        values::{Completed, MetricPlan, MetricType, Source, StaticType, Value},
+        Expr, Type,
+    };
+    use crate::{invertibility, recoverability};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let path = path();
+    let db = Store::open(&path)?;
+    let dtype = Type::builtin(BuiltinKind::Number);
+    let id = db.save_cell(
+        Formula { operation: operation::Operation::Formula { unique: true }, inputs: vec![] },
+        Completed::new(
+            Value::Metric(MetricPlan {
+                shape: crate::model::MetricShape::Scalar,
+                source: Source::Nominal { domain: dtype.clone() },
+                expression: Expr::Node(Box::new(crate::formula::Expression {
+                    meta: Default::default(),
+                    kind: crate::formula::ExpressionKind::Field {
+                        plan: Source::Nominal { domain: dtype.clone() },
+                        name: crate::model::FACT_IDENTITY.into(),
+                    },
+                })),
+                properties: crate::metric_properties::Properties { nullable: false },
+                unique: true,
+            }),
+            StaticType::Metric(MetricType { domain: dtype.clone(), result: dtype }),
+        )?,
+    )?;
+    db.cell_bind("fixtures", "metric", &candidate(&id))?;
+    let read = |db: &Store| -> Result<_> {
+        Ok((
+            source::for_cell(&id, &mut db.fetch())?.address().to_owned(),
+            invertibility::invertibility(&id, &mut db.fetch())?,
+            recoverability::term(&id, &mut db.fetch())?,
+        ))
+    };
+    let work = WorkCounters::default();
+    let counts = || [
+        work.count(WorkKind::SourceRecipes),
+        work.count(WorkKind::InvertibilityProofs),
+        work.count(WorkKind::RecoveryTerms),
+    ];
+    let _guard = work.enter();
+    let saved = read(&db)?;
+    assert!(saved.1.is_some());
+    assert_eq!(counts(), [0; 3]);
+    db.commit()?;
+    drop(db);
+
+    let db = Store::open(&path)?;
+    let cell = db.require_cell(&id)?;
+    let prepare = || [
+        source::cell_source(&cell, &mut db.fetch()).map(drop),
+        invertibility::prepare(&id, &cell, &mut db.fetch()),
+        recoverability::prepare(&id, &cell, &mut db.fetch()),
+    ];
+    let cancelled = || {
+        let flag = Arc::new(AtomicBool::new(true));
+        crate::interrupt::install(flag.clone());
+        let results = prepare();
+        flag.store(false, Ordering::Release);
+        for result in results {
+            assert!(matches!(result, Err(crate::CoreError::Limit(message)) if message == CANCELLED));
+        }
+    };
+    cancelled();
+    for result in with_test_plan_budget(0, prepare) {
+        assert!(matches!(result, Err(crate::CoreError::Limit(_))));
+    }
+    assert!(cell.source.get().is_none());
+    assert!(cell.inverse.get().is_none());
+    assert!(cell.recovery_term.get().is_none());
+    assert_eq!(read(&db)?, saved);
+    assert_eq!(counts(), [1; 3]);
+    cancelled();
+    assert_eq!(with_test_plan_budget(0, || read(&db))?, saved);
+    assert_eq!(counts(), [1; 3]);
+    drop(db);
+    std::fs::remove_file(path).unwrap();
     Ok(())
 }
 

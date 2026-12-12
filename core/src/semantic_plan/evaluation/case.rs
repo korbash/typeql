@@ -54,11 +54,14 @@ pub(crate) fn projection_relative_to(subject: &Term, parent: &Term, path: &mut V
     // that projects another's result, applied to the same receiver, projects
     // that application (`x.source` with `source = id.src` is `x.id.src`).
     if let (
-        Term::Apply { function, receiver, .. },
-        Term::Apply { function: applied, receiver: argument, .. },
+        Term::Apply { function, receiver, domain, selected },
+        Term::Apply { function: applied, receiver: argument, domain: other, selected: key },
     ) = (subject, parent)
     {
-        if receiver == argument && projection_relative_to(function, applied, path) {
+        // Formula normalization removes the declaration wrapper. Equal bodies
+        // on different populations can disagree on whether a value is Null.
+        let same_domain = selected == key || (domain.is_some() && domain == other);
+        if same_domain && receiver == argument && projection_relative_to(function, applied, path) {
             return true;
         }
     }
@@ -75,40 +78,16 @@ pub(crate) fn projection_relative_to(subject: &Term, parent: &Term, path: &mut V
     false
 }
 
-/// Only a direct match inherits exclusions. Excluding a tuple does not
-/// exclude its components, which may occur in other tuples.
-pub(crate) enum ProjectedBound<'a> {
-    Direct(Option<&'a Type>),
-    Projected(Type),
-}
-
-impl ProjectedBound<'_> {
-    pub(crate) fn restrict(&self, current: Type) -> Result<Type> {
-        let bound = match self {
-            Self::Direct(Some(bound)) => *bound,
-            Self::Direct(None) => return Ok(current),
-            Self::Projected(bound) => bound,
+/// A projection and every possible ancestor share an index bucket.
+/// Full matching still checks receivers and declaration domains.
+fn projection_bucket(mut term: &Term) -> TermBucket {
+    loop {
+        term = match term {
+            Term::Project { parent, .. } => parent,
+            Term::Apply { function, .. } => function,
+            _ => return term.bucket(),
         };
-        current.restrict(bound)
     }
-}
-
-pub(crate) fn projected_bound<'a>(
-    subject: &Term,
-    parent: &Term,
-    bound: Option<&'a Type>,
-    null: &Type,
-    path: &mut Vec<String>,
-) -> Result<Option<ProjectedBound<'a>>> {
-    path.clear();
-    if !projection_relative_to(subject, parent, path) {
-        return Ok(None);
-    }
-    if path.is_empty() {
-        return Ok(Some(ProjectedBound::Direct(bound)));
-    }
-    let Some(bound) = bound else { return Ok(None) };
-    Ok(bound.project_roles(path, null)?.map(ProjectedBound::Projected))
 }
 
 /// A predicate's exact true range on one of its inputs.
@@ -310,20 +289,7 @@ pub(crate) struct Assumption {
 
 impl Assumption {
     fn bound(&self, subject: &Term, null: &Type) -> Result<Option<Type>> {
-        let mut known: Option<Type> = None;
-        let mut path = Vec::new();
-        for (parent, bound) in &self.facts {
-            crate::interrupt::check()?;
-            let Some(projected) = projected_bound(subject, parent, Some(bound), null, &mut path)? else {
-                continue;
-            };
-            known = match (known, projected) {
-                (Some(current), bound) => Some(bound.restrict(current)?),
-                (None, ProjectedBound::Direct(bound)) => bound.cloned(),
-                (None, ProjectedBound::Projected(dtype)) => Some(dtype),
-            };
-        }
-        Ok(known)
+        super::premises::bound_from_facts(subject, null, self.facts.iter())
     }
 }
 
@@ -338,6 +304,23 @@ pub(crate) struct PartPopulation {
 }
 
 impl PartPopulation {
+    /// Explicit inclusion and exclusion decide membership first. Only the
+    /// part's fact type can prove membership of a nominal set. Bounds of
+    /// metrics (including a partition discriminator) describe their results.
+    pub(crate) fn membership(&self, key: &str, nominal: Option<&Type>) -> Result<Option<bool>> {
+        if let Some(known) = self.contains(key) {
+            return Ok(Some(known));
+        }
+        let (Some(inside), Some(domain)) = (&self.domain, nominal) else { return Ok(None) };
+        if inside.subtype(domain)? {
+            Ok(Some(true))
+        } else if inside.disjoint(domain)? {
+            Ok(Some(false))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Whether this part decides membership in the population `key`.
     pub(crate) fn contains(&self, key: &str) -> Option<bool> {
         if key == self.included || self.parents.iter().any(|parent| parent == key) {
@@ -566,19 +549,7 @@ pub(crate) struct FilterConstraints {
 
 impl FilterConstraints {
     fn insert(&mut self, tested: Term, bound: Type) {
-        // A constraint on a field can also narrow each projection ancestor.
-        let mut ancestor = &tested;
-        let mut indexed = std::collections::HashSet::new();
-        loop {
-            let key = ancestor.bucket();
-            if indexed.insert(key) {
-                self.by_term.entry(key).or_default().push((tested.clone(), bound.clone()));
-            }
-            match ancestor {
-                Term::Project { parent, .. } => ancestor = parent,
-                _ => break,
-            }
-        }
+        self.by_term.entry(projection_bucket(&tested)).or_default().push((tested, bound));
     }
 }
 
@@ -633,7 +604,7 @@ impl FilterAssumptions {
     }
 
     pub(crate) fn insert(&mut self, subject: Term, bound: Type) -> Result<()> {
-        let terms = self.exact.entry(subject.bucket()).or_default();
+        let terms = self.exact.entry(projection_bucket(&subject)).or_default();
         if let Some((_, known)) = terms.iter_mut().find(|(term, _)| term == &subject) {
             *known = known.restrict(&bound)?;
         } else {
@@ -649,18 +620,8 @@ impl FilterAssumptions {
     }
 
     fn bound(&self, subject: &Term, null: &Type) -> Result<Option<Type>> {
-        let direct = self.exact.get(&subject.bucket())
-            .and_then(|terms| terms.iter().find(|(term, _)| term == subject))
-            .map(|(_, dtype)| dtype.clone());
-        let Term::Project { parent, role } = subject else { return Ok(direct); };
-        let inherited = match self.bound(parent, null)? {
-            Some(dtype) => dtype.role_projection(role, null)?.map(|projection| projection.dtype),
-            None => None,
-        };
-        match (direct, inherited) {
-            (Some(direct), Some(inherited)) => Ok(Some(direct.restrict(&inherited)?)),
-            (direct, inherited) => Ok(direct.or(inherited)),
-        }
+        let Some(facts) = self.exact.get(&projection_bucket(subject)) else { return Ok(None) };
+        super::premises::bound_from_facts(subject, null, facts.iter())
     }
 }
 
@@ -1165,12 +1126,14 @@ impl Evaluator {
         fetch: &mut Fetch<'_>,
     ) -> Result<Option<bool>> {
         let key = super::super::values::population_key(source, formula, &mut *fetch)?;
-        if let Some(decided) = assumption
-            .part
-            .as_ref()
-            .and_then(|part| part.contains(&key))
-        {
-            return Ok(Some(decided));
+        if let Some(part) = &assumption.part {
+            let nominal = match source {
+                Source::Nominal { domain } => Some(domain),
+                _ => None,
+            };
+            if let Some(decided) = part.membership(&key, nominal)? {
+                return Ok(Some(decided));
+            }
         }
         match source {
             Source::Input(cell) => {
@@ -1186,15 +1149,6 @@ impl Evaluator {
                     None => Ok(None),
                 }
             }
-            Source::Nominal { domain } => match assumption
-                .part
-                .as_ref()
-                .and_then(|part| part.domain.as_ref())
-            {
-                Some(inside) if inside.subtype(domain)? => Ok(Some(true)),
-                Some(inside) if inside.disjoint(domain)? => Ok(Some(false)),
-                _ => Ok(None),
-            },
             Source::Union(members) => {
                 let mut all_outside = true;
                 for member in members {
@@ -1355,6 +1309,14 @@ impl Evaluator {
             // assumptions make ill-typed narrows nothing.
             if decided(self.branch_cell(&metric, bounds, key, fetch))? == Some(true) {
                 same_fact = self.narrowed_type(key, &metric)?;
+                if super::super::application::direct_set_metric(&value.value, fetch)? != Some(metric) {
+                    // The body supplies a bound only on its own domain. Keep
+                    // the guard's Null until evaluation of the application
+                    // itself proves coverage on this branch or part.
+                    if let Some(dtype) = same_fact {
+                        same_fact = Some(dtype.union(self.builtins.require("Null")?)?);
+                    }
+                }
             }
         }
         // Membership in a filtered population of the fact's dimension is the
@@ -2165,7 +2127,7 @@ impl Evaluator {
         mut dtype: Type,
         constraints: &FilterConstraints,
     ) -> Result<Type> {
-        let Some(candidates) = constraints.by_term.get(&wanted.bucket()) else {
+        let Some(candidates) = constraints.by_term.get(&projection_bucket(wanted)) else {
             return Ok(dtype);
         };
         for (tested, bound) in candidates {
@@ -2561,16 +2523,18 @@ mod tests {
         ])?.union(&null)?;
         let id = Term::Leaf(CellId::digest(b"id"));
         let code = Term::Project { parent: id.clone().into(), role: "code".into() };
-        let mut path = Vec::new();
-        let Some(ProjectedBound::Projected(dtype)) =
-            projected_bound(&code, &id, Some(&pair), &null, &mut path)?
-        else { panic!("expected nullable role") };
+        let unbounded = BranchType {
+            subject: id.clone(), bound: None, excluded: Default::default(),
+        };
+        let empty = std::slice::from_ref(&unbounded);
+        assert_eq!(BranchType::narrow(empty, &code, number.clone(), |_| false)?, number);
+        assert_eq!(BranchType::narrow(empty, &id, number.clone(), |_| false)?, number);
+        let facts = [BranchType {
+            subject: id, bound: Some(pair), excluded: im::hashset![one.clone()],
+        }];
+        let dtype = BranchType::narrow(&facts, &code, number.union(&null)?, |_| false)?;
         assert!(one.subtype(&dtype)? && null.subtype(&dtype)?);
         assert!(dtype.subtype(&one.union(&null)?)?);
-        assert!(projected_bound(&code, &id, None, &null, &mut path)?.is_none());
-        let direct = projected_bound(&code, &code, None, &null, &mut path)?.unwrap();
-        assert!(matches!(direct, ProjectedBound::Direct(None)));
-        assert_eq!(direct.restrict(number.clone())?, number);
         Ok(())
     }
 
@@ -2583,7 +2547,7 @@ mod tests {
         let three = number.literal(&Datum::Integer(3))?;
         let id = Term::Leaf(CellId::digest(b"id"));
         let applied = |function: Term, name: &[u8], receiver: &[u8]| Term::Apply {
-            function: function.into(),
+            function: function.into(), domain: Some(CellId::digest(b"User")),
             selected: CellId::digest(name),
             receiver: Term::Leaf(CellId::digest(receiver)).into(),
         };
@@ -2615,7 +2579,7 @@ mod tests {
     fn bounds_on_one_metric_keep_distinct_receivers() -> Result<()> {
         let selected = CellId::digest(b"User.id");
         let read = |role: &[u8]| Term::Apply {
-            function: Term::Leaf(selected).into(),
+            function: Term::Leaf(selected).into(), domain: None,
             selected,
             receiver: Term::Leaf(CellId::digest(role)).into(),
         };
@@ -2688,4 +2652,141 @@ mod tests {
         assert!(actual.subtype(&null)? && null.subtype(&actual)?);
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn filter_and_part_agree_on_applied_nullable_role_after_exclusions() -> Result<()> {
+    use crate::{datum::Datum, semantic_plan::identity::BuiltinKind};
+    let null = Type::builtin(BuiltinKind::Null);
+    let number = Type::builtin(BuiltinKind::Number);
+    let one = number.literal(&Datum::Integer(1))?;
+    let two = number.literal(&Datum::Integer(2))?;
+    let three = number.literal(&Datum::Integer(3))?;
+    let id = Term::Leaf(CellId::digest(b"id"));
+    let applied = |function: Term, name: &[u8]| Term::Apply {
+        function: function.into(), domain: Some(CellId::digest(b"User")),
+        selected: CellId::digest(name),
+        receiver: Term::Leaf(CellId::digest(b"buyer")).into(),
+    };
+    let parent = applied(id.clone(), b"id");
+    let code = applied(Term::Project { parent: id.into(), role: "code".into() }, b"code");
+    let pair = Type::named_product(&[
+        ("code".into(), one.union(&two)?.union(&three)?),
+        ("day".into(), number.clone()),
+    ])?.union(&null)?;
+    let domain = number.union(&null)?;
+    let expected = two.union(&null)?;
+    let mut facts = vec![
+        (parent, pair),
+        (code.clone(), domain.restrict(&one.negate())?),
+        (code.clone(), domain.restrict(&three.negate())?),
+    ];
+    for i in 0..6 {
+        let mut filter = FilterAssumptions::default();
+        for (term, dtype) in &facts {
+            filter.insert(term.clone(), dtype.clone())?;
+        }
+        let part = Assumption { facts: facts.clone(), part: None };
+        let mut branch = Vec::new();
+        for (term, bound) in &facts {
+            let excluded = if term == &code {
+                if one.disjoint(bound)? { vec![one.clone()] } else { vec![three.clone()] }
+            } else {
+                Vec::new()
+            };
+            let proof = PredicateBound { term: term.clone(), bound: bound.clone(), ancestors: Vec::new(), excluded };
+            assert!(!BranchType::add(&mut branch, proof, |_| true)?);
+        }
+        let carrier = BranchType::narrow(&branch, &code, domain.clone(), |_| true)?;
+        let exact = BranchType::narrow(&branch, &code, domain.clone(), |_| false)?;
+        for actual in [part.bound(&code, &null)?, filter.bound_of(&code)?, Some(carrier), Some(exact)] {
+            let actual = actual.unwrap();
+            assert!(actual.subtype(&expected)? && expected.subtype(&actual)?, "{i}: {actual:?}");
+        }
+        facts.swap(i % 2, i % 2 + 1);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn parent_intersections_preserve_correlations_before_projecting() -> Result<()> {
+    use crate::semantic_plan::identity::BuiltinKind;
+    let null = Type::builtin(BuiltinKind::Null);
+    let number = Type::builtin(BuiltinKind::Number);
+    let one = number.literal(&1.into())?;
+    let two = number.literal(&2.into())?;
+    let pair = |code: &Type, day: &Type| Type::named_product(&[
+        ("code".into(), code.clone()), ("day".into(), day.clone()),
+    ]);
+    let outer = Type::named_product(&[
+        ("pair".into(), pair(&one, &one)?.union(&pair(&two, &two)?)?),
+        ("id".into(), number.clone()),
+    ])?;
+    let root = Term::Leaf(CellId::digest(b"root"));
+    let parent = Term::Project { parent: root.clone().into(), role: "pair".into() };
+    let code = Term::Project { parent: parent.clone().into(), role: "code".into() };
+    let mut facts = vec![(root, outer), (parent, pair(&number, &one)?)];
+    for _ in 0..2 {
+        let mut branch = Vec::new();
+        let mut filter = FilterAssumptions::default();
+        for (term, bound) in &facts {
+            filter.insert(term.clone(), bound.clone())?;
+            branch.push(BranchType {
+                subject: term.clone(), bound: Some(bound.clone()), excluded: Default::default(),
+            });
+        }
+        let part = Assumption { facts: facts.clone(), part: None };
+        assert_eq!(filter.bound_of(&code)?, Some(one.clone()));
+        assert_eq!(part.bound(&code, &null)?, Some(one.clone()));
+        assert_eq!(BranchType::narrow(&branch, &code, number.clone(), |_| false)?, one);
+        facts.reverse();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn applied_projections_require_same_domain_and_receiver() {
+    let user = Some(CellId::digest(b"User"));
+    let bot = Some(CellId::digest(b"Bot"));
+    let id = Term::Leaf(CellId::digest(b"id"));
+    let code = Term::Project { parent: id.clone().into(), role: "code".into() };
+    let apply = |function: &Term, domain, name: &[u8], role: &[u8]| Term::Apply {
+        function: function.clone().into(), selected: CellId::digest(name), domain,
+        receiver: Term::Leaf(CellId::digest(role)).into(),
+    };
+    let buyer = apply(&id, user, b"full", b"buyer");
+    let matches = |term: Term| projection_relative_to(&term, &buyer, &mut Vec::new());
+    assert!(matches(apply(&code, user, b"code", b"buyer")));
+    assert!(!matches(apply(&code, user, b"code", b"seller")));
+    assert!(!matches(apply(&code, bot, b"partial_code", b"buyer")));
+    assert!(!matches(apply(&id, bot, b"partial", b"buyer")));
+    let unknown = apply(&id, None, b"id", b"buyer");
+    assert!(projection_relative_to(&unknown, &unknown, &mut Vec::new()));
+    assert!(!projection_relative_to(
+        &apply(&code, None, b"code", b"buyer"), &unknown, &mut Vec::new()
+    ));
+}
+
+#[test]
+fn part_membership_respects_explicit_keys_and_unknown_populations() -> Result<()> {
+    use crate::semantic_plan::identity::BuiltinKind;
+    let number = Type::builtin(BuiltinKind::Number);
+    let string = Type::builtin(BuiltinKind::String);
+    let mut part = PartPopulation {
+        included: "part".into(),
+        parents: vec!["whole".into()],
+        domain: Some(number.clone()),
+        excluded: vec!["other".into()],
+    };
+    assert_eq!(part.membership("other", Some(&number))?, Some(false));
+    assert_eq!(part.membership("whole", None)?, Some(true));
+    assert_eq!(part.membership("filter", None)?, None);
+    assert_eq!(part.membership("numbers", Some(&number))?, Some(true));
+    assert_eq!(part.membership("strings", Some(&string))?, Some(false));
+    part.domain = Some(number.union(&string)?);
+    assert_eq!(part.membership("numbers", Some(&number))?, None);
+    Ok(())
 }

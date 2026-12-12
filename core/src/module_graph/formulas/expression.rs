@@ -41,12 +41,7 @@ impl Graph {
             },
             inputs: vec![crate::storage::CellInput::Name(key)],
         };
-        let formula = cell_evaluator()?.select(
-            &formula,
-            |key| crate::context::with(|c| c.store.cell_selector_bindings(key)),
-            crate::storage::CURRENT_CELLS,
-        )?;
-        complete(formula)
+        complete(cell_evaluator()?.select_declaration(&formula)?.formula)
     }
     pub(in crate::module_graph) fn nullable_type_input(&self, input: CellId) -> Result<CellId> {
         let null = type_cell_for(&self.builtin_type("Null")?, &mut complete)?;

@@ -178,15 +178,14 @@ pub(crate) fn canonical_key<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>>
 
 #[derive(Default)]
 struct NameRevisions {
-    baseline: u64,
-    changed: BTreeMap<CellNameKey, u64>,
+    epoch: u64,
+    watched: BTreeMap<CellNameKey, u64>,
 }
 
 pub(crate) struct Store {
     graph: RefCell<CellGraph>,
     graph_at_begin: RefCell<Option<(CellGraph, RevisionIndex)>>,
     revision_index: RefCell<RevisionIndex>,
-    name_epoch: std::cell::Cell<u64>,
     name_revisions: RefCell<NameRevisions>,
     name_draft: RefCell<Option<cells::NameDraft>>,
     // Transaction-local candidates, never an additional persisted reverse index.
@@ -236,12 +235,11 @@ impl Drop for Store {
 }
 impl Store {
     pub(crate) fn reset_request(&self) {
-        let epoch = self.name_epoch.get().wrapping_add(1);
-        self.name_epoch.set(epoch);
-        *self.name_revisions.borrow_mut() = NameRevisions {
-            baseline: epoch,
-            ..Default::default()
-        };
+        {
+            let mut revisions = self.name_revisions.borrow_mut();
+            revisions.epoch = revisions.epoch.wrapping_add(1);
+            revisions.watched.clear();
+        }
         self.name_draft.borrow_mut().take();
         self.cell_garbage.borrow_mut().clear();
         self.call_frames.borrow_mut().clear();
@@ -368,7 +366,6 @@ impl Store {
             graph: Default::default(),
             graph_at_begin: Default::default(),
             revision_index: Default::default(),
-            name_epoch: Default::default(),
             name_revisions: Default::default(),
             name_draft: Default::default(),
             cell_garbage: Default::default(),
@@ -1025,22 +1022,12 @@ impl Store {
                 .source_record(&header.path)?
                 .ok_or("missing changed source row")?;
             let before = file.clone();
-            let source = if Path::new(&file.path)
-                .extension()
-                .is_some_and(|e| e == "lua")
-            {
-                (|| {
-                    if file.active_hash == active_hash {
-                        file.source.clone()
-                    } else if active_hash.is_some() {
-                        std::fs::read_to_string(&file.path).ok()
-                    } else {
-                        None
-                    }
-                })()
-            } else {
-                None
-            };
+            let source = self.lua_source(
+                &file.path,
+                Some(&snapshot.root),
+                active_hash.as_deref(),
+                Some(&file),
+            )?;
             let semantic_tokens = (active_hash != file.active_hash)
                 .then(|| {
                     source
@@ -1181,6 +1168,43 @@ impl Store {
     fn observe_file(&self, path: &str) {
         self.command_inputs.borrow_mut().insert(path.into());
     }
+    fn lua_source(
+        &self,
+        path: &str,
+        root: Option<&Path>,
+        hash: Option<&str>,
+        old: Option<&FileRecord>,
+    ) -> Result<Option<String>> {
+        let Some(expected) = hash.filter(|_| Path::new(path).extension().is_some_and(|e| e == "lua")) else {
+            return Ok(None);
+        };
+        if let Some(file) = old.filter(|file| file.active_hash.as_deref() == hash) {
+            return Ok(file.source.clone());
+        }
+        // The scan and this read are separate. Bind the exact bytes we parse
+        // to the accepted digest, including during saved rebuilds.
+        let read = || -> Result<Option<String>> {
+            let mut bytes = Vec::new();
+            if let Some(mut input) =
+                crate::inputs::open_input(Path::new(path), root).map_err(storage_error)?
+            {
+                input.read_to_end(&mut bytes).map_err(storage_error)?;
+                if format!("{:x}", Sha256::digest(&bytes)) == expected {
+                    return Ok(String::from_utf8(bytes).ok());
+                }
+            }
+            Err(crate::CoreError::InputConflict(format!(
+                "source changed while loading {path}"
+            )))
+        };
+        read().inspect_err(|_| {
+            self.input_conflict.set(true);
+            *self.conflict_reason.borrow_mut() = Some(path.to_owned());
+            if let Some(snapshot) = self.input_snapshot.borrow_mut().as_mut() {
+                snapshot.files.remove(Path::new(path));
+            }
+        })
+    }
     fn file(&self, path: &str) -> Result<()> {
         let path = std::path::absolute(path)
             .unwrap_or_else(|_| Path::new(path).to_owned())
@@ -1230,22 +1254,7 @@ impl Store {
             self.file_cache.borrow_mut().insert(path);
             return Ok(());
         }
-        let source = if Path::new(&path).extension().is_some_and(|e| e == "lua") {
-            (|| {
-                if old
-                    .as_ref()
-                    .is_some_and(|file| file.active_hash == active_hash)
-                {
-                    old.as_ref().and_then(|file| file.source.clone())
-                } else if active_hash.is_some() {
-                    std::fs::read_to_string(&path).ok()
-                } else {
-                    None
-                }
-            })()
-        } else {
-            None
-        };
+        let source = self.lua_source(&path, root.as_deref(), active_hash.as_deref(), old.as_ref())?;
         let (semantic_hash, syntax) =
             if let Some(file) = old.as_ref().filter(|file| file.active_hash == active_hash) {
                 (file.semantic_hash.clone(), file.syntax.clone())

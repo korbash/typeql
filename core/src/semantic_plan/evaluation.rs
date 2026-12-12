@@ -23,12 +23,13 @@ mod basic;
 mod case;
 mod premises;
 pub(crate) use premises::Interval;
+pub(crate) use premises::BranchType;
 pub(crate) use premises::{truncation_preimage, TruncationTest};
 #[cfg(test)]
 pub(crate) use premises::End;
 pub(crate) use case::{
     current_fact_input, projection_relative_to, same_fact_population, Assumption, FilterAssumptions, FilterBound, PartPopulation,
-    projected_bound, PredicateBound, PredicateProof, ProjectedBound,
+    PredicateBound, PredicateProof,
 };
 mod declarations;
 mod images;
@@ -36,6 +37,7 @@ mod implementation;
 mod inverse;
 mod membership;
 mod metric_family;
+pub(crate) use name_cycles::Visits as CycleVisits;
 mod name_cycles;
 mod product;
 mod scopes;

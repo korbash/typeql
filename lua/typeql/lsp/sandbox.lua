@@ -5,7 +5,9 @@
 -- keeps its own references. Trusted SDK specifications keep the process globals.
 local M={}
 require('typeql')
+require('typeql.util').install_syntax_markers(require('typeql.runtime.declarations'))
 local environments=setmetatable({},{__mode='k'})
+debug.getregistry()['typeql.environments']=environments
 local stateful_defaults=setmetatable({},{__mode='k'})
 function M.environment_defaults(env) return environments[env] end
 function M.stateful_default(fn)
@@ -148,8 +150,6 @@ end
 function M.environment(values)
   local env=values or {}
   env.tq=require('typeql.api')()
-  env.__typeql_index=require('typeql.runtime.declarations').index
-  env.__typeql_dot=require('typeql.runtime.declarations').dot_read
   for _,name in ipairs(base_functions) do
     if env[name]==nil then env[name]=base[name] end
   end

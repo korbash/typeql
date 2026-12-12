@@ -9,7 +9,7 @@ use crate::semantic_plan::values::{Completed, Value as Plan};
 use crate::semantic_plan::{identity::BuiltinKind, Expr, Type};
 use crate::sql::relation::{Binary, Call, Expression, Literal, NativeOp, Unary, ValueOp};
 use crate::sql::{scalar, scalar::PhysicalType, ParameterRole, Sql};
-use crate::storage::{CellFormula, CellId};
+use crate::storage::{CellFormula, CellId, GraphCell};
 
 pub(super) type Node = crate::formula::Expression<
     Expr,
@@ -56,7 +56,6 @@ impl Planner<'_> {
                 self.with_layout(translated, &dtype.result)
             }
             Plan::Literal { expression } => self.expr(formula, expression, rows),
-            Plan::Set { .. } => self.fact(formula, value, rows),
             Plan::Error(cause) => Err(crate::CoreError::from(cause.clone()).into()),
             _ => defect("value of a non-metric cell"),
         }
@@ -71,8 +70,8 @@ impl Planner<'_> {
         }
         crate::interrupt::planning_charge(1)?;
         let (base, inputs) = self.reading_rows(*id, rows)?;
-        let (formula, value) = self.fetch().read(id)?;
-        let access = self.cell_access(id, &value)?;
+        let cell = self.fetch().cell(id)?;
+        let access = self.cell_access(id, &cell.result)?;
         let context = if inputs.is_empty() {
             self.translation_rows(&access, base)
         } else {
@@ -87,7 +86,7 @@ impl Planner<'_> {
             TranslationRows::Bound(base) => base,
             TranslationRows::Input(_) | TranslationRows::Constant => self.without_part(base),
         };
-        let value = self.translate_cell(id, &formula, &value, rows)?;
+        let value = self.translate_cell(id, &cell, rows)?;
         self.values.insert(key, value.clone());
         Ok(value)
     }
@@ -188,10 +187,14 @@ impl Planner<'_> {
     fn translate_cell(
         &mut self,
         id: &CellId,
-        formula: &CellFormula,
-        value: &Completed,
+        cell: &GraphCell,
         rows: RowsId,
     ) -> Result<Value> {
+        let formula = &cell.formula;
+        let value = &cell.result;
+        if matches!(value.value, Plan::Set { .. }) {
+            return self.fact(cell, rows);
+        }
         // The value of a slot is its expression over the read, carried in the
         // physical type of its formula: the logical type never depends on
         // the physical one (semantics §5.3).
@@ -334,30 +337,21 @@ impl Planner<'_> {
     }
 
     /// The current fact of a set whose population is bound to the rows.
-    pub(super) fn fact(
-        &mut self,
-        formula: &CellFormula,
-        value: &Completed,
-        rows: RowsId,
-    ) -> Result<Value> {
-        let Some(source) = crate::semantic_plan::values::population_of(value.value.clone()) else {
+    pub(super) fn fact(&mut self, cell: &GraphCell, rows: RowsId) -> Result<Value> {
+        let Some(source) = self.set_source(cell)? else {
             return defect("fact of a non-set");
         };
-        let key = self.population_key(&source, formula)?;
-        if self.rows(rows).binding(&key).is_none() {
-            // A set read on facts of a population that holds its facts (a
-            // filter of it, `f:defined()`): the fact where it belongs to the
-            // set, null elsewhere.
-            let resolved =
-                crate::semantic_plan::values::resolve_source(&source, formula, self.fetch())?;
+        let key = source.address();
+        if self.rows(rows).binding(key).is_none() {
+            // A filter keeps its owning formula for predicate translation.
             let mut predicates = Vec::new();
-            if let Some(binding) = self.holder(&resolved, formula, &mut predicates, rows)? {
-                let held = self.bind(rows, &key, binding);
-                let fact = self.fact_of(&key, held)?;
-                return self.where_holds(formula, &predicates, fact, held);
+            if let Some(binding) = self.holder(&source, &mut predicates, rows)? {
+                let held = self.bind(rows, key, binding);
+                let fact = self.fact_of(key, held)?;
+                return self.where_holds(&cell.formula, &predicates, fact, held);
             }
         }
-        self.fact_of(&key, rows)
+        self.fact_of(key, rows)
     }
 
     /// `value` where every predicate holds on the facts of `rows`, null

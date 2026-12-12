@@ -258,16 +258,7 @@ impl Evaluator {
                     defined = metric == *selected_id;
                     if !defined {
                         let (_, observed) = fetch.read(&metric)?;
-                        if let Value::Metric(observed) = observed.value {
-                            if let Expr::Apply { function, receiver } = observed.expression {
-                                // A direct dimension read observes this metric on the
-                                // displayed facts. A self-relation observes other facts.
-                                if function == *selected_id {
-                                    defined =
-                                        matches!(fetch.read(&receiver)?.1.value, Value::Set { .. });
-                                }
-                            }
-                        }
+                        defined = kernel::direct_set_metric(&observed.value, fetch)? == Some(*selected_id);
                     }
                 }
             }

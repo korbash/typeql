@@ -125,6 +125,16 @@ impl Graph {
             c.store.cell_sync_draft_roots()?;
             let mut changed = std::mem::take(&mut self.saved_name_changes);
             changed.extend(c.store.take_cell_name_changes()?);
+            // A withdrawn `from` has no live recipe to evaluate. Its absence
+            // can still resolve a duplicate over a different table, so let
+            // publish_recoveries reconsider rejected declarations in this wave.
+            for key in &changed {
+                if matches!(key, crate::storage::CellNameKey::Project(
+                    crate::storage::ProjectName::Recovery { .. }
+                )) && c.store.cell_get_name(key)?.is_none() {
+                    self.affected_recoveries.insert(key.clone());
+                }
+            }
             let mut case_repairs = Vec::new();
             let wave = crate::semantic_plan::Type::with_proof_memo(|| c.store.cell_substitute(
                 BTreeMap::new(),

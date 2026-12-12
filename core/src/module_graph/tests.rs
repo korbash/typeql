@@ -688,3 +688,49 @@ fn file_scope_facts_belong_to_the_executing_module() {
         vec![Ok(()), Ok(()), Err(foreign.into()), Err(foreign.into())]
     );
 }
+
+#[test]
+fn name_cycle_visits_follow_draft_lookups_and_drop_failed_searches() {
+    use crate::interrupt::{WorkCounters, WorkKind};
+
+    let mut engine = crate::Engine::memory().unwrap();
+    engine.command(crate::Transaction::Begin).unwrap();
+    append_fixture(
+        &engine,
+        row_fixture(vec![json!({
+            "kind":"field", "ref":"@typeql:value", "namespace":"demo",
+            "name":"value", "domain":"@typeql:d", "returns":"number"
+        })]),
+    )
+    .unwrap();
+    engine.saved_names_begin("model").unwrap();
+    engine.with(|| {
+        crate::context::with(|c| {
+            let graph = c.module_graph.borrow();
+            let receiver = reference(&graph, &json!("@typeql:d")).unwrap();
+            let read = |id: &CellId| {
+                graph.lookup_decision(
+                    &json!({"name":"value","scope":{"namespace":"demo"}}),
+                    id,
+                    false,
+                )
+            };
+            let counters = WorkCounters::default();
+            let _guard = counters.enter();
+            let visits = || counters.count(WorkKind::NameCycleVisits);
+            let first = read(&receiver).unwrap().names;
+            assert_eq!(first.len(), 1);
+            let cold = visits();
+            assert!(cold > 0);
+            assert_eq!(read(&receiver).unwrap().names, first);
+            assert_eq!(visits(), cold);
+
+            // A failed selection must not return partial visits to the draft.
+            assert!(read(&CellId::fixture("absent")).is_err());
+            assert_eq!(read(&receiver).unwrap().names, first);
+            assert_eq!(visits(), cold * 2);
+        })
+    });
+    engine.saved_names_finish().unwrap();
+    engine.command(crate::Transaction::Commit).unwrap();
+}

@@ -256,7 +256,7 @@ impl Simplifier {
                             .collect::<Result<Vec<_>>>();
                         self.trust = true;
                         let terms = terms?;
-                        *parts = junction_terms(true, terms);
+                        *parts = junction_terms(true, terms)?;
                         rejected.extend(parts.iter().flat_map(null_rejected));
                         if parts.iter().all(|part| part.constant_bool() == Some(true)) {
                             parts.clear();
@@ -374,7 +374,7 @@ impl Simplifier {
                         })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                Ok(junction(and, wrapped, terms))
+                Ok(Sql::predicates(and, wrapped, junction_terms(and, terms)?))
             }
             NativeOp::Coalesce => {
                 // A trailing FALSE turns NULL into FALSE: of the argument
@@ -416,7 +416,7 @@ impl Simplifier {
             }
             NativeOp::IsNull { negated, wrapped } => {
                 let operand = self.value(&parts[0])?;
-                Ok(null_test(operand, negated, wrapped, reader, self.trust))
+                null_test(self, operand, negated, wrapped, reader)
             }
             NativeOp::Unary {
                 op: Unary::Not,
@@ -565,11 +565,7 @@ fn plain(value: &Sql) -> SqlId {
 /// that contains a term of this list is absorbed (`(A OR B) AND A` is `A`
 /// in three-valued logic), unless dropping it would skip an error. In `OR`,
 /// equalities of one value with literals of one kind are one `IN` list.
-fn junction(and: bool, wrapped: bool, terms: Vec<Sql>) -> Sql {
-    Sql::predicates(and, wrapped, junction_terms(and, terms))
-}
-
-fn junction_terms(and: bool, terms: Vec<Sql>) -> Vec<Sql> {
+fn junction_terms(and: bool, terms: Vec<Sql>) -> Result<Vec<Sql>> {
     let terms = Sql::predicate_terms(and, terms);
     let present = terms.iter().map(plain).collect::<HashSet<_>>();
     let mut terms = terms
@@ -596,9 +592,9 @@ fn junction_terms(and: bool, terms: Vec<Sql>) -> Vec<Sql> {
     if and {
         terms = without_excluded_literals(terms);
     } else {
-        terms = in_lists(terms);
+        terms = in_lists(terms)?;
     }
-    Sql::predicate_terms(and, terms)
+    Ok(Sql::predicate_terms(and, terms))
 }
 
 /// `x = 'a' AND NOT (x = 'b')` → `x = 'a'` (and `NOT (x IN (...))` without
@@ -644,9 +640,11 @@ fn without_excluded_literals(terms: Vec<Sql>) -> Vec<Sql> {
 /// `COALESCE(x = 'a', FALSE) OR COALESCE(x = 'b', FALSE)` (membership that
 /// reads NULL as FALSE) is `COALESCE(x IN ('a', 'b'), FALSE)`. Literals of
 /// one exact kind only.
-fn in_lists(terms: Vec<Sql>) -> Vec<Sql> {
+fn in_lists(terms: Vec<Sql>) -> Result<Vec<Sql>> {
+    use std::collections::hash_map::Entry;
+
     /// The value, its literals and whether NULL reads as FALSE.
-    fn members(term: &Sql) -> Option<(Sql, Vec<Sql>, bool)> {
+    fn members(term: &Sql) -> Option<(&Sql, &[Sql], bool)> {
         match term.0.as_ref() {
             Expression::Native(NativeOp::Coalesce, parts)
                 if parts.len() == 2 && parts[1].constant_bool() == Some(false) =>
@@ -660,56 +658,70 @@ fn in_lists(terms: Vec<Sql>) -> Vec<Sql> {
                     (Some(_), None) => (&parts[1], &parts[0]),
                     _ => return None,
                 };
-                (!value.may_raise()).then(|| (value.clone(), vec![literal.clone()], false))
+                (!value.may_raise()).then_some((value, std::slice::from_ref(literal), false))
             }
-            Expression::Native(NativeOp::In { .. }, parts)
-                if !parts[0].may_raise() && parts[1..].iter().all(|literal| literal.constant().is_some()) =>
-            {
-                Some((parts[0].clone(), parts[1..].to_vec(), false))
+            Expression::Native(NativeOp::In { .. }, parts) if !parts[0].may_raise() => {
+                Some((&parts[0], &parts[1..], false))
             }
             _ => None,
         }
     }
-    let kind = |literals: &[Sql]| {
-        let kinds = literals
-            .iter()
-            .map(|literal| std::mem::discriminant(literal.constant().expect("literal")))
-            .collect::<HashSet<_>>();
-        (kinds.len() == 1).then(|| kinds.into_iter().next().expect("one kind"))
-    };
-    type Key = (SqlId, std::mem::Discriminant<Literal>, bool);
-    let mut groups: Vec<(Key, Sql, Vec<Sql>, usize)> = Vec::new();
-    let mut keys = Vec::new();
-    for term in &terms {
-        let key = members(term).and_then(|(value, literals, coalesced)| {
-            let key = (plain(&value), kind(&literals)?, coalesced);
-            match groups.iter_mut().find(|(known, ..)| *known == key) {
-                Some((_, _, known, count)) => {
-                    for literal in literals {
-                        if !known.contains(&literal) {
-                            known.push(literal);
-                        }
-                    }
-                    *count += 1;
-                }
-                None => groups.push((key, value, literals, 1)),
-            }
-            Some(key)
-        });
-        keys.push(key);
+    struct Group {
+        value: Sql,
+        literals: Vec<Sql>,
+        seen: HashSet<SqlId>,
     }
-    let mut placed = HashSet::new();
+
+    crate::interrupt::planning_charge(terms.len())?;
+    let mut groups = HashMap::new();
+    let mut keys = Vec::with_capacity(terms.len());
+    for term in &terms {
+        let Some((value, literals, coalesced)) = members(term) else {
+            keys.push(None);
+            continue;
+        };
+        crate::interrupt::planning_charge(literals.len())?;
+        let Some(first) = literals.first().and_then(Sql::constant) else {
+            keys.push(None);
+            continue;
+        };
+        let kind = std::mem::discriminant(first);
+        if literals.iter().any(|v| v.constant().map(std::mem::discriminant) != Some(kind)) {
+            keys.push(None);
+            continue;
+        }
+        let key = (plain(value), kind, coalesced);
+        match groups.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(Group {
+                    value: value.clone(),
+                    literals: literals.to_vec(),
+                    seen: HashSet::new(),
+                });
+            }
+            Entry::Occupied(mut slot) => {
+                let Group { literals: ordered, seen, .. } = slot.get_mut();
+                // Preserve repeats in the original list. Only newly added
+                // literals are deduplicated, in order of first appearance.
+                if seen.is_empty() {
+                    seen.extend(ordered.iter().map(|lit| lit.1));
+                }
+                ordered.extend(literals.iter().filter(|lit| seen.insert(lit.1)).cloned());
+            }
+        }
+        keys.push(Some(key));
+    }
     let mut result = Vec::new();
     for (term, key) in terms.into_iter().zip(keys) {
         let Some(key) = key else {
             result.push(term);
             continue;
         };
-        let (_, value, literals, count) = groups.iter().find(|(known, ..)| *known == key).expect("grouped");
-        if *count < 2 {
+        let Some(group) = groups.remove(&key) else { continue };
+        if group.seen.is_empty() {
             result.push(term);
-        } else if placed.insert(key) {
-            let list = Sql::in_list(value.clone(), literals.clone(), true);
+        } else {
+            let list = Sql::in_list(group.value, group.literals, true);
             result.push(if key.2 {
                 Sql::native(NativeOp::Coalesce, [list, Sql::bool(false)])
             } else {
@@ -717,7 +729,7 @@ fn in_lists(terms: Vec<Sql>) -> Vec<Sql> {
             });
         }
     }
-    result
+    Ok(result)
 }
 
 fn both(left: &Sql, right: &Sql) -> Sql {
@@ -771,12 +783,13 @@ fn negate(operand: Sql, wrapped: bool) -> Sql {
     }
 }
 
-fn null_test(operand: Sql, negated: bool, wrapped: bool, reader: Reader, trust: bool) -> Sql {
+fn null_test(pass: &mut Simplifier, operand: Sql, negated: bool, wrapped: bool, reader: Reader) -> Result<Sql> {
+    let trust = pass.trust;
     if operand.is_literal_null() {
-        return Sql::bool(!negated);
+        return Ok(Sql::bool(!negated));
     }
     if nonnull(&operand, trust) && !operand.may_raise() {
-        return Sql::bool(negated);
+        return Ok(Sql::bool(negated));
     }
     // `CASE WHEN p THEN x END IS NOT NULL` tests presence inside each arm.
     // A comparison that reads `x` directly is not TRUE when `x` is NULL.
@@ -789,28 +802,33 @@ fn null_test(operand: Sql, negated: bool, wrapped: bool, reader: Reader, trust: 
     ) = operand.0.as_ref()
     {
         let end = parts.len() - usize::from(*fallback);
-        let present = |when: Option<&Sql>, value: &Sql| {
+        crate::interrupt::planning_charge(parts.len())?;
+        let mut present = |when: Option<&Sql>, value: &Sql| -> Result<Sql> {
             // `negated` is the test IS NOT NULL.
             if value.is_literal_null() {
-                Sql::bool(!negated)
+                Ok(Sql::bool(!negated))
             } else if !value.may_raise()
                 && (nonnull(value, trust) || when.is_some_and(|when| compares(when, value)))
             {
-                Sql::bool(negated)
+                Ok(Sql::bool(negated))
             } else {
-                null_test(grouped(value.clone()), negated, true, Reader::Value, trust)
+                // Only the comparison above depends on this arm. Share the
+                // remaining value test across all readers of the same tail.
+                let test = NativeOp::IsNull { negated, wrapped: true };
+                pass.value(&Sql::native(test, [grouped(value.clone())]))
             }
         };
         let arms = parts[..end]
             .chunks_exact(2)
-            .map(|pair| (pair[0].clone(), present(Some(&pair[0]), &pair[1])))
-            .collect::<Vec<_>>();
-        let otherwise = parts[end..]
-            .first()
-            .map_or_else(|| Sql::bool(!negated), |value| present(None, value));
-        return case(None, arms, Some(otherwise), reader, trust);
+            .map(|pair| Ok((pair[0].clone(), present(Some(&pair[0]), &pair[1])?)))
+            .collect::<Result<Vec<_>>>()?;
+        let otherwise = match parts.get(end) {
+            Some(value) => present(None, value)?,
+            None => Sql::bool(!negated),
+        };
+        return Ok(case(None, arms, Some(otherwise), reader, trust));
     }
-    Sql::native(NativeOp::IsNull { negated, wrapped }, [operand])
+    Ok(Sql::native(NativeOp::IsNull { negated, wrapped }, [operand]))
 }
 
 /// Whether the test is a comparison with `value` as an operand: it is
@@ -1321,6 +1339,56 @@ mod tests {
     }
 
     #[test]
+    fn a_case_comparison_proves_presence_only_in_its_own_arm() {
+        let x = Sql::column("t", "x", PhysicalType::Int, true);
+        let equal = Sql::binary(Operator::Equal, x.clone(), Sql::int(1), false);
+        let other = Sql::column("t", "p", PhysicalType::Bool, true);
+        let value = Sql::native_case(None, [(equal.clone(), x.clone()), (other.clone(), x.clone())], None);
+        let mut pass = Simplifier::default();
+        for negated in [true, false] {
+            let test = |value, wrapped| Sql::native(NativeOp::IsNull { negated, wrapped }, [value]);
+            let expected = Sql::native_case(
+                None,
+                [(equal.clone(), Sql::bool(negated)), (other.clone(), test(x.clone(), true))],
+                Some(Sql::bool(!negated)),
+            );
+            assert_eq!(pass.value(&test(value.clone(), false)).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn shared_case_null_checks_follow_the_graph() {
+        use crate::interrupt::{WorkCounters, WorkKind};
+
+        let requests = [4, 8, 12].map(|depth| {
+            let mut value = Sql::column("t", "x", PhysicalType::Int, true);
+            for i in 0..depth {
+                let test = |prefix| Sql::column("t", &format!("{prefix}{i}"), PhysicalType::Bool, true);
+                value = Sql::native_case(None, [(test("p"), value.clone()), (test("q"), value)], None);
+            }
+            let probe = present(&value);
+            let counters = WorkCounters::default();
+            let _guard = counters.enter();
+            let mut pass = Simplifier::default();
+            let result = pass.value(&probe).unwrap();
+            assert!(is_case(&result));
+            let cold = counters.count(WorkKind::SqlInternRequests);
+            assert_eq!(pass.value(&probe).unwrap(), result);
+            assert_eq!(counters.count(WorkKind::SqlInternRequests), cold);
+            let mut select = Select::new(vec![result.aliased("out")]);
+            select.from = Some(From::aliased(RelationRef::Table("input".into()), "t"));
+            let (mut ctes, query) = share::share_physical_expressions(Vec::new(), select.query()).unwrap();
+            ctes.reverse();
+            let sql = printer::print_query(&ctes, &query).unwrap();
+            (cold, counters.count(WorkKind::SqlPrintedNodes), sql.len())
+        });
+        eprintln!("depth 4/8/12 (intern requests, printed nodes, bytes) {requests:?}");
+        assert!(requests[2].0 <= 4 * requests[0].0, "{requests:?}");
+        assert!(requests[2].1 <= 4 * requests[0].1, "{requests:?}");
+        assert!(requests[2].2 <= 4 * requests[0].2, "{requests:?}");
+    }
+
+    #[test]
     fn shared_case_membership_and_comparison_cost_follow_the_graph() {
         let a = Sql::column("t", "a", PhysicalType::Bool, true);
         let b = Sql::column("t", "b", PhysicalType::Bool, true);
@@ -1546,6 +1614,53 @@ mod tests {
         let either = Sql::predicates(false, true, [done.clone(), paid]);
         let value = Sql::predicates(true, false, [either, done.clone()]);
         assert_eq!(plain(&simplified(value, true)), plain(&done));
+    }
+
+    #[test]
+    fn in_lists_preserve_order_carriers_guards_and_first_list_duplicates() {
+        let x = Sql::column("t", "x", PhysicalType::Int, true);
+        let list = |keys: &[i32]| Sql::in_list(x.clone(), keys.iter().copied().map(Sql::int), true);
+        let equal = |value, literal| Sql::binary(Operator::Equal, value, literal, true);
+        let mixed = Sql::in_list(x.clone(), [Sql::int(2), Sql::text("2")], true);
+        let nullable = Sql::in_list(x.clone(), [Sql::int(1), Sql::null()], true);
+        let ratio = Sql::binary(Operator::Divide, Sql::int(1), x.clone(), true);
+        let first = equal(ratio.clone(), Sql::int(1));
+        let second = equal(ratio, Sql::int(2));
+        let truth = |test| Sql::native(NativeOp::Coalesce, [test, Sql::bool(false)]);
+        let text = equal(x.clone(), Sql::text("1"));
+        let terms = vec![
+            list(&[2, 2]), mixed.clone(), first.clone(), truth(list(&[3])), text.clone(),
+            equal(Sql::int(1), x.clone()), nullable.clone(), truth(list(&[1])), second.clone(),
+            list(&[1, 4, 4]),
+        ];
+        assert_eq!(in_lists(terms).unwrap(), [
+            list(&[2, 2, 1, 4]), mixed, first, truth(list(&[3, 1])), text, nullable, second,
+        ]);
+        crate::interrupt::with_test_plan_budget(3, || {
+            assert!(crate::interrupt::exhausted(&in_lists(vec![list(&[1, 2, 3])]).unwrap_err()));
+        });
+    }
+
+    #[test]
+    fn in_lists_across_repeated_and_distinct_subjects() {
+        for width in [512, 1024, 2048] {
+            for distinct in [false, true] {
+                let terms = (0..width).map(|i| {
+                    let name = if distinct { format!("x{i}") } else { "x".to_owned() };
+                    let x = Sql::column("t", &name, PhysicalType::Int, true);
+                    Sql::binary(Operator::Equal, x, Sql::int(i), false)
+                }).collect::<Vec<_>>();
+                let start = std::time::Instant::now();
+                let result = in_lists(terms).unwrap();
+                eprintln!("in_lists width={width}, distinct={distinct}, elapsed={:?}", start.elapsed());
+                if distinct {
+                    assert_eq!(result.len(), width as usize);
+                } else {
+                    let x = Sql::column("t", "x", PhysicalType::Int, true);
+                    assert_eq!(result, [Sql::in_list(x, (0..width).map(Sql::int), true)]);
+                }
+            }
+        }
     }
 
     #[test]

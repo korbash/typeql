@@ -13,7 +13,7 @@ use crate::semantic_plan::values::{Source, Value as Plan};
 use crate::semantic_plan::Expr;
 use crate::sql::relation::{Call, Lookup, LookupKind, RelationRef, ValueOp};
 use crate::sql::{scalar::PhysicalType, Sql};
-use crate::storage::{CellFormula, CellId};
+use crate::storage::{CellFormula, CellId, GraphCell};
 use std::sync::Arc;
 
 /// The facts of a population grouped by a key (or kept, for a window), with
@@ -168,7 +168,7 @@ impl Planner<'_> {
         &mut self,
         stage: &StageInput,
         key: &Expr,
-        receiver: Option<(&CellFormula, &crate::semantic_plan::values::Completed)>,
+        receiver: Option<&GraphCell>,
         rows: RowsId,
     ) -> Result<Option<Conjunction>> {
         if !self.reader_conditions.contains_key(stage) {
@@ -176,8 +176,8 @@ impl Planner<'_> {
         }
         let facts = self.reader_facts(rows)?;
         let roles = match receiver {
-            Some((formula, value)) if matches!(value.value, Plan::Metric(_) | Plan::Literal { .. }) => {
-                super::conditions::value_roles(self.store, &mut self.evaluator, &mut self.fetch, &formula.id()?, &facts)?
+            Some(cell) if matches!(cell.result.value, Plan::Metric(_) | Plan::Literal { .. }) => {
+                super::conditions::value_roles(self.store, &mut self.evaluator, &mut self.fetch, &cell.formula.id()?, &facts)?
             }
             _ => {
                 let image = self.rows(rows).bindings.iter()
@@ -205,7 +205,7 @@ impl Planner<'_> {
     pub(super) fn aggregate(
         &mut self,
         function: &CellId,
-        receiver: Option<(&CellFormula, &crate::semantic_plan::values::Completed)>,
+        receiver: Option<&GraphCell>,
         rows: RowsId,
     ) -> Result<Value> {
         let (function_formula, value) = self.fetch().read(function)?;
@@ -227,9 +227,9 @@ impl Planner<'_> {
         };
         let fact = match (group, receiver) {
             // `total:at(key)` reads the group of a key value.
-            (Some(_), Some((formula, value))) => Some(match value.value {
-                Plan::Metric(_) => self.metric(formula, value, rows)?,
-                _ => self.fact(formula, value, rows)?,
+            (Some(_), Some(cell)) => Some(match cell.result.value {
+                Plan::Metric(_) => self.metric(&cell.formula, &cell.result, rows)?,
+                _ => self.fact(cell, rows)?,
             }),
             // The group of the current fact: the recovered fact of the rows,
             // or the value of an image row.
@@ -741,7 +741,7 @@ impl Planner<'_> {
         let Some(population) = &node.meta.source_type else {
             return defect("window without a population");
         };
-        let key = self.population_key(population, formula)?;
+        let source = crate::semantic_plan::source::resolve(population, formula, self.fetch())?;
         let current = self.rows(rows).clone();
         let mut depth = 0;
         Expr::Node(Box::new(node.clone())).visit_inputs(&mut |input| {
@@ -757,7 +757,7 @@ impl Planner<'_> {
         if depth == 0
             && !current.before_window
             && current.stage.is_none()
-            && current.whole.as_deref() == Some(key.as_str())
+            && current.whole.as_deref() == Some(source.address())
             && current.part.is_none()
         {
             let population_rows = current.branch_start.unwrap_or(rows);
@@ -765,7 +765,7 @@ impl Planner<'_> {
                 planner.expr(formula, expr, population_rows)
             });
         }
-        self.window_stage(formula, node, population, &key, rows)
+        self.window_stage(formula, node, population, &source, depth, rows)
     }
 
     /// The window of `node` with operands translated by `operand`.
@@ -844,34 +844,22 @@ impl Planner<'_> {
         formula: &CellFormula,
         node: &super::values::Node,
         population: &Source,
-        key: &str,
+        source: &crate::semantic_plan::source::ResolvedSource,
+        depth: usize,
         rows: RowsId,
     ) -> Result<Value> {
+        let key = source.address();
         // A reader may hold the fact of the input of a filter. The join to
         // the window stage tests membership of the filtered population and
         // returns null for facts absent from it.
         let rows = if self.rows(rows).binding(key).is_some() {
             rows
         } else {
-            let source = crate::semantic_plan::values::resolve_source(
-                population, formula, self.fetch(),
-            )?;
-            let Some(binding) = self.holder(&source, formula, &mut Vec::new(), rows)? else {
+            let Some(binding) = self.holder(source, &mut Vec::new(), rows)? else {
                 return defect("a window over a population the rows do not hold");
             };
             self.bind(rows, key, binding)
         };
-        let mut depth = 0;
-        Expr::Node(Box::new(node.clone())).visit_inputs(&mut |input| {
-            depth = depth.max(
-                self.aggregate_depth(input)
-                    .map_err(|failure| match failure {
-                        super::Failure::Error(error) => error,
-                        _ => crate::CoreError::Internal("window dependency analysis failed".into()),
-                    })?,
-            );
-            Ok(())
-        })?;
         let input_key = StageInput::Window(key.to_owned());
         let stage_key = StageKey { input: input_key.clone(), level: depth };
         let index = match self.stage_indices.get(&stage_key).copied() {

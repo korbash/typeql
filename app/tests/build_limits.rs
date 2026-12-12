@@ -528,3 +528,127 @@ return output
     assert!(String::from_utf8_lossy(&output.stderr)
         .contains(&format!("{message} (demo/model.lua:11)")));
 }
+
+/// Shared SDK argument tables are a DAG. The low instruction budget also
+/// bounds the work of an implementation that still expands them eagerly.
+#[test]
+fn shared_sdk_arguments_stop_at_the_call_and_recover() {
+    let source = "local x={}\nfor i=1,18 do x={x,x} end\ntq.one_of(x)\n";
+    let good = "local ns=tq.namespace('ok')\nns.D=tq.dimension()\nreturn ns.D\n";
+    let model = Model::new(
+        &[("a.lua", source), ("b.lua", good)],
+        &[("TYPEQL_LUA_INSTRUCTION_BUDGET", "131072")],
+    );
+    let expected = ["a.lua:3: TypeQL declaration exceeds the byte budget"];
+    assert_eq!(model.sites(), expected);
+    assert_eq!(model.sites(), expected);
+    model.write(
+        "a.lua",
+        b"local x={string.rep('x',140000)}\nfor i=1,7 do x={x,x} end\npcall(function() tq.one_of(x) end)\n",
+    );
+    assert_eq!(
+        model.sites(),
+        ["a.lua:3: TypeQL declaration exceeds the byte budget"]
+    );
+    model.write("a.lua", b"return tq.use('ok').D\n");
+    assert!(model.sites().is_empty());
+}
+
+/// Inspect the actual records at the worker boundary. No semantics or
+/// transport encoding are needed to check order and the snapshot lifetime.
+#[test]
+fn shared_sdk_arguments_batch_by_bytes_without_splitting_records() {
+    let lua = mlua::Lua::new();
+    lua.set_hook(
+        mlua::HookTriggers::new().every_nth_instruction(500_000),
+        |_, _| Err(mlua::Error::runtime("repeated SDK argument expansion")),
+    )
+    .unwrap();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    lua.load(
+        r#"
+        package.path = ... .. '/lua/?.lua'
+        local packets,ref={},0
+        package.loaded['typeql._host']={
+          abi=22,array_metatable={},null={},
+          file_access=function(f) return f end,
+          file_location=function() return 'a.lua',3 end,
+          reference_generation=function() return 1 end,
+          node_reference=function() ref=ref+1;return '@typeql:'..ref end,
+          emit=function(request) packets[#packets+1]=request;return true end
+        }
+        local d=require('typeql.runtime.declarations')
+        local x={false,0,''}
+        local core=require('typeql.dimensions.core')
+        local fact=core.recorded_fact(core.sets.Integer,x,false,true)
+        d.tuple(x,x,nil,fact)
+        x[1]=true
+        d.tuple(x)
+        d.flush()
+        local records=packets[1].records
+        for i=1,2 do
+          local entries=records[1].values[i].entries
+          assert(entries['n:1'].value==false and entries['n:2'].value==0 and entries['n:3'].value=='')
+        end
+        assert(records[1].values[3].value==require('typeql.json').null)
+        assert(not records[1].values[1].dtype and records[1].values[4].dtype)
+        assert(records[2].values[1].entries['n:1'].value==true)
+        local payload=string.rep('x',500000)
+        for i=1,6 do d.literal(payload..i) end
+        d.literal(string.rep('y',1100000))
+        d.flush()
+        assert(#packets==5 and packets[1].builtins)
+        for i=2,4 do
+          local packet=packets[i]
+          assert(not packet.builtins and #packet.records==2)
+          for j,record in ipairs(packet.records) do
+            assert(record.value.value==payload..((i-2)*2+j))
+          end
+        end
+        assert(#packets[5].records==1 and #packets[5].records[1].value.value==1100000)
+
+        -- Neither keys nor sharing across separate arguments may escape
+        -- the record budget. Failed attempts never enter the next batch.
+        local big={[string.rep('k',140000)]=false}
+        for i=1,6 do big={big,big} end
+        local ok,msg=pcall(d.tuple,big,big)
+        assert(not ok and msg=='a.lua:3: TypeQL declaration exceeds the byte budget')
+        local cycle={}
+        cycle[1]=cycle
+        d.literal(cycle)
+        d.flush()
+        assert(#packets==6 and #packets[6].records==1)
+        assert(packets[6].records[1].value.entries['n:1'].kind=='unsupported')
+
+        -- A protected metatable name alone does not guarantee a pure
+        -- iterator. Even the containing table has observable reads.
+        local reads=0
+        local nested={setmetatable({},{
+          __metatable='TypeQL registry',
+          __pairs=function() reads=reads+1;return next,{reads} end
+        })}
+        d.tuple(nested,nested)
+        d.flush()
+        assert(reads==2)
+        for i,v in ipairs(packets[7].records[1].values) do
+          assert(v.entries['n:1'].entries['n:1'].value==i)
+        end
+
+        -- Waiting on a nominal must inspect both references without
+        -- expanding the DAG on each attempt to drain the queue.
+        local scope=d.begin_nominals()
+        local tree={d.virtual_dimension(),d.virtual_dimension()}
+        for i=1,14 do tree={tree,tree} end
+        d.union(tree)
+        d.literal(1)
+        d.finish_nominals(scope)
+        d.flush()
+        local batch=packets[8].records
+        assert(batch[1].name=='literal' and batch[2].name=='unpublished_dimension')
+        assert(batch[3].name=='unpublished_dimension')
+        assert(packets[9].records[1].name=='one_of')
+    "#,
+    )
+    .call::<()>(sdk.to_str().unwrap())
+    .unwrap();
+}

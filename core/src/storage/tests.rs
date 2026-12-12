@@ -167,6 +167,59 @@ fn unrelated_added_modules_preserve_results_but_observed_mid_command_edits_canno
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn saved_source_must_match_the_scanned_hash_even_if_the_stamp_matches() {
+    let root = std::env::temp_dir().join(format!(
+        "typeql-source-race-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("model.lua");
+    let name = path.to_str().unwrap();
+    for existing in [true, false] {
+        let store = Store::memory().unwrap();
+        if existing {
+            std::fs::write(&path, "return 1").unwrap();
+            store.file(name).unwrap();
+        }
+        store.commit().unwrap();
+        store.reset_request();
+        let journal = store.saved_files().unwrap();
+        std::fs::write(&path, "return 2").unwrap();
+        journal.record(&path, None).unwrap();
+        let pending = journal.pending().unwrap();
+        let mut scanned = crate::inputs::Snapshot::scan(&root, None, &[], None, &[]).unwrap();
+        // Simulate a write after the last metadata check. The accepted digest
+        // still identifies version 2 when the source loader sees version 3.
+        std::fs::write(&path, "return 3").unwrap();
+        scanned.files.get_mut(&path).unwrap().stamp = crate::inputs::Stamp::at(&path);
+        store.saved_rebuild.set(true);
+        store.begin().unwrap();
+        assert!(matches!(
+            store.configure_snapshot(root.to_str().unwrap(), crate::ENGINE_HASH, scanned),
+            Err(crate::CoreError::InputConflict(_))
+        ));
+        assert!(store.commit().is_err());
+        assert_eq!(journal.pending().unwrap(), pending);
+        store.begin().unwrap();
+        let previous = store.source_record(name).unwrap().and_then(|row| row.source);
+        assert_eq!(previous.as_deref(), existing.then_some("return 1"));
+        store
+            .prepare(root.to_str().unwrap(), crate::ENGINE_HASH)
+            .unwrap();
+        let row = store.source_record(name).unwrap().unwrap();
+        assert_eq!(row.source.as_deref(), Some("return 3"));
+        assert_eq!(
+            row.disk_hash,
+            Some(format!("{:x}", Sha256::digest(b"return 3")))
+        );
+        store.abort().unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn caught_input_errors_cannot_commit_a_stale_graph() {
     let path = std::env::temp_dir().join(format!(

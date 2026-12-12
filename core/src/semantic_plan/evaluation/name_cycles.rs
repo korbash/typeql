@@ -23,7 +23,7 @@ struct Search {
 }
 
 #[derive(Default)]
-pub(super) struct Visits {
+pub(crate) struct Visits {
     run: u64,
     marks: BTreeMap<Node, Mark>,
     neighbors: BTreeMap<Node, Neighbors>,
@@ -43,7 +43,7 @@ impl Neighbors {
             || crate::context::with(|context| {
                 self.watched
                     .iter()
-                    .all(|(key, revision)| context.store.name_revision(key) == *revision)
+                    .all(|(key, revision)| context.store.watch_cycle_name(key) == *revision)
             })
     }
 }
@@ -69,6 +69,23 @@ struct Mark {
     settled: Option<Option<u64>>,
 }
 impl Evaluator {
+    /// Lua declarations use short-lived evaluators against the same draft.
+    /// Share only DFS work on current cells, never an in-flight wave overlay.
+    /// An interrupted search drops its scratch state with the evaluator.
+    pub(crate) fn select_declaration(mut self, formula: &CellFormula) -> Result<Selection> {
+        crate::context::with(|context| {
+            let store = &context.store;
+            store.swap_draft_visits(&mut self.cycle_visits);
+            let decision = self.select_decision(
+                formula,
+                |key| store.cell_selector_bindings(key),
+                store.fetch(),
+            )?;
+            store.swap_draft_visits(&mut self.cycle_visits);
+            Ok(decision)
+        })
+    }
+
     fn cycle_metric(
         &mut self,
         key: &CellNameKey,
@@ -212,7 +229,7 @@ impl Evaluator {
                     watched
                         .into_iter()
                         .map(|key| {
-                            let revision = context.store.name_revision(&key);
+                            let revision = context.store.watch_cycle_name(&key);
                             (key, revision)
                         })
                         .collect()
@@ -393,7 +410,7 @@ impl Evaluator {
         }
         let epoch = self
             .rooted_names
-            .map(|_| crate::context::with(|c| c.store.name_epoch()));
+            .map(|_| crate::context::with(|c| c.store.cycle_epoch()));
         self.cycle_visits.run = self.cycle_visits.run.wrapping_add(1);
         let mut search = Search {
             run: self.cycle_visits.run,

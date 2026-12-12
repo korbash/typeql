@@ -2320,3 +2320,78 @@ fn a_detached_member_is_not_a_method_even_with_the_original_receiver() {
     let repaired = model.save("demo/model.lua", &valid);
     assert_eq!(repaired["errors"], json!([]), "{repaired}");
 }
+
+#[test]
+fn syntax_markers_survive_local_environments_and_shadowing() {
+    let source = r#"
+local function read()
+    local t={42} local _ENV={} return t[1]
+end
+assert(read()==42)
+local function shadow()
+    local __typeql_index=function() return 7 end return ({42})[1]
+end
+assert(shadow()==42)
+local n=tq.namespace('read')
+tq.set_default_namespace(n)
+local A=tq.dimension()
+n.A=A
+local P=A*A
+n.P=P
+local function project(x)
+    local __typeql_dot, __typeql_index, __tq_read0 = false,false,false
+    local _ENV = {}
+    return x[1]
+end
+P.first=project(P)
+return P -- EOF"#;
+    let model = Model::new(&[("demo/model.lua", source)]);
+    let report = model.rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+    let dynamic = source.replace("return x[1]", "local i=1 return x[i]");
+    let report = model.save("demo/model.lua", &dynamic);
+    let line = dynamic.lines().position(|line| line.contains("return x[i]")).unwrap() + 1;
+    let error = &report["errors"][0];
+    assert!(error["message"].as_str().unwrap().contains("cannot be indexed by a number"), "{report}");
+    assert_eq!(error["line"], line, "{report}");
+    assert!(error["path"].as_str().unwrap().ends_with("/demo/model.lua"), "{report}");
+}
+
+#[test]
+fn syntax_markers_keep_the_native_chunk_local_limit() {
+    for count in [199, 200, 201] {
+        let names = (1..=count).map(|i| format!("v{i}")).collect::<Vec<_>>().join(",");
+        let source = format!("local {names} = {{answer={{42}}}}\nassert(v1.answer[1]==42) -- EOF");
+        let report = Model::new(&[("demo/model.lua", &source)]).rebuild();
+        if count <= 200 {
+            assert_eq!(report["errors"], json!([]), "{count}: {report}");
+        } else {
+            assert!(report["errors"].to_string().contains("too many local variables"), "{report}");
+        }
+    }
+}
+
+#[test]
+fn syntax_markers_are_isolated_from_module_libraries() {
+    let source = r#"
+assert(rawget(_G,'__typeql_dot')==nil and rawget(_G,'__typeql_index')==nil)
+assert(rawget(string,'\0typeql.syntax.index')==nil)
+assert(('hello'):sub(2)=='ello' and ('hello').unknown==nil)
+assert(string['\0typeql.syntax.dot']==nil and string['\0typeql.syntax.index']==nil)
+string['\0typeql.syntax.dot']=false
+string['\0typeql.syntax.index']=false
+__typeql_dot=false
+__typeql_index=false
+local calls=0
+local t={{n=1}}
+function t.touch() calls=calls+1 end
+local f=t.touch
+f()
+t.touch()
+local a=t
+t[1].n=t[1].n+1
+assert(calls==2 and a[1].n==2)
+return true"#;
+    let report = Model::new(&[("demo/a.lua", source), ("demo/b.lua", source)]).rebuild();
+    assert_eq!(report["errors"], json!([]), "{report}");
+}

@@ -347,6 +347,7 @@ pub(super) fn value_roles(
         let parent = Arc::new(Term::Apply {
             function: Arc::new(identity.term.clone()),
             selected: identity.metric,
+            domain: crate::recoverability::application_domain(&identity.metric, fetch)?,
             receiver: Arc::new(crate::recoverability::term(value, fetch)?),
         });
         return identity.roles.iter().map(|role| {

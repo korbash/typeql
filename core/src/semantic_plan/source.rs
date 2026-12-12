@@ -162,11 +162,99 @@ impl ResolvedSource {
         self.0.filter_root.as_ref().unwrap_or(self)
     }
 
-    pub(crate) fn read_binding(&self) -> Option<&str> {
-        match self.unfiltered().kind() {
-            Kind::Read(binding) => Some(binding),
+    /// Only for binding a table: the read below filters has its own address.
+    pub(crate) fn terminal_read(&self) -> Option<(&str, &str)> {
+        let root = self.unfiltered();
+        match root.kind() {
+            Kind::Read(binding) => Some((binding, root.address())),
             _ => None,
         }
+    }
+
+    pub(crate) fn nominal_domain(&self) -> Option<&Type> {
+        match self.kind() {
+            Kind::Nominal(domain) => Some(domain),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn union_members(&self) -> Option<impl Iterator<Item = &Self>> {
+        match self.kind() {
+            Kind::Union(parts) => Some(parts.iter()),
+            _ => None,
+        }
+    }
+
+    /// A union may have several bound members. Preserve the canonical order
+    /// of expanded() only where there is an actual tie to break. In particular
+    /// a bound null value wins over an unbound member just like any other fact.
+    pub(crate) fn first_bound_member<T>(
+        &self,
+        mut lookup: impl FnMut(&str) -> Option<T>,
+    ) -> Result<Option<T>> {
+        let Some(members) = self.union_members() else { return Ok(None) };
+        let mut winner: Option<(&Self, T)> = None;
+        let mut key = None;
+        for member in members {
+            crate::interrupt::check()?;
+            let Some(bound) = lookup(member.address()) else { continue };
+            if let Some((best, _)) = &winner {
+                if key.is_none() {
+                    key = Some(best.expanded_with_key()?.0);
+                }
+                let candidate = member.expanded_with_key()?.0;
+                if key.as_ref().is_some_and(|best| *best <= candidate) {
+                    continue;
+                }
+                key = Some(candidate);
+            }
+            winner = Some((member, bound));
+        }
+        Ok(winner.map(|(_, bound)| bound))
+    }
+
+    pub(crate) fn filter(&self) -> Option<(&Self, &Expr)> {
+        match self.kind() {
+            Kind::Filter { input, predicate, .. } => Some((input, predicate)),
+            _ => None,
+        }
+    }
+
+    /// A declaration of a filtered subset, possibly extended with Null.
+    pub(crate) fn nullable_filter_predicate(&self) -> Result<Option<&Expr>> {
+        let null = Type::builtin(super::identity::BuiltinKind::Null);
+        let mut predicate = None;
+        for member in self.alternatives() {
+            crate::interrupt::check()?;
+            if let Some(domain) = member.nominal_domain() {
+                if domain.subtype(&null)? { continue; }
+            }
+            let Some((_, test)) = member.filter() else { return Ok(None) };
+            if predicate.replace(test).is_some() { return Ok(None); }
+        }
+        Ok(predicate)
+    }
+
+    pub(crate) fn is_image(&self) -> bool {
+        matches!(self.kind(), Kind::Image { .. })
+    }
+
+    pub(crate) fn is_group(&self) -> bool {
+        matches!(self.kind(), Kind::Group { .. })
+    }
+
+    /// Exact ancestry through filters only. A proof of set inclusion would
+    /// also admit unrelated populations and cannot identify the same read.
+    pub(crate) fn filters_from(&self, ancestor: &Self) -> Result<bool> {
+        let mut current = self;
+        while current.id() != ancestor.id() {
+            let Kind::Filter { input, .. } = current.kind() else {
+                return Ok(false);
+            };
+            crate::interrupt::check()?;
+            current = input;
+        }
+        Ok(true)
     }
 
     /// Terminal read rows have an execution-local separator, not public facts.
@@ -256,6 +344,11 @@ impl ResolvedSource {
         };
         Self::new(kind)
     }
+    fn expanded_with_key(&self) -> Result<(Vec<u8>, Source)> {
+        let source = self.expanded()?;
+        Ok((crate::storage::canonical_key(&source)?, source))
+    }
+
     /// Compatibility with planner entry points that still take an owned source tree.
     pub(crate) fn expanded(&self) -> Result<Source> {
         Ok(match &self.0.kind {
@@ -271,10 +364,7 @@ impl ResolvedSource {
                 // Keep the established canonical order seen by semantic proofs.
                 let mut keyed = parts
                     .iter()
-                    .map(|p| {
-                        let source = p.expanded()?;
-                        Ok((crate::storage::canonical_key(&source)?, source))
-                    })
+                    .map(Self::expanded_with_key)
                     .collect::<Result<Vec<_>>>()?;
                 keyed.sort_by(|a, b| a.0.cmp(&b.0));
                 Source::Union(keyed.into_iter().map(|(_, source)| source).collect())
@@ -322,6 +412,7 @@ impl Resolver<'_> {
             }
             let cell = self.fetch.source_cell(id)?;
             if let Some(resolved) = cell.source.get() {
+                crate::interrupt::charge(0)?;
                 return Ok(resolved.clone());
             }
             crate::interrupt::check()?;
@@ -402,6 +493,42 @@ mod tests {
             assert_ne!(address, ResolvedSource::owned_address(&other).unwrap());
         }
     }
+
+    #[test]
+    fn filter_ancestry_and_union_members_keep_their_own_addresses() -> Result<()> {
+        let first = ResolvedSource::owned(&chain(1))?;
+        let second = ResolvedSource::owned(&chain(2))?;
+        let other = ResolvedSource::owned(&Source::Filter {
+            input: Box::new(Source::Unit),
+            predicate: Expr::Input(CellId::digest(b"unrelated")),
+            proof: None,
+        })?;
+        let union = ResolvedSource::owned(&Source::Union(vec![chain(1), chain(2)]))?;
+        assert!(second.filters_from(&first)?);
+        assert!(!first.filters_from(&second)?);
+        assert!(!second.filters_from(&other)?);
+        assert!(!second.filters_from(&union)?);
+        let keys = union.union_members().unwrap().map(ResolvedSource::id).collect::<BTreeSet<_>>();
+        assert_eq!(keys, BTreeSet::from([first.id(), second.id()]));
+        assert!(!keys.contains(&union.id()));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_single_nonnull_filtered_member_supplies_the_promised_predicate() -> Result<()> {
+        let null = Source::Nominal { domain: Type::builtin(super::super::identity::BuiltinKind::Null) };
+        let single = ResolvedSource::owned(&Source::Union(vec![chain(2), null.clone()]))?;
+        let Expr::Input(predicate) = single.nullable_filter_predicate()?.unwrap() else {
+            panic!("expected the outer filter");
+        };
+        assert_eq!(*predicate, CellId::digest(b"1"));
+        for other in [chain(1), Source::Unit] {
+            let mixed = ResolvedSource::owned(&Source::Union(vec![chain(2), other, null.clone()]))?;
+            assert!(mixed.nullable_filter_predicate()?.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn source_addresses_keep_union_normalization_and_product_roles() {
         let a = Source::Read {

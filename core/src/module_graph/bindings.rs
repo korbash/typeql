@@ -1334,16 +1334,23 @@ impl Graph {
                 reject_recovery(store, name, root.metadata, &diagnostic, error)?;
             } else {
                 store.cell_delete_name(&diagnostic)?;
-                if !store.physical_is_published(&key)? {
-                    // A forwarded failure of an earlier table yields to the contract.
+                // A column rename preserves the binding address and target.
+                // The wave updates the recipe and slots, but the published
+                // contract must also carry the current column derivations.
+                let target = recovery.target.cell(store)?;
+                let origin = root.metadata.owner_origin();
+                let current = store.physical_is_published(&key)?
+                    && store.cell_get_name(&binding)?.is_some_and(|name| {
+                        name.cell == target && name.metadata.owner_origin() == origin
+                    })
+                    && store.physical_binding(&key)?.is_some_and(|previous| {
+                        previous.owner == origin.declared_by
+                            && previous.factory == origin.is_factory()
+                            && matches!(previous.contract, Contract::Recovery(old) if old == recovery)
+                    });
+                if !current {
                     store.cell_delete_name(&binding)?;
-                    self.physical_publish(
-                        &key,
-                        recovery.target.cell(store)?,
-                        Contract::Recovery(recovery),
-                        root.metadata.owner_origin(),
-                        None,
-                    )?;
+                    self.physical_publish(&key, target, Contract::Recovery(recovery), origin, None)?;
                 }
             }
         }

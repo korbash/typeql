@@ -61,8 +61,22 @@ end
 local function clean(value)
   if not rawequal(value,J.null) then return value end
 end
+-- Refuse lossy transport while encode_optional can still bypass the memo.
+local function check_scalar(value)
+  if type(value)=='number' and (value~=value or math.abs(value)==math.huge) then
+    unsupported('uncacheable Lua number')
+  elseif type(value)=='string' and not require('typeql.runtime.declarations').text(value) then
+    unsupported('uncacheable Lua string')
+  end
+end
 local function sorted(values)
-  local keys={};for key in pairs(values) do keys[#keys+1]=key end
+  local keys={}
+  for key in pairs(values) do
+    if type(key)~='string' and type(key)~='number' then unsupported('unsupported Lua table key') end
+    check_scalar(key)
+    if type(key)=='number' and tonumber(tostring(key))~=key then unsupported('lossy Lua table key') end
+    keys[#keys+1]=key
+  end
   table.sort(keys,function(a,b) return tostring(a)<tostring(b) end);return keys
 end
 local function callable_record(value)
@@ -148,7 +162,6 @@ function M.call_namespace(namespace,name,saved,lookup_site,...)
 end
 
 local function module_key(name)
-  if type(name)~='string' and type(name)~='number' then unsupported('module exports require string or numeric table keys') end
   return type(name)=='string' and {String=name} or {Number=tostring(name)}
 end
 
@@ -170,6 +183,7 @@ end
 
 local function fact_output(value)
   local fact=D.fact_state(value)
+  check_scalar(fact.value)
   return {dtype=require("typeql.runtime.declarations").reference(fact.type,"type"),
     literal=fact.value==nil and J.null or N.scalar(fact.value),unit=rawequal(value,D.unit),annotated=fact.annotated==true}
 end
@@ -185,6 +199,9 @@ local function restore_fact(value)
   return D.recorded_fact(dtype,clean(value.literal),value.unit,value.annotated)
 end
 
+-- from_lua allows 128 levels. Reserve 32 for call metadata and symbolic leaves.
+-- Each container adds four levels (value, entries, pair, child).
+local memo_depth=(128-32)//4
 local function encoder(mode,context)
   local module=mode=='module'
   local argument=mode=='argument'
@@ -193,9 +210,7 @@ local function encoder(mode,context)
     local kind=type(input)
     if kind=='boolean' or kind=='number' or kind=='string' or
         not module and (input==nil or rawequal(input,J.null)) then
-      if module and kind=='number' and (input~=input or math.abs(input)==math.huge) then
-        unsupported('uncacheable Lua number')
-      end
+      check_scalar(input)
       return {kind='Literal',value=input==nil and J.null or input}
     end
     if mode=='output' then
@@ -235,6 +250,7 @@ local function encoder(mode,context)
       seen[input]=path
       context.tables[J.encode(path)]=input
     end
+    if mode=='output' and #path>memo_depth then unsupported('uncacheable Lua table depth') end
     local entries=J.array()
     for _,name in ipairs(sorted(input)) do
       local key=module_key(name)

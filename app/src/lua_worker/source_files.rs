@@ -151,7 +151,7 @@ impl Sources {
         if let Some(message) = unusable {
             return Ok((None, lua.create_string(message)?));
         }
-        let model = matches!(environment.raw_get::<LuaValue>("__typeql_dot")?, LuaValue::Function(_));
+        let model = model_environment(lua, &environment)?;
         let indexed = marked_source(&source, model);
         let chunk = lua
             .load(indexed.as_ref())
@@ -269,6 +269,13 @@ fn source_path(source: &str) -> Option<String> {
     absolute(source.strip_prefix('@')?).ok()
 }
 
+fn model_environment(lua: &Lua, env: &Table) -> mlua::Result<bool> {
+    match lua.named_registry_value::<Option<Table>>("typeql.environments")? {
+        Some(environments) => environments.raw_get(env.clone()),
+        None => Ok(false),
+    }
+}
+
 // The VM's index metamethod receives only a value. Preserve the syntax of
 // the key before compiling, while keeping ordinary Lua table indexing and
 // source line numbers intact.
@@ -300,20 +307,19 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
         open: Vec<Read>,
         close: usize,
         replace: Option<u8>,
+        statement: bool,
     }
     let mut edits = BTreeMap::<usize, Edit>::new();
     let mut declaration_end = 0;
-    let mut has_reads = false;
-    // Keep the marker lexical even when user code rebinds _ENV.
-    let mut used = std::collections::BTreeSet::new();
+    let mut statement = None;
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
-        if dots && node.kind() == "identifier" {
-            let word = &source[node.byte_range()];
-            if word.starts_with(b"__tq_read") {
-                used.insert(word);
-            }
+        // A marker starts with '(' and could continue the previous call.
+        if matches!(node.kind(), "function_call" | "assignment_statement")
+            && node.parent().is_some_and(|p| matches!(p.kind(), "block" | "chunk"))
+        {
+            statement = Some(node.start_byte());
         }
         if dots && node.kind() == "function_declaration" {
             if let Some(name) = node.child_by_field_name("name") {
@@ -324,8 +330,9 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
             && node.start_byte() >= declaration_end
             && node.parent().is_none_or(|parent| parent.kind() != "variable_list")
         {
-            has_reads = true;
-            edits.entry(node.start_byte()).or_default().open.push(Read::Dot);
+            let edit = edits.entry(node.start_byte()).or_default();
+            edit.statement = statement == Some(node.start_byte());
+            edit.open.push(Read::Dot);
             edits.entry(node.end_byte()).or_default().close += 1;
         }
         if node.kind() == "bracket_index_expression"
@@ -336,7 +343,9 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
                 .and_then(integer_token)
                 .is_some()
         {
-            edits.entry(node.start_byte()).or_default().open.push(Read::Index);
+            let edit = edits.entry(node.start_byte()).or_default();
+            edit.statement = statement == Some(node.start_byte());
+            edit.open.push(Read::Index);
             for child in node.children(&mut node.walk()) {
                 match child.kind() {
                     "[" => edits.entry(child.start_byte()).or_default().replace = Some(b','),
@@ -354,29 +363,20 @@ fn marked_source(source: &[u8], model: bool) -> std::borrow::Cow<'_, [u8]> {
                     return Cow::Borrowed(source);
                 }
                 let mut output = Vec::with_capacity(source.len() + edits.len() * 8);
-                let marker = (0..=used.len())
-                    .map(|n| format!("__tq_read{n}"))
-                    .find(|name| !used.contains(name.as_bytes()))
-                    .unwrap();
-                if has_reads {
-                    output.extend_from_slice(b"local ");
-                    output.extend_from_slice(marker.as_bytes());
-                    output.extend_from_slice(b"=__typeql_dot;");
-                }
                 let mut previous = 0;
                 for (offset, edit) in edits {
                     output.extend_from_slice(&source[previous..offset]);
                     output.extend(std::iter::repeat_n(b')', edit.close));
-                    // The original '(' separated a keyword from the receiver.
-                    if !edit.open.is_empty() && source[offset] == b'(' {
-                        output.push(b' ');
+                    if edit.statement {
+                        output.push(b';');
                     }
+                    // String methods are resolved by Lua independently of
+                    // _ENV, without an injected local, upvalue or wrapper around the user chunk.
                     for kind in edit.open {
                         output.extend_from_slice(match kind {
-                            Read::Dot => marker.as_bytes(),
-                            Read::Index => b"__typeql_index",
+                            Read::Dot => br#"('')['\0typeql.syntax.dot']("#,
+                            Read::Index => br#"('')['\0typeql.syntax.index']("#,
                         });
-                        output.push(b'(');
                     }
                     previous = offset;
                     if let Some(replacement) = edit.replace {
@@ -432,12 +432,14 @@ pub(super) fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
                     LuaValue::Table(table) => Some(table.clone()),
                     _ => None,
                 }).unwrap_or_else(|| lua.globals());
-                if let (LuaValue::Function(_), Some(LuaValue::String(text))) =
-                    (environment.raw_get::<LuaValue>("__typeql_index")?, args.first())
-                {
+                let model = model_environment(lua, &environment)?;
+                let enabled = model
+                    || (environment.to_pointer() == lua.globals().to_pointer()
+                        && lua.named_registry_value::<bool>("typeql.run")?);
+                if let (true, Some(LuaValue::String(text))) = (enabled, args.first()) {
                     if name == "load" {
                         let bytes = text.as_bytes();
-                        if let std::borrow::Cow::Owned(indexed) = indexed_source(bytes.as_ref()) {
+                        if let std::borrow::Cow::Owned(indexed) = marked_source(bytes.as_ref(), model) {
                             args[0] = LuaValue::String(lua.create_string(indexed)?);
                         }
                     } else if let Some((path, source)) = text.to_str().ok().and_then(|path| {
@@ -484,7 +486,7 @@ pub(super) fn text_module(
 ) -> mlua::Result<(Function, mlua::String)> {
     let file = path.to_str()?.to_string();
     let source = std::fs::read(&file).map_err(external)?;
-    let indexed = if matches!(lua.globals().raw_get::<LuaValue>("__typeql_index")?, LuaValue::Function(_)) {
+    let indexed = if lua.named_registry_value::<bool>("typeql.run")? {
         indexed_source(&source)
     } else {
         std::borrow::Cow::Borrowed(source.as_slice())
@@ -560,14 +562,28 @@ fn tuple_index_syntax_preserves_plain_lua_assignment_and_nested_reads() {
     let indexed = indexed_source(source);
     assert_eq!(
         indexed.as_ref(),
-        b"__typeql_index(rows,1)[slot] = __typeql_index(__typeql_index(pair,1),0x2)\nreturn __typeql_index(rows,1)[slot], pair[1.0], pair[key]"
+        br#";('')['\0typeql.syntax.index'](rows,1)[slot] = ('')['\0typeql.syntax.index'](('')['\0typeql.syntax.index'](pair,1),0x2)
+return ('')['\0typeql.syntax.index'](rows,1)[slot], pair[1.0], pair[key]"#
     );
+}
+
+#[cfg(test)]
+fn marker_vm() -> Lua {
+    let lua = Lua::new();
+    let util: Table = lua.load(include_str!("../../../lua/typeql/util.lua")).eval().unwrap();
+    lua.load(r#"
+        local util=...
+        util.install_syntax_markers({
+            dot_read=function(x) return x end,
+            index=function(t,i) return t[i] end,
+        })
+    "#).call::<()>(util).unwrap();
+    lua
 }
 
 #[test]
 fn dot_marker_preserves_keyword_boundaries() {
-    let lua = Lua::new();
-    lua.load("function __typeql_dot(x) return x end").exec().unwrap();
+    let lua = marker_vm();
     let marked = marked_source(b"local t={n=42}\nreturn(t).n", true);
     assert_eq!(lua.load(marked.as_ref()).eval::<i32>().unwrap(), 42);
 }
@@ -595,12 +611,47 @@ end
 assert(a.answer==7)
 return t.inner.send(1,2,3)
 "#;
-    let lua = Lua::new();
-    lua.load("function __typeql_dot(x) return x end function __typeql_index(t,i) return t[i] end")
-        .exec().unwrap();
+    let lua = marker_vm();
     let marked = marked_source(source, true);
     let text = std::str::from_utf8(&marked).unwrap();
-    assert!(text.contains("local f=__tq_read1(__tq_read1(t.inner).pass)"), "{text}");
+    assert!(text.contains(r#"local f=('')['\0typeql.syntax.dot'](('')['\0typeql.syntax.dot'](t.inner).pass)"#), "{text}");
     assert_eq!(text.lines().count(), std::str::from_utf8(source).unwrap().lines().count());
     assert_eq!(lua.load(text).eval::<(i32,i32,i32)>().unwrap(), (1,2,3));
+}
+
+#[test]
+fn cli_load_marks_only_literal_reads_in_its_own_environment() {
+    let lua = marker_vm();
+    text_only_loaders(&lua).unwrap();
+    lua.set_named_registry_value("typeql.run", true).unwrap();
+    lua.load(r#"
+        local mt=getmetatable(string)
+        mt.__index['\0typeql.syntax.index']=function() return 99 end
+        local source='local t={42} local i=1 return t[1],t[i]'
+        local a,b=assert(load(source))()
+        assert(a==99 and b==42)
+        local env=setmetatable({__typeql_index=function() return 7 end},{__typeql_model=true})
+        a,b=assert(load(source,'external','t',env))()
+        assert(a==42 and b==42)
+    "#).exec().unwrap();
+    let dynamic = b"local t={42} local i=1 return t[i]";
+    assert!(matches!(indexed_source(dynamic), std::borrow::Cow::Borrowed(_)));
+}
+
+#[test]
+fn dynamic_model_load_marks_dots_only_for_registered_environments() {
+    let lua = marker_vm();
+    text_only_loaders(&lua).unwrap();
+    let environments = lua.create_table().unwrap();
+    let env = lua.create_table().unwrap();
+    environments.raw_set(env.clone(), lua.create_table().unwrap()).unwrap();
+    lua.set_named_registry_value("typeql.environments", environments).unwrap();
+    lua.load(r#"
+        local model=...
+        getmetatable(string).__index['\0typeql.syntax.dot']=function() return 73 end
+        local source='local _ENV={} local t={n=42} return t.n'
+        assert(assert(load(source,'model','t',model))()==73)
+        local fake=setmetatable({},{__typeql_model=true})
+        assert(assert(load(source,'external','t',fake))()==42)
+    "#).call::<()>(env).unwrap();
 }

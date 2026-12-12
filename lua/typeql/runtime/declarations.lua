@@ -3,8 +3,9 @@ local N=require('typeql.native')
 local J=require('typeql.json')
 local M={}
 local records=J.array()
+local batch_bytes=0
 local seed_builtins=true
-local builtins
+local builtins,builtin_bytes
 local unbound=setmetatable({}, {__mode='k'})
 local revisions=setmetatable({}, {__mode='k'})
 local symbols=setmetatable({}, {__mode='k'})
@@ -42,7 +43,55 @@ local function location(value)
   value=value or require('typeql.dimensions.scope').location()
   return {path=value.path,line=value.line}
 end
+-- The engine uses named MessagePack maps in a 16 MiB frame. Reserve room
+-- for the Call envelope. A single record may exceed the 1 MiB batch target.
+local frame_bytes=16*1024*1024-512
+local batch_target=1024*1024
+local header=5
+local function exceeded(where)
+  where=where or location()
+  local message=where.path..':'..where.line..': TypeQL declaration exceeds the byte budget'
+  -- Like other failures of the execution contract, this must survive pcall.
+  local definitions=package.loaded['typeql.runtime.definitions']
+  if definitions then definitions.forbidden=definitions.forbidden or message end
+  error(message,0)
+end
+-- Bound the expanded transport value before mlua copies it. String and
+-- container headers use at most five bytes, numeric scalars at most nine.
+-- Compute the symbolic chain in the same pass. Reuse both results
+-- per table, adding size for each edge but taking only the deepest path.
+local function measure(value,seen,where,chain)
+  local known=seen[value]
+  if known then return known[1],known[2] end
+  local bytes,deepest=header,0
+  for key,child in next,value do
+    if type(key)=='string' then bytes=bytes+header+#key end
+    local kind,depth=type(child),0
+    if kind=='table' then
+      local b,d=measure(child,seen,where,chain)
+      bytes=bytes+b;depth=d
+    elseif kind=='string' then
+      bytes=bytes+header+#child
+      if chain then
+        depth=chain_depths[child] or chain_depths[child:match('^(.*):%a+$') or ''] or 0
+      end
+    else
+      bytes=bytes+9
+    end
+    if depth>deepest and key~='location' and key~='scope' then deepest=depth end
+    if bytes>frame_bytes then exceeded(where) end
+  end
+  seen[value]={bytes,deepest}
+  return bytes,deepest
+end
+-- A nominal reference can delay emission. Keep only the size until the
+-- immutable record leaves its queue or is dropped with its scope.
+local sizes=setmetatable({}, {__mode='k'})
 local function emit_record(record)
+  local bytes=sizes[record] or measure(record,{},record.location)
+  sizes[record]=nil
+  if batch_bytes+bytes>batch_target then M.flush() end
+  batch_bytes=batch_bytes+bytes
   records[#records+1]=record
   -- Keep the semantic work of one transport request bounded even when a
   -- factory has already populated the graph and the caller adds deep filters.
@@ -53,12 +102,15 @@ local function nominal_channel()
   return nominals
 end
 local function append(record)
-  if nominals then nominals.append(record) else emit_record(record) end
+  if nominals then
+    sizes[record]=sizes[record] or measure(record,{},record.location)
+    nominals.append(record)
+  else emit_record(record) end
 end
 function M.begin_nominals() return nominal_channel().begin_scope() end
 function M.finish_nominals(scope) if nominals then nominals.finish_scope(scope) end end
 function M.cancel_nominals(scope) if nominals then nominals.cancel_scope(scope) end end
-function M.discard_pending() records=J.array();pending_members={} end
+function M.discard_pending() records=J.array();batch_bytes=0;pending_members={} end
 function M.begin_reads()
   local previous=pending_members
   pending_members={}
@@ -78,8 +130,12 @@ end
 function M.cancel_reads(previous) pending_members=previous end
 function M.flush()
   if #records==0 then return end
-  local batch=records;records=J.array()
-  local sdk=seed_builtins and builtins() or nil;seed_builtins=false
+  local batch,bytes=records,batch_bytes;records=J.array();batch_bytes=0
+  local sdk=seed_builtins and builtins or nil;seed_builtins=false
+  if sdk and builtin_bytes+bytes>frame_bytes then
+    N.emit{operation='module_graph',method='append',records=J.array(),builtins=sdk}
+    sdk=nil
+  end
   N.emit{operation='module_graph',method='append',records=batch,builtins=sdk}
 end
 function M.output_reference(value)
@@ -142,7 +198,9 @@ function M.returned_object(shape,input)
   state.name_reference=input.Name;state.cell_reference=input.Cell
   return value
 end
-builtins=function()
+-- Static SDK declarations and their size belong to the loaded SDK. Only
+-- their first transmission is request-local.
+do
   local S=require('typeql.dimensions.set')
   local entries,keys={},J.array()
   for name,value in pairs(S) do if S.is(value) then entries[#entries+1]={name=name,value=value} end end
@@ -151,7 +209,7 @@ builtins=function()
     local state=S.state(entry.value)
     keys[i]={input=S.syntax(entry.value),name=state.name or entry.name,definition=state.definition and location(state.definition)}
   end
-  return keys
+  builtins,builtin_bytes=keys,measure(keys,{})
 end
 function M.namespace(value,name,where,borrowed)
   local ref=token();remember(value,ref)
@@ -163,30 +221,34 @@ local function dimension_location(value)
   local definition=D.sets.is(value) and D.sets.state(value).definition
   return definition and location(definition) or nil
 end
-local function table_column(column)
+-- Keep sharing only within this snapshot, never across user calls.
+local function snapshot()
+  return {active={},bytes=0,cycles=0}
+end
+local function table_column(column,inputs)
   local value=column.value
   return {name=column.name,unused=column.unused or nil,
-    expression=column.expression and argument(column.expression) or nil,
-    value=not column.unused and argument(value) or nil,location=column.location}
+    expression=column.expression and argument(column.expression,inputs) or nil,
+    value=not column.unused and argument(value,inputs) or nil,location=column.location}
 end
 -- The physical types of t:row, ordered by column name.
-local function row_types(row)
+local function row_types(row,inputs)
   if row==nil then return nil end
   local names={}
   for name in pairs(row) do names[#names+1]=name end
   table.sort(names)
   local out=J.array()
-  for i,name in ipairs(names) do out[i]={name=name,dimension=argument(row[name])} end
+  for i,name in ipairs(names) do out[i]={name=name,dimension=argument(row[name],inputs)} end
   return out
 end
 -- The conditions of t:with_inverse, innermost first, or its diagnostic.
-local function row_inverse(conditions)
+local function row_inverse(conditions,inputs)
   if conditions==nil then return nil end
   local out=J.array()
   if require('typeql.util').is_plain(conditions) then
-    for i,condition in ipairs(conditions) do out[i]=argument(condition) end
+    for i,condition in ipairs(conditions) do out[i]=argument(condition,inputs) end
   else
-    out[1]=argument(conditions)
+    out[1]=argument(conditions,inputs)
   end
   return out
 end
@@ -205,14 +267,14 @@ local function export_table(namespace,ns,name,value,where,destination)
   if not previous and valid_name and ns and ns.name then
     state.published={namespace=ns.name,name=name}
   end
-  local columns=J.array()
-  for i,column in ipairs(state.columns) do columns[i]=table_column(column) end
+  local columns,inputs=J.array(),snapshot()
+  for i,column in ipairs(state.columns) do columns[i]=table_column(column,inputs) end
   append{kind='export',ref=token(),namespace=destination or assert(symbols[namespace]),
     name=name,location=location(where),
     table={domain=require('typeql.dimensions.core').is(state.domain) and M.reference(state.domain) or nil,
-      storage=state.storage~=nil and argument(state.storage) or nil,
-      catalog=state.catalog~=nil and argument(state.catalog) or nil,
-      columns=columns,row=row_types(state.row),row_inverse=row_inverse(state.row_inverse),
+      storage=state.storage~=nil and argument(state.storage,inputs) or nil,
+      catalog=state.catalog~=nil and argument(state.catalog,inputs) or nil,
+      columns=columns,row=row_types(state.row,inputs),row_inverse=row_inverse(state.row_inverse,inputs),
       published=previous or nil,scope=file_scope_context()}}
   return valid_name and not previous
 end
@@ -299,30 +361,17 @@ function M.namespace_view(view,consumer,where)
   append{kind='namespace_view',view=view,consumer=consumer,ordinal=view_ordinals[key],location=at}
 end
 function M.file_scope(path,imports)
-  append{kind='file_scope',path=path,scope={imports=imports}}
+  -- The next use appends to imports. A queued record must keep its size.
+  append{kind='file_scope',path=path,scope={imports=table.move(imports,1,#imports,1,J.array())}}
 end
 -- Longest chain of symbolic records ending at each reference. A chain beyond
 -- the formula depth limit stops the module where it is built, before Rust
 -- stores the cells of a chain it would reject (review 8, 4.5).
 local maximum_depth=N.max_formula_depth
-local function input_depth(value,visited)
-  local kind=type(value)
-  if kind=="string" then
-    return chain_depths[value] or chain_depths[value:match("^(.*):%a+$") or ""] or 0
-  end
-  if kind~="table" or visited[value] then return 0 end
-  visited[value]=true
-  local deepest=0
-  for key,child in pairs(value) do
-    if key~="location" and key~="scope" then
-      local depth=input_depth(child,visited)
-      if depth>deepest then deepest=depth end
-    end
-  end
-  return deepest
-end
 local function chain(fields)
-  local depth=input_depth(fields,{})+1
+  local bytes,deepest=measure(fields,{},fields.location,true)
+  sizes[fields]=bytes
+  local depth=deepest+1
   if maximum_depth and depth>maximum_depth then
     local where=fields.location or location()
     error(where.path..":"..where.line..": formula nesting depth exceeds "..maximum_depth,0)
@@ -345,7 +394,14 @@ end
 function M.text(value)
   if type(value)=='string' and utf8.len(value,1,-1,false) then return value end
 end
-argument=function(value,active,depth)
+-- A partial sum of measure: charge structural headers at each edge and
+-- validated string payloads before copying keys. The full record also
+-- counts SDK field names, key prefixes, references and scalar contents.
+local function charge(state,bytes)
+  state.bytes=state.bytes+bytes
+  if state.bytes>frame_bytes then exceeded() end
+end
+argument=function(value,state,depth)
   local D=require('typeql.dimensions.core')
   value=D.qualified_receiver(value) or value
   if D.sets.is(value) then return {reference=D.stored_owner(value) and M.reference(value),dimension=M.reference(value,'type')} end
@@ -353,33 +409,60 @@ argument=function(value,active,depth)
     return {reference=M.reference(value)}
   end
   if D.is_value(value) then
-    local state=D.fact_state(value)
-    local scalar=state.unit and {value=J.null,unit=true} or argument(state.value,active,depth)
-    scalar.dtype=not state.unit and M.reference(state.type,'type') or nil
+    local fact=D.fact_state(value)
+    local scalar=fact.unit and {value=J.null,unit=true} or argument(fact.value,state,depth)
+    -- A restored fact can wrap a table shared with an untyped argument.
+    -- Annotate only this use, keeping the entries immutable and shared.
+    if scalar.kind=='table' then scalar={kind='table',entries=scalar.entries} end
+    scalar.dtype=not fact.unit and M.reference(fact.type,'type') or nil
     return scalar
   end
+  if state then charge(state,header) end
   if value==nil or rawequal(value,J.null) then return {value=J.null} end
   local kind=type(value)
   if M.text(value) or kind=='number' or kind=='boolean' then
+    if kind=='string' then
+      if state then charge(state,#value) elseif #value>frame_bytes then exceeded() end
+    end
     return {value=N.scalar(value)}
   end
   if require('typeql.util').is_plain(value) then
-    active=active or {}
+    if not state then state=snapshot();charge(state,header) end
     depth=depth or 0
     -- Each nested argument consumes two transport levels. Leave room for the packet.
-    if active[value] or depth==60 then return {kind='unsupported'} end
-    active[value]=true
+    if state.active[value] then state.cycles=state.cycles+1;return {kind='unsupported'} end
+    if depth==60 then return {kind='unsupported'} end
+    -- util.is_plain also accepts a protected registry name that user
+    -- code can imitate. Its __pairs can mutate any earlier snapshot.
+    if getmetatable(value)=='TypeQL registry' then state.dynamic=true end
+    local level=state[depth]
+    if not level then level={};state[depth]=level end
+    local cached=not state.dynamic and level[value]
+    if cached then
+      charge(state,cached.bytes)
+      return cached.syntax
+    end
+    local bytes,cycles=state.bytes,state.cycles
+    charge(state,4*header) -- kind, "table", entries and the entries object
+    state.active[value]=true
     local entries=J.object()
     local other=0
     for name,child in pairs(value) do
+      charge(state,header)
       local key
-      if M.text(name) then key='s:'..name
+      if M.text(name) then charge(state,#name);key='s:'..name
       elseif math.type(name)=='integer' and name>0 then key='n:'..name
       else other=other+1;key='x:'..other end
-      entries[key]=argument(child,active,depth+1)
+      entries[key]=argument(child,state,depth+1)
     end
-    active[value]=nil
-    return {kind='table',entries=entries}
+    state.active[value]=nil
+    local syntax={kind='table',entries=entries}
+    -- A cycle cut depends on the active path. Never reuse that answer
+    -- from a different root. Depth also affects the transport shape.
+    if not state.dynamic and cycles==state.cycles then
+      level[value]={bytes=state.bytes-bytes,syntax=syntax}
+    end
+    return syntax
   end
   return {kind='unsupported'}
 end
@@ -502,10 +585,13 @@ function M.with_inverse(value,site,dimension,inverse,extra)
   end
   return node('call',{callee=M.reference(value),method='with_inverse',arguments=J.array{argument(body)},location=site.location})
 end
+local function arguments(args)
+  local values,state=J.array(),snapshot()
+  for i=1,args.n do values[i]=argument(args[i],state) end
+  return values
+end
 function M.tuple(...)
-  local args=table.pack(...)
-  local values=J.array()
-  for i=1,args.n do values[i]=argument(args[i]) end
+  local values=arguments(table.pack(...))
   return node('sdk',{name='tuple',values=values,scope=file_scope_context()})
 end
 -- Send deferred multiplications as syntax groups in child-first order.
@@ -546,7 +632,7 @@ function M.positional_product(...)
     return node('sdk',{name='positional_product',groups=J.array{J.array()}},'Result')
   end
   local where=location()
-  local operands={}
+  local operands,inputs={},snapshot()
   for i=1,args.n do
     local arg=args[i]
     local product=products[arg]
@@ -554,7 +640,7 @@ function M.positional_product(...)
       product.consumed=true
       operands[i]=product
     else
-      operands[i]=argument(arg)
+      operands[i]=argument(arg,inputs)
     end
   end
   local ref=token()
@@ -586,6 +672,7 @@ function M.image(value,site,dimension,...)
 end
 function M.witness(value)
   local syntax=argument(value)
+  measure(syntax,{})
   local form=N.witness_form(syntax)
   if form=='unit' then return require('typeql.dimensions.core').unit end
   if form=='null' then return nil end
@@ -657,14 +744,12 @@ function M.call(value,...)
       return require('typeql.dimensions.core').invoke_method(member.receiver,member.record,table.pack(table.unpack(args,2,args.n)))
     end
   end
-  local arguments=J.array()
-  for i=1,args.n do arguments[i]=argument(args[i]) end
-  return node('call',{callee=M.reference(value),arguments=arguments})
+  local inputs=arguments(args)
+  return node('call',{callee=M.reference(value),arguments=inputs})
 end
 function M.builtin(value,site,values,dimension)
-  local arguments=J.array()
-  for i=1,values.n do arguments[i]=argument(values[i]) end
-  return node('call',{callee=M.reference(value),method=site.name,arguments=arguments,
+  local inputs=arguments(values)
+  return node('call',{callee=M.reference(value),method=site.name,arguments=inputs,
     location=site.location},dimension and 'Result')
 end
 return M
