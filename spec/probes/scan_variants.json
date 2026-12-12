@@ -1,0 +1,6 @@
+{
+  "direct": {"status":"ok","oracle":"manual","tables":"scan_variants","columns":[{"name":"id","type":"Integer","nullable":false},{"name":"score","type":"Integer","nullable":false}],"rows":[[1,10],[3,30]],"metrics":{"reads":{"\"fixture\".\"OBS\"":1},"joins":0,"grouping_sets":0}},
+  "inverse": {"status":"ok","oracle":"manual","tables":"scan_variants","columns":[{"name":"id","type":"Integer","nullable":false},{"name":"score","type":"Integer","nullable":true}],"rows":[[1,10],[2,null],[3,30]],"metrics":{"reads":{"\"fixture\".\"OBS\"":1},"joins":1,"grouping_sets":0}},
+  "groups": {"status":"ok","oracle":"manual","tables":"scan_variants","columns":[{"name":"score","type":"Integer","nullable":false}],"rows":[[10],[30]],"metrics":{"reads":{"\"fixture\".\"OBS\"":1},"joins":1,"grouping_sets":0}},
+  "equal": {"status":"ok","oracle":"manual","tables":"scan_variants","columns":[{"name":"id","type":"Integer","nullable":false},{"name":"score","type":"Integer","nullable":true}],"rows":[[1,null],[2,null],[3,30]],"metrics":{"reads":{"\"fixture\".\"OBS\"":1},"joins":1,"grouping_sets":0}}
+}

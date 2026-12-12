@@ -433,6 +433,123 @@ fn a_table_inverse_cannot_read_an_unused_column() {
     );
 }
 
+const ITEM_SCHEMA: &str = r#"
+local n=tq.namespace('base')
+n.Item=tq.dimension()
+local item=n.Item:with_namespace(n)
+item:declare('id',tq.Integer,{inverse=true})
+item:declare('tag',tq.Integer|nil)
+"#;
+
+fn item_table(bindings: &str) -> String {
+    format!(
+        "local n=tq.use('base')
+local db=tq.namespace('store')
+local t=n.Item:materialized_as{{database='fixture',table='ITEM'}}
+t.ID=n.Item.id
+{bindings}
+db.Item=t
+n.Item:from{{db.Item}}
+return n.Item"
+    )
+}
+
+#[test]
+fn publication_resolves_a_table_inverse_in_either_module_order() {
+    for predicate in ["rows.TAG:is()", "rows.TAG:is_not():not_()"] {
+        let table = item_table(&format!(
+            "t.TAG=n.Item.tag\nt:with_inverse(function(rows) return rows:filter({predicate}) end)"
+        ));
+        for schema in ["a.lua", "z.lua"] {
+            let model = Model::new(&[(schema, ITEM_SCHEMA), ("demo/model.lua", &table)]);
+            assert_errors(&model.check(), &[]);
+            let fixture = json!({
+                "tables": [{"database":"fixture","name":"ITEM",
+                    "fields":[{"name":"ID","kind":"integer"},{"name":"TAG","kind":"integer"}],
+                    "rows":[{"ID":1,"TAG":null},{"ID":2,"TAG":3}]}],
+                "queries": [{"name":predicate,"sql":compile(&model),"parameters":[],
+                    "expected":[{"id":1,"tag":null}]}]
+            });
+            assert_eq!(sql_execution::check(&fixture, false), 1);
+        }
+    }
+}
+
+#[test]
+fn publication_follows_inverse_input_failure_and_repair_without_replaying_the_table() {
+    let table = item_table(
+        "t.TAG=n.Item.tag\nt:with_inverse(function(rows) return rows:filter(rows.TAG:is()) end)",
+    );
+    let model = Model::new(&[("z.lua", ITEM_SCHEMA), ("demo/model.lua", &table)]);
+    assert_errors(&model.check(), &[]);
+    let initial = compile(&model);
+    let broken = model.save("z.lua", &ITEM_SCHEMA.replace("'tag'", "'other'"));
+    assert_errors(&broken, &["no metric tag"]);
+    let failed = model.command(&["sql", "demo/model.lua"]);
+    assert!(!failed.status.success() && failed.stdout.is_empty(), "{failed:?}");
+    assert_errors(&model.save("z.lua", ITEM_SCHEMA), &[]);
+    assert_eq!(compile(&model), initial);
+    assert_eq!(module_executions(&model.0, "demo.model"), 1);
+}
+
+#[test]
+fn publication_resolves_a_full_binding_before_its_schema() {
+    let table = item_table("local row=t:row{TAG=tq.Integer|nil}\nt[row.TAG]=n.Item.tag");
+    let model = Model::new(&[("z.lua", ITEM_SCHEMA), ("demo/model.lua", &table)]);
+    assert_errors(&model.check(), &[]);
+    assert!(compile(&model).contains("\"TAG\""));
+}
+
+#[test]
+fn publication_reports_only_the_broken_column_at_its_use() {
+    for (bindings, cause) in [
+        (
+            "t.TAG=n.Item.tag\nt:with_inverse(function(rows) return rows:filter(rows.WRONG:is()) end)",
+            "rows.WRONG: у таблицы нет колонки WRONG",
+        ),
+        (
+            "local row=t:row{TAG=tq.Integer|nil}\nt[row.UNKNOWN]=n.Item.tag",
+            "row.UNKNOWN: колонка не объявлена в t:row",
+        ),
+    ] {
+        let table = item_table(bindings);
+        let model = Model::new(&[("z.lua", ITEM_SCHEMA), ("demo/model.lua", &table)]);
+        let report = model.rebuild();
+        assert_errors(&report, &[cause]);
+        let error = &report["errors"][0];
+        assert_eq!(error["line"], 6);
+        assert!(error["path"].as_str().unwrap().ends_with("model.lua"));
+    }
+}
+
+#[test]
+fn publication_preserves_unused_across_factory_calls() {
+    let helper = r#"
+local n=tq.namespace('base')
+local db=tq.namespace('store')
+tq.namespace('helpers').create=function(marker)
+  assert(rawequal(tq.unused,marker))
+  local t=n.Item:materialized_as{database='fixture',table='ITEM'}
+  local item=n.Item:with_namespace(n)
+  t.ID=item.id
+  t.TAG=item.tag
+  t.EXTRA=tq.unused
+  t.SPARE=marker
+  db.Item=t
+  item:from{db.Item}
+end
+"#;
+    let caller = "local n=tq.use('base')\ntq.namespace('helpers').create(tq.unused)\nreturn n.Item";
+    let model = Model::new(&[
+        ("factory.lua", helper),
+        ("demo/model.lua", caller),
+        ("z.lua", ITEM_SCHEMA),
+    ]);
+    assert_errors(&model.check(), &[]);
+    let sql = compile(&model);
+    assert!(!sql.contains("EXTRA") && !sql.contains("SPARE"), "{sql}");
+}
+
 /// The cells of the logical names `prefix::*` the module declares.
 fn logical_cells(report: &Value, prefix: &str) -> Value {
     let cells = report["cells"]["demo.model"]

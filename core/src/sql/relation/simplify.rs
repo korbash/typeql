@@ -249,7 +249,7 @@ impl Simplifier {
             for clause in &mut select.clauses {
                 match clause {
                     Clause::Where(parts) => {
-                        self.trust = !physical;
+                        self.trust = !physical && !select.scan_filter;
                         let terms = parts
                             .iter()
                             .map(|part| self.simplify(part, Reader::Truth))

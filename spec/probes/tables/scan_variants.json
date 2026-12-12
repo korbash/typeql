@@ -1,0 +1,37 @@
+[
+  {
+    "database": "fixture",
+    "name": "OBS",
+    "fields": [
+      {
+        "name": "ID",
+        "kind": "integer"
+      },
+      {
+        "name": "FLAG",
+        "kind": "integer"
+      },
+      {
+        "name": "SCORE",
+        "kind": "integer"
+      }
+    ],
+    "rows": [
+      {
+        "ID": 1,
+        "FLAG": 0,
+        "SCORE": 10
+      },
+      {
+        "ID": 2,
+        "FLAG": null,
+        "SCORE": 20
+      },
+      {
+        "ID": 3,
+        "FLAG": 1,
+        "SCORE": 30
+      }
+    ]
+  }
+]

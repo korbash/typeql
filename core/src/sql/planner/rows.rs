@@ -1677,6 +1677,7 @@ impl Reads {
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
                         if !residual.is_empty() {
+                            select.scan_filter = true;
                             select.clauses.push(Clause::Where(residual));
                         }
                         select.query()

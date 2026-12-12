@@ -1281,6 +1281,8 @@ pub(super) struct Select {
     pub(super) inline: bool,
     /// The common row input of independently planned consumers.
     pub(super) shared_rows: bool,
+    /// The WHERE still qualifies physical rows, even through a shared scan CTE.
+    pub(super) scan_filter: bool,
 }
 
 impl Select {
@@ -1293,6 +1295,7 @@ impl Select {
             distinct: false,
             inline: false,
             shared_rows: false,
+            scan_filter: false,
         }
     }
 

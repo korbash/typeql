@@ -1,4 +1,8 @@
 {
+  "scan_variants/direct": ["scan_variants.lua"],
+  "scan_variants/inverse": ["scan_variants.lua"],
+  "scan_variants/groups": ["scan_variants.lua"],
+  "scan_variants/equal": ["scan_variants.lua"],
   "materializations/t_p_cube_untouched": ["cube.lua"],
   "product_display/correlated": ["product_display.lua"],
   "product_display/flat_id": ["display_id.lua"],

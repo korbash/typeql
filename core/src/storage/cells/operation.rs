@@ -95,7 +95,8 @@ pub(crate) enum Operation {
     ImplementationRead(String),
     /// A published table (reverse-sources.md «Таблица»): the object of its
     /// `(namespace, name)` key. Its inputs are the composition of the column
-    /// formulas and the stored dimension; `binding` is the key of its
+    /// formulas, the stored dimension, the row types, the slot expressions,
+    /// then each explicit row condition. `binding` is the key of its
     /// physical contract, `table` names a table, or is `None` for a finite
     /// catalog. `key` is the trusted explicit row key, by column names.
     ImplementationRepresentation {

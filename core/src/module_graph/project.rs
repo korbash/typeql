@@ -500,10 +500,7 @@ impl Graph {
             }
             // A table is an object of its own kind next to dimensions
             // (reverse-sources.md «Таблица»).
-            // A failed column is forwarded: its own diagnostic is the cause.
-            let cell = self
-                .publish_table(&namespace, name, table, location)?
-                .unwrap_or_else(|failed| failed);
+            let cell = self.publish_table(&namespace, name, table, location)?;
             return crate::context::with(|c| {
                 c.store.cell_put_name(
                     &key,

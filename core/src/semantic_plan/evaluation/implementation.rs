@@ -35,6 +35,14 @@ impl Evaluator {
             table, key, catalog_rows, unused, optional, ..
         } = &formula.operation
         {
+            // The trailing inputs are the explicit row conditions. Their
+            // errors belong to the condition, including while its names
+            // are still being resolved. Recovery checks the rule itself.
+            for index in 4..formula.inputs.len() {
+                if let Value::Error(cause) = input(index, fetch)?.1.value {
+                    return Err(cause.into());
+                }
+            }
             let (_, selection) = input(0, fetch)?;
             let Value::Composition { members, .. } = &selection.value else {
                 return match selection.value {
@@ -140,8 +148,11 @@ impl Evaluator {
             let mut checked = std::collections::HashSet::new();
             for (label, expression) in &slots {
                 let result = &types[label];
-                row_expression(expression, &domain_cell, stored, &row, unused, &mut checked, fetch)?;
                 let (expression_formula, value) = fetch.read(expression)?;
+                if let Value::Error(cause) = value.value {
+                    return Err(cause.into());
+                }
+                row_expression(expression, &domain_cell, stored, &row, unused, &mut checked, fetch)?;
                 let untyped = matches!(expression_formula.operation, Operation::RowColumn(_)) && expression_formula.inputs.len() == 1;
                 // A column the short form names without `t:row` holds the
                 // formula's value; in an optional table it may be NULL too.
@@ -158,7 +169,6 @@ impl Evaluator {
                     (true, _, _) => result.union(self.builtins.require("Null")?)?,
                     (_, _, StaticType::Metric(dtype)) => dtype.result,
                     (_, _, StaticType::Literal(dtype)) => dtype,
-                    (_, Value::Error(cause), _) => return Err(cause.into()),
                     _ => return Err("t[выражение]: выражение должно быть скалярным значением над row".into()),
                 };
                 if !computed.subtype(result)? {

@@ -83,16 +83,16 @@ impl Graph {
 
     /// `ns.NAME = t` (reverse-sources.md «Таблица»): the table object with
     /// all of its columns. Any failed column rejects the whole declaration.
-    /// Returns the table cell, the object of `(namespace, name)`, or the
-    /// failed cell of a column whose own diagnostic already reports the
-    /// cause (semantics §5.3): the table forwards it without a second one.
+    /// Publish the table cell even when an input currently has an error.
+    /// A later declaration in the same wave can repair the input without
+    /// re-executing the module that created the table.
     pub(super) fn publish_table(
         &mut self,
         namespace: &str,
         name: &str,
         table: TableDeclaration,
         location: &DeclarationLocation,
-    ) -> Result<std::result::Result<CellId, CellId>> {
+    ) -> Result<CellId> {
         if let Some(previous) = &table.published {
             return Err(format!(
                 "таблица уже опубликована как {previous}; локальную таблицу публикуют один раз"
@@ -189,10 +189,6 @@ impl Graph {
                 }
                 (None, Some(expression)) => {
                     let expression = self.scalar_argument(expression)?;
-                    // A failed expression reports its own cause.
-                    if self.error_message(&expression)?.is_some() {
-                        return Ok(Err(expression));
-                    }
                     (crate::storage::bindings::row_slot_label(&expression, &cell), expression)
                 }
                 (None, None) => return Err(CoreError::Internal("table binding has no column".into())),
@@ -232,6 +228,18 @@ impl Graph {
         })?;
         let origin = crate::context::with(|c| c.store.name_owner(Some(location)))?;
         let key = table_key(namespace, name)?;
+        let row_inverse = table
+            .row_inverse
+            .iter()
+            .map(|argument| self.scalar_argument(argument))
+            .collect::<Result<Vec<_>>>()?;
+        let mut inputs = vec![
+            CellInput::Cell(selection),
+            CellInput::Cell(domain),
+            CellInput::Cell(row),
+            CellInput::Cell(slots),
+        ];
+        inputs.extend(row_inverse.iter().copied().map(CellInput::Cell));
         let root = complete(CellFormula {
             operation: Operation::ImplementationRepresentation {
                 binding: key.clone(),
@@ -244,25 +252,12 @@ impl Graph {
                 unused: unused.clone(),
                 optional,
             },
-            inputs: vec![
-                CellInput::Cell(selection),
-                CellInput::Cell(domain),
-                CellInput::Cell(row),
-                CellInput::Cell(slots),
-            ],
+            inputs,
         })?;
         // A failed table is still published, so warm and cold builds agree and
         // a repair upstream reaches it. Its own error is reported at the
         // publication; one inherited from a column at that column only.
         let (_, scope) = self.file_scope_value_for(&table.scope, Some(&location.path))?;
-        let mut row_inverse = Vec::new();
-        for argument in &table.row_inverse {
-            let cell = self.scalar_argument(argument)?;
-            if self.error_message(&cell)?.is_some() {
-                return Ok(Err(cell));
-            }
-            row_inverse.push(cell);
-        }
         let contract = crate::context::with(|c| {
             Ok::<_, CoreError>(Representation {
                 domain: c
@@ -315,7 +310,7 @@ impl Graph {
             origin,
             Some(location.clone()),
         )?;
-        Ok(Ok(root))
+        Ok(root)
     }
 
     /// `D:from { tables }`: every promised property of `D` must be
