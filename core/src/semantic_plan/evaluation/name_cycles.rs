@@ -17,7 +17,7 @@ enum Node {
 struct Search {
     run: u64,
     entered: Vec<Node>,
-    stack: Vec<Node>,
+    stack: Vec<usize>,
     edges: BTreeMap<Node, Arc<[Node]>>,
     components: Vec<BTreeSet<Node>>,
 }
@@ -62,7 +62,6 @@ impl Visits {
 struct Mark {
     run: u64,
     index: usize,
-    low: usize,
     active: bool,
     dynamic: bool,
     /// Acyclic at the given name generation, or independent of names.
@@ -275,83 +274,47 @@ impl Evaluator {
         name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
         fetch: &mut dyn crate::storage::ReadCells,
     ) -> Result<Option<SelectionCondition>> {
-        fn visit<F>(
+        // Tarjan's active component stack outlives individual DFS frames.
+        // Store both on the heap: an alias path can span the whole model.
+        struct Frame {
+            index: usize,
+            neighbors: Arc<[Node]>,
+            next: usize,
+            low: usize,
+            dynamic: bool,
+        }
+
+        fn enter(
             evaluator: &mut Evaluator,
             node: Node,
-            name: &mut F,
+            name: &mut impl FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
             fetch: &mut dyn crate::storage::ReadCells,
             search: &mut Search,
             epoch: Option<u64>,
-        ) -> Result<()>
-        where
-            F: FnMut(&CellNameKey) -> Result<Vec<NameBinding>>,
-        {
-            let (neighbors, mut dynamic) = evaluator.cycle_neighbors(&node, name, fetch, epoch)?;
+        ) -> Result<Frame> {
+            let (neighbors, dynamic) = evaluator.cycle_neighbors(&node, name, fetch, epoch)?;
             let index = search.entered.len();
-            search.entered.push(node.clone());
             evaluator.cycle_visits.marks.insert(
                 node.clone(),
                 Mark {
                     run: search.run,
                     index,
-                    low: index,
                     active: true,
                     dynamic,
                     settled: None,
                 },
             );
-            search.stack.push(node.clone());
-            let self_loop = neighbors.contains(&node);
-            let mut low = index;
-            for next in neighbors.iter() {
-                if let Some(named) = evaluator.cycle_visits.settled(next, epoch) {
-                    dynamic |= named;
-                    continue;
-                }
-                match evaluator
-                    .cycle_visits
-                    .marks
-                    .get(next)
-                    .filter(|mark| mark.run == search.run)
-                {
-                    Some(mark) if mark.active => low = low.min(mark.index),
-                    Some(_) => {}
-                    None => {
-                        visit(evaluator, next.clone(), name, fetch, search, epoch)?;
-                        low = low.min(evaluator.cycle_visits.marks[next].low);
-                    }
-                }
-                dynamic |= evaluator.cycle_visits.marks[next].dynamic;
-            }
-            search.edges.insert(node.clone(), neighbors);
-            let mark = evaluator.cycle_visits.marks.get_mut(&node).unwrap();
-            mark.low = low;
-            mark.dynamic = dynamic;
-            if low == index {
-                if !self_loop && search.stack.last() == Some(&node) {
-                    search.stack.pop();
-                    evaluator.cycle_visits.marks.get_mut(&node).unwrap().active = false;
-                    return Ok(());
-                }
-                let mut component = BTreeSet::new();
-                loop {
-                    let entry = search.stack.pop().ok_or("missing active name-cycle node")?;
-                    evaluator.cycle_visits.marks.get_mut(&entry).unwrap().active = false;
-                    let end = entry == node;
-                    component.insert(entry);
-                    if end {
-                        break;
-                    }
-                }
-                if component
-                    .iter()
-                    .any(|node| matches!(node, Node::Metric { .. }))
-                {
-                    search.components.push(component);
-                }
-            }
-            Ok(())
+            search.entered.push(node);
+            search.stack.push(index);
+            Ok(Frame {
+                index,
+                neighbors,
+                next: 0,
+                low: index,
+                dynamic,
+            })
         }
+
         fn path(
             start: &Node,
             end: &Node,
@@ -402,6 +365,7 @@ impl Evaluator {
             best.push(best[0].clone());
             best
         }
+        crate::interrupt::charge(0)?;
         let mut roots = BTreeSet::new();
         for (key, cell) in selected {
             if let Some(node) = self.cycle_metric(key, cell, fetch)? {
@@ -416,14 +380,74 @@ impl Evaluator {
             run: self.cycle_visits.run,
             ..Default::default()
         };
+        let mut frames = Vec::new();
         for root in roots {
             let visited = self
                 .cycle_visits
                 .marks
                 .get(&root)
                 .is_some_and(|mark| mark.run == search.run);
-            if !visited && self.cycle_visits.settled(&root, epoch).is_none() {
-                visit(self, root, name, fetch, &mut search, epoch)?;
+            if visited || self.cycle_visits.settled(&root, epoch).is_some() {
+                continue;
+            }
+            frames.push(enter(self, root, name, fetch, &mut search, epoch)?);
+            while let Some(frame) = frames.last_mut() {
+                if let Some(next) = frame.neighbors.get(frame.next) {
+                    frame.next += 1;
+                    crate::interrupt::charge(0)?;
+                    if let Some(named) = self.cycle_visits.settled(next, epoch) {
+                        frame.dynamic |= named;
+                    } else if let Some(mark) = self
+                        .cycle_visits
+                        .marks
+                        .get(next)
+                        .filter(|mark| mark.run == search.run)
+                    {
+                        if mark.active {
+                            frame.low = frame.low.min(mark.index);
+                        }
+                        frame.dynamic |= mark.dynamic;
+                    } else {
+                        let child = enter(self, next.clone(), name, fetch, &mut search, epoch)?;
+                        frames.push(child);
+                    }
+                    continue;
+                }
+
+                let frame = frames.pop().expect("current name-cycle frame");
+                let node = &search.entered[frame.index];
+                self.cycle_visits.marks.get_mut(node).unwrap().dynamic = frame.dynamic;
+                let self_loop = frame.neighbors.contains(node);
+                search.edges.insert(node.clone(), frame.neighbors);
+                // Only a tree edge propagates the child's low-link on return.
+                if let Some(parent) = frames.last_mut() {
+                    parent.low = parent.low.min(frame.low);
+                    parent.dynamic |= frame.dynamic;
+                }
+                if frame.low != frame.index {
+                    continue;
+                }
+                if !self_loop && search.stack.last() == Some(&frame.index) {
+                    search.stack.pop();
+                    self.cycle_visits.marks.get_mut(node).unwrap().active = false;
+                    continue;
+                }
+                let mut component = BTreeSet::new();
+                loop {
+                    let index = search.stack.pop().ok_or("missing active name-cycle node")?;
+                    let entry = &search.entered[index];
+                    self.cycle_visits.marks.get_mut(entry).unwrap().active = false;
+                    component.insert(entry.clone());
+                    if index == frame.index {
+                        break;
+                    }
+                }
+                if component
+                    .iter()
+                    .any(|node| matches!(node, Node::Metric { .. }))
+                {
+                    search.components.push(component);
+                }
             }
         }
         if search.components.is_empty() {

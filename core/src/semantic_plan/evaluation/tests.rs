@@ -1940,11 +1940,20 @@ fn name_cycle_visits_follow_new_alias_edges() {
     assert_eq!(counters.count(WorkKind::NameCycleVisits), before);
     drop(guard);
 
+    // A cold search must descend through every alias, without cached tails.
+    assert_eq!(check(&mut evaluator(), &key(64)), None);
+
     // All publications share the same CellId. Only the alias target changes.
     let verify = |warm: &mut Evaluator, cycle| {
         let current = check(warm, &key(64));
         assert_eq!(current, check(&mut evaluator(), &key(64)));
         assert_eq!(current.is_some(), cycle);
+        if let Some(condition) = current {
+            assert_eq!(
+                condition.message(),
+                "cyclic metric names: demo.alias_60 -> demo.alias_64 -> demo.alias_63 -> demo.alias_62 -> demo.alias_61 -> demo.alias_60"
+            );
+        }
         assert_eq!(check(warm, &key(0)), None);
     };
     db.cell_delete_name(&key(60)).unwrap();
@@ -1963,4 +1972,40 @@ fn name_cycle_visits_follow_new_alias_edges() {
     eprintln!("name cycle visits at 8/16/32/64 added aliases: {visits:?}");
     assert!(visits[0] > 0);
     assert!(visits.windows(2).all(|pair| pair[1] <= 3 * pair[0]), "{visits:?}");
+}
+
+#[test]
+fn cold_alias_search_handles_a_deep_path_before_a_small_cycle() {
+    use crate::storage::CellNameKey;
+    let (types, item) = setup();
+    let mut cells = Cells::new();
+    let cell = domain(&mut cells, &item);
+    let key = |n: usize| CellNameKey::object("demo", format!("alias_{n}"));
+    let depth = 1024;
+    let mut chain = BTreeMap::new();
+    for n in 1..=depth {
+        chain.insert(key(n), key(n - 1));
+    }
+    let check = |chain: &BTreeMap<CellNameKey, CellNameKey>| {
+        Evaluator::new(&types)
+            .unwrap()
+            .name_cycle_condition(
+                &[(key(depth), cell)],
+                &mut |key| {
+                    Ok(vec![NameBinding {
+                        key: key.clone(),
+                        cell,
+                        source: chain.get(key).cloned(),
+                    }])
+                },
+                &mut |id: &CellId| Ok(cells[id].clone()),
+            )
+            .unwrap()
+    };
+    assert_eq!(check(&chain), None);
+    chain.insert(key(0), key(1));
+    assert_eq!(
+        check(&chain).unwrap().message(),
+        "cyclic metric names: demo.alias_0 -> demo.alias_1 -> demo.alias_0"
+    );
 }

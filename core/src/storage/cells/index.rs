@@ -5,6 +5,7 @@ use crate::storage::bindings::PhysicalBinding;
 use im::{OrdMap, OrdSet};
 
 type Root = Option<NominalDeclKey>;
+type NameRow = (Option<Name>, Root, bool, Option<RecoverySelector>);
 type Buckets = OrdMap<Root, OrdSet<NameKey>>;
 pub(super) type RecoverySelector = (String, bool);
 
@@ -17,7 +18,8 @@ pub(crate) struct RevisionIndex {
 
 #[derive(Clone, Default)]
 pub(super) struct NameIndex {
-    rows: OrdMap<NameKey, (Option<Name>, Root, bool, Option<RecoverySelector>)>,
+    // Keep B-tree nodes small: rebalancing moves entire nodes on the stack.
+    rows: OrdMap<NameKey, Arc<NameRow>>,
     prefixes: OrdMap<Vec<u8>, Buckets>,
     members: OrdMap<NameNamespace, Buckets>,
     recoveries: OrdMap<RecoverySelector, OrdSet<NameKey>>,
@@ -25,7 +27,7 @@ pub(super) struct NameIndex {
 
 impl NameIndex {
     pub(super) fn get(&self, key: &NameKey) -> Option<&Option<Name>> {
-        self.rows.get(key).map(|(name, ..)| name)
+        self.rows.get(key).map(|row| &row.0)
     }
 
     pub(super) fn set(
@@ -38,9 +40,10 @@ impl NameIndex {
     ) {
         let previous = self.rows.insert(
             key.clone(),
-            (name, root.clone(), visible_member, recovery.clone()),
+            Arc::new((name, root.clone(), visible_member, recovery.clone())),
         );
-        if let Some((_, _, _, Some(selector))) = &previous {
+        let previous = previous.as_deref();
+        if let Some((_, _, _, Some(selector))) = previous {
             self.remove_recovery(selector, &key);
         }
         if let Some(selector) = &recovery {
@@ -50,14 +53,14 @@ impl NameIndex {
                 .insert(key.clone());
         }
         let buckets = self.prefixes.entry(key.ordered_prefix()).or_default();
-        if let Some((_, previous, _, _)) = &previous {
+        if let Some((_, previous, _, _)) = previous {
             Self::remove_from(buckets, previous, &key);
         }
         buckets.entry(root.clone()).or_default().insert(key.clone());
         if let Some(namespace) = Self::namespace(&key) {
             if let Some((_, previous, true, _)) = previous {
                 let buckets = self.members.get_mut(namespace).expect("indexed namespace");
-                Self::remove_from(buckets, &previous, &key);
+                Self::remove_from(buckets, previous, &key);
                 if buckets.is_empty() {
                     self.members.remove(namespace);
                 }
@@ -91,19 +94,19 @@ impl NameIndex {
     }
 
     pub(super) fn remove(&mut self, key: &NameKey) {
-        if let Some((_, root, visible_member, recovery)) = self.rows.remove(key) {
+        if let Some((_, root, visible_member, recovery)) = self.rows.remove(key).as_deref() {
             if let Some(selector) = recovery {
-                self.remove_recovery(&selector, key);
+                self.remove_recovery(selector, key);
             }
             let prefix = key.ordered_prefix();
             let buckets = self.prefixes.get_mut(&prefix).expect("indexed name prefix");
-            Self::remove_from(buckets, &root, key);
+            Self::remove_from(buckets, root, key);
             if buckets.is_empty() {
                 self.prefixes.remove(&prefix);
             }
-            if let Some(namespace) = Self::namespace(key).filter(|_| visible_member) {
+            if let Some(namespace) = Self::namespace(key).filter(|_| *visible_member) {
                 let buckets = self.members.get_mut(namespace).expect("indexed namespace");
-                Self::remove_from(buckets, &root, key);
+                Self::remove_from(buckets, root, key);
                 if buckets.is_empty() {
                     self.members.remove(namespace);
                 }
@@ -129,7 +132,7 @@ impl NameIndex {
     pub(super) fn failed_recovery(&self, key: &NameKey) -> bool {
         self.rows
             .get(key)
-            .is_some_and(|(_, _, _, recovery)| matches!(recovery, Some((_, true))))
+            .is_some_and(|row| matches!(&row.3, Some((_, true))))
     }
 
     pub(super) fn buckets(&self, prefix: &[u8]) -> Option<&Buckets> {
