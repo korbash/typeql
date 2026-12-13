@@ -23,6 +23,8 @@ and [release check](docs/materialization-refresh-guide.md#проверка-и-о
 See the [refresh contract](docs/materialization-refresh.md),
 [worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
+The [fact contract proposal](docs/fact-contracts.md) describes per-fact versions,
+first ingestion time and conditional base properties.
 
 ## Structure
 

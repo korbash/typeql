@@ -20,6 +20,10 @@ force_reason=instruction)`. The reason and caller are persisted with the ticket.
 FIFO order, fresh-main integration, conflict detection and lease protection still
 apply. A routine merge request or a failed test does not itself authorize force.
 
+For documentation-only changes the user has given a [standing instruction](../AGENTS.md#before-editing-and-through-completion).
+Inspect the saved diff, then submit through the same queue with that instruction
+as `force_reason`. Mixed changes still use the normal gate by default.
+
 `make check` runs the entire SQL probe corpus and adds the isolated cold-start
 and ignored release scaling checks. Run it before installing the SDK.
 The first build includes dependency optimization and Angular preparation.

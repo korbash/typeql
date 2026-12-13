@@ -1041,6 +1041,10 @@ shop.BuyerDays = Days
 
 ### 7.2. Объявления и публикация
 
+Возможное расширение `:declare` с параметром `when` описано отдельно в
+[проекте контракта фактов](fact-contracts.md). Примеры проекта относятся
+к будущему API.
+
 ```lua
 local core = tq.use("core")
 local User = core.User
