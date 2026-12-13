@@ -98,8 +98,12 @@ features = ["std", "visitor"]
 optional = true
 
 [dev-dependencies]
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "functions"] }
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "functions", "fallible_uint"] }
 sqlparser = { version = "0.63.0", default-features = false, features = ["std", "visitor"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
+
+[[example]]
+name = "refresh_sqlite"
+test = true
