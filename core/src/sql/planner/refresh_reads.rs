@@ -4,7 +4,7 @@ use super::{layout, Attempt, DisplayFormulas, Failure, Planner};
 use crate::{
     semantic_plan::{values::StaticType, Type},
     sql::{
-        relation::{self, From, Query, RelationRef, Select},
+        relation::{self, Dialect, From, Query, RelationRef, Select},
         scalar, PhysicalType, Result, Sql,
     },
     storage::{
@@ -27,6 +27,9 @@ type Ctes = Vec<(String, Query)>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RefreshReads {
     pub target: String,
+    /// Discovery and both pinned projections must make the same choice
+    /// about ordering observations within numeric aggregates.
+    pub(crate) dialect: Dialect,
     /// Once the executor supplies snapshots, only these inputs are
     /// available, even for a narrower projection of a single slot.
     pub(in crate::sql) pins: BTreeMap<String, RelationRef>,
@@ -47,9 +50,10 @@ pub(in crate::sql) struct Candidates {
 }
 
 impl RefreshReads {
-    pub(crate) fn new(target: String) -> Self {
+    pub(crate) fn new(target: String, dialect: Dialect) -> Self {
         Self {
             target,
+            dialect,
             ..Default::default()
         }
     }
@@ -72,6 +76,7 @@ impl RefreshReads {
 /// implementation reached through it. Uppercase matches ReadConstraint's
 /// conservative case-insensitive exclusion across component splits.
 pub(super) struct Independent {
+    pub(super) dialect: Dialect,
     denied: BTreeSet<String>,
     available: BTreeSet<String>,
     bound: bool,
@@ -112,6 +117,7 @@ impl Independent {
             denied.insert(scan);
         }
         Ok(Self {
+            dialect: reads.dialect,
             denied,
             available: reads.pins.keys().cloned().collect(),
             bound: reads.bound_catalogs.is_some() || !reads.pins.is_empty(),
@@ -197,8 +203,8 @@ pub(crate) fn sources(
 }
 
 pub(crate) struct SourceDemand {
-    /// The chosen computation may pick a representative of numerically equal
-    /// observations with different native SQLite storage classes.
+    /// The chosen computation depends on SQLite's input order through
+    /// numeric representatives or a reduction without a proven order.
     pub numeric_choices: BTreeSet<String>,
     pub scans: BTreeMap<String, Option<BTreeSet<String>>>,
     pub catalogs: BTreeSet<String>,
@@ -245,8 +251,8 @@ pub(crate) fn source_columns(
 }
 
 /// Follow the actual projection in CTE dependency order. A stored numeric
-/// value has a journal. Only choosing between equal values while computing
-/// a group or extremum can change its class without a changed observation.
+/// value has a journal. Choosing between equal values or accumulating a
+/// sum without a stable order can change a result despite an empty delta.
 fn inspect_select(
     select: &Select,
     used: &mut BTreeMap<String, Option<BTreeSet<String>>>,
@@ -346,9 +352,10 @@ fn numeric_choices(
     use relation::{Call, Clause, Expression, JoinClause, NativeOp};
     let reads_choice = |value: &Sql| {
         value.contains(|node| match node {
-            Expression::Native(NativeOp::Call(Call::Min | Call::Max), args) => {
-                args.len() == 1 && args[0].physical().has_numeric_classes()
-            }
+            Expression::Native(
+                NativeOp::Call(Call::Min | Call::Max | Call::Sum | Call::Avg),
+                args,
+            ) => args.len() == 1 && args[0].physical().has_numeric_classes(),
             Expression::Column(col) => inputs
                 .get(col.relation.as_str())
                 .is_some_and(|fields| fields.contains(&col.name)),

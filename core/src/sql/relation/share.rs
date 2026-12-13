@@ -573,6 +573,7 @@ fn aggregate(value: &Sql) -> bool {
         Expression::GroupAggregate(_)
             | Expression::Native(
                 NativeOp::DistinctCount
+                    | NativeOp::OrderedAggregate(_)
                     | NativeOp::Call(
                         Call::Count
                             | Call::Sum

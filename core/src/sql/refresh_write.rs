@@ -67,8 +67,8 @@ pub(crate) fn build(
         let sensitive =
             |name: &String| dialect == Dialect::Sqlite && context.numeric_choices.contains(name);
         let project = |slots: &[Column], candidates: Option<&Candidates>, ctes: &mut Ctes| {
-            // Filtering the observations before MIN/MAX can change the
-            // winning representative. These scopes already cover all rows.
+            // Filtering observations can change their order and the result
+            // of a sensitive aggregate. These scopes already cover all rows.
             let candidates = candidates.filter(|_| !slots.iter().any(|slot| sensitive(&slot.0)));
             refresh_reads::project(store, temporary, root, slots, context.new, candidates, ctes)
         };
@@ -199,7 +199,7 @@ pub(crate) fn build(
                     current_keys(&mut ctes)?
                 } else if sensitive(name) {
                     jobs.diagnostics.push(format!(
-                        "{name}: SQLite may select a different numeric representative after input reordering. Compare this slot on the complete domain."
+                        "SQLite input order can change the numeric result of {name}. Compare this slot on the complete domain."
                     ));
                     union
                         .clone()

@@ -367,6 +367,14 @@ impl NativeOp {
             Self::Call(Call::Contains) if d == Dialect::Sqlite => {
                 write!(out, "(INSTR({}, {}) > 0)", first(), d.show(&args[1]))
             }
+            Self::OrderedAggregate(function) => {
+                write!(out, "{}({}", function_name(function), first())?;
+                if d == Dialect::Sqlite {
+                    out.write_str(" ORDER BY ")?;
+                    print_list(d, out, &args[1..], ", ")?;
+                }
+                out.write_str(")")
+            }
             Self::Call(function) => {
                 write!(out, "{}(", function_name(function))?;
                 print_list(d, out, args, ", ")?;
@@ -824,6 +832,13 @@ fn validate_sqlite(value: &Sql) -> Result<()> {
         // Do not admit a function solely by spelling. SQLite folds case
         // only for ASCII, stops LENGTH and SUBSTR at NUL, and treats a
         // negative ROUND scale as zero. Each can change a grouping key.
+        Expression::Native(NativeOp::OrderedAggregate(call), args)
+            if !matches!(call, Call::Sum | Call::Avg) || args.len() < 2 =>
+        {
+            Err(unsupported(
+                "ordered aggregate without a numeric reduction and order key",
+            ))
+        }
         Expression::Native(NativeOp::Call(call), _) => match call {
             Call::Abs
             | Call::Avg
@@ -1112,6 +1127,56 @@ mod dialect_tests {
             ],
             "{sql}"
         );
+    }
+
+    #[test]
+    fn sqlite_reductions_use_every_role_of_the_observation_key() {
+        let db = sqlite();
+        db.execute_batch(
+            "CREATE TABLE deals(a INTEGER, b INTEGER, x REAL);
+             INSERT INTO deals VALUES (1,1,1e34),(1,2,1e17),(2,1,-1e17),
+                                      (2,2,-1e34),(1,3,1.0),(NULL,1,NULL);",
+        )
+        .unwrap();
+        let key = Sql::product([col("d", "a"), col("d", "b")]);
+        let order = Sql::value(ValueOp::Order { nulls_last: true }, [key]);
+        let x = Sql::column("d", "x", PhysicalType::Decimal, true);
+        let mut select = Select::new(vec![
+            Sql::native(
+                NativeOp::OrderedAggregate(Call::Sum),
+                [x.clone(), order.clone()],
+            )
+            .group_aggregate()
+            .aliased("total"),
+            Sql::native(NativeOp::OrderedAggregate(Call::Avg), [x.clone(), order])
+                .group_aggregate()
+                .aliased("mean"),
+            Sql::call(Call::Count, [x]).group_aggregate().aliased("n"),
+        ]);
+        select.from = Some(From::aliased(RelationRef::Table("main.deals".into()), "d"));
+        let query = select.query();
+        let sql = print_for(&[], &query, Dialect::Sqlite).unwrap();
+        assert_eq!(sql.matches(" ORDER BY ").count(), 2, "{sql}");
+        assert_eq!(sql.matches(" ASC NULLS LAST").count(), 4, "{sql}");
+        let row: (f64, f64, i64) = db
+            .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        let expected = db
+            .query_row(
+                "SELECT SUM(x ORDER BY a,b),AVG(x ORDER BY a,b),COUNT(x) FROM deals",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, f64>(0)?,
+                        r.get::<_, f64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row, expected, "{sql}");
+        let sql = print_for(&[], &query, Dialect::Snowflake).unwrap();
+        assert!(!sql.contains("ORDER BY"), "{sql}");
     }
 
     #[test]

@@ -1954,6 +1954,13 @@ fn lower_expression(value: &Sql, scope: &Scope<'_>) -> Result<Value> {
             let value = expression(value, scope)?.scalar()?;
             Ok(Value::Scalar(value.group_aggregate(), None))
         }
+        Expression::Native(op @ NativeOp::OrderedAggregate(_), parts) => {
+            let mut args = vec![expression(&parts[0], scope)?.scalar()?];
+            for key in &parts[1..] {
+                args.extend(ordering(key, scope)?);
+            }
+            Ok(Value::Scalar(Sql::native(*op, args), None))
+        }
         Expression::Native(op, parts) => {
             let parts = parts
                 .iter()
