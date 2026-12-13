@@ -1,0 +1,193 @@
+use super::*;
+use crate::{Engine, Transaction};
+use serde_json::json;
+use typeql_protocol::refresh::{
+    AccessScope, Batch, BatchKind, Capabilities, Interval, JobRole, Mode, Position,
+};
+
+/// Publish actual declaration packets. The publication keys deliberately
+/// differ from physical addresses and from the raw operation table.
+fn model(with_source: bool) -> Result<PublishedModel> {
+    let mut engine = Engine::memory()?;
+    engine.command(Transaction::Begin)?;
+    engine.saved_names_begin("refresh_plan")?;
+    let location = json!({"path":"refresh_plan.lua","line":1});
+    let integer = json!({"$typeql_refinement":{"$typeql_builtin":"Number"},"predicate":"integer"});
+    let mut builtins = [
+        "Number",
+        "String",
+        "Null",
+        "Bool",
+        "Record",
+        "Time",
+        "TimeOfDay",
+        "Duration",
+        "CalendarDuration",
+        "Unit",
+    ]
+    .map(|name| json!({"name":name,"input":{"$typeql_builtin":name}}))
+    .to_vec();
+    builtins.push(json!({"name":"Integer","input":integer}));
+    let mut records = vec![
+        json!({"kind":"namespace","ref":"@typeql:ns","name":"orders","location":location}),
+        json!({"kind":"dimension","ref":"@typeql:d","namespace":"shop","name":"Order",
+            "arguments":0,"location":location}),
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","namespace":"shop",
+            "name":"id","returns":integer,"location":location,
+            "options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
+        json!({"kind":"field","ref":"@typeql:amount","domain":"@typeql:d","namespace":"shop",
+            "name":"amount","returns":{"$typeql_builtin":"Number"},"location":location}),
+    ];
+    for (name, table) in [("events", "ORDERS"), ("copy", "COPY")] {
+        if !with_source && name == "events" {
+            continue;
+        }
+        let mut storage = json!({"kind":"table","entries":{
+            "s:database":{"value":"main"},"s:table":{"value":table}}});
+        if name == "events" {
+            storage["entries"]["s:changes"] = json!({"kind":"table","entries":{
+                "s:input":{"kind":"table","entries":{
+                    "s:database":{"value":"raw"},"s:table":{"value":"INPUT"}}},
+                "s:mutable":{"kind":"table","entries":{"s:AMOUNT":{"value":true}}}
+            }});
+        } else {
+            storage["entries"]["s:refresh"] = json!({"kind":"table","entries":{
+                "s:mode":{"value":"incremental"}}});
+        }
+        records.push(json!({"kind":"export","ref":format!("@typeql:{name}"),
+        "namespace":"@typeql:ns","name":name,"location":location,
+        "table":{"domain":"@typeql:d","storage":storage,"scope":{},"columns":[
+            {"name":"ID","value":{"reference":"@typeql:id"}},
+            {"name":"AMOUNT","value":{"reference":"@typeql:amount"}}
+        ]}}));
+    }
+    engine.name_facts(
+        serde_json::from_value(json!({"builtins":builtins,"records":records})).unwrap(),
+        false,
+    )?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.command(Transaction::Commit)?;
+    engine.published()
+}
+
+fn request(name: &str) -> RefreshRequest {
+    RefreshRequest {
+        target: format!("orders.{name}"),
+        scope: Some(AccessScope {
+            connection: "fixture".into(),
+            role: "writer".into(),
+            policy: "all".into(),
+        }),
+        dialect: "sqlite".into(),
+        full: false,
+        reset: false,
+        discovery: None,
+    }
+}
+
+fn binding(plan: &RefreshPlan) -> Discovery {
+    Discovery {
+        version: VERSION,
+        plan_id: plan.plan_id.clone(),
+        scope: plan.request.scope.clone().unwrap(),
+        capabilities: Capabilities {
+            transactions: true,
+            atomic_switch: false,
+            pinned_reads: true,
+            consistent_inputs: true,
+        },
+        pin: "pinned".into(),
+        now: 20,
+        previous: None,
+        intervals: vec![Interval {
+            from: None,
+            to: Position {
+                address: plan.reads[0].clone(),
+                generation: "one".into(),
+                version: 1,
+            },
+            ancestors: vec![],
+            definition: None,
+            history: true,
+            breaking: false,
+            lag: None,
+            batches: vec![],
+        }],
+    }
+}
+
+#[test]
+fn raw_snapshot_is_bound_to_the_actual_source_and_reviewed_before_writing() -> Result<()> {
+    let model = model(true)?;
+    let mut req = request("events");
+    let preview = model.refresh_plan(&req)?;
+    assert_eq!(preview.action, Action::Ingest);
+    assert!(preview.jobs.is_empty());
+    assert_eq!(preview.definition.key, ["ID"]);
+    assert_eq!(preview.definition.slots[0].ty, "decimal");
+    assert_eq!(preview.definition.slots[1].ty, "int");
+    assert_eq!(address(&preview.definition.address), "main.ORDERS");
+    assert_eq!(address(&preview.reads[0]), "raw.INPUT");
+    let mut d = binding(&preview);
+    d.intervals[0].batches.push(Batch {
+        batch_id: 1,
+        kind: BatchKind::Snapshot,
+        breaking: false,
+        rows: 0,
+        published_at: 15,
+        fingerprint: "empty snapshot".into(),
+    });
+    req.discovery = Some(d);
+    let bound = model.refresh_plan(&req)?;
+    assert_ne!(bound.plan_id, preview.plan_id);
+    assert!(matches!(bound.jobs[0].role, JobRole::Check));
+    assert!(bound
+        .jobs
+        .iter()
+        .any(|j| matches!(j.role, JobRole::Patch { batch: Some(1) })));
+    req.discovery.as_mut().unwrap().plan_id.push('x');
+    assert!(model.refresh_plan(&req).is_err());
+    Ok(())
+}
+
+#[test]
+fn derived_initial_population_requires_the_selected_input_definition() -> Result<()> {
+    let model = model(true)?;
+    let source = model.refresh_plan(&request("events"))?;
+    let mut req = request("copy");
+    let preview = model.refresh_plan(&req)?;
+    assert_eq!(preview.reads, [source.definition.address.clone()]);
+    assert_eq!(preview.mode, Mode::Incremental);
+    let mut d = binding(&preview);
+    d.intervals[0]
+        .ancestors
+        .push(binding(&source).intervals.remove(0).to);
+    d.intervals[0].definition = Some(source.definition);
+    req.discovery = Some(d);
+    let bound = model.refresh_plan(&req)?;
+    assert_eq!(bound.action, Action::Initial);
+    assert_eq!(bound.mode, Mode::Full);
+    assert!(bound
+        .jobs
+        .iter()
+        .any(|j| matches!(j.role, JobRole::Patch { batch: None })));
+    let d = req.discovery.as_mut().unwrap();
+    d.intervals[0].definition.as_mut().unwrap().slots[0]
+        .formula
+        .push('x');
+    let unavailable = model.refresh_plan(&req)?;
+    assert_eq!(unavailable.action, Action::Unavailable);
+    assert!(unavailable.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn self_is_not_an_independent_implementation_even_for_full_refresh() -> Result<()> {
+    let mut req = request("copy");
+    req.full = true;
+    let plan = model(false)?.refresh_plan(&req)?;
+    assert_eq!(plan.action, Action::Unavailable);
+    assert!(plan.jobs.is_empty());
+    Ok(())
+}
