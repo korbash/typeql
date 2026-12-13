@@ -323,6 +323,7 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
 
 pub(crate) mod crosschecks;
 pub(crate) mod derived;
+pub(in crate::sql) mod integrity;
 mod equations;
 
 use crate::data_tests::batch::{inputs, Batch};

@@ -166,6 +166,10 @@ pub(crate) enum SavedRequest {
     InspectModel(InspectSelector),
     Schema,
     DataTests,
+    RefreshPlan {
+        request: Box<typeql_protocol::refresh::RefreshRequest>,
+        base_only: bool,
+    },
     StatisticsManifest {
         scope: typeql_core::statistics::AccessScope,
         slice: Option<String>,
@@ -196,6 +200,7 @@ pub(crate) enum SavedReply {
     ModelInspection(Value),
     Schema(Vec<SchemaTable>),
     DataTests(Vec<typeql_core::data_tests::DataTest>),
+    RefreshPlan(Box<typeql_protocol::refresh::RefreshPlan>),
     StatisticsManifest(Box<typeql_core::statistics::StatisticsManifest>),
     StatisticsReport(Value),
     OriginalManifestRequired,
@@ -225,6 +230,7 @@ impl SavedReply {
             Self::Diagnostic(reply) => wire(reply),
             Self::Schema(reply) => wire(reply),
             Self::DataTests(reply) => wire(reply),
+            Self::RefreshPlan(reply) => wire(reply),
             Self::StatisticsManifest(reply) => wire(reply),
             Self::OriginalManifestRequired => Err("Missing statistics manifest".into()),
         }

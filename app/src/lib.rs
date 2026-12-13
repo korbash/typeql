@@ -6,6 +6,7 @@ pub mod lsp;
 pub mod platform;
 pub use typeql_protocol::protocol;
 mod native_lsp;
+mod refresh_runner;
 pub mod requests;
 mod saved;
 pub mod syntax;
