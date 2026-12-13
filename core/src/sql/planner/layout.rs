@@ -1509,19 +1509,8 @@ pub(super) fn reference_key_metric(
         }
         .population_key()?;
         if let Some((_, recovery)) = attempt.recovery(&key)? {
-            if !recovery.is_fact_value() {
-                let selection = recovery.target_selection.cell(store)?;
-                if let Some((_, identity)) =
-                    crate::storage::bindings::columns(store, &selection)?
-                        .into_iter()
-                        .find(|(name, _)| name == &recovery.identity)
-                {
-                    if let StaticType::Metric(metric) =
-                        store.require_result(&identity)?.r#type
-                    {
-                        return Ok(Some((identity, metric.result)));
-                    }
-                }
+            if let Some(key) = recovery_key_metric(store, &recovery)? {
+                return Ok(Some(key));
             }
         }
         let Some(parent) = dtype.refinement_parent() else {
@@ -1529,4 +1518,22 @@ pub(super) fn reference_key_metric(
         };
         dtype = parent;
     }
+}
+
+pub(super) fn recovery_key_metric(
+    store: &crate::storage::Store,
+    recovery: &crate::storage::bindings::Recovery,
+) -> std::result::Result<Option<(crate::storage::CellId, Type)>, crate::CoreError> {
+    if recovery.is_fact_value() {
+        return Ok(None);
+    }
+    let selection = recovery.target_selection.cell(store)?;
+    for (name, identity) in crate::storage::bindings::columns(store, &selection)? {
+        if name == recovery.identity {
+            if let StaticType::Metric(metric) = store.require_result(&identity)?.r#type {
+                return Ok(Some((identity, metric.result)));
+            }
+        }
+    }
+    Ok(None)
 }

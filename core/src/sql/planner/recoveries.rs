@@ -125,6 +125,13 @@ impl Attempt<'_> {
         if let Some(record) = self.recoveries.borrow().selected(population) {
             return Ok(record);
         }
+        let eligible = self.eligible_recoveries(population)?;
+        self.recoveries
+            .borrow_mut()
+            .choose(self, population, eligible)
+    }
+
+    pub(super) fn eligible_recoveries(&self, population: &str) -> Core<Vec<(String, Recovery)>> {
         let store = self.store();
         let mut eligible = Vec::new();
         for (binding, recovery) in store.recovery_candidates(population, false)? {
@@ -139,9 +146,7 @@ impl Attempt<'_> {
                 eligible.push((binding, record));
             }
         }
-        self.recoveries
-            .borrow_mut()
-            .choose(self, population, eligible)
+        Ok(eligible)
     }
 }
 

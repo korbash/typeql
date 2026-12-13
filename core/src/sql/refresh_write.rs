@@ -67,9 +67,14 @@ pub(crate) fn build(
         let sensitive =
             |name: &String| dialect == Dialect::Sqlite && context.numeric_choices.contains(name);
         let project = |slots: &[Column], candidates: Option<&Candidates>, ctes: &mut Ctes| {
-            // Filtering observations can change their order and the result
-            // of a sensitive aggregate. These scopes already cover all rows.
-            let candidates = candidates.filter(|_| !slots.iter().any(|slot| sensitive(&slot.0)));
+            // Both a narrower recovery and a candidate join can change
+            // input order. Plan sensitive values as in a full calculation,
+            // then retain just this scope's columns in Target::marked.
+            let (slots, candidates) = if slots.iter().any(|slot| sensitive(&slot.0)) {
+                (columns, None)
+            } else {
+                (slots, candidates)
+            };
             refresh_reads::project(store, temporary, root, slots, context.new, candidates, ctes)
         };
         let mut jobs = Jobs::default();

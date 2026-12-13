@@ -150,6 +150,59 @@ impl Independent {
     }
 }
 
+/// Impact compares old and new observations by the nominal key, while
+/// full and narrow projections may enumerate a stored filter or retry a
+/// different recovery. Order by a key only when all these choices use the
+/// same injection. A change of that injection then changes the pairing too.
+pub(super) fn stable_order(
+    attempt: &Attempt<'_>,
+    mut source: &crate::semantic_plan::source::ResolvedSource,
+    selected: &str,
+) -> Result<bool> {
+    use crate::semantic_plan::subject::{term, Term};
+    use crate::storage::{bindings::RecoveryGoal, cell_operation::Operation, CellInput};
+    let store = attempt.store();
+    let mut metric = None;
+    let mut seen = false;
+    loop {
+        let eligible = attempt.eligible_recoveries(source.address())?;
+        let nominal = source.nominal_domain().is_some() && !eligible.is_empty();
+        for (binding, recovery) in eligible {
+            let Some((id, _)) = layout::recovery_key_metric(store, &recovery)? else {
+                return Ok(false);
+            };
+            let Term::Leaf(key) = term(&id, &mut store.fetch())? else {
+                return Ok(false);
+            };
+            if metric.replace(key).is_some_and(|prior| prior != key) {
+                return Ok(false);
+            }
+            // Ordering is optional. Do not decode a reference, open a
+            // lookup, or introduce a scalar operation that the selected
+            // dialect cannot print just to get a comparison key.
+            for option in recovery.options(RecoveryGoal::Field(&recovery.identity)) {
+                let cell = store.require_cell(&option.cell.cell(store)?)?;
+                let (Operation::Member(_), [_, CellInput::Cell(column)]) =
+                    (&cell.formula.operation, cell.formula.inputs.as_slice())
+                else {
+                    return Ok(false);
+                };
+                if !matches!(
+                    store.require_cell(column)?.formula.operation,
+                    Operation::ImplementationColumn(_)
+                ) {
+                    return Ok(false);
+                }
+                seen |= binding == selected;
+            }
+        }
+        let Some((parent, _)) = source.filter() else {
+            return Ok(nominal && seen);
+        };
+        source = parent;
+    }
+}
+
 /// Total injective scalar identity of a nominal population (including a
 /// filter of it). Use the same metric application for both boundaries.
 pub(crate) fn identity(

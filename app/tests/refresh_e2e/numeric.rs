@@ -650,6 +650,110 @@ dwh.T = t
 }
 
 #[test]
+fn sum_does_not_require_a_computed_key_that_sqlite_cannot_read() {
+    let model = SOURCE
+        .replace("tq.Integer, {inverse", "tq.String, {inverse")
+        .replace(
+            r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
+            r#"key={"ID"}"#,
+        )
+        .replace(
+            "u.ID = User.id",
+            "local r = u:row{ID=tq.String}\nu[r.ID:lower()] = User.id",
+        )
+        + r#"
+local key = User.buyer
+local Groups = key:image{"buyer_id"}
+Groups.total = User.amount:sum{by=key}
+shop.Groups = Groups
+local t = shop.Groups:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = shop.Groups.buyer_id
+t.TXT = shop.Groups.total:to_string()
+dwh.T = t
+"#;
+    let c = Case::new(&model);
+    c.dwh
+        .execute_batch(
+            "CREATE TABLE U(ID TEXT, G INTEGER, AMOUNT);
+             INSERT INTO U VALUES('A',77,1.0),('B',77,2.0);",
+        )
+        .unwrap();
+    c.run("T", &[]);
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID,TXT FROM T"),
+        [vec![Integer(77), Text("3.0".into())]]
+    );
+    assert_eq!(c.run("T", &[]).plan.action, Action::Verify);
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+}
+
+#[test]
+fn changing_only_a_filtered_facts_alternative_key_keeps_sums_in_sync() {
+    let model = SOURCE
+        .replace(
+            "local u =",
+            "User:declare(\"alt\", tq.Integer, {inverse=true})\nlocal u =",
+        )
+        .replace(r#"table="U","#, r#"table="U",key={"ID"},"#)
+        .replace("AMOUNT=true", "AMOUNT=true,ALT=true")
+        .replace("u.ID =", "u.ALT = User.alt\nu.ID =")
+        + r#"
+local F = User:filter(User.buyer:gt(0))
+shop.F = F
+local f = F:materialized_as{
+    database="dwh",table="F",key={"ALT"},refresh={mode="incremental"}}
+f.ALT = F.alt
+f.G = F.buyer
+f.AMOUNT = F.amount
+dwh.F = f
+local key = F.buyer
+local Groups = key:image{"buyer_id"}
+Groups.total = F.amount:sum{by=key}
+Groups.mean = F.amount:avg{by=key}
+Groups.n = User:count{by=User.buyer}
+shop.Groups = Groups
+local t = shop.Groups:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = shop.Groups.buyer_id
+t.TOTAL = shop.Groups.total
+t.MEAN = shop.Groups.mean
+t.N = shop.Groups.n
+dwh.T = t
+"#;
+    // Both metrics are injective. Exercise both rankings of the two
+    // declarations for U, while F supplies only the ALT column.
+    let swapped = model
+        .replace("u.ALT = User.alt", "u.ALT = User.id")
+        .replace("u.ID = User.id", "u.ID = User.alt")
+        .replace("f.ALT = F.alt", "f.ALT = F.id");
+    for model in [model, swapped] {
+        let c = fixture(&model);
+        c.raw
+            .execute_batch("ALTER TABLE U ADD COLUMN ALT INTEGER")
+            .unwrap();
+        publish(
+            &c,
+            1,
+            "(1,1,'update',1,77,1e34,1),(1,2,'update',2,77,1e17,2),
+             (1,3,'update',3,77,1.0,3),(1,4,'update',4,77,-1e17,4),
+             (1,5,'update',5,77,-1e34,5),(1,6,'update',6,20,8.0,6)",
+        );
+        for table in ["U", "F", "T"] {
+            c.run(table, &[]);
+        }
+        publish(&c, 2, "(2,1,'update',3,77,1.0,8)");
+        c.run("U", &[]);
+        c.run("F", &[]);
+        let run = c.run("T", &[]);
+        assert_eq!(run.plan.action, Action::Incremental);
+        assert!(run.candidates(Some("TOTAL")) > 0);
+        assert!(run.candidates(Some("MEAN")) > 0);
+        assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+    }
+}
+
+#[test]
 fn verify_checks_unmanaged_numeric_representatives_before_recording_success() {
     let model = SOURCE.replace(
         r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
