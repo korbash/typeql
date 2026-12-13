@@ -279,6 +279,8 @@ impl RefreshPlan {
                     && previous.is_none_or(|r| {
                         self.definition.input == r.definition.input
                             && (!changed || self.definition.contract == r.definition.contract)
+                            && matches!(discovery.intervals.as_slice(), [input]
+                                if self.definition.accepts_source_baseline(&r.definition, input))
                     })
             }
             Action::Reset => previous.is_some_and(|r| {
@@ -293,7 +295,9 @@ impl RefreshPlan {
             Action::Full => !source && (self.request.full || self.definition.mode == Mode::Full),
             Action::Incremental => {
                 !source
-                    && previous.is_some()
+                    && previous.is_some_and(|r| {
+                        r.definition.refresh_semantics == self.definition.refresh_semantics
+                    })
                     && self.sufficient_history(discovery)
                     && !self.request.full
                     && self.definition.mode == Mode::Incremental

@@ -1,9 +1,12 @@
 //! SQLite distinguishes numeric storage classes in native casts, even
 //! when the values identify the same fact. Compare the stored values and
 //! the cast results with a complete calculation at the same input cut.
-use super::fixture::{rows, Case};
-use rusqlite::types::Value::{Integer, Real, Text};
-use typeql_protocol::refresh::Action;
+use super::fixture::{rows, Case, Run};
+use rusqlite::{
+    params,
+    types::Value::{Integer, Real, Text},
+};
+use typeql_protocol::refresh::{Action, JobRole, RefreshSemantics};
 
 const SOURCE: &str = r#"
 local shop = tq.namespace("shop")
@@ -52,6 +55,181 @@ fn publish(c: &Case, batch: u64, values: &str) {
         if batch == 1 { "snapshot" } else { "delta" },
         false,
     );
+}
+
+// Seed the disposable database with a sealed pre-V2 plan and its receipt.
+// In this fixture batch 2 was acknowledged but 1 IS 1.0 suppressed its patch.
+fn legacy(
+    c: &Case,
+    Run {
+        mut plan,
+        mut receipt,
+    }: Run,
+) {
+    let id = plan.plan_id.clone();
+    assert_eq!(
+        plan.definition.refresh_semantics.take(),
+        Some(RefreshSemantics::V2)
+    );
+    if let Some(patch) = plan
+        .jobs
+        .iter_mut()
+        .find(|job| matches!(job.role, JobRole::Patch { batch: Some(2) }))
+    {
+        patch.sql = format!(
+            "SELECT * FROM ({}) WHERE old_AMOUNT IS NOT new_AMOUNT",
+            patch.sql
+        );
+        receipt
+            .results
+            .iter_mut()
+            .find(|r| r.id == patch.id)
+            .unwrap()
+            .rows = 0;
+        receipt.counters.updated = 0;
+        receipt.counters.written = 0;
+        c.dwh
+            .execute_batch("UPDATE U SET AMOUNT=1; DELETE FROM U_CHANGES WHERE version=2;")
+            .unwrap();
+    }
+    plan.seal();
+    receipt.plan_id.clone_from(&plan.plan_id);
+    receipt.definition.clone_from(&plan.definition);
+    plan.accept(&receipt).unwrap();
+    let json = serde_json::to_string(&receipt).unwrap();
+    assert!(!json.contains("refresh_semantics"));
+    let counts = &receipt.counters;
+    c.dwh
+        .execute(
+            "UPDATE _tq_runs SET plan_id=?,plan=?,receipt=? WHERE plan_id=?",
+            params![
+                plan.plan_id,
+                serde_json::to_string(&plan).unwrap(),
+                json,
+                id
+            ],
+        )
+        .unwrap();
+    c.dwh
+        .execute(
+            "UPDATE _tq_heads SET plan_id=? WHERE plan_id=?",
+            params![plan.plan_id, id],
+        )
+        .unwrap();
+    c.dwh
+        .execute(
+            "UPDATE _tq_publications SET receipt=?,logical_rows=? WHERE target=? AND version=?",
+            params![
+                json,
+                counts.inserted + counts.updated + counts.deleted,
+                receipt.definition.target,
+                receipt.publication.version
+            ],
+        )
+        .unwrap();
+}
+
+fn legacy_delta() -> Case {
+    let c = fixture(&format!("{SOURCE}{COPY}"));
+    publish(&c, 1, "(1,1,'update',1,77,1)");
+    legacy(&c, c.run("U", &[]));
+    publish(&c, 2, "(2,1,'update',1,77,1.0)");
+    legacy(&c, c.run("U", &[]));
+    assert_eq!(
+        rows(&c.raw, "SELECT AMOUNT FROM U WHERE _batch_id=2"),
+        [vec![Real(1.0)]]
+    );
+    assert_eq!(rows(&c.dwh, "SELECT AMOUNT FROM U"), [vec![Integer(1)]]);
+    assert!(rows(&c.dwh, "SELECT * FROM U_CHANGES WHERE version=2").is_empty());
+    c
+}
+
+#[test]
+fn legacy_numeric_delta_blocks_reads_until_the_next_confirmed_snapshot() {
+    let c = legacy_delta();
+    let history = || {
+        rows(
+            &c.dwh,
+            "SELECT * FROM _tq_publications WHERE target='dwh.U' AND version<=2 ORDER BY version",
+        )
+    };
+    let old = history();
+    assert_eq!(c.preview("U").action, Action::MigrationRequired);
+    assert!(c.reject("U", None).contains("confirmed snapshot"));
+    assert!(!c.invoke("T", &["--full"], None).status.success());
+
+    c.raw
+        .execute_batch("INSERT INTO U VALUES(3,1,'update',1,77,1.0)")
+        .unwrap();
+    assert_eq!(c.preview("U").action, Action::MigrationRequired);
+    c.publish("U", 3, "snapshot", false);
+    let source = c.run("U", &[]);
+    assert_eq!(source.plan.action, Action::Ingest);
+    assert_eq!(source.receipt.counters.updated, 1);
+    assert_eq!(source.position("U"), 3);
+    assert_eq!(history(), old);
+    assert_eq!(c.run("U", &[]).plan.action, Action::Verify);
+    c.run("T", &["--full"]);
+    assert_eq!(
+        rows(&c.dwh, "SELECT TXT FROM T"),
+        [vec![Text("1.0".into())]]
+    );
+}
+
+#[test]
+fn legacy_delta_cannot_be_skipped_to_reach_a_later_snapshot() {
+    let c = legacy_delta();
+    publish(&c, 3, "(3,1,'update',1,77,2)");
+    c.raw
+        .execute_batch("INSERT INTO U VALUES(4,1,'update',1,77,3.0)")
+        .unwrap();
+    c.publish("U", 4, "snapshot", false);
+    assert_eq!(c.preview("U").action, Action::MigrationRequired);
+    assert!(c.reject("U", None).contains("--reset"));
+    assert_eq!(
+        rows(&c.dwh, "SELECT max(batch_id) FROM _tq_batches"),
+        [vec![Integer(2)]]
+    );
+    c.revise(&format!("{SOURCE}{COPY}").replace(
+        r#"database="raw",table="U""#,
+        r#"database="raw",table="U2""#,
+    ));
+    c.raw.execute_batch(
+        "CREATE TABLE U2(_batch_id INTEGER, _seq INTEGER, _op TEXT, ID ANY, G INTEGER, AMOUNT ANY) STRICT;
+         INSERT INTO U2 VALUES(1,1,'update',1,77,3.0);",
+    ).unwrap();
+    c.publish("U2", 1, "snapshot", false);
+    let reset = c.run("U", &["--reset"]);
+    assert_eq!(reset.plan.action, Action::Reset);
+    assert_eq!(reset.position("U2"), 1);
+    assert_eq!(rows(&c.dwh, "SELECT AMOUNT FROM U"), [vec![Real(3.0)]]);
+}
+
+#[test]
+fn a_single_legacy_snapshot_only_needs_metadata_but_a_derived_result_needs_full() {
+    let c = fixture(&format!("{SOURCE}{COPY}"));
+    publish(&c, 1, "(1,1,'update',1,77,1.0)");
+    legacy(&c, c.run("U", &[]));
+    let upgraded = c.run("U", &[]);
+    assert_eq!(upgraded.plan.action, Action::Ingest);
+    assert_eq!(upgraded.receipt.counters.written, 0);
+    assert_eq!(upgraded.position("U"), 1);
+    legacy(&c, c.run("T", &[]));
+    assert_eq!(c.preview("T").action, Action::FullRequired);
+    let full = c.run("T", &["--full"]);
+    assert_eq!(full.plan.action, Action::Full);
+    assert_eq!(full.receipt.counters.updated, 0);
+    assert_eq!(c.run("T", &[]).plan.action, Action::Verify);
+}
+
+#[test]
+fn sqlite_integer_sources_do_not_require_a_numeric_migration() {
+    let c = fixture(&SOURCE.replace("tq.Number", "tq.Integer"));
+    publish(&c, 1, "(1,1,'update',1,77,1)");
+    assert_eq!(c.run("U", &[]).receipt.definition.refresh_semantics, None);
+    publish(&c, 2, "(2,1,'update',1,77,2)");
+    assert_eq!(c.run("U", &[]).receipt.definition.refresh_semantics, None);
+    assert_eq!(c.run("U", &[]).plan.action, Action::Verify);
 }
 
 #[test]

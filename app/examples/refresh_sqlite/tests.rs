@@ -74,6 +74,7 @@ impl Fixture {
             },
             definition: Definition {
                 target,
+                refresh_semantics: None,
                 address: address("dwh", "T"),
                 key: vec!["ID".into()],
                 domain: "test".into(),

@@ -1,6 +1,6 @@
 use super::*;
 use typeql_protocol::refresh::{
-    AccessScope, Batch, Capabilities, Counters, Interval, Position, Slot, VERSION,
+    AccessScope, Batch, Capabilities, Counters, Interval, Position, RefreshSemantics, Slot, VERSION,
 };
 
 fn address(table: &str) -> Address {
@@ -30,6 +30,7 @@ fn slot(name: &str, formula: &str) -> Slot {
 fn target() -> Definition {
     Definition {
         target: "dwh.TOTALS".into(),
+        refresh_semantics: None,
         catalogs: Default::default(),
         address: address("TOTALS"),
         key: vec!["ID".into()],
@@ -123,6 +124,35 @@ fn batch(batch_id: u64, kind: BatchKind) -> Batch {
 
 fn plan(definition: &Definition, state: &Discovery) -> Decision {
     decide(definition, Some(state), false, false, &[]).unwrap()
+}
+
+#[test]
+fn legacy_derived_results_require_an_independent_comparison_even_without_table_reads() {
+    let mut def = target();
+    let mut state = applied(&def);
+    def.refresh_semantics = Some(RefreshSemantics::V2);
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+    state.intervals[0].to.version += 1;
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+    state.intervals.clear();
+    state.previous.as_mut().unwrap().positions.clear();
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+    let full = |d: &Definition| decide(d, Some(&state), true, false, &[]).unwrap().action;
+    assert_eq!(full(&def), Action::Full);
+    def.slots[0].formula = "other key".into();
+    assert_eq!(full(&def), Action::Reset);
+}
+
+#[test]
+fn a_legacy_numeric_source_can_still_prove_identity_for_fk_checks() {
+    let mut old = source();
+    old.slots[0].ty = "decimal".into();
+    let mut new = old.clone();
+    new.refresh_semantics = Some(RefreshSemantics::V2);
+    assert_ne!(new, old);
+    assert!(new.same_check_layout(&old));
+    new.slots[0].formula = "another key".into();
+    assert!(!new.same_check_layout(&old));
 }
 
 #[test]

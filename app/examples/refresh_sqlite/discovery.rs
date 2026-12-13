@@ -308,6 +308,7 @@ mod tests {
         )?;
         let def = Definition {
             target: "test.T".into(),
+            refresh_semantics: None,
             address: Address {
                 database: "main".into(),
                 table: "T".into(),

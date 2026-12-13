@@ -18,7 +18,7 @@ use crate::{
     CoreError,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{Address, Definition, Mode, ReadEquation, Slot};
+use typeql_protocol::refresh::{Address, Definition, Mode, ReadEquation, RefreshSemantics, Slot};
 
 pub(super) struct Table {
     pub(super) binding: String,
@@ -185,8 +185,22 @@ fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
 }
 
 impl Table {
+    pub(super) fn resolve_for(&self, store: &Store, dialect: &str) -> Result<Target> {
+        use crate::sql::refresh_write::Dialect;
+
+        let mut target = self.resolve(store)?;
+        let definition = &mut target.definition;
+        if definition.mode == Mode::Ingest
+            && dialect == Dialect::Sqlite.as_str()
+            && definition.slots.iter().any(Slot::has_numeric_classes)
+        {
+            definition.refresh_semantics = Some(RefreshSemantics::V2);
+        }
+        Ok(target)
+    }
+
     pub(super) fn source_definition(&self, store: &Store, dialect: &str) -> Result<Definition> {
-        let mut definition = self.resolve(store)?.definition;
+        let mut definition = self.resolve_for(store, dialect)?.definition;
         let (_, _, catalogs) =
             crate::sql::refresh_integrity::source_integrity(store, &self.representation, dialect)?;
         definition.catalogs = Tables::catalogs(store, &catalogs)?;
@@ -226,12 +240,8 @@ impl Table {
         // Even COUNT(*) depends on enumeration, recovered identity and the
         // row predicate. Neither the observation count nor the SQL text is
         // evidence for unchanged membership.
-        // Version the common read fingerprint. An older incremental result
-        // could miss changes through nested references or numeric classes.
-        // It needs an independent comparison even at unchanged positions.
-        // Neither the physical key nor the accepted raw prefix has changed.
         let population = digest(&(
-            "population_v2",
+            "population",
             &rep.name,
             rep.domain.cell(store)?,
             rep.optional,
@@ -421,6 +431,10 @@ impl Table {
         }
         let definition = Definition {
             target: rep.name.clone(),
+            // All derived results may have missed changes through nested
+            // references or numeric observations, including catalog-only
+            // computations with no table reads to fingerprint.
+            refresh_semantics: (mode != Mode::Ingest).then_some(RefreshSemantics::V2),
             address: self.address.clone(),
             catalogs: BTreeMap::new(),
             key,

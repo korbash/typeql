@@ -69,7 +69,10 @@ pub(super) fn discover(
         if plan.check_reads.iter().any(|(check, _)| check == a) {
             let expected = plan.check_definitions.iter().find(|d| d.address == *a);
             let hash = match (expected, head, exists) {
-                (Some(def), Some(r), true) if *def == r.definition => {
+                (Some(def), Some(r), true)
+                    if *def == r.definition
+                        || d.mode == Mode::Ingest && def.same_check_layout(&r.definition) =>
+                {
                     Some(fingerprint(&(r.publication, r.definition)))
                 }
                 (Some(def), None, false) if storage::uninitialized(db, def)? => None, // genuinely uninitialized inbound FK relation

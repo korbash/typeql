@@ -261,6 +261,12 @@ fn ingest(
             Action::Unavailable,
             "missing raw history, recover from a snapshot at a new input address with --reset",
         );
+    } else if old.is_some_and(|applied| !new.accepts_source_baseline(applied, input)) {
+        plan.select(
+            Action::MigrationRequired,
+            "legacy SQLite numeric source requires a confirmed snapshot as its next delivery. \
+             If a delta is already pending, use --reset with a snapshot at a new raw input address",
+        );
     } else if plan.migration.transitions && !input.batches.is_empty() {
         plan.select(
             Action::MigrationRequired,
@@ -369,6 +375,15 @@ fn derived(
                 "incompatible layout or generation change, use --full to establish a new generation",
             );
         }
+    } else if previous.definition.refresh_semantics != new.refresh_semantics {
+        plan.select(
+            if plan.mode == Mode::Full {
+                Action::Full
+            } else {
+                Action::FullRequired
+            },
+            "refresh semantics changed, use --full to compare an independent result with the published target",
+        );
     } else if coverage_changed || advanced && !comparable {
         plan.select(
             if plan.mode == Mode::Full {

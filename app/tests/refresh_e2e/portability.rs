@@ -10,7 +10,7 @@ use rusqlite::{types::Value, Connection};
 use serde_json::json;
 use std::path::Path;
 use typeql_core::{Engine, PublishedModel};
-use typeql_protocol::refresh::{Action, Address, JobRole, RefreshPlan, Stage};
+use typeql_protocol::refresh::{Action, Address, Definition, JobRole, RefreshPlan, Stage};
 
 fn plan(
     model: &PublishedModel,
@@ -26,7 +26,27 @@ fn plan(
     // replay reuses the same immutable fixture positions for each variant.
     let preview = model.refresh_plan(&request).unwrap();
     assert_eq!(preview.reads, source.reads);
-    assert_eq!(preview.definition, source.definition);
+    // Replay the fixture as a native publication of each engine. Only
+    // SQLite sources have a numeric storage class migration boundary.
+    let adapt = |d: &mut Definition| {
+        if dialect == "snowflake" && d.input.is_some() {
+            d.refresh_semantics = None;
+        }
+    };
+    let mut expected = source.definition.clone();
+    adapt(&mut expected);
+    assert_eq!(preview.definition, expected);
+    if let Some(receipt) = &mut cut.previous {
+        adapt(&mut receipt.definition);
+    }
+    for input in &mut cut.intervals {
+        if let Some(d) = &mut input.definition {
+            adapt(d);
+        }
+        for applied in &mut input.publications {
+            adapt(&mut applied.definition);
+        }
+    }
     cut.plan_id = preview.plan_id;
     request.discovery = Some(cut);
     let result = model.refresh_plan(&request).unwrap();

@@ -23,6 +23,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
     };
     let definition = Definition {
         target: "dwh.Deals".into(),
+        refresh_semantics: None,
         address: address("Deals"),
         key: vec!["ID".into()],
         domain: "domain".into(),
@@ -301,6 +302,39 @@ fn followup(batches: &[(BatchKind, u64, u64)]) -> (RefreshPlan, RefreshReceipt) 
     plan.seal();
     receipt.plan_id = plan.plan_id.clone();
     (plan, receipt)
+}
+
+#[test]
+fn executable_source_upgrade_requires_a_trustworthy_baseline() {
+    let (mut plan, _) = followup(&[(BatchKind::Delta, 1, 0)]);
+    let old = serde_json::to_string(&plan).unwrap();
+    assert!(!old.contains("refresh_semantics"));
+    serde_json::from_str::<RefreshPlan>(&old)
+        .unwrap()
+        .validate()
+        .unwrap();
+
+    plan.definition.slots[0].ty = "decimal".into();
+    let state = plan.request.discovery.as_mut().unwrap();
+    state.previous.as_mut().unwrap().definition = plan.definition.clone();
+    plan.definition.refresh_semantics = Some(RefreshSemantics::V2);
+    plan.seal();
+    plan.validate().unwrap();
+
+    // The same upgrade after accepting a delta is unsafe, even with
+    // matching plan and receipt IDs and a contiguous next delivery.
+    let state = plan.request.discovery.as_mut().unwrap();
+    state.previous.as_mut().unwrap().positions[0].version = 2;
+    let input = &mut state.intervals[0];
+    input.from.as_mut().unwrap().version = 2;
+    input.to.version = 3;
+    input.batches[0].batch_id = 3;
+    plan.jobs[1].role = JobRole::Patch { batch: Some(3) };
+    plan.seal();
+    assert!(plan.validate().is_err());
+    plan.request.discovery.as_mut().unwrap().intervals[0].batches[0].kind = BatchKind::Snapshot;
+    plan.seal();
+    plan.validate().unwrap();
 }
 
 #[test]
