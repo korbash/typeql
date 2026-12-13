@@ -143,6 +143,7 @@ impl Case {
             .env_remove("TYPEQL_REFRESH_SCOPE")
             .env_remove("TYPEQL_REFRESH_BATCHES")
             .env_remove("TYPEQL_REFRESH_MAX_BATCHES")
+            .env_remove("TYPEQL_REFRESH_PAUSED_AT")
             .env_remove("TYPEQL_REFRESH_FAIL")
             .env("TYPEQL_REFRESH_DELIVERY", "coordinated")
             .env("TYPEQL_REFRESH_SQLITE", self.project.join("managed.db"))

@@ -52,6 +52,7 @@ struct Settings {
     raw: Option<PathBuf>,
     registry: Address,
     max_batches: u64,
+    paused_at: Option<Position>,
     scope: AccessScope,
     fail: Option<String>,
     coordinated: bool,
@@ -75,6 +76,9 @@ impl Settings {
         };
         Ok(Self {
             max_batches,
+            paused_at: env::var("TYPEQL_REFRESH_PAUSED_AT")
+                .ok()
+                .and_then(|value| serde_json::from_str(&value).ok()),
             path: env::var_os("TYPEQL_REFRESH_SQLITE")
                 .ok_or("refresh: missing SQLite destination")?
                 .into(),
