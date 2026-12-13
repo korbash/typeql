@@ -5,6 +5,8 @@ use crate::formula::Operator;
 use crate::sql::relation::{self, Binary, JoinClause, JoinKey};
 use crate::CoreError;
 
+mod consistency;
+pub(crate) use consistency::reference_consistency;
 pub(in crate::sql) type Ctes = Vec<(String, Query)>;
 
 pub(in crate::sql) struct Rows {
@@ -377,6 +379,8 @@ pub(in crate::sql) enum Projection<'a> {
         path: &'a [CellId],
     },
     Image(CellId),
+    Identity(CellId),
+    Probes(&'a [&'a str]),
 }
 
 struct Input {
@@ -424,8 +428,8 @@ fn prepare(
             metrics.extend(key);
             metrics.push(application_cell(path, |formula| rows.cells.put(formula))?);
         }
-        Some(Projection::Image(value)) => metrics.push(value),
-        None => (),
+        Some(Projection::Image(value) | Projection::Identity(value)) => metrics.push(value),
+        Some(Projection::Probes(_)) | None => (),
     }
     let mut fields = if metrics.is_empty() {
         Vec::new()
@@ -457,7 +461,12 @@ fn prepare(
         }
     }
     let mut projected = Vec::new();
-    if matches!(projection, None | Some(Projection::Value { key: None, .. })) {
+    if matches!(
+        projection,
+        None | Some(
+            Projection::Value { key: None, .. } | Projection::Identity(_) | Projection::Probes(_)
+        )
+    ) {
         for (i, key) in table.key.iter().enumerate() {
             if untrusted_type(&table.columns[key])?.1 != crate::data_tests::ReadAs::Carrier {
                 return Err(absent(
@@ -469,6 +478,11 @@ fn prepare(
     }
     if let Some(name) = slot {
         projected.push(("payload".into(), rows.column(name)?));
+    }
+    if let Some(Projection::Probes(slots)) = projection {
+        for (i, name) in slots.iter().enumerate() {
+            projected.push((format!("probe_{i}"), rows.column(name)?));
+        }
     }
     if let Some(payload) = fields.pop() {
         projected.extend(
@@ -496,7 +510,11 @@ fn prepare(
         cells: cells.local,
         population,
         columns,
-        value: slot.is_some() || projection.is_some(),
+        value: slot.is_some()
+            || matches!(
+                projection,
+                Some(Projection::Value { .. } | Projection::Image(_) | Projection::Identity(_))
+            ),
         optional: table.representation.optional && slot.is_some(),
         links,
     })
@@ -699,11 +717,17 @@ type Demand = Arc<crate::recoverability::ReferenceDemand>;
 // The source alone cannot distinguish two keys or different receivers.
 // None means a direct proof on the initial row.
 type Route<'a> = (&'a str, Option<Demand>);
+#[derive(Clone)]
+struct Step<'a> {
+    demand: Demand,
+    value: Witness<'a>,
+    membership: Option<Witness<'a>>,
+}
 
 struct Evidence<'a> {
     input: Input,
     // Each viable downstream route has one complete local continuation.
-    choices: Vec<BTreeMap<Route<'a>, (Demand, Witness<'a>)>>,
+    choices: Vec<BTreeMap<Route<'a>, Step<'a>>>,
     routes: std::collections::BTreeSet<Route<'a>>,
 }
 
@@ -725,6 +749,48 @@ pub(crate) fn blocked(
     )))
 }
 
+/// A nonempty suffix requests a scalar on the matching row. An empty
+/// suffix requests only evidence of that key on the required population.
+fn witnesses<'a>(
+    store: &Store,
+    domain: CellId,
+    key: CellId,
+    path: &[CellId],
+    allowed: &impl Fn(CellId) -> Vec<&'a TestRelation<'a>>,
+    memo: &mut BTreeMap<Request<'a>, Result<Witness<'a>>>,
+) -> Result<Vec<(&'a str, Witness<'a>)>> {
+    let mut result = Vec::new();
+    let mut obstacle = absent("нет независимого перечисления для ссылки");
+    for target in allowed(domain) {
+        let request = (target.binding, key, path.to_vec());
+        if !memo.contains_key(&request) {
+            memo.insert(
+                request.clone(),
+                Err(absent("циклическая зависимость ссылок")),
+            );
+            let projection = if path.is_empty() {
+                Projection::Identity(key)
+            } else {
+                Projection::Value {
+                    key: Some(key),
+                    path,
+                }
+            };
+            let proof = resolve(store, target, projection, &[], allowed, memo);
+            memo.insert(request.clone(), proof);
+        }
+        match &memo[&request] {
+            Ok(found) => result.push((target.binding, found.clone())),
+            Err(e) if e.invalidates_data_test() => return Err(e.clone()),
+            Err(e) => obstacle = e.clone(),
+        }
+    }
+    if result.is_empty() {
+        return Err(obstacle);
+    }
+    Ok(result)
+}
+
 fn resolve<'a>(
     store: &Store,
     table: &'a TestRelation<'a>,
@@ -743,34 +809,59 @@ fn resolve<'a>(
     {
         let mut options = BTreeMap::new();
         let mut obstacle = absent("нет независимого перечисления для ссылки");
+        let mut membership_error = None;
         for demand in demands {
-            for target in allowed(demand.domain) {
-                let request = (target.binding, demand.key, demand.path.clone());
-                if !memo.contains_key(&request) {
-                    memo.insert(
-                        request.clone(),
-                        Err(absent("циклическая зависимость ссылок")),
-                    );
-                    let value = Projection::Value {
-                        key: Some(demand.key),
-                        path: &demand.path,
-                    };
-                    let proof = resolve(store, target, value, &[], allowed, memo);
-                    memo.insert(request.clone(), proof);
+            let values = match witnesses(
+                store,
+                demand.domain,
+                demand.key,
+                &demand.path,
+                allowed,
+                memo,
+            ) {
+                Ok(found) => found,
+                Err(e) if e.invalidates_data_test() => return Err(e),
+                Err(e) => {
+                    obstacle = e;
+                    continue;
                 }
-                match &memo[&request] {
-                    Ok(found) => {
-                        let selected = (demand.clone(), found.clone());
-                        for route in &found.routes {
-                            options
-                                .entry(route.clone())
-                                .or_insert_with(|| selected.clone());
-                        }
-                        options.insert((target.binding, Some(demand.clone())), selected);
+            };
+            let members = if let Some((domain, name)) = &demand.membership {
+                match witnesses(store, *domain, demand.key, &[], allowed, memo) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        membership_error = Some(CoreError::UnavailableReference(format!(
+                            "нет подтверждения принадлежности к {name} — {}",
+                            e.data_test_reason()?
+                        )));
+                        continue;
                     }
-                    Err(e) if e.invalidates_data_test() => return Err(e.clone()),
-                    Err(e) => obstacle = e.clone(),
                 }
+            } else {
+                Vec::new()
+            };
+            // Pair each witness with the other role's default. Do not
+            // multiply alternatives for independent obligations.
+            for &(binding, ref value) in &values {
+                let step = Step {
+                    demand: demand.clone(),
+                    value: value.clone(),
+                    membership: members.first().map(|(_, m)| m.clone()),
+                };
+                for route in &value.routes {
+                    options.entry(route.clone()).or_insert_with(|| step.clone());
+                }
+                options.insert((binding, Some(demand.clone())), step);
+            }
+            for (binding, member) in members {
+                options.insert(
+                    (binding, Some(demand.clone())),
+                    Step {
+                        demand: demand.clone(),
+                        value: values[0].1.clone(),
+                        membership: Some(member),
+                    },
+                );
             }
         }
         if direct.is_none() && options.is_empty() {
@@ -780,7 +871,7 @@ fn resolve<'a>(
                 store,
                 table,
                 demands.iter().map(|d| d.key),
-                obstacle,
+                membership_error.unwrap_or(obstacle),
             )?);
         }
         routes.extend(options.keys().cloned());
@@ -796,6 +887,7 @@ fn resolve<'a>(
 struct ComparisonPlan<'a> {
     preferred: Route<'a>,
     inputs: Bindings,
+    members: BTreeMap<(&'a str, CellId), (RelationRef, PhysicalType)>,
     grouped: BTreeMap<Request<'a>, (RelationRef, PhysicalType, PhysicalType)>,
     ctes: Ctes,
 }
@@ -824,7 +916,23 @@ impl<'a> Evidence<'a> {
                     continue;
                 }
             }
-            let (demand, child) = choose(options, &plan.preferred)?;
+            let Step {
+                demand,
+                value: child,
+                membership,
+            } = choose(options, &plan.preferred)?;
+            let membership = if let Some(member) = membership {
+                let key = (member.input.pin.binding.as_str(), demand.key);
+                if !plan.members.contains_key(&key) {
+                    let (rows, _) = member.build(store, plan)?;
+                    let image = consistency::lookup(&mut plan.ctes, &rows)?;
+                    plan.members
+                        .insert(key, (image, rows.value_at("m")?.physical()));
+                }
+                Some(plan.members[&key].clone())
+            } else {
+                None
+            };
             let request = (
                 child.input.pin.binding.as_str(),
                 demand.key,
@@ -842,10 +950,16 @@ impl<'a> Evidence<'a> {
                 );
             }
             let (target, key, value) = &plan.grouped[&request];
+            if membership.as_ref().is_some_and(|(_, kind)| kind != key) {
+                return Err(absent(
+                    "несовместимые типы ключа и свидетельства принадлежности",
+                ));
+            }
             pin.link(
                 demand.probe,
                 (link.value, link.valid),
                 target.clone(),
+                membership.map(|(image, _)| image),
                 *key,
                 *value,
             );
@@ -881,6 +995,7 @@ pub(crate) fn independent<'a>(
             preferred,
             inputs: Bindings::new(),
             grouped: BTreeMap::new(),
+            members: BTreeMap::new(),
             ctes: Vec::new(),
         };
         let query = relation::with_interning(|| {

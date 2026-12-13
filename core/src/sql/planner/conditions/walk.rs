@@ -1025,7 +1025,7 @@ impl Walk<'_> {
     /// demanded of the subset's record that promises it.
     fn demand_on_subset(&mut self, receiver: &CellId, function: &CellId) -> Result<()> {
         use super::super::materializations as m;
-        let Some(subset) = m::reference_type(&fetch!(self).read(receiver)?.1.r#type)? else {
+        let Some(subset) = crate::recoverability::reference_type(&fetch!(self).read(receiver)?.1.r#type)? else {
             return Ok(());
         };
         let mut records = SubsetLookup { attempt: self.attempt, overlay: CellOverlay { store: self.store, local: &*self.cells }, records: &mut self.records };

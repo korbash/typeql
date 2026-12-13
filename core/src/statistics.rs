@@ -118,6 +118,7 @@ pub enum CheckKind {
     Image,
     Window,
     Freshness,
+    ReferenceConsistency,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

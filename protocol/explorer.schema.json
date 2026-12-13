@@ -3454,6 +3454,9 @@
             },
             {
               "const": "freshness"
+            },
+            {
+              "const": "reference_consistency"
             }
           ]
         },

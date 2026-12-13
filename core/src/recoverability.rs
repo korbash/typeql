@@ -26,6 +26,7 @@ use crate::invertibility::{
     inverse_step, invertibility, ExplicitInverse, Fetch, InverseStep, Invertibility, Undo,
 };
 use crate::semantic_plan::{
+    domains::Domain,
     identity::{BaseIdentity, BuiltinKind},
     subject::{cells, member_inputs, term, OtherKind, Term},
     values::Value,
@@ -408,6 +409,64 @@ impl Recipe {
     }
 }
 
+/// The non-null facts returned by this reference metric. Static result
+/// types do not prove membership in a filtered population.
+pub(crate) fn reference_type(
+    value: &crate::semantic_plan::values::StaticType,
+) -> Result<Option<Type>> {
+    let crate::semantic_plan::values::StaticType::Metric(metric) = value else { return Ok(None) };
+    Ok(Some(metric.result.without_null(&null())?))
+}
+
+/// A selected suffix can start on every fact of `receiver`. This does
+/// not widen the receiver: recovering it still enforces its own membership.
+pub(crate) struct ApplicablePath {
+    pub receiver: Domain,
+    pub declaration: Domain,
+}
+
+impl ApplicablePath {
+    fn prove(receiver: Domain, declaration: Domain) -> Result<Option<Self>> {
+        Ok(declaration.covers(&receiver)?.then_some(Self { receiver, declaration }))
+    }
+
+    /// Reading on the declaration population alone proves membership
+    /// only when it enumerates precisely the recovered facts.
+    pub(crate) fn membership(&self) -> Result<Option<(CellId, String)>> {
+        self.membership_on(&self.declaration)
+    }
+
+    fn membership_on(&self, population: &Domain) -> Result<Option<(CellId, String)>> {
+        let facts = self.receiver.key()?;
+        if facts == population.key()? && self.receiver.upper() == population.upper() {
+            return Ok(None);
+        }
+        Ok(Some((facts, self.receiver.upper().presentation()?)))
+    }
+
+    /// A single independent row must supply both the inverse key and the
+    /// selected suffix. Use the narrower covered population for that read.
+    /// Never discard an inverse restriction that the receiver does not prove.
+    fn lookup_domain<'a>(
+        &'a self,
+        key: &'a Domain,
+        restrict: Option<&Type>,
+    ) -> Result<Option<&'a Domain>> {
+        if let Some(base) = restrict {
+            if base != self.receiver.upper() {
+                return Ok(None);
+            }
+        }
+        if key.covers(&self.declaration)? {
+            return Ok(Some(&self.declaration));
+        }
+        if self.declaration.covers(key)? && key.covers(&self.receiver)? {
+            return Ok(Some(key));
+        }
+        Ok(None)
+    }
+}
+
 /// A cut in a selected application chain. The first declaration in
 /// `path` applies to the recovered receiver, the last yields the goal.
 pub(crate) struct ApplicationPath {
@@ -420,6 +479,52 @@ impl ApplicationPath {
     pub(crate) fn path(&self) -> &[CellId] {
         &self.chain[self.start..]
     }
+
+    /// Only the first declaration changes receiver at this cut. The
+    /// remaining applications retain their selected cells and guards.
+    pub(crate) fn applicability(&self, fetch: &mut Fetch) -> Result<Option<ApplicablePath>> {
+        let Some(facts) = reference_type(&fetch.cell(&self.receiver)?.result.r#type)? else {
+            return Ok(None);
+        };
+        let Some(declaration) = Domain::metric_cell(&self.path()[0], fetch)? else {
+            return Ok(None);
+        };
+        ApplicablePath::prove(Domain::typed(facts), declaration)
+    }
+}
+
+#[test]
+fn suffix_coverage_preserves_the_non_null_receiver_and_its_membership() -> Result<()> {
+    use crate::semantic_plan::{
+        identity::NominalDeclKey,
+        values::{MetricType, StaticType},
+    };
+    let key = |name: &str| NominalDeclKey { namespace: "shop".into(), name: name.into() };
+    let user = Type::Base(BaseIdentity::Declared(key("User")));
+    let vip = Type::subset(key("Vip"), user.clone());
+    let buyer = StaticType::Metric(MetricType {
+        domain: Type::Base(BaseIdentity::Declared(key("Deal"))),
+        result: vip.union(&null())?,
+    });
+    let facts = Domain::typed(reference_type(&buyer)?.unwrap());
+    let base = Domain::typed(user.clone());
+    let subset = Domain::typed(vip.clone());
+    let proof = ApplicablePath::prove(facts, base.clone())?.unwrap();
+    let (membership, name) = proof.membership()?.unwrap();
+    assert_eq!(membership, subset.key()?);
+    assert!(name.contains("Vip"));
+    let on_users = proof.lookup_domain(&base, Some(&vip))?.unwrap();
+    assert_eq!(on_users.key()?, base.key()?);
+    assert_eq!(proof.membership_on(on_users)?, proof.membership()?);
+    let on_vips = proof.lookup_domain(&subset, None)?.unwrap();
+    assert_eq!(on_vips.key()?, subset.key()?);
+    assert_eq!(proof.membership_on(on_vips)?, None);
+    assert!(proof.lookup_domain(&base, Some(&user))?.is_none());
+    assert!(ApplicablePath::prove(base.clone(), subset.clone())?.is_none());
+    let wide = ApplicablePath::prove(base.clone(), base)?.unwrap();
+    assert!(wide.lookup_domain(&subset, None)?.is_none());
+    assert_eq!(wide.membership()?, None);
+    Ok(())
 }
 
 /// Compose the remaining declarations on the recovered fact in the
@@ -489,6 +594,8 @@ pub(crate) struct ReferenceDemand {
     pub probe: CellId,
     pub key: CellId,
     pub domain: CellId,
+    /// Additional population and its name for independent evidence.
+    pub membership: Option<(CellId, String)>,
     pub path: Vec<CellId>,
 }
 
@@ -1325,7 +1432,6 @@ impl Deriver<'_, '_> {
         values: &[Unfolded],
         build: &mut dyn Build,
     ) -> Result<Option<CellId>> {
-        use crate::semantic_plan::{subject::application_domain, values::StaticType};
         let mut rejected = None;
         let mut implement = |recipe: &Recipe, fetch: &mut Fetch| {
             match implementation(recipe, build, fetch) {
@@ -1342,21 +1448,30 @@ impl Deriver<'_, '_> {
             None => None,
         };
         let mut demands = Vec::new();
+        let mut uncovered = None;
         for cut in application_paths(cell, self.fetch)? {
-            let receiver = cut.receiver;
-            let path = cut.path();
-            let StaticType::Metric(dtype) = self.fetch.read(&receiver)?.1.r#type else { continue };
-            let target = term(&receiver, self.fetch)?;
-            let Some(Ok(keys)) = self.references("reference", &target, &dtype.result, values, 0)?
+            let Some(proof) = cut.applicability(self.fetch)? else {
+                uncovered = Some(cut.path()[0]);
+                continue;
+            };
+            let target = term(&cut.receiver, self.fetch)?;
+            let Some(Ok(keys)) = self.references("reference", &target, proof.receiver.upper(), values, 0)?
             else { continue };
-            let Some(domain) = application_domain(&path[0], self.fetch)? else { continue };
             for (recipe, _) in keys {
-                let Recipe::Reference { value, key, restrict: None } = recipe else { continue };
-                if application_domain(&key, self.fetch)? != Some(domain) {
+                let Recipe::Reference { value, key, restrict } = recipe else { continue };
+                let Some(domain) = Domain::metric_cell(&key, self.fetch)? else { continue };
+                let Some(lookup) = proof.lookup_domain(&domain, restrict.as_ref())? else {
+                    uncovered = Some(key);
                     continue;
-                }
+                };
                 if let Some(probe) = implement(&value, self.fetch)? {
-                    demands.push(ReferenceDemand { probe, key, domain, path: path.to_vec() });
+                    demands.push(ReferenceDemand {
+                        probe,
+                        key,
+                        domain: lookup.key()?,
+                        membership: proof.membership_on(lookup)?,
+                        path: cut.path().to_vec(),
+                    });
                 }
             }
         }
@@ -1364,6 +1479,12 @@ impl Deriver<'_, '_> {
             if direct.is_none() {
                 if let Some(error) = rejected {
                     return Err(error);
+                }
+                if let Some(metric) = uncovered {
+                    let name = (self.names)(&metric)?;
+                    return Err(crate::CoreError::UnavailableReference(format!(
+                        "не доказано, что область {name} покрывает все факты ссылки"
+                    )));
                 }
             }
             return Ok(direct);

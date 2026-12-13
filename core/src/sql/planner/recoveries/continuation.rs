@@ -1,13 +1,10 @@
 //! A chain on a fact can be read from a table of an intermediate fact.
 //! Demand and translation must take the same split, with the same stored
 //! cell as a direct request on that population.
-use super::super::{
-    materializations::{reference_type, FormulaPath},
-    Attempt, Failure, Planner,
-};
+use super::super::{materializations::FormulaPath, Attempt, Failure, Planner};
 use crate::{
     recoverability::application_paths,
-    semantic_plan::{domains::Domain, values::Value, Expr, Type},
+    semantic_plan::{values::Value, Expr},
     storage::{cell_operation::Operation, CellFormula, CellId, CellOverlay, ReadCells},
     CoreError,
 };
@@ -16,12 +13,6 @@ use crate::{
 pub(in crate::sql::planner) struct Continuation {
     pub receiver: CellId,
     pub function: CellId,
-}
-
-// Do not remove a membership guard when relocating a chain. A subset
-// declaration (even one with the same body) is not a formula on its base.
-fn on_exact_facts(declaration: &Domain, facts: &Type) -> bool {
-    declaration.population().nominal_domain() == Some(facts) && declaration.upper() == facts
 }
 
 /// Both normal demand and late translation resolve through the index
@@ -111,18 +102,13 @@ impl Attempt<'_> {
             if path.path().len() < 2 {
                 continue;
             }
-            let fetch = &mut records.overlay();
-            let Some(facts) = reference_type(&fetch.cell(&path.receiver)?.result.r#type)? else {
+            let Some(proof) = path.applicability(&mut records.overlay())? else {
                 continue;
             };
-            let Some(domain) = Domain::metric_cell(&path.path()[0], fetch)? else {
-                continue;
-            };
-            if !on_exact_facts(&domain, &facts) {
-                continue;
-            }
+            // Search on the declaration population, but keep the exact receiver.
+            // Its recovery still checks membership before applying the suffix.
             let Some((binding, key)) =
-                records.stored_path(domain.population().address(), path.path())?
+                records.stored_path(proof.declaration.population().address(), path.path())?
             else {
                 continue;
             };
@@ -141,24 +127,5 @@ impl Attempt<'_> {
             }
         }
         Ok(None)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::semantic_plan::identity::{BaseIdentity, NominalDeclKey};
-
-    #[test]
-    fn subset_continuation_does_not_cover_the_base() {
-        let key = |name: &str| NominalDeclKey {
-            namespace: "demo".into(),
-            name: name.into(),
-        };
-        let user = Type::Base(BaseIdentity::Declared(key("User")));
-        let bot = Type::subset(key("Bot"), user.clone());
-        let declared = Domain::typed(bot.clone());
-        assert!(on_exact_facts(&declared, &bot));
-        assert!(!on_exact_facts(&declared, &user));
     }
 }

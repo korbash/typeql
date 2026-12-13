@@ -1,10 +1,13 @@
 //! A lookup can finish on a stored composition or revisit a source in a new role.
 use super::*;
 
+mod subsets;
+
 fn assert_both_planners(
     db: &Connection,
     model: &Model,
     file: &str,
+    inputs: &[&str],
     expected: &[(i64, Option<&str>)],
 ) {
     for plan in [
@@ -15,6 +18,9 @@ fn assert_both_planners(
     ] {
         let query = sql(&plan);
         assert!(!query.contains("EVENTS_WIDE"), "{query}");
+        for name in inputs {
+            assert!(query.contains(&format!(r#""{name}""#)), "{query}");
+        }
         let mut rows = db
             .prepare(&query)
             .unwrap()
@@ -68,7 +74,7 @@ fn stored_city_country_finishes_both_buyer_paths_even_with_a_city_key() {
         assert_inputs(&model, false);
         assert_differences(&db, &model, &[(1, Some("DE"), Some("wrong"))]);
         for file in ["paid.lua", "named.lua"] {
-            assert_both_planners(&db, &model, file, PAID_ROWS);
+            assert_both_planners(&db, &model, file, &["DEALS", "USERS"], PAID_ROWS);
         }
     }
     let missing = with_key.replace("u.REGION = User.city.country", "");
@@ -123,6 +129,7 @@ return report
         &db,
         &model,
         "managers.lua",
+        &["USERS"],
         &[(1, Some("ru")), (2, None), (3, Some("de"))],
     );
 
@@ -176,7 +183,7 @@ fn a_direct_city_key_works_without_a_key_for_the_buyer() {
         ["dwh.CITIES", "dwh.DEALS", "dwh.EVENTS_WIDE"]
     );
     assert_differences(&db, &model, &[(1, Some("DE"), Some("wrong"))]);
-    assert_both_planners(&db, &model, "paid.lua", PAID_ROWS);
+    assert_both_planners(&db, &model, "paid.lua", &["DEALS", "CITIES"], PAID_ROWS);
 }
 
 #[test]

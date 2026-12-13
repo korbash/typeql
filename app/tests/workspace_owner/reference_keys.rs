@@ -2,9 +2,9 @@
 use super::{Fixture, Value};
 use rusqlite::Connection;
 use std::fs;
-use typeql_core::statistics::{CheckKind, CounterSource, Evidence, StatisticsManifest};
+use typeql_core::statistics::{CheckKind, CounterSource, Evidence, Job, StatisticsManifest, Unit};
 
-fn model(column: &str, user_key: &str, keys_lag: &str) -> String {
+fn deal(column: &str) -> String {
     format!(
         r#"
 local shop = tq.namespace("shop")
@@ -24,6 +24,14 @@ local d = Deal:materialized_as{{database="main", table="DEALS", max_lag=tq.minut
 d.ID = Deal.id
 d.BUYER_ID = Deal.buyer.id
 d.{column} = Deal.buyer.alternate
+"#
+    )
+}
+
+fn model(column: &str, user_key: &str, keys_lag: &str) -> String {
+    deal(column)
+        + &format!(
+            r#"
 dwh.DEALS = d
 local u = User:materialized_as{{database="main", table="USERS", max_lag=tq.minutes(10)}}
 u.ID = User.{user_key}
@@ -36,7 +44,7 @@ dwh.USER_KEYS = k
 local w = Deal:materialized_as{{database="main", table="EVENTS_WIDE", max_lag=tq.hours(2)}}
 w.ID = Deal.id
 "#
-    )
+        )
 }
 
 fn cli(fixture: &Fixture, args: &[&str]) -> Value {
@@ -129,6 +137,24 @@ return report
     }
 }
 
+fn batch(fixture: &Fixture, source: &str) -> StatisticsManifest {
+    fs::write(fixture.0.join("model.lua"), source).unwrap();
+    fs::write(
+        fixture.0.join("scope.json"),
+        r#"{"connection":"fixture","role":"reader","policy":"all"}"#,
+    )
+    .unwrap();
+    let args = [
+        "data-tests",
+        "--batch",
+        "--scope",
+        "scope.json",
+        "--slice",
+        "fixture",
+    ];
+    serde_json::from_value(cli(&fixture, &args)).unwrap()
+}
+
 #[test]
 fn independent_country_check_follows_a_key_that_supplies_region() {
     for (column, user_key, region) in [
@@ -147,21 +173,7 @@ return true
         if !region {
             source = source.replace("u.REGION = User.region", "");
         }
-        fs::write(fixture.0.join("model.lua"), source).unwrap();
-        fs::write(
-            fixture.0.join("scope.json"),
-            r#"{"connection":"fixture","role":"reader","policy":"all"}"#,
-        )
-        .unwrap();
-        let args = [
-            "data-tests",
-            "--batch",
-            "--scope",
-            "scope.json",
-            "--slice",
-            "fixture",
-        ];
-        let manifest: StatisticsManifest = serde_json::from_value(cli(&fixture, &args)).unwrap();
+        let manifest = batch(&fixture, &source);
         let country = manifest
             .checks
             .iter()
@@ -222,5 +234,182 @@ return true
         db.execute("UPDATE EVENTS_WIDE SET COUNTRY='ru' WHERE ID=1", [])
             .unwrap();
         assert_eq!(violations(), 0, "{sql}");
+    }
+}
+
+fn consistency_counter(manifest: &StatisticsManifest) -> Option<(&Job, usize)> {
+    let mut checks = manifest
+        .checks
+        .iter()
+        .filter(|c| c.kind == CheckKind::ReferenceConsistency);
+    let check = checks
+        .next()
+        .unwrap_or_else(|| panic!("{:?}", manifest.checks));
+    assert_eq!(check.unit, Unit::Rows);
+    assert!(checks.next().is_none());
+    let mut counters = manifest.jobs.iter().flat_map(|job| {
+        job.columns
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, counter)| match &counter.source {
+                CounterSource::Violations { checks } if checks.contains(&check.id) => {
+                    assert_eq!(checks.len(), 1);
+                    Some((job, i))
+                }
+                _ => None,
+            })
+    });
+    let counter = counters.next();
+    if let Evidence::NoEvidence { reason } = &check.evidence {
+        assert!(!reason.is_empty());
+        assert!(counter.is_none());
+    } else {
+        assert!(counter.is_some(), "{check:?}");
+    }
+    assert!(counters.next().is_none());
+
+    counter
+}
+
+#[test]
+fn buyer_keys_must_identify_one_user_per_deal() {
+    for (column, third) in [("ALT_ID", false), ("ZALT_ID", false), ("ALT_ID", true)] {
+        let fixture = Fixture::new();
+        let mut source = deal(column);
+        if third {
+            source += r#"
+User:declare("third", tq.Integer, {inverse=true})
+d.THIRD_ID = Deal.buyer.third
+"#;
+        }
+        source += r#"
+Deal:declare("seller", User | nil)
+d.SELLER_ID = Deal.seller.id
+dwh.DEALS = d
+local u = User:materialized_as{database="main", table="USERS", max_lag=tq.minutes(10)}
+u.ID = User.id
+u.OTHER_ID = User.alternate
+u.REGION = User.region
+"#;
+        if third {
+            source += "u.THIRD_ID = User.third\n";
+        }
+        source += r#"
+dwh.USERS = u
+local w = Deal:materialized_as{database="main", table="EVENTS_WIDE", max_lag=tq.hours(2)}
+w.ID = Deal.id
+w.COUNTRY = Deal.buyer.region:lower()
+dwh.EVENTS_WIDE = w
+return true
+"#;
+        let manifest = batch(&fixture, &source);
+        let (job, index) = consistency_counter(&manifest).unwrap();
+        assert!(job
+            .inputs
+            .keys()
+            .map(String::as_str)
+            .eq(["main.DEALS", "main.USERS"]));
+
+        // No EVENTS_WIDE. Agreement is independent of the stored country.
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!("
+            CREATE TABLE DEALS(ID INTEGER, BUYER_ID INTEGER, {column} INTEGER, SELLER_ID INTEGER, THIRD_ID INTEGER);
+            INSERT INTO DEALS VALUES (1,10,1010,11,2010);
+            CREATE TABLE USERS(ID INTEGER, OTHER_ID INTEGER, REGION TEXT, THIRD_ID INTEGER);
+            INSERT INTO USERS VALUES (10,1010,'RU',2010),(11,1011,'DE',2011);
+        ")).unwrap();
+        let expect = |change: &str, count: i64| {
+            db.execute_batch(&change.replace("ALT_ID", column)).unwrap();
+            let actual = db
+                .query_row(&job.sql, [], |row| row.get::<_, i64>(index))
+                .unwrap_or_else(|e| panic!("{e}: {}", job.sql));
+            assert_eq!(
+                actual, count,
+                "{column} third={third} {change}: {}",
+                job.sql
+            );
+        };
+        expect("", 0); // Different buyer and seller are legal.
+        if third {
+            expect("UPDATE DEALS SET THIRD_ID=2011", 1);
+            expect("UPDATE DEALS SET ALT_ID=1011", 1);
+            continue;
+        }
+        expect("UPDATE DEALS SET ALT_ID=1011", 1);
+        expect("UPDATE USERS SET REGION='RU'", 1);
+        expect("UPDATE DEALS SET BUYER_ID=NULL", 1);
+        expect("UPDATE DEALS SET ALT_ID=NULL", 0);
+        expect("UPDATE DEALS SET BUYER_ID=10", 1);
+        expect("UPDATE DEALS SET ALT_ID=1099", 1);
+        expect("UPDATE DEALS SET BUYER_ID=99", 1);
+        expect("UPDATE DEALS SET ALT_ID=1010", 1);
+        expect("UPDATE DEALS SET BUYER_ID=10", 0);
+        // A unique match on the pair does not prove uniqueness of either key.
+        expect("INSERT INTO USERS VALUES (10,1099,'RU',2099)", 1);
+        expect(
+            "UPDATE USERS SET ID=99,OTHER_ID=1010 WHERE THIRD_ID=2099",
+            1,
+        );
+        expect("UPDATE USERS SET ID=10,THIRD_ID=2010 WHERE ID=99", 1);
+        expect(
+            "INSERT INTO DEALS VALUES (2,10,1010,11,NULL),(3,11,1011,11,NULL)",
+            2,
+        );
+    }
+}
+
+#[test]
+fn split_buyer_lookups_require_a_shared_user_key() {
+    // Identical physical names and types alone cannot identify the same user.
+    for key in ["uid", "other_uid"] {
+        let fixture = Fixture::new();
+        let source = deal("ALT_ID")
+            + &format!(
+                r#"
+dwh.DEALS = d
+User:declare("uid", tq.String, {{inverse=true}})
+User:declare("other_uid", tq.String, {{inverse=true}})
+local u = User:materialized_as{{database="main", table="USERS", key={{"UID"}}}}
+u.UID = User.uid
+u.ID = User.id
+dwh.USERS = u
+local a = User:materialized_as{{database="main", table="ALTERNATES", key={{"UID"}}}}
+a.UID = User.{key}
+a.OTHER_ID = User.alternate
+dwh.ALTERNATES = a
+return true
+"#
+            );
+        let manifest = batch(&fixture, &source);
+        let counter = consistency_counter(&manifest);
+        if key == "other_uid" {
+            assert!(counter.is_none());
+            continue;
+        }
+        let (job, index) = counter.unwrap();
+        assert!(job.inputs.keys().map(String::as_str).eq([
+            "main.ALTERNATES",
+            "main.DEALS",
+            "main.USERS"
+        ]));
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "
+            CREATE TABLE DEALS(ID INTEGER, BUYER_ID INTEGER, ALT_ID INTEGER);
+            INSERT INTO DEALS VALUES (1,10,1010);
+            CREATE TABLE USERS(UID TEXT, ID INTEGER);
+            INSERT INTO USERS VALUES ('alice',10),('bob',11);
+            CREATE TABLE ALTERNATES(UID TEXT, OTHER_ID INTEGER);
+            INSERT INTO ALTERNATES VALUES ('bob',1011),('alice',1010);
+        ",
+        )
+        .unwrap();
+        let violations = || {
+            db.query_row(&job.sql, [], |row| row.get::<_, i64>(index))
+                .unwrap_or_else(|e| panic!("{e}: {}", job.sql))
+        };
+        assert_eq!(violations(), 0, "{}", job.sql);
+        db.execute("UPDATE DEALS SET ALT_ID=1011", []).unwrap();
+        assert_eq!(violations(), 1, "{}", job.sql);
     }
 }

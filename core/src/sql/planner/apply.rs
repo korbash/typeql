@@ -86,7 +86,7 @@ impl Planner<'_> {
             Plan::Metric(_) => {
                 let reading = self.input_rows(*receiver, rows)?;
                 let fact = self.cell(receiver, reading)?;
-                if let Some(dtype) = super::materializations::reference_type(&value.r#type)? {
+                if let Some(dtype) = crate::recoverability::reference_type(&value.r#type)? {
                     if let Some(value) = self.declared_on_subset(function, &fact, &dtype)? {
                         return Ok(value);
                     }

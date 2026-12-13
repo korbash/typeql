@@ -27,25 +27,48 @@ impl Equation {
 
     /// The metric under a reference is fixed by the logical application.
     /// A similarly named metric on another receiver is not interchangeable.
-    pub(crate) fn reference_key(&self, store: &Store) -> Result<Option<Reference>> {
+    pub(crate) fn reference_key(&self, store: &Store) -> Result<Option<Reference<'_>>> {
         let Term::Apply {
             selected,
             domain: Some(domain),
+            receiver,
             ..
         } = &self.term
         else {
             return Ok(None);
         };
         Ok(store.invertibility(selected)?.map(|_| Reference {
+            slot: self,
+            receiver,
             key: *selected,
             domain: *domain,
         }))
     }
 }
 
-pub(crate) struct Reference {
+pub(crate) struct Reference<'a> {
+    pub slot: &'a Equation,
+    pub receiver: &'a Term,
     pub key: CellId,
     pub domain: CellId,
+}
+
+impl Reference<'_> {
+    /// A key declared on a wider domain can prove an identity without
+    /// proving that the receiving fact belongs to its declared subset.
+    pub(crate) fn membership(&self, store: &Store) -> Result<Option<(CellId, String)>> {
+        let mut fetch = store.fetch();
+        let path = crate::recoverability::application_paths(self.slot.target, &mut fetch)?
+            .next()
+            .ok_or("нет пути для проверки области ссылки")?;
+        if path.path() != [self.key] || term(&path.receiver, &mut fetch)? != *self.receiver {
+            return Err("не подтверждён получатель ключа ссылки".into());
+        }
+        let proof = path
+            .applicability(&mut fetch)?
+            .ok_or("не подтверждена область применения ключа ссылки")?;
+        proof.membership()
+    }
 }
 
 impl Representation {

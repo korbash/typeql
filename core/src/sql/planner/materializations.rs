@@ -1132,14 +1132,6 @@ pub(crate) trait SubsetRecords {
     fn fetch(&mut self) -> &mut dyn crate::storage::ReadCells;
 }
 
-/// The value type of a reference metric without `Null`: the set its facts
-/// are read on.
-pub(crate) fn reference_type(value: &crate::semantic_plan::values::StaticType) -> Core<Option<crate::semantic_plan::Type>> {
-    let crate::semantic_plan::values::StaticType::Metric(metric) = value else { return Ok(None) };
-    let null = crate::semantic_plan::Type::builtin(crate::semantic_plan::identity::BuiltinKind::Null);
-    Ok(Some(metric.result.without_null(&null)?))
-}
-
 /// The record of the stored subset `subset` (a refinement of a declared
 /// base) that promises the property `function` of a base without a recovery:
 /// its population key and the promised field. Such a property read on a

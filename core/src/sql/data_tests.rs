@@ -227,7 +227,15 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
         // Only the selected probe participates in the final lookup.
         let alternatives = demands
             .iter()
-            .map(|d| (d.probe, d.key, &d.path))
+            .map(|d| {
+                (
+                    d.probe,
+                    d.key,
+                    d.domain,
+                    d.membership.as_ref().map(|(domain, _)| *domain),
+                    &d.path,
+                )
+            })
             .collect::<Vec<_>>();
         let signature = CellId::digest(&crate::storage::canonical_key(&(direct, alternatives))?);
         let metric = first

@@ -31,6 +31,7 @@ pub(in crate::sql) enum CheckedValue {
 pub(in crate::sql) struct CheckedLookup {
     probe: CellId,
     relation: RelationRef,
+    membership: Option<RelationRef>,
     key: PhysicalType,
     value: Option<PhysicalType>,
 }
@@ -57,9 +58,17 @@ impl Planner<'_> {
         let value = match link.value {
             Some(kind) => Sql::found(&lookup, "stored", kind),
             None => {
-                let count = Sql::found(&lookup, "multiplicity", PhysicalType::Int);
-                let one = Sql::binary(crate::formula::Operator::Equal, count, Sql::int(1), false);
-                Sql::predicates(false, true, [probe.is_null(false), one])
+                let unique = |lookup: &std::sync::Arc<Lookup>| {
+                    let count = Sql::found(lookup, "multiplicity", PhysicalType::Int);
+                    Sql::binary(crate::formula::Operator::Equal, count, Sql::int(1), false)
+                };
+                let mut valid = unique(&lookup);
+                if let Some(source) = link.membership {
+                    let member =
+                        Lookup::equal(source, probe.clone(), "lookup_value", false, "member");
+                    valid = Sql::predicates(true, true, [valid, unique(&member)]);
+                }
+                Sql::predicates(false, true, [probe.is_null(false), valid])
             }
         };
         Ok(Some(Value::plain(value)))
@@ -77,12 +86,14 @@ impl Untrusted {
         probe: CellId,
         fields: (CellId, CellId),
         relation: RelationRef,
+        membership: Option<RelationRef>,
         key: PhysicalType,
         value: PhysicalType,
     ) {
         let lookup = CheckedLookup {
             probe,
             relation,
+            membership,
             key,
             value: Some(value),
         };

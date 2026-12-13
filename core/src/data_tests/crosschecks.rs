@@ -13,6 +13,8 @@ use crate::storage::bindings::{
     equations::{Equation, KeySubjects},
 };
 
+mod references;
+
 struct Table<'a> {
     rows: TestRelation<'a>,
     domain: CellId,
@@ -94,10 +96,18 @@ impl<'a> Table<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Subject<'a> {
+    Population,
+    Field(&'a Equation),
+    Membership(&'a Equation, CellId),
+    Keys(&'a [&'a Equation]),
+}
+
 struct Claim<'a> {
     kind: CheckKind,
     actual: &'a Table<'a>,
-    slot: Option<&'a Equation>,
+    subject: Subject<'a>,
     purpose: &'static str,
 }
 
@@ -122,14 +132,50 @@ impl Claim<'_> {
                 });
             }
         }
-        let subject = self.slot.map(|s| (&s.label, s.target));
-        let id = fingerprint(&("cross", self.kind, &bindings, subject, &inputs))?;
+        fn field(s: &Equation) -> (&String, CellId) {
+            (&s.label, s.target)
+        }
+        // Keep the original Option<(label, cell)> wire identity for existing checks.
+        // A missing membership witness must not collide with a missing key image.
+        let (id, suffix) = match self.subject {
+            Subject::Population => (
+                fingerprint(&(
+                    "cross",
+                    self.kind,
+                    &bindings,
+                    None::<(&String, CellId)>,
+                    &inputs,
+                ))?,
+                String::new(),
+            ),
+            Subject::Field(slot) => (
+                fingerprint(&("cross", self.kind, &bindings, Some(field(slot)), &inputs))?,
+                format!(".{}", slot.display_name()),
+            ),
+            Subject::Membership(slot, domain) => (
+                fingerprint(&(
+                    "membership",
+                    self.kind,
+                    &bindings,
+                    field(slot),
+                    domain,
+                    &inputs,
+                ))?,
+                format!(".{}", slot.display_name()),
+            ),
+            Subject::Keys(slots) => {
+                let subjects = slots.iter().copied().map(field).collect::<Vec<_>>();
+                let names = slots.iter().map(|s| s.display_name()).collect::<Vec<_>>();
+                (
+                    fingerprint(&("cross", self.kind, &bindings, subjects, &inputs))?,
+                    format!(".{}", names.join(", ")),
+                )
+            }
+        };
         let guarantee = format!(
             "{}{} — {}{}",
             self.actual.name(),
-            self.slot
-                .map(|s| format!(".{}", s.display_name()))
-                .unwrap_or_default(),
+            suffix,
             self.purpose,
             partners
                 .iter()
@@ -152,12 +198,15 @@ impl Claim<'_> {
             ),
         };
         let unit = match self.kind {
-            CheckKind::Reference => Unit::Rows,
+            CheckKind::Reference | CheckKind::ReferenceConsistency => Unit::Rows,
             CheckKind::StoredFormula => Unit::Facts,
             _ => Unit::Keys,
         };
         let mut direct_subset = None;
-        if self.slot.is_none() && !self.actual.rows.representation.optional && summary.is_some() {
+        if matches!(self.subject, Subject::Population)
+            && !self.actual.rows.representation.optional
+            && summary.is_some()
+        {
             if let [other] = partners {
                 let same = self.actual.domain == other.domain;
                 // Pair selection established matching keys, roles and base.
@@ -247,65 +296,6 @@ impl<'a> Catalog<'a> {
     }
 }
 
-fn references(
-    store: &Store,
-    batch: &mut Batch,
-    actual: &Table<'_>,
-    catalog: &Catalog<'_>,
-) -> Result<()> {
-    for slot in &actual.rows.equations {
-        let Some(reference) = slot.reference_key(store)? else {
-            continue;
-        };
-        let check = Claim {
-            actual,
-            slot: Some(slot),
-            kind: CheckKind::Reference,
-            purpose: "непустая ссылка принадлежит образу выбранного ключа",
-        };
-        let mut found = false;
-        let mut unavailable = None;
-        for target in catalog.full(reference.domain) {
-            if !actual.independent(target) {
-                continue;
-            }
-
-            let query = sql::compile(
-                store,
-                &actual.rows,
-                &target.rows,
-                &[],
-                Comparison::Reference {
-                    probe: &slot.label,
-                    target_key: reference.key,
-                },
-            );
-            match query {
-                Ok(plan) => {
-                    check.record(store, batch, &[target], Ok(plan))?;
-                    found = true;
-                }
-                Err(error) if error.invalidates_data_test() => return Err(error),
-                Err(error) => unavailable = Some(error),
-            }
-        }
-        if !found {
-            let error = unavailable.unwrap_or_else(|| {
-                CoreError::UnavailableReference(
-                    "нет независимого полного перечисления образа выбранного ключа".into(),
-                )
-            });
-            check.record(
-                store,
-                batch,
-                &[],
-                Err(sql::blocked(store, &actual.rows, [reference.key], error)?),
-            )?;
-        }
-    }
-    Ok(())
-}
-
 fn compare(
     store: &Store,
     batch: &mut Batch,
@@ -315,7 +305,7 @@ fn compare(
     let optional = actual.rows.representation.optional;
     let coverage = Claim {
         actual,
-        slot: None,
+        subject: Subject::Population,
         kind: if optional || actual.domain != actual.base {
             CheckKind::Subset
         } else {
@@ -362,7 +352,7 @@ fn compare(
             }
             let claim = Claim {
                 actual,
-                slot: Some(slot),
+                subject: Subject::Field(slot),
                 kind: CheckKind::StoredFormula,
                 purpose: "значение совпадает с независимым вычислением",
             };
@@ -413,7 +403,7 @@ fn compare(
         if !matches!(slot.term, Term::Leaf(_)) && slot.reference_key(store)?.is_none() {
             Claim {
                 actual,
-                slot: Some(slot),
+                subject: Subject::Field(slot),
                 kind: CheckKind::StoredFormula,
                 purpose: "значение совпадает с независимым вычислением",
             }
@@ -454,7 +444,7 @@ pub(super) fn append(store: &Store, batch: &mut Batch) -> Result<()> {
     }
     for table in &tables {
         crate::interrupt::check()?;
-        references(store, batch, table, &catalog)?;
+        references::append(store, batch, table, &catalog)?;
         compare(store, batch, table, &catalog)?;
     }
     Ok(())
@@ -476,7 +466,7 @@ fn crosscheck_data_test_failures() -> Result<()> {
         Claim {
             kind: CheckKind::Coverage,
             actual: &table,
-            slot: None,
+            subject: Subject::Population,
             purpose: "coverage",
         }
         .record(store, batch, &[], Err(error))
