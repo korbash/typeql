@@ -65,11 +65,11 @@ pub(super) fn discover(
         {
             return Err("refresh: conflicting SQLite input or unexpected database".into());
         }
-        let head = storage::head(db, a, &settings.scope)?;
+        let head = storage::checked_head(db, a, &settings.scope)?;
         let exists = storage::exists(db, &a.database, &a.table)?;
         if plan.check_reads.iter().any(|(check, _)| check == a) {
             let expected = plan.check_definitions.iter().find(|d| d.address == *a);
-            let hash = match (expected, head, exists) {
+            let hash = match (expected, head.map(|(_, receipt)| receipt), exists) {
                 (Some(def), Some(r), true) if *def == r.definition => {
                     Some(fingerprint(&(r.publication, r.definition)))
                 }
@@ -79,8 +79,8 @@ pub(super) fn discover(
             };
             active_checks += usize::from(hash.is_some());
             checks.push((a, hash));
-        } else if let Some(r) = head {
-            intervals.push(managed(db, r, from, time)?);
+        } else if let Some((plan, r)) = head {
+            intervals.push(managed_from_head(db, plan, r, from, time)?);
         } else if exists {
             // Ordinary tables have no journal. Their entire contents identify
             // the cut, so a change cannot masquerade as an empty interval.
@@ -215,7 +215,7 @@ fn raw(
 pub(super) fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<AppliedInput>> {
     let schema = quote(&r.publication.address.database);
     let mut statement = db.prepare(&format!(
-        "SELECT p.receipt FROM {schema}._tq_heads h
+        "SELECT h.target, h.address, p.receipt FROM {schema}._tq_heads h
          LEFT JOIN {schema}._tq_publications p ON p.target=h.target
              AND p.generation=? AND p.version=?
          WHERE h.address=?"
@@ -228,18 +228,18 @@ pub(super) fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<
         if position.address.database != r.publication.address.database {
             continue; // raw delivery
         }
-        let stored: Option<Option<String>> = statement
+        let stored: Option<(String, String, Option<String>)> = statement
             .query_row(
                 params![
                     position.generation,
                     position.version,
                     position.address.table
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         let unavailable = "refresh: upstream unavailable, missing applied publication";
-        let Some(record) = stored else {
+        let Some((target, table, record)) = stored else {
             // Ordinary reads are pinned by the fingerprint of their contents.
             // Managed generations always carry a UUID.
             if position == &r.publication || uuid::Uuid::parse_str(&position.generation).is_ok() {
@@ -249,8 +249,24 @@ pub(super) fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<
         };
         let json = record.ok_or(unavailable)?;
         let saved: RefreshReceipt = serde_json::from_str(&json).map_err(|_| unavailable)?;
-        if saved.publication != *position || saved.scope != r.scope || saved.version != VERSION {
+        if saved.publication != *position
+            || saved.scope != r.scope
+            || saved.version != VERSION
+            || saved.definition.target != target
+            || position.address.table != table
+        {
             return Err(unavailable.into());
+        }
+        // The current writing run was already checked by checked_head.
+        // Verify records and transitive inputs need their own original run.
+        if position == &r.publication && r.predecessor.as_ref() != Some(position) {
+            if saved != *r {
+                return Err(
+                    "refresh: archived publication differs from the current writing run".into(),
+                );
+            }
+        } else {
+            storage::check_publication(db, &saved)?;
         }
         evidence.push(AppliedInput {
             publication: saved.publication,
@@ -263,23 +279,28 @@ pub(super) fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<
     Ok(evidence)
 }
 
+#[cfg(test)]
 pub(super) fn managed(
     db: &Connection,
     r: RefreshReceipt,
     from: Option<Position>,
     time: u64,
 ) -> Result<Interval> {
+    let (plan, head) =
+        storage::checked_head(db, &r.publication.address, &r.scope)?.ok_or("missing test head")?;
+    assert_eq!(head, r);
+    managed_from_head(db, plan, r, from, time)
+}
+
+fn managed_from_head(
+    db: &Connection,
+    plan: RefreshPlan,
+    r: RefreshReceipt,
+    from: Option<Position>,
+    time: u64,
+) -> Result<Interval> {
     let publications = applied_inputs(db, &r)?;
-    // Validate each head independently before interpreting a disagreement
-    // between otherwise valid cuts as a reason to replan.
     let schema = quote(&r.definition.address.database);
-    let saved: String = db.query_row(
-        &format!("SELECT plan FROM {schema}._tq_runs WHERE plan_id=?"),
-        [&r.plan_id],
-        |row| row.get(0),
-    )?;
-    let plan: RefreshPlan = serde_json::from_str(&saved)?;
-    plan.accept(&r)?;
     let to = r.publication;
     let d = r.definition;
     let lower = from

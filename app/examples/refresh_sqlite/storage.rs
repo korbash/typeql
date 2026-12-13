@@ -81,20 +81,57 @@ pub(super) fn head(
     address: &Address,
     scope: &AccessScope,
 ) -> Result<Option<RefreshReceipt>> {
+    Ok(checked_head(db, address, scope)?.map(|(_, receipt)| receipt))
+}
+
+// Bind both halves of a run to the key that selected it. A receipt can
+// be individually valid and still belong to a different publication.
+fn checked_run(
+    target: &str,
+    plan_id: &str,
+    plan: &str,
+    receipt: &str,
+) -> Result<(RefreshPlan, RefreshReceipt)> {
+    let plan: RefreshPlan = serde_json::from_str(plan)?;
+    let receipt: RefreshReceipt = serde_json::from_str(receipt)?;
+    if plan.plan_id != plan_id
+        || plan.definition.target != target
+        || plan.request.dialect != "sqlite"
+    {
+        return Err("refresh: saved run does not match the publication owner or plan".into());
+    }
+    plan.accept(&receipt)
+        .map_err(|_| "refresh: invalid saved run or receipt")?;
+    Ok((plan, receipt))
+}
+
+pub(super) fn checked_head(
+    db: &Connection,
+    address: &Address,
+    scope: &AccessScope,
+) -> Result<Option<(RefreshPlan, RefreshReceipt)>> {
     let schema = quote(&address.database);
     if !exists(db, &address.database, "_tq_heads")? {
         return Ok(None);
     }
     let sql = format!(
-        "SELECT r.receipt FROM {schema}._tq_heads h LEFT JOIN {schema}._tq_runs r USING(plan_id)
+        "SELECT h.address, h.target, h.plan_id, r.plan, r.receipt
+         FROM {schema}._tq_heads h LEFT JOIN {schema}._tq_runs r USING(plan_id)
          WHERE h.address=?"
     );
-    let json: Option<String> = db
-        .query_row(&sql, [&address.table], |r| r.get(0))
-        .optional()?;
-    let Some(json) = json else { return Ok(None) };
-    let receipt: RefreshReceipt = serde_json::from_str(&json)?;
-    if receipt.scope != *scope
+    let mut statement = db.prepare(&sql)?;
+    let mut rows = statement.query([&address.table])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let (plan, receipt) = checked_run(
+        row.get_ref(1)?.as_str()?,
+        row.get_ref(2)?.as_str()?,
+        row.get_ref(3)?.as_str()?,
+        row.get_ref(4)?.as_str()?,
+    )?;
+    if row.get_ref(0)?.as_str()? != address.table
+        || receipt.scope != *scope
         || receipt.publication.address != *address
         || !exists(db, &address.database, &address.table)?
         || db.query_row(
@@ -107,7 +144,29 @@ pub(super) fn head(
             "refresh: unavailable or modified state, changed scope or physical address".into(),
         );
     }
-    Ok(Some(receipt))
+    Ok(Some((plan, receipt)))
+}
+
+/// Verify keeps the publication at the same position, with a different
+/// head plan. Only the original writing run can attest the archived cut.
+pub(super) fn check_publication(db: &Connection, receipt: &RefreshReceipt) -> Result<()> {
+    let schema = quote(&receipt.publication.address.database);
+    let sql = format!("SELECT plan, receipt FROM {schema}._tq_runs WHERE plan_id=?");
+    let mut statement = db.prepare(&sql)?;
+    let mut rows = statement.query([&receipt.plan_id])?;
+    let row = rows
+        .next()?
+        .ok_or("refresh: missing original publication run")?;
+    let (plan, original) = checked_run(
+        &receipt.definition.target,
+        &receipt.plan_id,
+        row.get_ref(0)?.as_str()?,
+        row.get_ref(1)?.as_str()?,
+    )?;
+    if plan.action == Action::Verify || original != *receipt {
+        return Err("refresh: archived publication differs from its writing run".into());
+    }
+    Ok(())
 }
 
 pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
@@ -472,7 +531,9 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
         |r| r.get(0),
     )?;
     let old: RefreshReceipt = serde_json::from_str(&receipt)?;
-    if old.publication != *from || old.definition.key != d.key {
+    check_publication(db, &old)?;
+    if old.publication != *from || old.definition.target != d.target || old.definition.key != d.key
+    {
         return Err("refresh: unavailable prior key or layout".into());
     }
     let mut fields = slots(&old.definition, |k| format!("s.{}", quote(k)));
