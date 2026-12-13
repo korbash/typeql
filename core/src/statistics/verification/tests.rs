@@ -60,6 +60,7 @@ fn publication() -> Publication {
     };
     let previous = RefreshReceipt {
         read_equations: vec![],
+        order_independent: false,
         version: wire::VERSION,
         plan_id: "initial".into(),
         scope: scope.clone(),
@@ -152,6 +153,7 @@ fn publication() -> Publication {
         check_reads: vec![],
         check_definitions: vec![],
         read_equations: vec![],
+        order_independent: false,
         compiler: crate::ENGINE_HASH.into(),
         migration: Default::default(),
         schedule: None,
@@ -164,6 +166,7 @@ fn publication() -> Publication {
     plan.seal();
     let receipt = RefreshReceipt {
         read_equations: vec![],
+        order_independent: false,
         version: wire::VERSION,
         plan_id: plan.plan_id.clone(),
         scope,

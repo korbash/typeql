@@ -145,6 +145,7 @@ fn applied(input: &mut Interval, upstream: &RefreshPlan, positions: Vec<Position
         definition: upstream.definition.clone(),
         positions,
         read_equations: upstream.read_equations.clone(),
+        order_independent: false,
     }];
 }
 
@@ -281,6 +282,7 @@ fn stale_input_is_unavailable_even_when_the_old_side_is_lost() -> Result<()> {
         scope: d.scope.clone(),
         definition: preview.definition.clone(),
         read_equations: preview.read_equations.clone(),
+        order_independent: false,
         predecessor: None,
         publication: Position {
             address: preview.definition.address,
@@ -329,6 +331,7 @@ fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Re
         scope: d.scope.clone(),
         definition: preview.definition.clone(),
         read_equations: preview.read_equations.clone(),
+        order_independent: false,
         predecessor: None,
         publication: Position {
             address: preview.definition.address,
@@ -385,6 +388,7 @@ fn ordinary_binding_swap_requires_comparison_even_at_the_same_position() -> Resu
         scope: d.scope.clone(),
         definition: prior.definition.clone(),
         read_equations: prior.read_equations,
+        order_independent: false,
         predecessor: None,
         publication: Position {
             address: prior.definition.address,

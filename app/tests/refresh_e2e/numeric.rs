@@ -821,3 +821,135 @@ dwh.T = t
     invalid.seal();
     assert!(invalid.validate().is_err());
 }
+
+#[test]
+fn independent_observations_of_one_unmanaged_minimum_need_one_input_cut() {
+    let model = SOURCE.replace(
+        r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
+        "",
+    ) + r#"
+local key = User.buyer
+local Groups = key:image{"buyer_id"}
+local txt = User.amount:min{by=key}:to_string()
+Groups.low = txt:eq("1")
+Groups.high = txt:eq("1.0")
+shop.Groups = Groups
+local m = shop.Groups:materialized_as{
+    database="dwh",table="M",refresh={mode="incremental"}}
+m.ID = shop.Groups.buyer_id
+m.LOW = shop.Groups.low
+dwh.M = m
+local t = shop.Groups:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = shop.Groups.buyer_id
+t.LOW_TXT = shop.Groups.low
+t.HIGH_TXT = shop.Groups.high
+dwh.T = t
+"#;
+    let c = Case::new(&model);
+    c.dwh
+        .execute_batch(
+            "CREATE TABLE U(ID INTEGER, G INTEGER, AMOUNT);
+         INSERT INTO U VALUES(1,77,1),(2,77,1.0);",
+        )
+        .unwrap();
+    let m = c.run("M", &[]);
+    assert!(!m.receipt.order_independent);
+    assert_eq!(rows(&c.dwh, "SELECT LOW FROM M"), [vec![Integer(1)]]);
+
+    // One expression cannot be equal to two different strings. A mixed
+    // implementation using LOW from M and HIGH directly from U yields (1,1).
+    c.dwh
+        .execute_batch("DELETE FROM U; INSERT INTO U VALUES(2,77,1.0),(1,77,1);")
+        .unwrap();
+    assert!(c.reject("M", None).contains("use --full"));
+    for (flags, action) in [
+        (&[][..], Action::Initial),
+        (&["--full"][..], Action::Full),
+        (&[][..], Action::Verify),
+    ] {
+        let run = c.run("T", flags);
+        assert_eq!(run.plan.action, action);
+        assert_eq!(
+            run.plan.read_strategy,
+            typeql_protocol::refresh::ReadStrategy::BaseOnly
+        );
+        assert_eq!(run.receipt.positions, m.receipt.positions);
+        assert_eq!(
+            rows(&c.dwh, "SELECT ID, LOW_TXT, HIGH_TXT FROM T"),
+            [vec![Integer(77), Integer(0), Integer(1)]]
+        );
+    }
+}
+
+#[test]
+fn order_evidence_belongs_to_the_writing_run() {
+    let model = SOURCE.replace(
+        r#"changes={input={database="raw",table="U"},mutable={AMOUNT=true}}"#,
+        "",
+    ) + COPY;
+    let c = Case::new(&model);
+    c.dwh
+        .execute_batch(
+            "CREATE TABLE U(ID INTEGER, G INTEGER, AMOUNT);
+         INSERT INTO U VALUES(1,77,1),(2,77,1.0);",
+        )
+        .unwrap();
+    let first = c.run("T", &[]);
+    assert!(first.receipt.order_independent);
+    let mut invalid = first.receipt;
+    invalid.order_independent = false;
+    assert!(first.plan.accept(&invalid).is_err());
+    let verified = c.run("T", &[]);
+    assert_eq!(verified.plan.action, Action::Verify);
+    assert!(verified.receipt.order_independent);
+
+    // Neither Verify nor a partial migration can promote an unproven
+    // predecessor, even if the current projection is independent of order.
+    let reject_promotion = |mut plan: typeql_protocol::refresh::RefreshPlan| {
+        let discovery = plan.request.discovery.as_mut().unwrap();
+        discovery.previous.as_mut().unwrap().order_independent = false;
+        plan.seal();
+        assert!(plan.validate().is_err());
+    };
+    reject_promotion(verified.plan);
+    c.revise(&model.replace("t.N = User.amount", "t.N = User.amount\nt.B = User.buyer"));
+    let migrated = c.run("T", &[]).plan;
+    assert_eq!(migrated.action, Action::Incremental);
+    assert!(migrated.order_independent);
+    reject_promotion(migrated);
+}
+
+#[test]
+fn a_case_alias_cannot_circumvent_an_uninitialized_sqlite_writer() {
+    let model = format!(
+        r#"{SOURCE}
+User:declare("label", tq.String)
+local alias = User:materialized_as{{database="dwh", table="u"}}
+alias.ID = User.id
+alias.LABEL = User.label
+dwh.A = alias
+local t = User:materialized_as{{
+    database="dwh",table="T",refresh={{mode="incremental"}}}}
+t.ID = User.id
+t.LABEL = User.label
+dwh.T = t
+"#
+    );
+    let c = Case::new(&model);
+    c.dwh
+        .execute_batch(
+            "CREATE TABLE u(ID INTEGER, G INTEGER, AMOUNT, LABEL TEXT);
+         INSERT INTO u VALUES(1,77,1,'unexpected');",
+        )
+        .unwrap();
+    let plan = c.preview("T");
+    assert_eq!(plan.action, Action::Unavailable);
+    assert!(plan.jobs.is_empty());
+    assert!(
+        plan.diagnostics
+            .iter()
+            .any(|d| d.contains("aliases a SQLite writer")),
+        "{plan:?}"
+    );
+}

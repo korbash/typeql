@@ -27,10 +27,12 @@ pub(crate) struct Context<'a> {
     pub(crate) backfill: &'a BTreeSet<String>,
     pub(crate) reevaluate_domain: bool,
     pub(crate) numeric_choices: &'a BTreeSet<String>,
+    pub(crate) prove_order: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Jobs {
+    pub(crate) order_independent: bool,
     pub(crate) jobs: Vec<Job>,
     pub(crate) diagnostics: Vec<String>,
 }
@@ -238,6 +240,10 @@ pub(crate) fn build(
         };
         let mut ctes = Vec::new();
         let patch = target.patch(&mut ctes, dialect, full, &scopes, project)?;
+        // Narrow projections can choose other implementations than the
+        // complete projection inspected at discovery. Certify the actual
+        // computations used to populate this publication.
+        jobs.order_independent = context.prove_order && refresh_reads::order_independent(&ctes);
         let (id, role, query) = if verify {
             // The same comparison predicate witnesses a mismatch. Neither
             // values nor a writable patch cross the verification boundary.

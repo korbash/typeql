@@ -128,17 +128,8 @@ pub(super) fn discover(
 
     // One SQLite database represents a single consumer scope. Within its
     // transaction every direct read must agree with each recorded ancestor.
-    let mut lineage = BTreeMap::new();
-    for i in &intervals {
-        for p in std::iter::once(&i.to).chain(&i.ancestors) {
-            if p.address == d.address
-                || lineage
-                    .insert(&p.address, p)
-                    .is_some_and(|other| other != p)
-            {
-                return Err(InputIssue::InconsistentLineage.into());
-            }
-        }
+    if !SqliteLineage::default().compatible(&d.address, &intervals, None) {
+        return Err(InputIssue::InconsistentLineage.into());
     }
     // A single published cut covers its ancestors. Separate cuts, including
     // mutable check-only dependencies, need the consumer's delivery contract.
@@ -364,6 +355,7 @@ pub(super) fn collect_applied_inputs(
                 definition: saved.definition,
                 positions: saved.positions,
                 read_equations: saved.read_equations,
+                order_independent: saved.order_independent,
             },
         );
     }

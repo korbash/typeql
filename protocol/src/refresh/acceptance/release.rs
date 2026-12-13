@@ -41,9 +41,12 @@ impl ReleaseRequest {
                 && !self.scope.policy.trim().is_empty()
                 && !self.targets.is_empty()
                 && self.targets.iter().all(|(name, address)| {
-                    !name.is_empty() && address.valid() && seen.insert(address)
+                    !name.is_empty() && address.valid() && seen.insert(address.sqlite_key())
                 })
-                && self.ordinary.iter().all(|a| a.valid() && !seen.contains(a)),
+                && self
+                    .ordinary
+                    .iter()
+                    .all(|a| a.valid() && !seen.contains(&a.sqlite_key())),
             "invalid release request or no managed tables",
         )
     }
@@ -79,6 +82,7 @@ impl ReleaseRequest {
         let latest = self
             .targets
             .values()
+            .map(Address::sqlite_key)
             .zip(snapshot.heads.iter().map(|r| &r.publication))
             .collect::<BTreeMap<_, _>>();
         for ((target, address), r) in self.targets.iter().zip(&snapshot.heads) {
@@ -107,7 +111,7 @@ impl ReleaseRequest {
             // proof. An ancestor at another version cannot fill a hole.
             let cut = std::iter::once(&r.publication)
                 .chain(&ancestors)
-                .filter(|p| latest.contains_key(&p.address))
+                .filter(|p| latest.contains_key(&p.address.sqlite_key()))
                 .map(|p| {
                     available
                         .get(p)
@@ -115,9 +119,21 @@ impl ReleaseRequest {
                         .ok_or("missing release publication")
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            validate_publications(&r.publication, &ancestors, &r.definition, cut, &mut proofs)?;
+            validate_publications(
+                &r.publication,
+                &ancestors,
+                &r.definition,
+                cut.iter().copied(),
+                &mut proofs,
+            )?;
+            let mut lineage = SqliteLineage::default();
             require(
-                proofs[&r.publication].positions == r.positions,
+                lineage.inputs(address, ancestors.iter()) && lineage.publications(cut.into_iter()),
+                "inconsistent SQLite input lineage in release",
+            )?;
+            require(
+                proofs[&r.publication].positions == r.positions
+                    && proofs[&r.publication].order_independent == r.order_independent,
                 "release head disagrees with its publication",
             )?;
         }
@@ -127,8 +143,10 @@ impl ReleaseRequest {
         )?;
         for p in proofs.keys() {
             require(
-                latest.get(&p.address).is_some_and(|head| {
-                    p.generation == head.generation && p.version <= head.version
+                latest.get(&p.address.sqlite_key()).is_some_and(|head| {
+                    p.address == head.address
+                        && p.generation == head.generation
+                        && p.version <= head.version
                 }),
                 "missing or inconsistent managed release input",
             )?;

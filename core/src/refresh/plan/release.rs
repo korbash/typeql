@@ -1,15 +1,8 @@
 //! Explicit preflight of a closed consumer snapshot. Use the actual applied
 //! recipes, even if a new plan would choose different intermediates today.
-use super::{address, migration, Address, Fill, PublishedModel, Result, Tables};
+use super::{address, migration, Fill, PublishedModel, Result, Tables};
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{AccessScope, ReleaseRequest, ReleaseSnapshot, VERSION};
-
-fn sqlite_address(a: &Address) -> (String, String) {
-    (
-        a.database.to_ascii_lowercase(),
-        a.table.to_ascii_lowercase(),
-    )
-}
 
 impl PublishedModel {
     /// Before inspection enumerate the managed tables. Afterwards repeat
@@ -32,7 +25,7 @@ impl PublishedModel {
                     return Err("refresh: ambiguous physical table address".into());
                 }
                 if !matches!(table.representation.fill, Fill::Unmanaged) {
-                    if writers.insert(sqlite_address(a), table).is_some() {
+                    if writers.insert(a.sqlite_key(), table).is_some() {
                         return Err("refresh: ambiguous SQLite writer address".into());
                     }
                     targets.insert(table.representation.name.clone(), a.clone());
@@ -42,7 +35,7 @@ impl PublishedModel {
                 .publications()
                 .filter(|t| matches!(t.representation.fill, Fill::Unmanaged))
             {
-                if let Some(writer) = writers.get(&sqlite_address(&alias.address)) {
+                if let Some(writer) = writers.get(&alias.address.sqlite_key()) {
                     // Any published column may be selected by future queries.
                     alias.checked_read_columns(store, writer, None, "sqlite")?;
                 } else {

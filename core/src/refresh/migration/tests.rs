@@ -89,6 +89,7 @@ fn applied(old: &Definition) -> Discovery {
             scope,
             definition: old.clone(),
             read_equations: vec![],
+            order_independent: false,
             predecessor: None,
             publication: position(&old.address.table, 1),
             positions: vec![to.clone()],
@@ -565,12 +566,14 @@ fn ordinary_ancestor_snapshots_preserve_managed_and_raw_generation_checks() {
             definition: published,
             positions: vec![deals.clone(), geo],
             read_equations: vec![],
+            order_independent: false,
         },
         AppliedInput {
             publication: deals,
             definition: source(),
             positions: vec![raw],
             read_equations: vec![],
+            order_independent: false,
         },
     ];
     assert_eq!(plan(&def, &state).action, Action::Incremental);

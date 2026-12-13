@@ -408,6 +408,17 @@ fn inspect_select(
     }
 }
 
+/// Any local choice in an emitted projection prevents a proof, even
+/// when its consumer is reached through other (possibly narrowed) CTEs.
+pub(in crate::sql) fn order_independent(ctes: &Ctes) -> bool {
+    let inputs = BTreeMap::new();
+    let mut choices = BTreeSet::new();
+    ctes.iter().all(|(_, query)| {
+        query.visit_selects(&mut |select| numeric_choices(select, &inputs, &mut choices));
+        choices.is_empty()
+    })
+}
+
 /// A filter using a chosen value can affect membership. Otherwise propagate
 /// the requirement through only the outputs that read that value, including
 /// expressions such as a cast of a previous stage's MIN.

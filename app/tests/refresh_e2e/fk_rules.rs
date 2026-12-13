@@ -114,6 +114,11 @@ fn ordinary_alias_cannot_use_a_derived_copy_as_an_integrity_witness() {
     let (users, deals) = model.split_once("shop.Deal =").unwrap();
     let c = Case::new(users);
     c.users(7..=7);
+    // COPY has no head. A preexisting ordinary table with a matching row
+    // cannot supply its proof, even under a different SQLite spelling.
+    c.dwh
+        .execute_batch("CREATE TABLE copy(ID INTEGER); INSERT INTO copy VALUES(7)")
+        .unwrap();
     let deals = deals
         .split_once("local Paid =")
         .unwrap()
@@ -125,10 +130,13 @@ User:declare("code",tq.Integer,{{inverse=true}})
 local copy=User:materialized_as{{database="dwh",table="COPY",refresh={{mode="full"}}}}
 copy.ID=User.id
 dwh.COPY=copy
-local alias=User:materialized_as{{database="DWH",table="copy"}}
+local alias=User:materialized_as{{database="dwh",table="copy"}}
 alias.ID=User.code
 dwh.ALIAS=alias
 shop.Deal ={deals}"#
     ));
+    c.stage(1, &[Deal(17, 7, Some(12), "paid")]);
+    c.publish("DEALS", 1, "snapshot", false);
     assert_eq!(c.preview("DEALS").action, Action::Unavailable);
+    c.reject("DEALS", None);
 }

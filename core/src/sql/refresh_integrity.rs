@@ -32,10 +32,7 @@ fn physical(addr: &Address) -> String {
 }
 
 pub(crate) fn same_address(a: &Address, b: &Address, dialect: &str) -> bool {
-    a == b
-        || (dialect == "sqlite"
-            && a.database.eq_ignore_ascii_case(&b.database)
-            && a.table.eq_ignore_ascii_case(&b.table))
+    a == b || (dialect == "sqlite" && a.sqlite_key() == b.sqlite_key())
 }
 
 fn stage(sql: Dialect) -> RelationRef {

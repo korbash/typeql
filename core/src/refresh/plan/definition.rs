@@ -134,6 +134,17 @@ impl Tables {
             .filter(|table| matches!(table.representation.fill, Fill::Refresh(_)))
     }
 
+    fn physical_writers<'a>(
+        &'a self,
+        table: &'a Table,
+        dialect: &'a str,
+    ) -> impl Iterator<Item = &'a Table> {
+        self.publications().filter(move |t| {
+            !t.representation.fill.unmanaged()
+                && refresh_integrity::same_address(&t.address, &table.address, dialect)
+        })
+    }
+
     pub(super) fn source_integrity(
         &self,
         store: &Store,
@@ -146,10 +157,7 @@ impl Tables {
             dialect,
             |name, demand| {
                 let alias = self.target(name)?;
-                let mut owners = self.publications().filter(|t| {
-                    !t.representation.fill.unmanaged()
-                        && refresh_integrity::same_address(&t.address, &alias.address, dialect)
-                });
+                let mut owners = self.physical_writers(alias, dialect);
                 let Some(writer) = owners.next() else {
                     return Ok(alias.address.clone());
                 };
@@ -188,6 +196,15 @@ impl Tables {
         dialect: &str,
     ) -> Result<Vec<ReadEquation>> {
         let writer = self.writer(scan)?;
+        if dialect == "sqlite" && writer.representation.fill.unmanaged() {
+            // A case variant must not turn a managed address into an
+            // independent ordinary scan, even before its first publication.
+            if self.physical_writers(writer, dialect).next().is_some() {
+                return Err(
+                    format!("refresh: ordinary read {scan} aliases a SQLite writer").into(),
+                );
+            }
+        }
         let mut result = Vec::new();
         for table in self.0.values().filter(|t| address(&t.address) == scan) {
             table.record_equations(store, writer, demand, dialect, &mut result)?;
