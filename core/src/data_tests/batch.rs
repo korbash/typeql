@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(crate) struct Batch {
+    /// Only populated on an uncached verification request.
+    pub(crate) previous: crate::sql::data_tests::scope::Previous,
     model: String,
     pub(crate) checks: Vec<Check>,
     pub(crate) jobs: Vec<Job>,
@@ -99,7 +101,15 @@ pub(crate) fn inputs(
 
 impl Batch {
     pub(crate) fn build(store: &Store) -> Result<Self> {
+        Self::build_with(store, Default::default())
+    }
+
+    pub(super) fn build_with(
+        store: &Store,
+        previous: crate::sql::data_tests::scope::Previous,
+    ) -> Result<Self> {
         let mut batch = Self {
+            previous,
             model: store.saved_revision()?.to_string(),
             ..Default::default()
         };

@@ -577,6 +577,7 @@ pub(crate) fn compile(
     expected: &TestRelation<'_>,
     filters: &[CellId],
     comparison: Comparison<'_>,
+    previous: &scope::Previous,
 ) -> Result<(String, String)> {
     relation::with_interning(|| {
         Type::with_proof_memo(|| {
@@ -589,15 +590,17 @@ pub(crate) fn compile(
             };
             let violations = match comparison {
                 Comparison::Reference { probe, target_key } => {
-                    let (actual, _) = input(actual, None, Some(probe), &[])?;
-                    let (image, _) =
+                    let (mut actual, _) = input(actual, None, Some(probe), &[])?;
+                    let (mut image, _) =
                         input(expected, Some(Projection::Image(target_key)), None, &[])?;
+                    scope::comparison(previous, &mut ctes, &mut actual, &mut image, &[], true)?;
                     reference(&actual, &image)?
                 }
                 Comparison::Coverage => {
                     let optional = actual.representation.optional;
-                    let (actual, _) = input(actual, None, None, &[])?;
-                    let (expected, _) = input(expected, None, None, filters)?;
+                    let (mut actual, _) = input(actual, None, None, &[])?;
+                    let (mut expected, _) = input(expected, None, None, filters)?;
+                    scope::comparison(previous, &mut ctes, &mut actual, &mut expected, &[], false)?;
                     coverage(&mut ctes, &actual, &expected, optional)?
                 }
             };
@@ -976,6 +979,7 @@ pub(crate) fn independent<'a>(
     filters: &[CellId],
     slot: &crate::storage::bindings::equations::Equation,
     allowed: &impl Fn(CellId) -> Vec<&'a TestRelation<'a>>,
+    previous: &scope::Previous,
 ) -> Result<Vec<(Bindings, (String, String))>> {
     let value = Projection::Value {
         key: None,
@@ -1000,9 +1004,17 @@ pub(crate) fn independent<'a>(
         };
         let query = relation::with_interning(|| {
             Type::with_proof_memo(|| {
-                let (expected, guards) = proof.build(store, &mut plan)?;
-                let (observed, missing) =
+                let (mut expected, guards) = proof.build(store, &mut plan)?;
+                let (mut observed, missing) =
                     read(store, &mut plan.ctes, actual, None, Some(&slot.label), &[])?;
+                scope::comparison(
+                    previous,
+                    &mut plan.ctes,
+                    &mut observed,
+                    &mut expected,
+                    &guards,
+                    false,
+                )?;
                 let violations =
                     checked_values(&mut plan.ctes, &observed, &expected, missing, &guards)?;
                 render(&mut plan.ctes, violations)

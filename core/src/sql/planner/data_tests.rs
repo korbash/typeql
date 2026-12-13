@@ -17,6 +17,7 @@ pub(crate) struct Untrusted {
     pub columns: BTreeMap<String, crate::semantic_plan::Type>,
     /// Read the rows whose whole scalar key is NULL as well (`fact_key`).
     pub null_keys: bool,
+    pub(in crate::sql) scope: Option<crate::sql::data_tests::scope::PhysicalScope>,
     pub(in crate::sql) links: BTreeMap<CellId, CheckedValue>,
 }
 
@@ -195,9 +196,12 @@ pub(crate) fn compile_test(
                 planner: &mut planner,
                 ctes,
             };
-            let (query, result_columns) = wrap(&mut wrapped, query, &shown)?;
-            let ctes = wrapped.ctes;
+            let (mut query, result_columns) = wrap(&mut wrapped, query, &shown)?;
+            let mut ctes = wrapped.ctes;
             untrusted.verify(&ctes, &query)?;
+            if let Some(scope) = &untrusted.scope {
+                scope.constrain(&mut ctes, &mut query)?;
+            }
             let roles = output_roles(&mut planner);
             let sql = super::super::relation::normalize(&ctes, &query, &roles, &planner.layouts)?
                 .print()?;
@@ -219,6 +223,7 @@ fn pinned_test_rejects_an_unrelated_scan_in_a_deferred_cte() {
     use crate::storage::bindings::constraints::ReadConstraint;
     with_interning(|| {
         let test = Untrusted {
+            scope: None,
             links: Default::default(),
             binding: "an_alias".into(),
             scan: ReadConstraint::Pinned("dwh.entries".into()),

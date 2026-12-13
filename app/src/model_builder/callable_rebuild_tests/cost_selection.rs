@@ -16,6 +16,7 @@ use typeql_core::{interrupt, CoreError, PublishedModel};
 mod cost_profile;
 mod country_checks;
 mod reference_keys;
+mod scoped;
 mod type_inference;
 mod without_users;
 
