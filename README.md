@@ -15,9 +15,10 @@ forward column formulas and inferred recovery. Documentation approval is not imp
 The [engine design proposal](docs/engine-design.md) covers Lua execution, incremental
 analysis and SQL planning, with a [phased rollout and verification plan](docs/engine-rollout.md).
 
-The [materialization refresh proposal](docs/materialization-refresh.md) describes
-how to maintain stored results from batches and snapshots. It includes a
-[worked SQL example](docs/materialization-refresh-example.md) and an
+The [SQLite refresh walkthrough](docs/materialization-refresh-guide.md) shows
+how to ingest snapshots and deltas, preview a plan and inspect the resulting
+changes by buyer. See the [refresh contract](docs/materialization-refresh.md),
+[worked SQL example](docs/materialization-refresh-example.md) and
 [implementation plan](docs/materialization-refresh-plan.md).
 
 ## Structure
@@ -403,6 +404,7 @@ typeql sql dimensions/main.lua --json
 typeql sql dimensions/main.lua --explain
 typeql data-tests
 typeql data-tests --sql row_key
+typeql refresh dwh.BUYER_TOTALS --plan
 typeql inspect project.lua
 typeql inspect core.Item --json
 typeql preview core.Item --inspect
@@ -416,8 +418,10 @@ Inspection addresses a saved file's returned dimension or a namespace-qualified
 Name. Use a returned filtered dimension to inspect a subset. The legacy
 `--filter` flag and Explorer benchmark were removed.
 
-`--run` resolves the script and its relative file operations from the calling
+`typeql --run` resolves the script and its relative file operations from the calling
 directory; model modules and runtime data still use the resolved project root.
+`typeql refresh --help` describes how to select a consumer executable and access
+scope. Only an explicit refresh without `--plan` requests a write.
 
 The schema commands consume explicit declarations/catalogs. They do not connect
 to a database to generate models. `typeql schema` lists each saved table with its
