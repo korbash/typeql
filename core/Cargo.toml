@@ -46,4 +46,5 @@ sha2 = "0.10"
 
 [dev-dependencies]
 proc-macro2 = "1"
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 syn = { version = "2", features = ["full", "visit"] }

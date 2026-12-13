@@ -7,8 +7,7 @@ use super::*;
 /// on a plain column of an earlier joined relation needs no stage of its
 /// own, but a chain of such joins starts a new stage past this many joins in
 /// the select. It keeps long chains readable and within the 64 tables per
-/// select of the SQLite test adapter; independent joins are not limited
-/// (core has no dialect layer to own such a property).
+/// select of the SQLite test adapter; independent joins are not limited.
 const JOINS_PER_SELECT: usize = 32;
 
 /// Project lookup operands before joining. If an operand reads a prior
@@ -386,11 +385,20 @@ fn grouped(select: &Select) -> bool {
         || select.projection.iter().any(Sql::contains_group_aggregate)
 }
 
-/// Place common row expressions after physical layout, when a read of one
-/// component is distinct from a read of its whole logical value.
+#[cfg(test)]
 pub(super) fn share_physical_expressions(
     ctes: Vec<(String, Query)>,
     output: Query,
+) -> Result<(Vec<(String, Query)>, Query)> {
+    share_for(ctes, output, Dialect::Snowflake)
+}
+
+/// Place common row expressions after physical layout, when a read of one
+/// component is distinct from a read of its whole logical value.
+pub(super) fn share_for(
+    ctes: Vec<(String, Query)>,
+    output: Query,
+    dialect: Dialect,
 ) -> Result<(Vec<(String, Query)>, Query)> {
     let mut placed = Vec::new();
     let mut sequence = 0;
@@ -406,12 +414,18 @@ pub(super) fn share_physical_expressions(
             (false, _) => Order::Free,
         };
         query.try_rewrite_selects(&mut |select| {
-            place_select(select, reading, known, &mut |query| {
+            let mut cte = |query| {
                 sequence += 1;
                 let name = numbered_name("__typeql_value_", sequence);
                 placed.push((name.clone(), query));
                 RelationRef::Cte(name)
-            })
+            };
+            // SQLite cannot read an earlier output of the same SELECT.
+            // Reuse the qualified stages already required for windows.
+            match dialect {
+                Dialect::Snowflake => place_select(select, reading, known, &mut cte),
+                Dialect::Sqlite => place_by_depth(select, &mut cte),
+            }
         })
     };
     for (name, query) in ctes {

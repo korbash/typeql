@@ -1,9 +1,9 @@
-//! The Snowflake printer for relational and scalar nodes.
-use super::Binary;
+//! Dialect-aware printing for relational and scalar nodes.
 use super::{
     share, Call, Clause, Expression, From, JoinClause, Literal, NativeOp, Node, Query, RelationRef,
     Result, Sql, SqlId, Unary, ValueOp,
 };
+use super::{Binary, Dialect};
 use crate::interrupt::{count_work_units, planning_charge, WorkKind};
 use crate::model::PhysicalType as P;
 use std::collections::HashMap;
@@ -19,7 +19,12 @@ pub fn qualified(value: &str) -> String {
 /// Indents every line of `sql` that starts outside a quoted literal or
 /// identifier; text inside `'...'` and `"..."` (newlines, tabs, `\r`) is kept
 /// byte for byte.
+#[cfg(test)]
 pub(in crate::sql) fn indent(sql: &str) -> String {
+    indent_for(sql, Dialect::Snowflake)
+}
+
+fn indent_for(sql: &str, dialect: Dialect) -> String {
     let sql = sql.strip_suffix('\n').unwrap_or(sql);
     let mut result = String::with_capacity(sql.len() + 2);
     let mut quote: Option<char> = None;
@@ -28,7 +33,7 @@ pub(in crate::sql) fn indent(sql: &str) -> String {
     for c in sql.chars() {
         match quote {
             Some('\'') if escaped => escaped = false,
-            Some('\'') if c == '\\' => escaped = true,
+            Some('\'') if dialect == Dialect::Snowflake && c == '\\' => escaped = true,
             Some(q) if c == q => quote = None,
             Some(_) => {}
             None if c == '\'' || c == '"' => quote = Some(c),
@@ -48,26 +53,52 @@ fn implicit_alias(name: &str, value: &Sql) -> bool {
         if !column.relation.is_empty() && column.name == name)
 }
 
+/// Formatting borrows the target explicitly, including recursive calls. A
+/// compiled plan can be printed after leaving the compiler's interner.
+trait Render {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result;
+}
+
+struct InDialect<'a, T>(Dialect, &'a T);
+
+impl<T: Render> fmt::Display for InDialect<'_, T> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.1.render(self.0, out)
+    }
+}
+
+impl Dialect {
+    fn show<T: Render>(self, value: &T) -> InDialect<'_, T> {
+        InDialect(self, value)
+    }
+}
+
 impl fmt::Display for Sql {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.render(Dialect::Snowflake, out)
+    }
+}
+
+impl Render for Sql {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Charge node visits, including repeated expansion of a DAG during
         // printing. Byte count is deliberately not a unit of plan work.
         crate::interrupt::planning_charge(1).map_err(|_| fmt::Error)?;
         match self.0.as_ref() {
             Expression::FlattenValue => out.write_str("value"),
-            Expression::Literal(value) => value.fmt(out),
+            Expression::Literal(value) => value.render(d, out),
             Expression::Parameter { name, .. } => write!(out, ":{name}"),
-            Expression::Native(op, parts) => op.print(parts, out),
+            Expression::Native(op, parts) => op.print(d, parts, out),
             // A column under its own name needs no alias.
-            Expression::Alias { name, value }
-                if implicit_alias(name, value) =>
-            {
-                value.fmt(out)
+            Expression::Alias { name, value } if implicit_alias(name, value) => {
+                value.render(d, out)
             }
-            Expression::Alias { name, value } => write!(out, "{value} AS {}", quote(name)),
+            Expression::Alias { name, value } => {
+                write!(out, "{} AS {}", d.show(value), quote(name))
+            }
             Expression::AllColumns(relation) => write!(out, "{}.*", quote(relation)),
-            Expression::GroupAggregate(value) => value.fmt(out),
-            Expression::Value(operation, parts) => print_value(*operation, parts, out),
+            Expression::GroupAggregate(value) => value.render(d, out),
+            Expression::Value(operation, parts) => print_value(d, *operation, parts, out),
             // A bare name reads an earlier item of the same select list.
             Expression::Column(column) if column.relation.is_empty() => {
                 write!(out, "{}", quote(&column.name))
@@ -81,29 +112,44 @@ impl fmt::Display for Sql {
     }
 }
 
-fn print_value(operation: ValueOp, parts: &[Sql], out: &mut fmt::Formatter<'_>) -> fmt::Result {
+fn print_value(
+    d: Dialect,
+    operation: ValueOp,
+    parts: &[Sql],
+    out: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
     match operation {
         ValueOp::Null => out.write_str("NULL"),
+        ValueOp::TypedNull(target) if d == Dialect::Sqlite => match target {
+            P::Int | P::Bool => out.write_str("CAST(NULL AS INTEGER)"),
+            P::Decimal | P::Double => out.write_str("CAST(NULL AS REAL)"),
+            P::Text | P::Date | P::Time | P::Timestamp => out.write_str("CAST(NULL AS TEXT)"),
+            P::Variant => out.write_str("NULL"),
+        },
         ValueOp::TypedNull(target) => write!(out, "CAST(NULL AS {})", target.name()),
-        ValueOp::Scalar { .. } | ValueOp::WindowResult => fmt::Display::fmt(&parts[0], out),
+        ValueOp::Scalar { .. } | ValueOp::WindowResult => parts[0].render(d, out),
         // Relational normalization eliminates logical value operations.
         _ => Err(fmt::Error),
     }
 }
 
-impl fmt::Display for RelationRef {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Render for RelationRef {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cte(name) => out.write_str(&quote(name)),
             Self::Table(name) => out.write_str(&qualified(name)),
-            Self::Flatten(input) => write!(out, "TABLE(FLATTEN(INPUT => PARSE_JSON({input})))"),
+            Self::Flatten(input) => write!(
+                out,
+                "TABLE(FLATTEN(INPUT => PARSE_JSON({})))",
+                d.show(input)
+            ),
         }
     }
 }
 
-impl fmt::Display for From {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.relation.fmt(out)?;
+impl Render for From {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.relation.render(d, out)?;
         // A CTE read under its own name needs no alias.
         match (&self.relation, &self.alias) {
             (RelationRef::Cte(name), Some(alias)) if name == alias => {}
@@ -114,10 +160,12 @@ impl fmt::Display for From {
     }
 }
 
-impl fmt::Display for JoinClause {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Render for JoinClause {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Cross(target) | Self::Role(target) => write!(out, "CROSS JOIN {target}"),
+            Self::Cross(target) | Self::Role(target) => {
+                write!(out, "CROSS JOIN {}", d.show(target))
+            }
             Self::Equal {
                 target,
                 keys,
@@ -128,7 +176,7 @@ impl fmt::Display for JoinClause {
                     .as_ref()
                     .expect("equality join has a named target");
                 let kind = if *inner { "INNER" } else { "LEFT" };
-                write!(out, "{kind} JOIN {target} ON ")?;
+                write!(out, "{kind} JOIN {} ON ", d.show(target))?;
                 for (position, key) in keys.iter().enumerate() {
                     if position != 0 {
                         out.write_str(" AND ")?;
@@ -141,7 +189,7 @@ impl fmt::Display for JoinClause {
                     write!(
                         out,
                         "{} {operator} {}.{}",
-                        key.probe,
+                        d.show(&key.probe),
                         quote(alias),
                         quote(&key.column)
                     )?;
@@ -149,16 +197,16 @@ impl fmt::Display for JoinClause {
                 Ok(())
             }
             Self::On { target, condition } => {
-                write!(out, "INNER JOIN {target} ON ")?;
-                print_list(out, condition, " AND ")
+                write!(out, "INNER JOIN {} ON ", d.show(target))?;
+                print_list(d, out, condition, " AND ")
             }
             Self::Temporal { .. } => Err(fmt::Error),
         }
     }
 }
 
-impl fmt::Display for Clause {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Render for Clause {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (label, parts, delimiter) = match self {
             Self::Where(parts) => ("WHERE ", parts, " AND "),
             Self::Group(parts) => ("GROUP BY ", parts, ", "),
@@ -172,7 +220,7 @@ impl fmt::Display for Clause {
                         out.write_str(", ")?;
                     }
                     out.write_str("(")?;
-                    print_list(out, &keys[offset..offset + count], ", ")?;
+                    print_list(d, out, &keys[offset..offset + count], ", ")?;
                     out.write_str(")")?;
                     offset += count;
                 }
@@ -180,12 +228,12 @@ impl fmt::Display for Clause {
             }
         };
         out.write_str(label)?;
-        print_list(out, parts, delimiter)
+        print_list(d, out, parts, delimiter)
     }
 }
 
-impl fmt::Display for Query {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Render for Query {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0.as_ref() {
             Node::Select(select) => {
                 out.write_str(if select.distinct {
@@ -195,22 +243,22 @@ impl fmt::Display for Query {
                 })?;
                 if select.inline {
                     out.write_str(" ")?;
-                    print_list(out, &select.projection, ", ")?;
+                    print_list(d, out, &select.projection, ", ")?;
                 } else {
                     out.write_str("\n  ")?;
-                    print_list(out, &select.projection, ",\n  ")?;
+                    print_list(d, out, &select.projection, ",\n  ")?;
                 }
                 if let Some(from) = &select.from {
-                    write!(out, "\nFROM {from}")?;
+                    write!(out, "\nFROM {}", d.show(from))?;
                 }
                 for join in &select.joins {
-                    write!(out, "\n{join}")?;
+                    write!(out, "\n{}", d.show(join))?;
                 }
                 for clause in &select.clauses {
                     let inline = select.inline
                         && select.from.is_none()
                         && matches!(clause, Clause::Where(_));
-                    write!(out, "{}{clause}", if inline { " " } else { "\n" })?;
+                    write!(out, "{}{}", if inline { " " } else { "\n" }, d.show(clause))?;
                 }
             }
             Node::Union { inputs, all } => {
@@ -218,7 +266,7 @@ impl fmt::Display for Query {
                     if position != 0 {
                         out.write_str(if *all { "\nUNION ALL\n" } else { "\nUNION\n" })?;
                     }
-                    input.fmt(out)?;
+                    input.render(d, out)?;
                 }
             }
         }
@@ -230,7 +278,7 @@ fn output_limit() -> crate::CoreError {
     crate::CoreError::Limit(crate::interrupt::sql_output_limit_message())
 }
 
-fn render_query(query: &Query, remaining: usize) -> Result<String> {
+fn render_query(d: Dialect, query: &Query, remaining: usize) -> Result<String> {
     use std::fmt::Write;
     // fmt cannot return CoreError. Keep cancellation in the local sink;
     // output byte count does not consume translation work.
@@ -254,24 +302,29 @@ fn render_query(query: &Query, remaining: usize) -> Result<String> {
             Ok(())
         }
     }
-    let mut output = Output { text: String::new(), failure: None, remaining };
-    write!(&mut output, "{query}").map_err(|_| {
+    let mut output = Output {
+        text: String::new(),
+        failure: None,
+        remaining,
+    };
+    write!(&mut output, "{}", d.show(query)).map_err(|_| {
         output
             .failure
             .take()
             .or_else(|| crate::interrupt::planning_charge(1).err())
             .unwrap_or_else(|| {
-                crate::CoreError::Internal(
-                    "a non-scalar operation reached the Snowflake printer".into(),
-                )
+                crate::CoreError::Internal("a non-scalar operation reached the SQL printer".into())
             })
     })?;
     Ok(output.text)
 }
 
-impl fmt::Display for Literal {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Render for Literal {
+    fn render(&self, d: Dialect, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Boolean(value) if d == Dialect::Sqlite => {
+                out.write_str(if *value { "1" } else { "0" })
+            }
             Self::Boolean(value) => out.write_str(if *value { "TRUE" } else { "FALSE" }),
             Self::Integer(value) => write!(out, "{value}"),
             Self::Decimal(bits) => {
@@ -283,17 +336,24 @@ impl fmt::Display for Literal {
                 }
             }
             Self::Text(value) => {
+                let escaped = |s: &str| {
+                    let s = s.replace('\'', "''");
+                    match d {
+                        Dialect::Snowflake => s.replace('\\', "\\\\"),
+                        Dialect::Sqlite => s,
+                    }
+                };
                 if value.contains('\0') {
                     out.write_str("(")?;
                     for (i, part) in value.split('\0').enumerate() {
                         if i > 0 {
                             out.write_str(" || CHAR(0) || ")?;
                         }
-                        write!(out, "'{}'", part.replace('\\', "\\\\").replace('\'', "''"))?;
+                        write!(out, "'{}'", escaped(part))?;
                     }
                     out.write_str(")")
                 } else {
-                    write!(out, "'{}'", value.replace('\\', "\\\\").replace('\'', "''"))
+                    write!(out, "'{}'", escaped(value))
                 }
             }
         }
@@ -301,12 +361,15 @@ impl fmt::Display for Literal {
 }
 
 impl NativeOp {
-    pub(in crate::sql) fn print(self, args: &[Sql], out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let first = || &args[0];
+    fn print(self, d: Dialect, args: &[Sql], out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let first = || d.show(&args[0]);
         match self {
+            Self::Call(Call::Contains) if d == Dialect::Sqlite => {
+                write!(out, "(INSTR({}, {}) > 0)", first(), d.show(&args[1]))
+            }
             Self::Call(function) => {
                 write!(out, "{}(", function_name(function))?;
-                print_list(out, args, ", ")?;
+                print_list(d, out, args, ", ")?;
                 if let Call::ToCharFixed(mask) = function {
                     write!(out, ", '{}'", mask.text())?;
                 }
@@ -315,7 +378,7 @@ impl NativeOp {
             Self::Parenthesized => write!(out, "({})", first()),
             Self::DistinctCount => {
                 out.write_str("COUNT(DISTINCT ")?;
-                print_list(out, args, ", ")?;
+                print_list(d, out, args, ", ")?;
                 out.write_str(")")
             }
             Self::Unary { op, wrapped } => wrap(out, wrapped, |out| {
@@ -325,8 +388,22 @@ impl NativeOp {
                 };
                 write!(out, "{token} {}", first())
             }),
-            Self::Binary { op: Binary::PromisedDivision, wrapped } => wrap(out, wrapped, |out| {
-                write!(out, "{} / NULLIF({}, 0)", first(), args[1])
+            Self::Binary {
+                op:
+                    Binary::NonzeroDivision
+                    | Binary::PromisedDivision
+                    | Binary::Operator(super::Operator::Divide),
+                wrapped,
+            } if d == Dialect::Sqlite => wrap(out, wrapped, |out| {
+                // SQLite divides two INTEGERs with truncation. Its division
+                // already returns NULL for a zero divisor.
+                write!(out, "CAST({} AS REAL) / {}", first(), d.show(&args[1]))
+            }),
+            Self::Binary {
+                op: Binary::PromisedDivision,
+                wrapped,
+            } => wrap(out, wrapped, |out| {
+                write!(out, "{} / NULLIF({}, 0)", first(), d.show(&args[1]))
             }),
             Self::Binary { op, wrapped, .. } => wrap(out, wrapped, |out| {
                 let token = match op {
@@ -334,14 +411,14 @@ impl NativeOp {
                     Binary::NonzeroDivision | Binary::PromisedDivision => "/",
                     Binary::NullSafe => "IS NOT DISTINCT FROM",
                 };
-                write!(out, "{} {token} {}", first(), args[1])
+                write!(out, "{} {token} {}", first(), d.show(&args[1]))
             }),
             Self::Predicates { and, wrapped } => wrap(out, wrapped, |out| {
-                print_list(out, args, if and { " AND " } else { " OR " })
+                print_list(d, out, args, if and { " AND " } else { " OR " })
             }),
             Self::In { wrapped } => wrap(out, wrapped, |out| {
                 write!(out, "{} IN (", first())?;
-                print_list(out, &args[1..], ", ")?;
+                print_list(d, out, &args[1..], ", ")?;
                 out.write_str(")")
             }),
             Self::IsNull { negated, wrapped } => wrap(out, wrapped, |out| {
@@ -359,16 +436,16 @@ impl NativeOp {
                 }
                 let end = args.len() - usize::from(fallback);
                 for arm in args[usize::from(simple)..end].chunks_exact(2) {
-                    write!(out, " WHEN {} THEN {}", arm[0], arm[1])?;
+                    write!(out, " WHEN {} THEN {}", d.show(&arm[0]), d.show(&arm[1]))?;
                 }
                 if fallback {
-                    write!(out, " ELSE {}", args[end])?;
+                    write!(out, " ELSE {}", d.show(&args[end]))?;
                 }
                 out.write_str(" END")
             }
             Self::Coalesce => {
                 out.write_str("COALESCE(")?;
-                print_list(out, args, ", ")?;
+                print_list(d, out, args, ", ")?;
                 out.write_str(")")
             }
             Self::Window {
@@ -380,23 +457,23 @@ impl NativeOp {
                 let (args, clauses) = args.split_at(arguments);
                 if let Some(name) = name {
                     write!(out, "{}(", name.sql())?;
-                    print_list(out, args, ", ")?;
+                    print_list(d, out, args, ", ")?;
                     out.write_str(")")?;
                 } else {
-                    write!(out, "{}", args[0])?;
+                    write!(out, "{}", d.show(&args[0]))?;
                 }
                 out.write_str(" OVER (")?;
                 let (partition, order) = clauses.split_at(partition);
                 if !partition.is_empty() {
                     out.write_str("PARTITION BY ")?;
-                    print_list(out, partition, ", ")?;
+                    print_list(d, out, partition, ", ")?;
                     if !order.is_empty() {
                         out.write_str(" ")?;
                     }
                 }
                 if !order.is_empty() {
                     out.write_str("ORDER BY ")?;
-                    print_list(out, order, ", ")?;
+                    print_list(d, out, order, ", ")?;
                 }
                 if running {
                     out.write_str(" RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW")?;
@@ -413,12 +490,13 @@ impl NativeOp {
                 if ascending { "ASC" } else { "DESC" },
                 if nulls_last { " NULLS LAST" } else { "" }
             ),
-            Self::Cast(cast) => print_cast(cast, args, out),
+            Self::Cast(cast) => print_cast(d, cast, args, out),
         }
     }
 }
 
-pub(in crate::sql) fn print_list(
+fn print_list(
+    d: Dialect,
     out: &mut fmt::Formatter<'_>,
     parts: &[Sql],
     delimiter: &'static str,
@@ -427,7 +505,7 @@ pub(in crate::sql) fn print_list(
         if index != 0 {
             out.write_str(delimiter)?;
         }
-        write!(out, "{part}")?;
+        part.render(d, out)?;
     }
     Ok(())
 }
@@ -448,11 +526,16 @@ fn wrap(
 }
 
 fn print_cast(
+    d: Dialect,
     cast: super::super::scalar::Cast,
     parts: &[Sql],
     out: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
     use super::super::scalar::CastFlavor;
+    if d == Dialect::Sqlite {
+        let target = sqlite_cast(cast, parts).ok_or(fmt::Error)?;
+        return write!(out, "CAST({} AS {target})", d.show(&parts[0]));
+    }
     let call = match cast.flavor() {
         CastFlavor::Standard => None,
         CastFlavor::Decimal if cast.total() => Some("TRY_TO_DECFLOAT"),
@@ -469,10 +552,10 @@ fn print_cast(
     };
     if let Some(call) = call {
         write!(out, "{call}(")?;
-        print_list(out, parts, ", ")?;
+        print_list(d, out, parts, ", ")?;
         return out.write_str(")");
     }
-    let value = &parts[0];
+    let value = d.show(&parts[0]);
     let name = cast.target().name();
     match (cast.source(), cast.target(), cast.mode()) {
         (P::Variant, P::Text, _) => write!(out, "TO_VARCHAR({value})"),
@@ -502,25 +585,41 @@ fn print_cast(
 
 #[cfg(test)]
 pub(super) fn print_query(reversed_ctes: &[(String, Query)], query: &Query) -> Result<String> {
-    let summary = preflight(reversed_ctes, query)?;
+    let summary = preflight(reversed_ctes, query, Dialect::Snowflake)?;
     print_validated(reversed_ctes, query, &summary)
 }
 
 pub(super) struct Summary {
+    dialect: Dialect,
     size: Expanded,
     pub(super) weight: usize,
 }
 
 /// Charge the unique DAG traversal once at finalization. Each print still
 /// checks the byte limit and counts actual visits.
-pub(super) fn preflight(reversed_ctes: &[(String, Query)], query: &Query) -> Result<Summary> {
-    let mut walk = Walk::default();
+pub(super) fn preflight(
+    reversed_ctes: &[(String, Query)],
+    query: &Query,
+    dialect: Dialect,
+) -> Result<Summary> {
+    let mut walk = Walk {
+        dialect,
+        ..Walk::default()
+    };
     let mut size = Expanded::default();
-    for query in reversed_ctes.iter().map(|(_, query)| query).chain(std::iter::once(query)) {
+    for query in reversed_ctes
+        .iter()
+        .map(|(_, query)| query)
+        .chain(std::iter::once(query))
+    {
         size = size.add(expanded_query(query, &mut walk)?);
         size.check()?;
     }
-    Ok(Summary { size, weight: walk.weight })
+    Ok(Summary {
+        dialect,
+        size,
+        weight: walk.weight,
+    })
 }
 
 pub(super) fn print_validated(
@@ -528,6 +627,7 @@ pub(super) fn print_validated(
     query: &Query,
     summary: &Summary,
 ) -> Result<String> {
+    let d = summary.dialect;
     let size = summary.size;
     size.check()?;
     let mut sql = String::new();
@@ -538,10 +638,16 @@ pub(super) fn print_validated(
             if index > 0 {
                 sql.push_str(",\n\n");
             }
-            let prefix = format!("{} AS (\n", quote(name));
-            let remaining = MAX_MESSAGE_BYTES.checked_sub(sql.len() + prefix.len() + 2)
+            let materialized = if d == Dialect::Sqlite {
+                " MATERIALIZED"
+            } else {
+                ""
+            };
+            let prefix = format!("{} AS{materialized} (\n", quote(name));
+            let remaining = MAX_MESSAGE_BYTES
+                .checked_sub(sql.len() + prefix.len() + 2)
                 .ok_or_else(output_limit)?;
-            let body = indent(&render_query(input, remaining)?);
+            let body = indent_for(&render_query(d, input, remaining)?, d);
             if body.len() > remaining {
                 return Err(output_limit());
             }
@@ -551,8 +657,10 @@ pub(super) fn print_validated(
         }
         sql.push_str("\n\n");
     }
-    let remaining = MAX_MESSAGE_BYTES.checked_sub(sql.len()).ok_or_else(output_limit)?;
-    sql.push_str(&render_query(query, remaining)?);
+    let remaining = MAX_MESSAGE_BYTES
+        .checked_sub(sql.len())
+        .ok_or_else(output_limit)?;
+    sql.push_str(&render_query(d, query, remaining)?);
     count_work_units(WorkKind::SqlPrintedNodes, size.nodes as u64);
     Ok(sql)
 }
@@ -582,6 +690,7 @@ impl Expanded {
 
 #[derive(Default)]
 struct Walk {
+    dialect: Dialect,
     nodes: HashMap<SqlId, Expanded>,
     queries: HashMap<usize, Expanded>,
     weight: usize,
@@ -595,9 +704,13 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
         }
         planning_charge(1)?;
         walk.weight = walk.weight.saturating_add(super::weight::scalar(value));
+        if walk.dialect == Dialect::Sqlite {
+            validate_sqlite(value)?;
+        }
         // Quoting can add bytes, and render_query checks the exact length.
         let minimum_bytes = match value.0.as_ref() {
-            Expression::GroupAggregate(_) | Expression::Value(ValueOp::Scalar { .. } | ValueOp::WindowResult, _) => 0,
+            Expression::GroupAggregate(_)
+            | Expression::Value(ValueOp::Scalar { .. } | ValueOp::WindowResult, _) => 0,
             Expression::Column(column) if column.relation.is_empty() => column.name.len() + 2,
             Expression::Column(column) => column.relation.len() + column.name.len() + 5,
             Expression::Alias { name, value } if implicit_alias(name, value) => 0,
@@ -610,7 +723,10 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
             Expression::Native(NativeOp::Predicates { .. }, parts) if parts.len() <= 1 => 0,
             _ => 1,
         };
-        let mut size = Expanded { nodes: 1, minimum_bytes };
+        let mut size = Expanded {
+            nodes: 1,
+            minimum_bytes,
+        };
         for input in share::inputs(value) {
             size = size.add(expanded(input, walk)?);
         }
@@ -627,10 +743,17 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
     walk.weight = walk.weight.saturating_add(super::weight::query(query));
     match query.0.as_ref() {
         Node::Select(select) => {
+            if walk.dialect == Dialect::Sqlite {
+                validate_sqlite_select(select)?;
+            }
             for value in select.expressions() {
                 size = size.add(expanded(value, walk)?);
             }
-            for source in select.from.iter().chain(select.joins.iter().map(JoinClause::target)) {
+            for source in select
+                .from
+                .iter()
+                .chain(select.joins.iter().map(JoinClause::target))
+            {
                 if let RelationRef::Flatten(value) = &source.relation {
                     size = size.add(expanded(value, walk)?);
                 }
@@ -644,6 +767,114 @@ fn expanded_query(query: &Query, walk: &mut Walk) -> Result<Expanded> {
     }
     walk.queries.insert(query.1, size);
     Ok(size)
+}
+
+/// SQLite has no TRY_CAST. A plain CAST of arbitrary text to a number
+/// silently produces 0, so that conversion is deliberately unavailable.
+fn sqlite_cast(cast: super::super::scalar::Cast, args: &[Sql]) -> Option<&'static str> {
+    if args.len() != 1 {
+        return None;
+    }
+    match (cast.source(), cast.target()) {
+        (P::Int | P::Bool, P::Int) => Some("INTEGER"),
+        // SQLite truncates fractional values and clamps out-of-range ones.
+        // Only a proven integer may use this carrier change.
+        (P::Decimal, P::Int) if cast.refines_integer() => Some("INTEGER"),
+        (P::Int | P::Bool | P::Decimal, P::Decimal) => Some("NUMERIC"),
+        (P::Int | P::Bool | P::Decimal | P::Double, P::Double) => Some("REAL"),
+        (P::Int | P::Decimal | P::Double | P::Text, P::Text) => Some("TEXT"),
+        _ => None,
+    }
+}
+
+fn unsupported(operation: impl fmt::Display) -> crate::CoreError {
+    crate::CoreError::Invalid(format!("SQLite cannot lower {operation}"))
+}
+
+/// Check the subset SQLite can execute during the existing DAG preflight.
+/// Reject unsupported operations before emitting a job to the adapter.
+fn validate_sqlite(value: &Sql) -> Result<()> {
+    match value.0.as_ref() {
+        Expression::Literal(Literal::Integer(value)) if i64::try_from(*value).is_err() => {
+            Err(unsupported("integer literal outside signed 64-bit range"))
+        }
+        Expression::Column(column) if column.relation.is_empty() => {
+            Err(unsupported("a lateral SELECT alias"))
+        }
+        Expression::Parameter { name, .. }
+            if name.is_empty() || !name.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric()) =>
+        {
+            Err(unsupported(format_args!("parameter name {name:?}")))
+        }
+        // Do not admit a function solely by spelling. SQLite folds case
+        // only for ASCII, stops LENGTH and SUBSTR at NUL, and treats a
+        // negative ROUND scale as zero. Each can change a grouping key.
+        Expression::Native(NativeOp::Call(call), _) => match call {
+            Call::Abs
+            | Call::Avg
+            | Call::Contains
+            | Call::Count
+            | Call::Max
+            | Call::Min
+            | Call::NullIf
+            | Call::Sum
+            | Call::Trim
+            | Call::Typeof => Ok(()),
+            _ => Err(unsupported(function_name(*call))),
+        },
+        Expression::Native(NativeOp::Cast(cast), parts) if sqlite_cast(*cast, parts).is_none() => {
+            Err(unsupported(format_args!(
+                "cast from {} to {}",
+                cast.source().name(),
+                cast.target().name()
+            )))
+        }
+        Expression::Native(NativeOp::DistinctCount, parts) if parts.len() != 1 => {
+            Err(unsupported("COUNT(DISTINCT ...) with multiple arguments"))
+        }
+        Expression::Native(
+            NativeOp::Binary {
+                op: Binary::Operator(super::Operator::Modulo),
+                ..
+            },
+            parts,
+        ) if parts.iter().any(|arg| arg.physical() != P::Int) => {
+            Err(unsupported("non-integer modulo"))
+        }
+        Expression::FlattenValue => Err(unsupported("FLATTEN")),
+        _ => Ok(()),
+    }
+}
+
+fn validate_sqlite_select(select: &super::Select) -> Result<()> {
+    if select.joins.len() >= 64 {
+        return Err(unsupported("a join of more than 64 tables"));
+    }
+    if select
+        .clauses
+        .iter()
+        .any(|c| matches!(c, Clause::GroupingSets { .. }))
+    {
+        return Err(unsupported("GROUPING SETS"));
+    }
+    for source in select
+        .from
+        .iter()
+        .chain(select.joins.iter().map(JoinClause::target))
+    {
+        match &source.relation {
+            RelationRef::Table(name)
+                if name.contains('\0')
+                    || name.split('.').count() > 2
+                    || name.split('.').any(str::is_empty) =>
+            {
+                return Err(unsupported(format_args!("table address {name:?}")));
+            }
+            RelationRef::Flatten(_) => return Err(unsupported("FLATTEN")),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn function_name(function: Call) -> &'static str {
@@ -707,4 +938,272 @@ fn preflight_counts_on_predicates_and_only_printed_names() {
     });
     let result = expanded_query(&select.query(), &mut Walk::default());
     assert!(matches!(result, Err(crate::CoreError::Limit(_))));
+}
+
+#[cfg(test)]
+mod dialect_tests {
+    use crate::sql::relation::*;
+    use crate::sql::scalar::typed_null;
+    use rusqlite::{config::DbConfig, Connection};
+
+    fn sqlite() -> Connection {
+        let db = Connection::open_in_memory().unwrap();
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)
+            .unwrap();
+        db
+    }
+
+    fn col(alias: &str, name: &str) -> Sql {
+        Sql::column(alias, name, PhysicalType::Int, true)
+    }
+
+    fn order(value: Sql) -> Sql {
+        Sql::native(
+            NativeOp::Order {
+                ascending: true,
+                nulls_last: true,
+            },
+            [value],
+        )
+    }
+
+    #[test]
+    fn dialect_controls_escaping_division_and_lateral_aliases() {
+        let db = sqlite();
+        db.execute_batch("CREATE TABLE t(x INTEGER); INSERT INTO t VALUES (3), (0);")
+            .unwrap();
+        let text = "a\\'b\n\0c";
+        let x = col("src", "x");
+        let half = Sql::compare(Binary::NonzeroDivision, x.clone(), Sql::int(2), true);
+        let mut select = Select::new(vec![
+            half.clone().aliased("half"),
+            Sql::binary(Operator::Add, half, Sql::int(1), true).aliased("next"),
+            Sql::text(text).aliased("payload"),
+            Sql::compare(Binary::PromisedDivision, Sql::int(3), x.clone(), true).aliased("inverse"),
+        ]);
+        select.from = Some(From::aliased(RelationRef::Table("main.t".into()), "src"));
+        select.clauses.push(Clause::Order(vec![order(x)]));
+        let query = select.query();
+        let snowflake = print(&[], &query).unwrap();
+        assert_eq!(
+            snowflake,
+            print_for(&[], &query, Dialect::Snowflake).unwrap()
+        );
+        assert!(snowflake.contains(" / NULLIF("), "{snowflake}");
+        assert!(snowflake.contains(r"a\\''b"), "{snowflake}");
+        let sql = print_for(&[], &query, Dialect::Sqlite).unwrap();
+        assert!(sql.contains(" AS MATERIALIZED ("), "{sql}");
+        let mut statement = db.prepare(&sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, f64>(0)?,
+                    row.get::<_, f64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<f64>>(3)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (0., 1., text.into(), None),
+                (1.5, 2.5, text.into(), Some(1.))
+            ]
+        );
+    }
+
+    #[test]
+    fn pinned_join_keeps_null_keys_presence_and_window_order() {
+        let db = sqlite();
+        db.execute_batch(
+            "
+            CREATE TEMP TABLE ops(id INTEGER, seq INTEGER, amount INTEGER);
+            INSERT INTO ops VALUES (NULL,2,20), (NULL,1,NULL), (9,3,7);
+            CREATE TEMP TABLE old(id INTEGER, amount INTEGER);
+            INSERT INTO old VALUES (NULL,NULL);
+        ",
+        )
+        .unwrap();
+
+        let mut base = Select::new(vec![
+            col("d", "id"),
+            col("d", "amount"),
+            Sql::bool(true).aliased("present"),
+        ]);
+        base.from = Some(From::aliased(RelationRef::Table("temp.old".into()), "d"));
+        let id = col("o", "id");
+        let seq = col("o", "seq");
+        let amount = col("o", "amount");
+        let previous = Sql::native(
+            NativeOp::Window {
+                name: Some(Window::Lag),
+                arguments: 1,
+                partition: 1,
+                running: false,
+            },
+            [seq.clone(), id.clone(), order(seq.clone())],
+        );
+        let mut select = Select::new(vec![
+            previous.aliased("previous"),
+            Sql::column("d", "present", PhysicalType::Bool, true).aliased("was_present"),
+            Sql::compare(Binary::NullSafe, col("d", "amount"), amount.clone(), true)
+                .aliased("unchanged"),
+            Sql::call(Call::Typeof, [amount]).aliased("storage"),
+            typed_null(PhysicalType::Int).aliased("empty"),
+        ]);
+        select.from = Some(From::aliased(RelationRef::Table("raw.input".into()), "o"));
+        select.joins.push(JoinClause::keys(
+            RelationRef::Cte("before".into()),
+            "d",
+            vec![JoinKey {
+                probe: id,
+                column: "id".into(),
+                null_safe: true,
+            }],
+        ));
+        select.clauses.push(Clause::Order(vec![order(seq)]));
+        let query = select.query().map_tables(&|table| {
+            assert_eq!(table, "raw.input");
+            Some(RelationRef::Table("temp.ops".into()))
+        });
+        let sql = print_for(&[("before".into(), base.query())], &query, Dialect::Sqlite).unwrap();
+        let mut statement = db.prepare(&sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+        assert_eq!(
+            statement.column_names(),
+            ["previous", "was_present", "unchanged", "storage", "empty"]
+        );
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<bool>>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (None, Some(true), true, "null".into(), None),
+                (Some(1), Some(true), false, "integer".into(), None),
+                (None, None, false, "integer".into(), None),
+            ],
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn grouped_slots_preserve_null_values_and_fact_counts() {
+        let db = sqlite();
+        db.execute_batch(
+            "CREATE TABLE deals(buyer INTEGER, amount INTEGER);
+             INSERT INTO deals VALUES (7,40),(7,40),(7,100),(12,NULL),(NULL,1);",
+        )
+        .unwrap();
+        let key = col("d", "buyer");
+        let amount = col("d", "amount");
+        let mut select = Select::new(vec![
+            key.clone(),
+            Sql::call(Call::Sum, [amount.clone()])
+                .group_aggregate()
+                .aliased("total"),
+            Sql::value(ValueOp::Count, [amount.clone()])
+                .group_aggregate()
+                .aliased("observations"),
+            Sql::value(ValueOp::DistinctCount, [amount.clone()])
+                .group_aggregate()
+                .aliased("unique"),
+            Sql::call(Call::Avg, [amount.clone()])
+                .group_aggregate()
+                .aliased("average"),
+            Sql::call(Call::Min, [amount.clone()])
+                .group_aggregate()
+                .aliased("smallest"),
+            Sql::call(Call::Max, [amount])
+                .group_aggregate()
+                .aliased("largest"),
+            Sql::value(ValueOp::Count, [Sql::int(1)])
+                .group_aggregate()
+                .aliased("facts"),
+        ]);
+        select.from = Some(From::aliased(RelationRef::Table("main.deals".into()), "d"));
+        select.clauses = vec![
+            Clause::Where(vec![key.clone().is_null(true)]),
+            Clause::Group(vec![key.clone()]),
+            Clause::Order(vec![order(key)]),
+        ];
+        let query = select.query();
+        // This subset needs only ANSI operations. Run the same IR through
+        // both printers and execute the two plans against the same snapshot.
+        for dialect in [Dialect::Snowflake, Dialect::Sqlite] {
+            let sql = print_for(&[], &query, dialect).unwrap();
+            let mut statement = db.prepare(&sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+            let rows = statement
+                .query_map([], |row| {
+                    (0..8)
+                        .map(|i| row.get::<_, Option<f64>>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    vec![
+                        Some(7.),
+                        Some(180.),
+                        Some(3.),
+                        Some(2.),
+                        Some(60.),
+                        Some(40.),
+                        Some(100.),
+                        Some(3.)
+                    ],
+                    vec![Some(12.), None, None, None, None, None, None, Some(1.)],
+                ],
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn computed_keys_require_equivalent_text_operations() {
+        for operation in [Call::Lower, Call::Upper, Call::Length] {
+            let key = Sql::call(operation, [Sql::column("s", "name", PhysicalType::Text, false)]);
+            let mut select = Select::new(vec![key.clone().aliased("key")]);
+            select.from = Some(From::aliased(RelationRef::Table("main.items".into()), "s"));
+            select.clauses.push(Clause::Group(vec![key]));
+            let query = select.query();
+            let err = print_for(&[], &query, Dialect::Sqlite).unwrap_err();
+            assert!(err.to_string().contains(super::function_name(operation)));
+            assert!(print_for(&[], &query, Dialect::Snowflake).is_ok());
+        }
+    }
+
+    #[test]
+    fn unsupported_sqlite_operations_fail_before_execution() {
+        for (expr, name) in [
+            (
+                Sql::call(Call::RegexpLike, [Sql::text("a"), Sql::text("a")]),
+                "REGEXP_LIKE",
+            ),
+            (Sql::int(i128::from(i64::MAX) + 1), "64-bit"),
+        ] {
+            let query = Select::new(vec![expr.aliased("v")]).query();
+            assert!(print_for(&[], &query, Dialect::Snowflake).is_ok());
+            let err = print_for(&[], &query, Dialect::Sqlite).unwrap_err();
+            assert!(
+                matches!(err, crate::CoreError::Invalid(ref msg) if msg.contains("SQLite") && msg.contains(name)),
+                "{err}"
+            );
+        }
+    }
 }
