@@ -15,7 +15,7 @@ fn compatible_check(target: &Definition, expected: &Definition, applied: &Defini
     }
     let mut same_rules = expected.clone();
     same_rules.contract.clone_from(&applied.contract);
-    same_rules == *applied
+    same_rules.same_check_layout(applied)
 }
 
 pub(super) fn discover(
@@ -181,6 +181,18 @@ pub(super) fn discover(
         Some(last) => fingerprint(&(pin, last)),
         None => pin,
     };
+    // Both discovery and execution check the actual old and new definitions.
+    // The static discovery plan does not yet know its migration decision.
+    let pin = match (previous.as_ref(), d.input.as_ref(), intervals.as_slice()) {
+        (Some(old), Some(source), [raw])
+            if old.definition.input == d.input
+                && old.definition.contract != d.contract
+                && raw.from.as_ref() == Some(&raw.to) =>
+        {
+            transition_pin(db, settings, source, &raw.to, pin)?
+        }
+        _ => pin,
+    };
     Ok(Discovery {
         version: VERSION,
         plan_id: plan.plan_id.clone(),
@@ -197,6 +209,33 @@ pub(super) fn discover(
         intervals,
         available_through,
     })
+}
+
+// A read transaction on the supplier's rollback-journal file blocks commit.
+// In WAL a later supplier commit can remain invisible through our own commit.
+// Require the consumer to attest an external pause for exactly this position.
+fn transition_pin(
+    db: &Connection,
+    settings: &Settings,
+    source: &Address,
+    position: &Position,
+    pin: String,
+) -> Result<String> {
+    let mode: String = db.query_row(
+        &format!("PRAGMA {}.journal_mode", quote(&source.database)),
+        [],
+        |r| r.get(0),
+    )?;
+    match mode.as_str() {
+        "delete" | "truncate" | "persist" => Ok(pin),
+        "wal" if settings.paused_at.as_ref() == Some(position) =>
+            Ok(fingerprint(&(pin, "wal", position))),
+        "wal" => Err(format!(
+            "refresh: changing WAL source rules requires a supplier pause at TYPEQL_REFRESH_PAUSED_AT={}",
+            serde_json::to_string(position)?
+        ).into()),
+        _ => Err("refresh: cannot establish a stable source boundary for changing rules".into()),
+    }
 }
 
 fn raw(
@@ -233,14 +272,7 @@ fn raw(
         through,
         recheck: selected.is_some(),
     };
-    let prefix = storage::with_accepted(
-        db,
-        &plan.definition,
-        &settings.scope,
-        &generation,
-        through,
-        |accepted| discovery::discover(db, &settings.registry, &plan.definition, accepted, window),
-    )?;
+    let prefix = storage::raw_prefix(db, &plan.definition, settings, &generation, window)?;
     let available_through = bound.map_or(prefix.available_through, |d| d.available_through);
     let to = Position {
         address: address.clone(),

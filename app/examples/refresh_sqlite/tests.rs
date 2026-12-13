@@ -32,6 +32,7 @@ impl Fixture {
         let base = env::temp_dir();
         let s = Settings {
             max_batches: MAX_BATCHES,
+            paused_at: None,
             path: base.join(format!("typeql-{id}.db")),
             raw: Some(base.join(format!("typeql-{id}-raw.db"))),
             registry: address("raw", "BATCHES"),
@@ -75,6 +76,7 @@ impl Fixture {
             },
             definition: Definition {
                 target,
+                refresh_semantics: None,
                 address: address("dwh", "T"),
                 key: vec!["ID".into()],
                 single_row: None,
@@ -616,8 +618,90 @@ fn old_cut_cancels_round_trip_for_independent_consumers() -> Result<()> {
 }
 
 #[test]
-fn raw_fingerprints_are_shared_but_consumption_positions_are_not() -> Result<()> {
+fn wal_can_publish_past_a_read_only_immediate_transaction() -> Result<()> {
     let f = Fixture::new()?;
+    let supplier = f.source()?;
+    let mode: String = supplier.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+    assert_eq!(mode, "wal");
+    let mut db = Connection::open_in_memory()?;
+    db.execute("ATTACH ? AS raw", [read_only(f.0.raw.as_deref().unwrap())?])?;
+    let count = |db: &Connection| {
+        db.query_row("SELECT count(*) FROM raw.BATCHES", [], |r| {
+            r.get::<_, u64>(0)
+        })
+    };
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    assert_eq!(count(&tx)?, 1);
+    supplier.execute(
+        "INSERT INTO BATCHES VALUES('raw.EVENTS',2,'delta',0,0,2)",
+        [],
+    )?;
+    assert_eq!(count(&tx)?, 1);
+    tx.commit()?;
+    assert_eq!(count(&db)?, 2);
+    Ok(())
+}
+
+#[test]
+fn only_wal_transition_changes_require_a_pause_at_the_exact_raw_position() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let first = f.execute(f.bound()?)?;
+    let position = &first.positions[0];
+    let mut change = f.plan();
+    change.definition.contract = "new rules".into();
+    let rollback = f.discover(change.clone())?;
+    let supplier = f.source()?;
+    let mode: String = supplier.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+    assert_eq!(mode, "wal");
+    // Neither an ordinary read nor the multi-source delivery assertion
+    // provides a pause. The assertion must name the actual supplier cut.
+    f.0.coordinated = true;
+    assert_eq!(f.bound()?.action, Action::Verify);
+    let mut wrong_generation = position.clone();
+    wrong_generation.generation.push('x');
+    let mut wrong_batch = position.clone();
+    wrong_batch.version += 1;
+    for wrong in [
+        None,
+        Some(first.publication.clone()),
+        Some(wrong_generation),
+        Some(wrong_batch),
+    ] {
+        f.0.paused_at = wrong;
+        let err = f.discover(change.clone()).unwrap_err().to_string();
+        assert!(err.contains("TYPEQL_REFRESH_PAUSED_AT"), "{err}");
+    }
+    f.0.paused_at = Some(position.clone());
+    let approved = f.discover(change.clone())?;
+    assert_ne!(approved.pin, rollback.pin);
+    change.migration.transitions = true;
+    change.request.discovery = Some(rollback);
+    change.seal();
+    assert!(f
+        .execute(change.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("stale"));
+    change.request.discovery = Some(approved);
+    change.seal();
+    f.0.paused_at = None;
+    let err = f.execute(change.clone()).unwrap_err().to_string();
+    assert!(err.contains("TYPEQL_REFRESH_PAUSED_AT"), "{err}");
+    f.0.paused_at = Some(position.clone());
+    let migrated = f.execute(change)?;
+    assert_eq!(migrated.publication.version, 2);
+    assert_eq!(migrated.positions, first.positions);
+    assert_eq!(migrated.definition.contract, "new rules");
+    f.0.paused_at = None;
+    f.append(2, Some(4))?;
+    // An actual pending delivery must reach the planner's migration barrier.
+    assert_eq!(f.discover(f.plan())?.intervals[0].batches[0].batch_id, 2);
+    Ok(())
+}
+
+#[test]
+fn raw_fingerprints_are_shared_but_consumption_positions_are_not() -> Result<()> {
+    let mut f = Fixture::new()?;
     let initial = f.bound()?;
     f.execute(initial.clone())?;
     let mut second = f.plan();
@@ -646,6 +730,19 @@ fn raw_fingerprints_are_shared_but_consumption_positions_are_not() -> Result<()>
     let cut = f.discover(second)?;
     assert_eq!(cut.intervals[0].from.as_ref().unwrap().version, 1);
     assert_eq!(cut.intervals[0].batches[0].batch_id, 2);
+    f.0.max_batches = 1;
+    let mut new_reader = f.plan();
+    new_reader.request.target = "shop.New".into();
+    new_reader.definition.target = new_reader.request.target.clone();
+    new_reader.definition.address.table = "New".into();
+    assert_eq!(f.discover(new_reader.clone())?.available_through, Some(2));
+    f.source()?
+        .execute("DELETE FROM BATCHES WHERE batch_id=2", [])?;
+    let err = f.discover(new_reader).unwrap_err().to_string();
+    assert!(
+        err.contains("previously accepted history is missing"),
+        "{err}"
+    );
     Ok(())
 }
 

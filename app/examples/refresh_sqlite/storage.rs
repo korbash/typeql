@@ -183,32 +183,35 @@ pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
 
 /// Stream the shared ledger in lockstep with the registry scan. Even an
 /// initial load may have to check the history of a much older consumer.
-pub(super) fn with_accepted<T>(
+pub(super) fn raw_prefix(
     db: &Connection,
     d: &Definition,
-    scope: &AccessScope,
+    settings: &Settings,
     generation: &str,
-    through: u64,
-    read: impl FnOnce(&mut dyn Iterator<Item = Result<Batch>>) -> Result<T>,
-) -> Result<T> {
+    window: discovery::Window,
+) -> Result<discovery::Prefix> {
+    let scope = &settings.scope;
     if !exists(db, &d.address.database, "_tq_batches")? {
-        return read(&mut std::iter::empty());
+        return discovery::discover(db, &settings.registry, d, &mut std::iter::empty(), window);
     }
     // The ledger retains one record per accepting target. Compare the union
     // of prefixes for this scope and raw generation, including a different
     // consumer's successful first load. Never use max(batch_id) as proof.
     let schema = quote(&d.address.database);
     // Read each head receipt once, independently of its history length.
-    let sql = format!(
+    let ledger = format!(
         "WITH consumers AS MATERIALIZED (
            SELECT h.target FROM {schema}._tq_heads h JOIN {schema}._tq_runs r USING(plan_id)
            WHERE json_extract(r.receipt,'$.scope.connection')=?2
              AND json_extract(r.receipt,'$.scope.role')=?3
              AND json_extract(r.receipt,'$.scope.policy')=?4
          )
-         SELECT DISTINCT b.batch_id,b.batch FROM {schema}._tq_batches b
+         SELECT b.batch_id,b.batch FROM {schema}._tq_batches b
          JOIN consumers USING(target)
-         WHERE b.generation=?1 AND b.batch_id<=?5 ORDER BY b.batch_id"
+         WHERE b.generation=?1"
+    );
+    let sql = format!(
+        "SELECT DISTINCT batch_id,batch FROM ({ledger} AND b.batch_id<=?5) ORDER BY batch_id"
     );
     let mut statement = db.prepare(&sql)?;
     let rows = statement.query_map(
@@ -217,7 +220,7 @@ pub(super) fn with_accepted<T>(
             scope.connection,
             scope.role,
             scope.policy,
-            through
+            window.through
         ],
         |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
     )?;
@@ -229,7 +232,24 @@ pub(super) fn with_accepted<T>(
         }
         Ok(batch)
     });
-    read(&mut accepted)
+    let recheck = window.recheck;
+    let prefix = discovery::discover(db, &settings.registry, d, &mut accepted, window)?;
+    // A faster consumer may already have accepted a suffix beyond the
+    // chosen prefix. Do not silently report a truncated supplier registry
+    // as complete. Re-pinning a nonempty interval deliberately ignores
+    // future numbers, including concurrent appends by other consumers.
+    if !recheck {
+        let seen = prefix.available_through.unwrap_or(prefix.through);
+        let missing: bool = db.query_row(
+            &format!("SELECT EXISTS({ledger} AND b.batch_id>?5)"),
+            params![generation, scope.connection, scope.role, scope.policy, seen],
+            |r| r.get(0),
+        )?;
+        if missing {
+            return Err("registry: previously accepted history is missing".into());
+        }
+    }
+    Ok(prefix)
 }
 
 pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> Result<()> {
@@ -318,7 +338,7 @@ pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> R
 
 // STRICT ANY keeps large integer observations exact even inside Number slots.
 // A CHECK narrows ANY to the two SQLite numeric storage classes.
-fn affinity(slot: &Slot) -> Result<&'static str> {
+pub(super) fn affinity(slot: &Slot) -> Result<&'static str> {
     match slot.ty.as_str() {
         "int" | "bool" => Ok("INTEGER"),
         "text" | "date" | "timestamp" | "time" => Ok("TEXT"),

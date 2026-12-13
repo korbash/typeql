@@ -626,6 +626,15 @@ impl Worker {
                 };
                 Ok(SavedReply::RefreshPlan(Box::new(plan)))
             }
+            SavedRequest::RefreshRelease { scope, snapshot } => {
+                let model = host.published()?;
+                let errors = model.checked_diagnostics(None)?;
+                if !errors.is_empty() {
+                    return Err(crate::saved::wire(errors)?.to_string().into());
+                }
+                let release = model.refresh_release(scope, snapshot.as_deref())?;
+                Ok(SavedReply::RefreshRelease(Box::new(release)))
+            }
             SavedRequest::StatisticsManifest { scope, slice } => host
                 .published()?
                 .statistics_manifest(scope, slice)

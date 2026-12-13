@@ -193,6 +193,10 @@ pub(crate) enum SavedRequest {
         request: Box<typeql_protocol::refresh::RefreshRequest>,
         base_only: bool,
     },
+    RefreshRelease {
+        scope: typeql_protocol::refresh::AccessScope,
+        snapshot: Option<Box<typeql_protocol::refresh::ReleaseSnapshot>>,
+    },
     StatisticsManifest {
         scope: typeql_core::statistics::AccessScope,
         slice: Option<String>,
@@ -229,6 +233,7 @@ pub(crate) enum SavedReply {
     Schema(Vec<SchemaTable>),
     DataTests(Vec<typeql_core::data_tests::DataTest>),
     RefreshPlan(Box<typeql_protocol::refresh::RefreshPlan>),
+    RefreshRelease(Box<typeql_protocol::refresh::ReleaseRequest>),
     StatisticsManifest(Box<typeql_core::statistics::StatisticsManifest>),
     StatisticsReport(Value),
     VerificationManifest(Box<VerificationManifest>),
@@ -260,6 +265,7 @@ impl SavedReply {
             Self::Schema(reply) => wire(reply),
             Self::DataTests(reply) => wire(reply),
             Self::RefreshPlan(reply) => wire(reply),
+            Self::RefreshRelease(reply) => wire(reply),
             Self::StatisticsManifest(reply) => wire(reply),
             Self::VerificationManifest(reply) => wire(reply),
             Self::OriginalManifestRequired => Err("Missing statistics manifest".into()),

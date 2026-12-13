@@ -2,7 +2,11 @@
 //! with ordinary queries. A snapshot only constrains the physical reads.
 use super::{layout, Attempt, DisplayFormulas, Failure, Planner};
 use crate::{
-    semantic_plan::{values::StaticType, Type},
+    semantic_plan::{
+        source,
+        values::{StaticType, Value},
+        Type,
+    },
     sql::{
         relation::{self, From, Query, RelationRef, Select},
         scalar, PhysicalType, Result, Sql,
@@ -333,9 +337,26 @@ pub(in crate::sql) fn project(
             .map_ctes(&|id| names.get(id).cloned())
             .map_tables(&|name| reads.pins.get(name).cloned())
     };
-    let restricted = candidates
-        .map(|keys| restrict::keys(ctes, keys, columns))
-        .transpose()?;
+    let restricted = if let Some(keys) = candidates {
+        let mut fetch = CellOverlay {
+            store,
+            local: temporary,
+        };
+        let population = source::for_cell(root, &mut fetch)?;
+        Some(restrict::keys(ctes, keys, columns, |id| {
+            // The key of a group can be a column of a left lookup. Its SQL
+            // probe alone need not carry the non-null promise of the key on
+            // the result. Use that promise only on the metric's own rows.
+            let cell = fetch.cell(id)?;
+            let Value::Metric(value) = &cell.result.value else {
+                return Ok(true);
+            };
+            Ok(value.properties.nullable
+                || !population.filters_from(&source::for_cell(id, &mut fetch)?)?)
+        })?)
+    } else {
+        None
+    };
     let start = ctes.len();
     for (name, body) in plan.ctes {
         let input = append(ctes, map(body, &names));

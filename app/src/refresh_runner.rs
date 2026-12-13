@@ -167,3 +167,15 @@ pub(crate) fn recover(
     lookup.accept(&plan, &receipt)?;
     Ok((*plan, receipt))
 }
+
+pub(crate) fn inspect_release(
+    executable: &Path,
+    request: &typeql_protocol::refresh::ReleaseRequest,
+) -> Result<typeql_protocol::refresh::ReleaseSnapshot> {
+    let response = exchange(executable, &AdapterRequest::InspectRelease(request.clone()))?;
+    let AdapterResponse::Release(snapshot) = response else {
+        return Err("expected refresh release snapshot".into());
+    };
+    request.accept(&snapshot)?;
+    Ok(snapshot)
+}

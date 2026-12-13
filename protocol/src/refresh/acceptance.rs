@@ -2,6 +2,8 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) mod release;
+
 fn require(valid: bool, message: &'static str) -> Result<(), String> {
     valid.then_some(()).ok_or_else(|| message.into())
 }
@@ -242,7 +244,20 @@ impl RefreshPlan {
                 "input volume does not match the pinned scope, publication or journal interval",
             )?;
             unique_positions(&interval.ancestors, address)?;
-            validate_publications(interval, &mut proofs)?;
+            if let Some(definition) = &interval.definition {
+                validate_publications(
+                    &interval.to,
+                    &interval.ancestors,
+                    definition,
+                    &interval.publications,
+                    &mut proofs,
+                )?;
+            } else {
+                require(
+                    interval.publications.is_empty() && interval.ancestors.is_empty(),
+                    "unmanaged refresh input has publication evidence",
+                )?;
+            }
             for p in std::iter::once(&interval.to).chain(&interval.ancestors) {
                 require(
                     p.address != *target
@@ -403,6 +418,8 @@ impl RefreshPlan {
                     && previous.is_none_or(|r| {
                         self.definition.input == r.definition.input
                             && (!changed || self.definition.contract == r.definition.contract)
+                            && matches!(discovery.intervals.as_slice(), [input]
+                                if self.definition.accepts_source_baseline(&r.definition, input))
                     })
             }
             Action::Reset => previous.is_some_and(|r| {
@@ -417,7 +434,9 @@ impl RefreshPlan {
             Action::Full => !source && (self.request.full || self.definition.mode == Mode::Full),
             Action::Incremental => {
                 !source
-                    && previous.is_some()
+                    && previous.is_some_and(|r| {
+                        r.definition.refresh_semantics == self.definition.refresh_semantics
+                    })
                     && self.sufficient_history(discovery)
                     && !self.request.full
                     && self.definition.mode == Mode::Incremental
@@ -749,21 +768,18 @@ impl RefreshPlan {
 /// and read equations cross this boundary. A reachability count also catches
 /// cycles without recursively walking untrusted adapter data.
 fn validate_publications<'a>(
-    interval: &'a Interval,
+    to: &Position,
+    ancestors: &[Position],
+    definition: &Definition,
+    publications: &'a [AppliedInput],
     shared: &mut BTreeMap<&'a Position, &'a AppliedInput>,
 ) -> Result<(), String> {
-    let Some(definition) = &interval.definition else {
-        return require(
-            interval.publications.is_empty() && interval.ancestors.is_empty(),
-            "unmanaged refresh input has publication evidence",
-        );
-    };
-    let mut incoming = std::iter::once(&interval.to)
-        .chain(&interval.ancestors)
+    let mut incoming = std::iter::once(to)
+        .chain(ancestors)
         .map(|p| (p, 0_usize))
         .collect::<BTreeMap<_, _>>();
     let mut nodes = BTreeMap::new();
-    for applied in &interval.publications {
+    for applied in publications {
         let p = &applied.publication;
         applied.definition.validate()?;
         unique_positions(&applied.positions, &p.address)?;
@@ -804,12 +820,12 @@ fn validate_publications<'a>(
     }
     require(
         nodes
-            .get(&interval.to)
+            .get(to)
             .is_some_and(|node| node.definition == *definition)
-            && incoming[&interval.to] == 0,
+            && incoming[to] == 0,
         "missing or conflicting root publication",
     )?;
-    let mut ready = vec![&interval.to];
+    let mut ready = vec![to];
     let mut reached = 0;
     while let Some(p) = ready.pop() {
         reached += 1;

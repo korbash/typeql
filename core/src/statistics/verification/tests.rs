@@ -40,6 +40,7 @@ fn publication() -> Publication {
     let source = position("raw", 8);
     let definition = wire::Definition {
         target: INPUT.into(),
+        refresh_semantics: None,
         address: position("fixture", 1).address,
         key: vec!["ID".into()],
         single_row: None,

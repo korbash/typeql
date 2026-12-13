@@ -4,6 +4,7 @@
 mod discovery;
 mod jobs;
 mod pins;
+mod release;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -66,6 +67,7 @@ struct Settings {
     raw: Option<PathBuf>,
     registry: Address,
     max_batches: u64,
+    paused_at: Option<Position>,
     scope: AccessScope,
     fail: Option<String>,
     coordinated: bool,
@@ -89,6 +91,9 @@ impl Settings {
         };
         Ok(Self {
             max_batches,
+            paused_at: env::var("TYPEQL_REFRESH_PAUSED_AT")
+                .ok()
+                .and_then(|value| serde_json::from_str(&value).ok()),
             path: env::var_os("TYPEQL_REFRESH_SQLITE")
                 .ok_or("refresh: missing SQLite destination")?
                 .into(),
@@ -159,6 +164,7 @@ impl Settings {
             AdapterRequest::Discover(plan) => (plan, false),
             AdapterRequest::Execute(plan) => (plan, true),
             AdapterRequest::Recover(lookup) => return self.recover(lookup),
+            AdapterRequest::InspectRelease(request) => return self.inspect_release(request),
         };
         plan.validate()?;
         if plan.request.scope.as_ref() != Some(&self.scope) || plan.request.dialect != "sqlite" {
@@ -169,13 +175,7 @@ impl Settings {
         }
         let d = &plan.definition;
         storage::validate(d)?;
-        use rusqlite::config::DbConfig;
-        let mut db = Connection::open_in_memory()?;
-        // Never reinterpret a missing double-quoted identifier as a value.
-        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
-        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-        db.busy_timeout(Duration::from_secs(10))?;
-        db.execute_batch("PRAGMA trusted_schema = OFF")?;
+        let mut db = connection()?;
         // All writes, including the receipt and journal, go to ONE durable
         // file. The in-memory main database only hosts the connection.
         let destination = if !execute && !self.path.try_exists()? {
@@ -357,6 +357,17 @@ impl Settings {
             results,
         })
     }
+}
+
+fn connection() -> Result<Connection> {
+    use rusqlite::config::DbConfig;
+    let db = Connection::open_in_memory()?;
+    // Never reinterpret a missing double-quoted identifier as a value.
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute_batch("PRAGMA trusted_schema = OFF")?;
+    Ok(db)
 }
 
 fn now() -> Result<Duration> {

@@ -2,7 +2,7 @@
 //! still needs exactly one consistent witness for the buyer's identity.
 use super::{rows, Case, Deal};
 
-const MODEL: &str = r#"
+pub(super) const MODEL: &str = r#"
 local shop = tq.namespace("shop")
 local dwh = tq.namespace("dwh")
 tq.set_default_namespace(shop)

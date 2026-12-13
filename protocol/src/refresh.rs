@@ -19,6 +19,7 @@ pub enum AdapterRequest {
     Discover(RefreshPlan),
     Execute(RefreshPlan),
     Recover(RecoveryRequest),
+    InspectRelease(ReleaseRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -36,6 +37,7 @@ pub enum AdapterResponse {
         plan: Box<RefreshPlan>,
         receipt: RefreshReceipt,
     },
+    Release(ReleaseSnapshot),
     Error(String),
 }
 
@@ -141,6 +143,9 @@ pub struct RefreshRequest {
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub target: String,
+    /// Omit on legacy documents so their sealed plan IDs remain verifiable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_semantics: Option<RefreshSemantics>,
     pub address: Address,
     pub key: Vec<String>,
     /// Proof for the empty key. Older derived publications omit this field.
@@ -166,6 +171,44 @@ pub struct Definition {
 pub enum SingleRow {
     Required,
     Optional,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshSemantics {
+    /// Preserve observable numeric values and propagate changes through
+    /// nested reads. A legacy publication cannot certify these properties.
+    V2,
+}
+
+impl Definition {
+    /// Only the first delivery is guaranteed to have started from empty
+    /// state. After any transitions a legacy source may have acknowledged
+    /// a numeric class change without storing it. Never skip a pending delta.
+    pub fn accepts_source_baseline(&self, applied: &Self, input: &Interval) -> bool {
+        self.refresh_semantics == applied.refresh_semantics
+            || (applied.refresh_semantics.is_none()
+                && self.refresh_semantics == Some(RefreshSemantics::V2)
+                && (input.from.as_ref().is_some_and(|p| p.version == 1)
+                    || input
+                        .batches
+                        .first()
+                        .is_some_and(|b| b.kind == BatchKind::Snapshot)))
+    }
+
+    /// A check-only FK lookup between sources needs numeric identity, which
+    /// V2 preserves. This exception must never authorize reads of values.
+    pub fn same_check_layout(&self, applied: &Self) -> bool {
+        if self.mode != Mode::Ingest
+            || self.refresh_semantics != Some(RefreshSemantics::V2)
+            || applied.refresh_semantics.is_some()
+        {
+            return self == applied;
+        }
+        let mut expected = self.clone();
+        expected.refresh_semantics = applied.refresh_semantics;
+        expected == *applied
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -453,6 +496,7 @@ impl RefreshPlan {
 }
 
 mod acceptance;
+pub use acceptance::release::{ReleaseHead, ReleaseRequest, ReleaseSnapshot};
 pub use acceptance::validate_batches;
 #[cfg(test)]
 mod tests;

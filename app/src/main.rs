@@ -141,7 +141,10 @@ fn main() {
     if matches!(&arguments[1..], [cmd, flag] if cmd == "refresh" && flag == "--help") {
         println!("{}", typeql_lsp::cli::REFRESH_USAGE);
         println!("  --plan     Show a JSON plan without writing. Add --run and --scope to discover input versions.");
-        println!("  --run      Start the consumer adapter. Without --plan, apply the checked plan.");
+        println!("  --run      Start the consumer adapter. Apply the plan unless a read-only mode is selected.");
+        println!("  --recover PLAN_ID   Read the original plan and receipt without executing it again.");
+        println!("  --verify-release [--expect ID]   Check all managed tables without writing.");
+        println!("  Exit code 3 means the published prefix left batches pending when the plan was made.");
         println!("  --scope    JSON file with connection, role and policy identifiers.");
         println!("  --full     Recalculate a derived table in full for this invocation.");
         println!("  --reset    Start a new source generation from its initial snapshot.");

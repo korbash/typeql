@@ -16,6 +16,7 @@ mod nested;
 mod numeric;
 mod portability;
 mod recovery;
+mod release;
 mod singleton;
 
 use fixture::{rows, Case, Deal};

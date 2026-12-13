@@ -24,7 +24,7 @@ ledger.BALANCE = shop.Invoices.balance
 dwh.LEDGER = ledger
 "#;
 
-fn source() -> String {
+pub(super) fn source() -> String {
     example::model()
         .replace(
             "local Paid = ",

@@ -176,3 +176,21 @@ fn refresh_requires_a_checked_discovery_and_a_matching_receipt() {
     assert!(!cli(&dir, RUN).status.success());
     assert!(!dir.join("execute.json").exists());
 }
+
+#[test]
+fn refresh_help_covers_read_only_requests_and_bounded_delivery() {
+    let dir = project();
+    let output = cli(&dir, &["refresh", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    for phrase in [
+        "--plan",
+        "--recover PLAN_ID",
+        "--verify-release [--expect ID]",
+        "read-only",
+        "Exit code 3",
+    ] {
+        assert!(help.contains(phrase), "missing {phrase} in {help}");
+    }
+    assert!(!dir.join("request.json").exists());
+}

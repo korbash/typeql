@@ -16,6 +16,7 @@ use typeql_protocol::refresh::{
 mod availability;
 mod definition;
 mod reads;
+mod release;
 #[cfg(test)]
 mod tests;
 mod windows;
@@ -51,7 +52,7 @@ impl PublishedModel {
                 store,
                 tables: &tables,
                 table,
-                target: table.resolve(store)?,
+                target: table.resolve_for(store, &request.dialect)?,
                 base_only,
             };
             planner.build(request)

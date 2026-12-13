@@ -16,8 +16,11 @@ use typeql_protocol::refresh::{
     AccessScope, ReadStrategy, RefreshPlan, RefreshReceipt, RefreshRequest,
 };
 
+mod release;
+
 pub const REFRESH_USAGE: &str = "usage: typeql refresh NAMESPACE.NAME [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
-    usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID --run EXEC --scope FILE";
+    usage: typeql refresh NAMESPACE.NAME --recover PLAN_ID --run EXEC --scope FILE\n\
+     usage: typeql refresh --verify-release [--expect ID] --run EXEC --scope FILE";
 
 #[derive(Debug)]
 struct Options<'a> {
@@ -27,6 +30,10 @@ struct Options<'a> {
     reset: bool,
     recover: Option<&'a str>,
     adapter: Option<(&'a Path, &'a Path)>,
+}
+
+fn valid_fingerprint(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn parse(args: &[String]) -> Result<Options<'_>> {
@@ -49,7 +56,7 @@ fn parse(args: &[String]) -> Result<Options<'_>> {
             "--reset" if !reset && !full => reset = true,
             "--recover" if recover.is_none() => {
                 let id = value(&mut args, flag)?;
-                if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                if !valid_fingerprint(id) {
                     return Err("--recover requires a complete refresh plan ID".into());
                 }
                 recover = Some(id);
@@ -145,6 +152,9 @@ struct Report {
 }
 
 pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
+    if args.first().is_some_and(|s| s == "--verify-release") {
+        return release::run(workspace, &args[1..]);
+    }
     let options = parse(args)?;
     let request = RefreshRequest {
         target: options.target.to_owned(),
