@@ -26,6 +26,7 @@ pub(crate) struct Context<'a> {
     pub(crate) action: Action,
     pub(crate) backfill: &'a BTreeSet<String>,
     pub(crate) reevaluate_domain: bool,
+    pub(crate) numeric_group: bool,
 }
 
 #[derive(Default)]
@@ -71,18 +72,48 @@ pub(crate) fn build(
             && target
                 .slots()
                 .all(|slot| context.backfill.contains(&slot.0) || target.added.contains(&slot.0));
-        let scopes = if !full && !key.is_empty() && all_new {
+        // A logical journal cannot reconstruct scan order. Even an update of
+        // an unrelated field can change which of 1 and 1.0 names a group.
+        let numeric_image = dialect == Dialect::Sqlite
+            && context.numeric_group
+            && target
+                .keys
+                .iter()
+                .any(|(_, _, ty)| ty.has_numeric_classes());
+        let scopes = if !full && !key.is_empty() && (all_new || numeric_image) {
             // A redefined intermediate may no longer implement the old
             // equations. Compare the stored target to the new domain without
             // evaluating today's formulas against yesterday's input layout.
             let mut ctes = Vec::new();
-            let fresh = project(&target.keys, None, &mut ctes)?;
+            let fields = if numeric_image { columns } else { &target.keys };
+            let fresh = project(fields, None, &mut ctes)?;
             let domain = target.union_keys(&mut ctes, vec![old_target(dialect), fresh.clone()]);
-            let slots = target.slots().map(|slot| (slot, fresh.clone())).collect();
-            jobs.diagnostics.push(
-                "Recheck the stored and current domains and backfill all current slots.".into(),
-            );
-            jobs.candidates(&target, &ctes, dialect, domain, slots)?
+            let slots = target
+                .slots()
+                .map(|slot| {
+                    let keys =
+                        if context.backfill.contains(&slot.0) || target.added.contains(&slot.0) {
+                            &fresh
+                        } else {
+                            &domain
+                        };
+                    (slot, keys.clone())
+                })
+                .collect();
+            let scopes = jobs.candidates(&target, &ctes, dialect, domain, slots)?;
+            if numeric_image {
+                jobs.diagnostics.push(
+                    "SQLite may select a different numeric group key after input reordering. Compare the stored and current domains with all their slots.".into(),
+                );
+                // Staged keys report the coverage. Compute the current rows
+                // together, without introducing a join that can change order.
+                Vec::new()
+            } else {
+                jobs.diagnostics.push(
+                    "Recheck the stored and current domains and backfill all current slots.".into(),
+                );
+                scopes
+            }
         } else if !full && !key.is_empty() {
             let old = context.old.ok_or_else(|| {
                 CoreError::Invalid(
@@ -372,7 +403,10 @@ impl<'a> Target<'a> {
         );
         let mut select = Select::new(Vec::new());
         let mut computed = BTreeMap::new();
-        let (was, is) = if full || self.keys.is_empty() {
+        // A complete comparison still writes only differences unless the
+        // caller explicitly requested a full physical rewrite.
+        let complete = full || self.keys.is_empty() || scopes.is_empty();
+        let (was, is) = if complete {
             let current = project(self.columns, None, ctes)?;
             let fresh = self.marked(ctes, current, self.columns);
             if !self.keys.is_empty() {
@@ -475,7 +509,7 @@ impl<'a> Target<'a> {
                 Some((evaluated, value)) => {
                     Sql::case([(evaluated.clone(), value.clone())], old.clone())
                 }
-                None if full || self.keys.is_empty() => Sql::column("fresh", name, *ty, true),
+                None if complete => Sql::column("fresh", name, *ty, true),
                 None => Sql::column("k", name, *ty, true),
             };
             (name.clone(), old, new, added)

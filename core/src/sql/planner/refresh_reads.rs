@@ -197,6 +197,9 @@ pub(crate) fn sources(
 }
 
 pub(crate) struct SourceDemand {
+    /// The chosen computation may pick a representative of numerically equal
+    /// observations with different native SQLite storage classes.
+    pub numeric_group: bool,
     pub scans: BTreeMap<String, Option<BTreeSet<String>>>,
     pub catalogs: BTreeSet<String>,
 }
@@ -215,22 +218,37 @@ pub(crate) fn source_columns(
         let independent = Independent::new(reads)?;
         let plan = compile(store, temporary, root, columns, reads, &independent)?;
         let mut used = BTreeMap::new();
+        let mut numeric_group = false;
         for body in plan
             .ctes
             .iter()
             .map(|(_, query)| query)
             .chain([&plan.query])
         {
-            body.visit_selects(&mut |select| physical_columns(select, &mut used));
+            body.visit_selects(&mut |select| {
+                physical_columns(select, &mut used);
+                numeric_group |= numeric_grouping(select);
+            });
         }
         for name in plan.scans {
             used.entry(name).or_insert(None);
         }
         Ok(SourceDemand {
+            numeric_group,
             scans: used,
             catalogs: plan.catalogs,
         })
     })
+}
+
+fn numeric_grouping(select: &Select) -> bool {
+    use relation::Clause;
+    let numeric = |key: &Sql| key.physical().has_numeric_classes();
+    select.distinct && select.projection.iter().any(numeric)
+        || select.clauses.iter().any(|clause| match clause {
+            Clause::Group(keys) | Clause::GroupingSets { keys, .. } => keys.iter().any(numeric),
+            _ => false,
+        })
 }
 
 fn physical_columns(select: &Select, used: &mut BTreeMap<String, Option<BTreeSet<String>>>) {
