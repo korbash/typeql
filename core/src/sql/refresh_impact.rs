@@ -32,13 +32,14 @@ pub(crate) struct Impact {
 type Ctes = Vec<(String, Query)>;
 type Column = (String, CellId, PhysicalType);
 type Changes = BTreeMap<String, Candidates>;
+type Tables = BTreeMap<String, Vec<Representation>>;
 
 struct Request<'a> {
     store: &'a Store,
     local: LocalCells,
     sides: [&'a RefreshReads; 2],
     changed: &'a Changes,
-    tables: BTreeMap<String, Representation>,
+    tables: Tables,
     reasons: BTreeSet<String>,
     ctes: &'a mut Ctes,
 }
@@ -259,6 +260,23 @@ impl Request<'_> {
     }
 
     fn grouped(&mut self, group: Group, target: &Key) -> Result<Option<Candidates>> {
+        let start = self.ctes.len();
+        match self.observations(group, target) {
+            Err(crate::CoreError::UnavailableReference(reason)) => {
+                // An independent stored result can be readable even when its
+                // original observations are no longer available. Discard
+                // this attempt and try the equation on both pinned sides.
+                self.ctes.truncate(start);
+                self.reasons.insert(format!(
+                    "compare the stored equation directly because group inputs are unavailable: {reason}"
+                ));
+                Ok(None)
+            }
+            other => other,
+        }
+    }
+
+    fn observations(&mut self, group: Group, target: &Key) -> Result<Option<Candidates>> {
         let Some((key, scalar)) = self.group_key(group.by, target)? else {
             return Ok(None);
         };
@@ -312,6 +330,7 @@ pub(crate) fn plan(
     new: &RefreshReads,
     breaking: &BTreeSet<String>,
     changed: &Changes,
+    backfill: &BTreeSet<String>,
     ctes: &mut Ctes,
 ) -> Result<Impact> {
     if old.target != new.target || old.pins.keys().ne(new.pins.keys()) {
@@ -319,6 +338,13 @@ pub(crate) fn plan(
     }
     if key.is_empty() {
         return Err("an unkeyed singleton needs one complete calculation".into());
+    }
+    for (address, relation) in &old.pins {
+        if Some(relation) == new.pins.get(address) && !old.unchanged.contains(address) {
+            return Err(crate::CoreError::UnavailableReference(format!(
+                "{address}: identical input relations require evidence of an unchanged interval"
+            )));
+        }
     }
     let target = Key(key
         .iter()
@@ -340,7 +366,7 @@ pub(crate) fn plan(
         .enumerate()
         .map(|(i, (_, id, kind))| (format!("__target_key_{i}"), *id, *kind))
         .collect());
-    let mut tables = BTreeMap::new();
+    let mut tables = Tables::new();
     for (_, binding) in store.published_bindings(BindingKind::Table)? {
         let Contract::Representation(table) = binding.contract else {
             continue;
@@ -350,20 +376,26 @@ pub(crate) fn plan(
         };
         let address = crate::storage::bindings::constraints::scan(db, name);
         if address != new.target && new.pins.contains_key(&address) {
-            tables.insert(address, table);
+            tables.entry(address).or_default().push(table);
         }
     }
 
     let mut reasons = BTreeSet::new();
     let mut stable = BTreeSet::new();
     {
-        let inputs = tables
-            .iter()
-            .map(|(address, table)| (table, breaking.contains(address)));
+        let inputs = tables.iter().filter_map(|(address, aliases)| {
+            let [table] = aliases.as_slice() else {
+                return None;
+            };
+            Some((table, breaking.contains(address)))
+        });
         let mut analysis = Analysis::new(store, inputs)?.with_local(temporary);
-        for (name, id) in std::iter::once(("domain", root))
-            .chain(columns.iter().map(|(name, id, _)| (name.as_str(), id)))
-        {
+        for (name, id) in std::iter::once(("domain", root)).chain(
+            columns
+                .iter()
+                .filter(|(name, _, _)| !backfill.contains(name))
+                .map(|(name, id, _)| (name.as_str(), id)),
+        ) {
             let proof = analysis.prove(*id, *root)?;
             reasons.extend(
                 proof
@@ -388,7 +420,13 @@ pub(crate) fn plan(
     };
     let mut groups: BTreeMap<Group, Candidates> = BTreeMap::new();
     let image = request.image(*root)?;
-    let domain = if let Some((shape, keys)) = match image {
+    let fixed = request.fixed_identity(*root, &identity)?;
+    if !fixed {
+        request.reasons.insert(
+            "target key may change fact across snapshots: compare every common-key slot".into(),
+        );
+    }
+    let domain = if let Some((shape, keys)) = match image.filter(|_| fixed) {
         Some(shape) => request.grouped(shape, &target)?.map(|keys| (shape, keys)),
         None => None,
     } {
@@ -411,14 +449,23 @@ pub(crate) fn plan(
     let mut slots = BTreeMap::new();
     for (name, id, kind) in columns {
         crate::interrupt::check()?;
-        if key.contains(name) || stable.contains(id) {
+        if backfill.contains(name) {
+            // The writer substitutes all current keys. In particular this
+            // equation need not be readable on the previous definition.
+            request
+                .reasons
+                .insert(format!("{name}: backfill on the current domain"));
+            slots.insert(name.clone(), domain.clone());
+            continue;
+        }
+        if key.contains(name) || fixed && stable.contains(id) {
             request.reasons.insert(format!(
                 "{name}: identity or proven stable on common facts, use membership candidates"
             ));
             slots.insert(name.clone(), domain.clone());
             continue;
         }
-        let group = request.aggregate(*id)?;
+        let group = if fixed { request.aggregate(*id)? } else { None };
         if let Some(shape) = group {
             let calculated = match groups.get(&shape) {
                 Some(known) => Some(known.clone()),
@@ -433,17 +480,18 @@ pub(crate) fn plan(
                 request
                     .reasons
                     .insert(format!("{name}: old and new groups by {why}"));
-                groups.insert(shape, keys.clone());
-                let keys = if image
-                    == Some(Group {
-                        measure: None,
-                        ..shape
-                    }) {
+                let keys = if groups.contains_key(&shape)
+                    || image
+                        == Some(Group {
+                            measure: None,
+                            ..shape
+                        }) {
                     // Xmeasure already includes Xkeys on this exact input.
                     keys
                 } else {
                     target.merge(request.ctes, &domain, &keys)
                 };
+                groups.insert(shape, keys.clone());
                 slots.insert(name.clone(), keys);
                 continue;
             }
