@@ -279,3 +279,66 @@ dwh.T = t
     );
     assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
 }
+
+#[test]
+fn reordered_equal_extrema_only_expand_their_consumers() {
+    let model = SOURCE
+        .replace("local u =", "User:declare(\"note\", tq.Integer)\nlocal u =")
+        .replace("AMOUNT=true", "NOTE=true")
+        .replace("u.ID =", "u.NOTE = User.note\nu.ID =")
+        + r#"
+local key = User.buyer
+local Groups = key:image{"buyer_id"}
+Groups.low = User.amount:min{by=key}
+Groups.high = User.amount:max{by=key}
+Groups.n = User:count{by=key}
+shop.Groups = Groups
+
+local t = shop.Groups:materialized_as{
+    database="dwh",table="T",refresh={mode="incremental"}}
+t.ID = shop.Groups.buyer_id
+t.LOW = shop.Groups.low
+t.TXT = shop.Groups.high:to_string()
+t.N = shop.Groups.n
+dwh.T = t
+"#;
+    let c = fixture(&model);
+    c.raw
+        .execute_batch("ALTER TABLE U ADD COLUMN NOTE INTEGER")
+        .unwrap();
+    publish(
+        &c,
+        1,
+        "(1,1,'update',1,77,1,1),(1,2,'update',2,77,1.0,1),(1,3,'update',3,20,3,1)",
+    );
+    c.run("U", &[]);
+    c.run("T", &[]);
+    assert_eq!(
+        rows(&c.dwh, "SELECT LOW,TXT FROM T WHERE ID=77"),
+        [vec![Integer(1), Text("1".into())]]
+    );
+
+    // NOTE is absent from every formula. The two observations remain
+    // equal as numbers, but SQLite now reads the real observation first.
+    publish(&c, 2, "(2,1,'update',1,77,1,2)");
+    c.run("U", &[]);
+    let run = c.run("T", &[]);
+    assert_eq!(run.plan.action, Action::Incremental);
+    assert_eq!(run.candidates(None), 0);
+    assert_eq!(run.candidates(Some("N")), 0);
+    assert_eq!(run.candidates(Some("LOW")), 2);
+    assert_eq!(run.candidates(Some("TXT")), 2);
+    assert_eq!(run.receipt.counters.written, 1);
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID,LOW,TXT,N FROM T ORDER BY ID"),
+        rows(
+            &c.dwh,
+            "SELECT G,MIN(AMOUNT),CAST(MAX(AMOUNT) AS TEXT),COUNT(*) FROM U GROUP BY G ORDER BY G"
+        )
+    );
+    assert_eq!(
+        rows(&c.dwh, "SELECT key_ID,old_LOW,new_LOW,changed_LOW,changed_TXT,changed_N FROM T_CHANGES WHERE version=2"),
+        [vec![Integer(77),Integer(1), Real(1.0), Integer(1), Integer(1), Integer(0)]]
+    );
+    assert_eq!(c.run("T", &["--full"]).receipt.counters.updated, 0);
+}

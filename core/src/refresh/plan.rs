@@ -73,7 +73,7 @@ struct Planner<'a> {
 
 #[derive(Default)]
 struct Inputs {
-    numeric_group: bool,
+    numeric_choices: BTreeSet<String>,
     /// Direct inputs of the chosen implementation, never all alternatives.
     reads: Vec<Address>,
     /// Integrity checks pin their own tables without advancing positions on

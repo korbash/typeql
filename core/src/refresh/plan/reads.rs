@@ -45,7 +45,7 @@ impl Planner<'_> {
             let refresh_reads::SourceDemand {
                 scans,
                 catalogs,
-                numeric_group,
+                numeric_choices,
             } = match refresh_reads::source_columns(
                 self.store,
                 &LocalCells::new(),
@@ -102,7 +102,7 @@ impl Planner<'_> {
                     reads: selected,
                     equations,
                     catalogs,
-                    numeric_group,
+                    numeric_choices,
                     ..Default::default()
                 });
             }
@@ -214,7 +214,7 @@ impl Planner<'_> {
             previous,
             backfill: &backfill,
             reevaluate_domain: plan.migration.membership,
-            numeric_group: inputs.numeric_group,
+            numeric_choices: &inputs.numeric_choices,
         };
         let build = |action| {
             refresh_write::build(
