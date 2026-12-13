@@ -10,6 +10,9 @@ use std::{
     io,
     time::{SystemTime, UNIX_EPOCH},
 };
+use typeql_core::statistics::verification::{
+    VerificationAnswer, VerificationManifest, VERIFICATION_VERSION,
+};
 use typeql_core::{
     datum::Datum,
     statistics::{
@@ -18,9 +21,37 @@ use typeql_core::{
     },
 };
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Request {
+    History(Box<VerificationManifest>),
+    Full(StatisticsManifest),
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let manifest = serde_json::from_reader(io::stdin().lock())?;
-    serde_json::to_writer(io::stdout().lock(), &execute(manifest)?)?;
+    match serde_json::from_reader(io::stdin().lock())? {
+        Request::Full(manifest) => serde_json::to_writer(io::stdout().lock(), &execute(manifest)?)?,
+        Request::History(plan) => {
+            let interval = &plan.interval;
+            if plan.version != VERIFICATION_VERSION
+                || interval.scope != plan.manifest.scope
+                || plan.manifest.slice.as_ref() != Some(&interval.to)
+                || !matches!(interval.from.as_str(), "clean" | "dirty")
+                || interval.inputs.iter().any(|(name, input)| {
+                    input.previous.database != "prior"
+                        || *name != format!("dwh.{}", input.previous.table)
+                        || input.publications.is_some()
+                })
+            {
+                return Err("unsupported fixture history".into());
+            }
+            let answer = VerificationAnswer {
+                plan_id: plan.plan_id,
+                run: execute_pinned(plan.manifest, Some(&interval.from))?,
+            };
+            serde_json::to_writer(io::stdout().lock(), &answer)?;
+        }
+    }
     Ok(())
 }
 
@@ -48,25 +79,41 @@ fn fixture_database() -> rusqlite::Result<Connection> {
 }
 
 fn execute(manifest: StatisticsManifest) -> Result<CompletedRun, Box<dyn std::error::Error>> {
+    execute_pinned(manifest, None)
+}
+
+fn fixture(slice: Option<&str>) -> &'static str {
+    match slice {
+        Some("dirty") => include_str!("../tests/fixtures/data_cost/dirty.json"),
+        _ => include_str!("../tests/fixtures/data_cost/clean.json"),
+    }
+}
+
+fn execute_pinned(
+    manifest: StatisticsManifest,
+    previous: Option<&str>,
+) -> Result<CompletedRun, Box<dyn std::error::Error>> {
     let scope = AccessScope {
         connection: "sqlite-fixture".into(),
         role: "reader".into(),
         policy: "all".into(),
     };
-    if manifest.version != FORMAT_VERSION
+    let expected_version = if previous.is_some() {
+        VERIFICATION_VERSION
+    } else {
+        FORMAT_VERSION
+    };
+    if manifest.version != expected_version
         || manifest.scope != scope
         || !matches!(manifest.slice.as_deref(), None | Some("clean" | "dirty"))
     {
         return Err("unsupported fixture version, scope or slice".into());
     }
     let db = fixture_database()?;
-    let tables = load(
-        &db,
-        match manifest.slice.as_deref() {
-            Some("dirty") => include_str!("../tests/fixtures/data_cost/dirty.json"),
-            _ => include_str!("../tests/fixtures/data_cost/clean.json"),
-        },
-    )?;
+    if previous.is_some() {
+        load(&db, fixture(previous), true)?;
+    }
+    let tables = load(&db, fixture(manifest.slice.as_deref()), false)?;
     db.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
     let observed_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let mut run = CompletedRun {
@@ -152,13 +199,22 @@ struct Field {
 
 type Schema = BTreeMap<String, BTreeMap<String, String>>;
 
-fn load(db: &Connection, fixture: &str) -> Result<Schema, Box<dyn std::error::Error>> {
+fn load(
+    db: &Connection,
+    fixture: &str,
+    previous: bool,
+) -> Result<Schema, Box<dyn std::error::Error>> {
     use rusqlite::types::Value;
     let mut schema = Schema::new();
-    db.execute_batch("ATTACH DATABASE ':memory:' AS dwh")?;
+    db.execute_batch(if previous {
+        "ATTACH DATABASE ':memory:' AS prior"
+    } else {
+        "ATTACH DATABASE ':memory:' AS dwh"
+    })?;
     for table in serde_json::from_str::<Vec<Table>>(fixture)? {
         // Identifiers come only from the compiled test fixtures.
-        let name = format!("{}.{}", table.database, table.name);
+        let database = if previous { "prior" } else { &table.database };
+        let name = format!("{}.{}", database, table.name);
         let columns = table
             .fields
             .iter()

@@ -1,0 +1,286 @@
+//! A refresh is an explicit read request on a published revision. Discovery
+//! binds a previously proposed plan to a consumer's cut. Neither positions
+//! nor the physical choice are stored in the model.
+use super::{migration, transitions::Analysis, Fill};
+use crate::{
+    sql::{refresh_input, refresh_integrity},
+    storage::Store,
+    CoreError, PublishedModel,
+};
+use std::collections::BTreeSet;
+use typeql_protocol::refresh::{
+    Action, Address, Discovery, Job, RefreshPlan, RefreshRequest, Slot, VERSION,
+};
+
+mod definition;
+mod reads;
+#[cfg(test)]
+mod tests;
+use definition::{Table, Tables, Target};
+
+type Result<T> = std::result::Result<T, CoreError>;
+
+impl PublishedModel {
+    /// With no discovery this describes the saved formulas and independent
+    /// reads. With discovery it also returns jobs for the pinned interval.
+    pub fn refresh_plan(&self, request: &RefreshRequest) -> Result<RefreshPlan> {
+        self.plan_refresh(request, false)
+    }
+
+    /// For an unavailable intermediate, ask the same planner for a new plan
+    /// excluding derived tables. This needs its own discovery and pin.
+    pub fn refresh_base_plan(&self, request: &RefreshRequest) -> Result<RefreshPlan> {
+        self.plan_refresh(request, true)
+    }
+
+    fn plan_refresh(&self, request: &RefreshRequest, base_only: bool) -> Result<RefreshPlan> {
+        let tables =
+            self.with_reader_options(None, None, |store, _| Tables::load(store, &request.target))?;
+        let table = tables.target(&request.target)?;
+        let max_lag = match table.representation.fill {
+            Fill::Refresh(_) => table.representation.max_lag,
+            _ => None,
+        };
+        // Use the ordinary M1–M3 freshness filter, including reference
+        // implementations. The two readers share the same redb snapshot.
+        self.with_reader_options(max_lag, None, |store, _| {
+            let planner = Planner {
+                store,
+                tables: &tables,
+                table,
+                target: table.resolve(store)?,
+                base_only,
+            };
+            planner.build(request)
+        })
+    }
+}
+
+fn address(a: &Address) -> String {
+    format!("{}.{}", a.database, a.table)
+}
+
+struct Planner<'a> {
+    store: &'a Store,
+    tables: &'a Tables,
+    table: &'a Table,
+    target: Target,
+    base_only: bool,
+}
+
+struct Inputs {
+    /// Direct inputs of the chosen implementation, never all alternatives.
+    reads: Vec<Address>,
+    /// Integrity checks pin their own tables without advancing positions on
+    /// those tables. In particular inbound and outbound FKs can coexist.
+    checks: Vec<(Address, Vec<Slot>)>,
+    integrity: Vec<Job>,
+}
+
+impl Planner<'_> {
+    fn build(&self, request: &RefreshRequest) -> Result<RefreshPlan> {
+        let mut proposed = request.clone();
+        proposed.discovery = None;
+        let mut plan = self.decision(&proposed)?;
+        let inputs = match self.select_inputs(&plan) {
+            Ok(inputs) => inputs,
+            Err(error) if request.discovery.is_some() => return Err(error),
+            Err(error) => return self.blocked(plan, error),
+        };
+        self.explain(&mut plan, &inputs)?;
+        let preview = finish(plan)?;
+        let Some(discovery) = request.discovery.as_ref() else {
+            return Ok(preview);
+        };
+        // Recreate the static plan here even when a client checked the
+        // response. A save between discovery and execution can change a
+        // formula, a chosen implementation or an integrity check.
+        preview.accept_discovery(discovery)?;
+        let mut plan = self.decision(request)?;
+        self.explain(&mut plan, &inputs)?;
+        if plan.action.executable() {
+            if let Err(error) = self.jobs(&mut plan, &inputs, discovery) {
+                return self.blocked(plan, error);
+            }
+        }
+        finish(plan)
+    }
+
+    fn decision(&self, request: &RefreshRequest) -> Result<RefreshPlan> {
+        let definition = self.target.definition.clone();
+        let d = migration::decide(
+            &definition,
+            request.discovery.as_ref(),
+            request.full,
+            request.reset,
+        )?;
+        Ok(RefreshPlan {
+            version: VERSION,
+            compiler: crate::ENGINE_HASH.into(),
+            plan_id: String::new(),
+            request: request.clone(),
+            reads: definition.input.iter().cloned().collect(),
+            definition,
+            check_reads: vec![],
+            mode: d.mode,
+            action: d.action,
+            jobs: vec![],
+            diagnostics: d.diagnostics,
+            estimates: Default::default(),
+            migration: d.migration,
+            schedule: d.schedule,
+        })
+    }
+
+    fn blocked(&self, mut plan: RefreshPlan, error: CoreError) -> Result<RefreshPlan> {
+        plan.action = match &error {
+            CoreError::Limit(_) | CoreError::LocatedLimit { .. } => Action::BudgetExceeded,
+            _ if error.invalidates_data_test() => return Err(error),
+            _ => Action::Unavailable,
+        };
+        plan.jobs.clear();
+        plan.diagnostics
+            .push(format!("{}: {error}", self.table.representation.name));
+        finish(plan)
+    }
+
+    fn select_inputs(&self, plan: &RefreshPlan) -> Result<Inputs> {
+        let Some(input) = &plan.definition.input else {
+            return Ok(Inputs {
+                reads: self.sources()?,
+                checks: vec![],
+                integrity: vec![],
+            });
+        };
+        let (reads, integrity) = refresh_integrity::source_integrity(
+            self.store,
+            &self.table.representation,
+            &plan.request.dialect,
+        )?;
+        let mut checks = vec![];
+        for read in reads.into_iter().collect::<BTreeSet<_>>() {
+            let table = self.tables.writer(&address(&read))?;
+            checks.push((read, table.check_slots(self.store)?));
+        }
+        Ok(Inputs {
+            reads: vec![input.clone()],
+            checks,
+            integrity,
+        })
+    }
+
+    fn explain(&self, plan: &mut RefreshPlan, inputs: &Inputs) -> Result<()> {
+        plan.check_reads.clone_from(&inputs.checks);
+        plan.reads.clone_from(&inputs.reads);
+        plan.reads
+            .extend(inputs.checks.iter().map(|(a, _)| a.clone()));
+        let breaking = plan
+            .request
+            .discovery
+            .iter()
+            .flat_map(|d| d.intervals.iter())
+            .filter(|i| i.breaking)
+            .map(|i| &i.to.address)
+            .collect::<BTreeSet<_>>();
+        let mut sources = Vec::new();
+        let mut intermediates = false;
+        if let Some(raw) = &plan.definition.input {
+            sources.push((&self.table.representation, breaking.contains(raw)));
+            if !inputs.integrity.is_empty() {
+                plan.diagnostics.push(format!(
+                    "{} post-delivery integrity checks ({})",
+                    inputs.integrity.len(),
+                    definition::digest(&inputs.integrity)?
+                ));
+            }
+            plan.diagnostics.push(format!(
+                "{}: check delivery order and all transitions before comparing final rows",
+                address(raw)
+            ));
+        } else {
+            for read in &inputs.reads {
+                let table = self.tables.writer(&address(read))?;
+                intermediates |= matches!(table.representation.fill, Fill::Refresh(_));
+                sources.push((&table.representation, breaking.contains(read)));
+                plan.diagnostics.push(table.describe_input(self.store)?);
+            }
+            if intermediates {
+                plan.diagnostics
+                    .push("refresh: using managed intermediates".into());
+            }
+            if self.base_only {
+                plan.diagnostics
+                    .push("refresh: recompute from independent base tables".into());
+            }
+        }
+        let mut analysis = Analysis::new(self.store, sources)?;
+        let root = self.target.root;
+        let fields = self
+            .target
+            .expressions
+            .iter()
+            .map(|(name, cell, _)| (name.as_str(), *cell));
+        for (name, cell) in std::iter::once(("domain", root)).chain(fields) {
+            let proof = analysis.prove(cell, root)?;
+            let why = proof
+                .reasons
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            plan.diagnostics.push(format!(
+                "{name}: may appear={}, disappear={}, change={} ({why})",
+                proof.added, proof.removed, proof.changed,
+            ));
+        }
+        Ok(())
+    }
+
+    fn jobs(&self, plan: &mut RefreshPlan, inputs: &Inputs, state: &Discovery) -> Result<()> {
+        let Fill::Changes(contract) = &self.table.representation.fill else {
+            return self.derived(plan, state);
+        };
+        if plan.action == Action::Verify {
+            return Ok(());
+        }
+        let [raw] = state.intervals.as_slice() else {
+            return Err("ingestion requires one pinned raw interval".into());
+        };
+        let dialect = &plan.request.dialect;
+        let key = &plan.definition.key;
+        let columns = &self.target.columns;
+        if plan.migration.transitions && plan.action != Action::Reset {
+            plan.jobs.extend(refresh_input::validate_state(
+                contract, columns, key, dialect,
+            )?);
+        }
+        for batch in &raw.batches {
+            crate::interrupt::check()?;
+            plan.jobs.extend(refresh_integrity::incoming_values(
+                self.store,
+                &self.table.representation,
+                dialect,
+                batch.batch_id,
+            )?);
+            plan.jobs.extend(refresh_input::ingest(
+                contract, columns, key, batch, dialect,
+            )?);
+            // The executor applies each patch to the staged state only.
+            // Check that state before attempting the next delivery.
+            for mut check in inputs.integrity.clone() {
+                check.id = format!("batch_{}_{}", batch.batch_id, check.id);
+                plan.jobs.push(check);
+            }
+        }
+        if raw.batches.is_empty() {
+            plan.jobs.extend(inputs.integrity.iter().cloned());
+        }
+        Ok(())
+    }
+}
+
+fn finish(mut plan: RefreshPlan) -> Result<RefreshPlan> {
+    plan.seal();
+    plan.validate()?;
+    Ok(plan)
+}

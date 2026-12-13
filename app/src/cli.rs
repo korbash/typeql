@@ -16,7 +16,7 @@ mod statistics;
 pub use refresh::REFRESH_USAGE;
 
 pub const DATA_TESTS_COMMAND: &str = "data-tests";
-pub const DATA_TESTS_USAGE: &str = "usage: typeql data-tests [--sql] [ADDRESS]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE | --report FILE [--max-age Nm|Nh]) --scope FILE [--slice ID]";
+pub const DATA_TESTS_USAGE: &str = "usage: typeql data-tests [--sql] [ADDRESS]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE | --report FILE [--max-age Nm|Nh]) --scope FILE [--slice ID]\n       typeql data-tests (--batch [--sql ID] | --run EXEC --output FILE) --history FILE --scope FILE --slice ID";
 
 fn list_data_tests(model: &crate::model_builder::ModelBuilder) -> Result<Value> {
     let tests = model

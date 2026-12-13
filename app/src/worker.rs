@@ -633,9 +633,19 @@ impl Worker {
                 .map(SavedReply::StatisticsManifest)
                 .map_err(core_error),
             SavedRequest::StatisticsReport(input) => {
-                let (current, context) = input.current(&host.published()?)?;
+                let model = host.published()?;
+                if let Some(crate::saved::OriginalManifest::History(history)) = &input.original {
+                    let report = input.verification(&model, history)?;
+                    return Ok(SavedReply::StatisticsReport(crate::saved::wire(report)?));
+                }
+                let (current, context) = input.current(&model)?;
                 let report = current.accept(&input.run, &context);
                 Ok(SavedReply::StatisticsReport(crate::saved::wire(report)?))
+            }
+            SavedRequest::VerificationManifest { scope, slice, request } => {
+                let context = crate::saved::verification_context(scope, Some(slice))?;
+                let plan = host.published()?.verification_manifest(&request, &context)?;
+                Ok(SavedReply::VerificationManifest(Box::new(plan)))
             }
             SavedRequest::CompileWithCost {
                 request,
@@ -647,19 +657,20 @@ impl Worker {
                 let snapshot = match statistics {
                     Some(input) => {
                         let (current, context) = input.current(&model)?;
-                        let original = match &input.original {
-                            Some(crate::saved::OriginalManifest::Full(manifest)) => Some(manifest.as_ref()),
+                        match &input.original {
+                            Some(crate::saved::OriginalManifest::Full(manifest)) => {
+                                current.planning_snapshot(manifest, &input.run, &context)
+                            }
+                            Some(crate::saved::OriginalManifest::History(history)) => {
+                                input.verification(&model, history)?.acceptance.snapshot
+                            }
                             Some(crate::saved::OriginalManifest::Digest(key)) => {
                                 // A local model revision alone does not identify a manifest.
                                 if *key != crate::saved::manifest_digest(&current)? {
                                     return Ok(SavedReply::OriginalManifestRequired);
                                 }
-                                Some(&current)
+                                current.planning_snapshot(&current, &input.run, &context)
                             }
-                            None => None,
-                        };
-                        match original {
-                            Some(original) => current.planning_snapshot(original, &input.run, &context),
                             None => current.accept(&input.run, &context).snapshot,
                         }
                     }

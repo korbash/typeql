@@ -28,6 +28,14 @@ pub(crate) fn run(
     executable: &Path,
     output: &Path,
 ) -> Result<AcceptanceReport, String> {
+    let completed = exchange(manifest, executable)?;
+    publish(manifest, completed, output)
+}
+
+pub(crate) fn exchange<R: serde::de::DeserializeOwned>(
+    manifest: &(impl serde::Serialize + Sync),
+    executable: &Path,
+) -> Result<R, String> {
     let mut child = Command::new(executable)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -53,16 +61,10 @@ pub(crate) fn run(
         Ok(result.stdout)
     })?;
     // Do not echo malformed JSON, unknown fields, or raw database errors.
-    let completed = serde_json::from_slice(&response)
-        .map_err(|_| "invalid data-tests adapter response, expected CompletedRun")?;
-    publish(manifest, completed, output)
+    serde_json::from_slice(&response).map_err(|_| "invalid data-tests adapter response".into())
 }
 
-fn publish(
-    manifest: &StatisticsManifest,
-    mut completed: CompletedRun,
-    output: &Path,
-) -> Result<AcceptanceReport, String> {
+pub(crate) fn redact(completed: &mut CompletedRun) {
     // Diagnostic text and examples stay in the consumer's own logs.
     for result in &mut completed.results {
         match &mut result.outcome {
@@ -71,6 +73,14 @@ fn publish(
             Outcome::Summary { .. } => {}
         }
     }
+}
+
+fn publish(
+    manifest: &StatisticsManifest,
+    mut completed: CompletedRun,
+    output: &Path,
+) -> Result<AcceptanceReport, String> {
+    redact(&mut completed);
     let report = manifest.accept(
         &completed,
         &AcceptanceContext {
@@ -113,7 +123,7 @@ fn publish(
     Ok(report)
 }
 
-fn save(output: &Path, saved: &SavedRun<&StatisticsManifest>) -> std::io::Result<()> {
+pub(crate) fn save(output: &Path, saved: &impl serde::Serialize) -> std::io::Result<()> {
     let temporary = output.with_file_name(format!(".typeql-{}.tmp", uuid::Uuid::new_v4()));
     let mut options = OpenOptions::new();
     #[cfg(unix)]

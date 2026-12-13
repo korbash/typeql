@@ -8,7 +8,7 @@ impl StatisticsManifest {
     /// mean an unfinished cycle. A job that ran unsuccessfully is instead an
     /// explicit result and blocks only its outputs and their dependants.
     pub fn accept(&self, run: &CompletedRun, context: &AcceptanceContext) -> AcceptanceReport {
-        match self.validate(run, context) {
+        match self.validate(run, context, FORMAT_VERSION, Vec::new()) {
             Ok(report) => report,
             Err(reason) => AcceptanceReport {
                 run_id: run.id(),
@@ -40,7 +40,7 @@ impl StatisticsManifest {
         {
             return StatisticsSnapshot::default();
         }
-        let Ok(mut report) = original.validate(run, context) else {
+        let Ok(mut report) = original.validate(run, context, FORMAT_VERSION, Vec::new()) else {
             return StatisticsSnapshot::default();
         };
         let Ok(order) = self.check_schema() else {
@@ -120,12 +120,14 @@ impl StatisticsManifest {
         self.reconcile(&mut report.observations, |id| passed.contains(id))
     }
 
-    fn validate(
+    pub(super) fn validate(
         &self,
         run: &CompletedRun,
         context: &AcceptanceContext,
+        version: u32,
+        observations: Vec<Measurement>,
     ) -> Result<AcceptanceReport, Rejection> {
-        let estimated = self.check_context(run, context)?;
+        let estimated = self.check_context(run, context, version)?;
         let order = self.check_schema()?;
         run.check_sources(self)?;
         let jobs = self
@@ -161,7 +163,7 @@ impl StatisticsManifest {
             jobs: BTreeMap::new(),
             checks: BTreeMap::new(),
             freshness: BTreeMap::new(),
-            observations: Vec::new(),
+            observations,
             snapshot: StatisticsSnapshot::default(),
         };
         for check in &self.checks {
@@ -257,8 +259,9 @@ impl StatisticsManifest {
         &self,
         run: &CompletedRun,
         context: &AcceptanceContext,
+        version: u32,
     ) -> Result<bool, Rejection> {
-        if self.version != FORMAT_VERSION
+        if self.version != version
             || self.compiler != crate::ENGINE_HASH
             || run.version != self.version
             || run.compiler != self.compiler

@@ -7,6 +7,9 @@ use crate::{
 };
 use serde_json::Value;
 use std::path::Path;
+use typeql_core::statistics::verification::{
+    VerificationAnswer, VerificationHistory, VerificationRequest, VerificationStep,
+};
 use typeql_core::statistics::{AccessScope, StatisticsManifest};
 
 /// An archive permits revalidation across model revisions. A raw adapter
@@ -14,6 +17,7 @@ use typeql_core::statistics::{AccessScope, StatisticsManifest};
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
 enum StatisticsFile {
+    History(Box<VerificationHistory>),
     Archive(Box<crate::data_test_runner::SavedRun>),
     Raw(Box<typeql_core::statistics::CompletedRun>),
 }
@@ -115,6 +119,7 @@ impl<'a> StatisticsArgs<'a> {
     pub fn input(&self, file: &str) -> Result<Box<StatisticsInput>> {
         let scope = self.scope()?;
         let (run, original) = match read_json::<StatisticsFile>(file)? {
+            StatisticsFile::History(history) => return self.history_input(history),
             StatisticsFile::Archive(saved) => (
                 saved.run,
                 Some(saved::OriginalManifest::Full(Box::new(saved.manifest))),
@@ -129,6 +134,20 @@ impl<'a> StatisticsArgs<'a> {
             original,
         }))
     }
+
+    fn history_input(&self, history: Box<VerificationHistory>) -> Result<Box<StatisticsInput>> {
+        let last = history
+            .steps
+            .last()
+            .ok_or("verification history has no results")?;
+        Ok(Box::new(StatisticsInput {
+            scope: self.scope()?,
+            slice: self.slice.map(str::to_owned),
+            max_age: None,
+            run: last.answer.run.clone(),
+            original: Some(saved::OriginalManifest::History(history)),
+        }))
+    }
 }
 
 pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
@@ -138,6 +157,7 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
     let mut sql_id = None;
     let mut runner = None;
     let mut output = None;
+    let mut history = None;
     while let Some(flag) = args.next() {
         match flag {
             "--batch" if !batch => batch = true,
@@ -145,6 +165,7 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
             "--report" if stats.run.is_none() => stats.run = Some(value(&mut args, flag)?),
             "--run" if runner.is_none() => runner = Some(value(&mut args, flag)?),
             "--output" if output.is_none() => output = Some(value(&mut args, flag)?),
+            "--history" if history.is_none() => history = Some(value(&mut args, flag)?),
             _ => stats.parse(flag, &mut args, DATA_TESTS_USAGE)?,
         }
     }
@@ -152,15 +173,23 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
         return Err(DATA_TESTS_USAGE.into());
     }
     let execute = match (stats.run, batch, runner, output) {
-        (Some(file), false, None, None) => {
+        (Some(file), false, None, None) if history.is_none() => {
             // The report always evaluates the run against the current model.
             // Avoid transmitting an archived manifest for this strict path.
             let mut input = stats.input(file)?;
-            input.original = None;
+            let replay = matches!(input.original, Some(saved::OriginalManifest::History(_)));
+            if !replay {
+                input.original = None;
+            }
             let report = ModelBuilder::shared(w)?
                 .execute_saved(SavedRequest::StatisticsReport(input), || false)?
                 .wire()?;
-            typeql_protocol::contract::validate("AcceptanceReport", &report)?;
+            let acceptance = if replay {
+                &report["acceptance"]
+            } else {
+                &report
+            };
+            typeql_protocol::contract::validate("AcceptanceReport", acceptance)?;
             return Ok(report);
         }
         (None, true, None, None) if stats.max_age.is_none() => None,
@@ -169,6 +198,40 @@ pub(super) fn data_command(w: Workspace, args: &[String]) -> Result<Value> {
         }
         _ => return Err(DATA_TESTS_USAGE.into()),
     };
+    if let Some(file) = history {
+        let request: Box<VerificationRequest> = read_json(file)?;
+        let builder = ModelBuilder::shared(w)?;
+        let query = SavedRequest::VerificationManifest {
+            scope: stats.scope()?,
+            slice: stats.slice.ok_or("--history requires --slice ID")?.into(),
+            request: request.clone(),
+        };
+        let SavedReply::VerificationManifest(plan) = builder.execute_saved(query, || false)? else {
+            return Err("unexpected verification plan response".into());
+        };
+        if let Some(id) = sql_id {
+            return counterexamples(&plan.manifest, id);
+        }
+        let Some((program, output)) = execute else {
+            return saved::wire(plan);
+        };
+        let mut answer: VerificationAnswer =
+            crate::data_test_runner::exchange(&plan, Path::new(program))?;
+        crate::data_test_runner::redact(&mut answer.run);
+        let VerificationRequest {
+            mut history,
+            interval,
+        } = *request;
+        history.steps.push(VerificationStep { interval, answer });
+        let input = stats.history_input(Box::new(history.clone()))?;
+        let report = builder
+            .execute_saved(SavedRequest::StatisticsReport(input), || false)?
+            .wire()?;
+        typeql_protocol::contract::validate("AcceptanceReport", &report["acceptance"])?;
+        crate::data_test_runner::save(Path::new(output), &history)
+            .map_err(|error| format!("cannot publish verification history: {error}"))?;
+        return Ok(report);
+    }
     let request = SavedRequest::StatisticsManifest {
         scope: stats.scope()?,
         slice: stats.slice.map(str::to_owned),

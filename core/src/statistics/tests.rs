@@ -75,7 +75,7 @@ fn answer(job: &Job, values: &[u64]) -> JobResult {
     }
 }
 
-fn fixture() -> (StatisticsManifest, CompletedRun, AcceptanceContext) {
+pub(super) fn fixture() -> (StatisticsManifest, CompletedRun, AcceptanceContext) {
     let scope = AccessScope {
         connection: "account".into(),
         role: "reader".into(),

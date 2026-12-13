@@ -19,12 +19,6 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
-/// Batches are the unprocessed suffix of a single generation. A repeated
-/// publication belongs to the executor's replay check, never to this suffix.
-pub(crate) fn interval(previous: u64, batches: &[Batch]) -> Result<()> {
-    typeql_protocol::refresh::validate_batches(previous, batches).map_err(Into::into)
-}
-
 pub(crate) fn ingest(
     contract: &Changes,
     columns: &[Column],

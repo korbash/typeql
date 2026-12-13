@@ -4,6 +4,7 @@ use super::*;
 use crate::refresh::Address;
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
+use typeql_protocol::refresh::validate_batches as interval;
 
 fn column(name: &str, ty: P, nullable: bool) -> Column {
     Column {

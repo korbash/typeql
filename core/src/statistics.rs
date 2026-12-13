@@ -12,6 +12,7 @@ pub mod cost;
 mod evidence;
 pub use evidence::*;
 pub mod search;
+pub mod verification;
 #[cfg(test)]
 mod tests;
 

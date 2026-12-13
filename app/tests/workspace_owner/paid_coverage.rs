@@ -8,6 +8,8 @@ use rusqlite::{
 };
 use std::fs;
 
+mod verification_history;
+
 const MODEL: &str = r#"
 local shop = tq.namespace("shop")
 tq.use(shop)
@@ -77,6 +79,10 @@ fn cli(fixture: &Fixture, args: &[&str], slice: &str) -> Value {
 
 fn batch(fixture: &Fixture, slice: &str, extra: &str) -> Value {
     let manifest = cli(fixture, &["data-tests", "--batch"], slice);
+    execute_batch(fixture, slice, extra, manifest)
+}
+
+fn execute_batch(fixture: &Fixture, slice: &str, extra: &str, manifest: Value) -> Value {
     let db = Connection::open_in_memory().unwrap();
     // Bundled SQLite may lack FLOOR. Preserve exact integer keys in type checks.
     db.create_scalar_function(

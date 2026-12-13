@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod data_tests;
 pub(crate) mod planner;
+pub(crate) mod refresh_impact;
 pub(crate) mod refresh_input;
 pub(crate) mod refresh_integrity;
 pub(crate) mod refresh_write;

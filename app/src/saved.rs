@@ -7,6 +7,9 @@ use typeql_core::read_model::{
     SchemaTable,
 };
 use typeql_core::statistics::{AcceptanceContext, StatisticsManifest};
+use typeql_core::statistics::verification::{
+    VerificationHistory, VerificationManifest, VerificationRequest,
+};
 use typeql_protocol::lua::{SyntaxPosition, SyntaxRange};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -110,6 +113,21 @@ fn a_panicking_saved_request_returns_an_internal_failure() {
 pub(crate) enum OriginalManifest {
     Full(Box<StatisticsManifest>),
     Digest([u8; 32]),
+    History(Box<VerificationHistory>),
+}
+
+pub(crate) fn verification_context(
+    scope: typeql_core::statistics::AccessScope,
+    slice: Option<String>,
+) -> Result<AcceptanceContext, RequestFailure> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    Ok(AcceptanceContext {
+        scope,
+        slice,
+        now: SystemTime::now().duration_since(UNIX_EPOCH)
+            .map_err(|error| error.to_string())?.as_secs(),
+        max_age: None,
+    })
 }
 
 pub(crate) fn manifest_digest(manifest: &StatisticsManifest) -> Result<[u8; 32], RequestFailure> {
@@ -134,20 +152,25 @@ impl StatisticsInput {
         &self,
         model: &typeql_core::PublishedModel,
     ) -> Result<(StatisticsManifest, AcceptanceContext), RequestFailure> {
-        use std::time::{SystemTime, UNIX_EPOCH};
         // Check the job results on the recorded slice and the caller's
         // access scope. Eligibility for reuse depends on today's context.
         let manifest = model.statistics_manifest(self.scope.clone(), self.run.slice.clone())?;
-        let context = AcceptanceContext {
-            scope: self.scope.clone(),
-            slice: self.slice.clone(),
-            max_age: self.max_age,
-            now: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| error.to_string())?
-                .as_secs(),
-        };
+        let mut context = verification_context(self.scope.clone(), self.slice.clone())?;
+        context.max_age = self.max_age;
         Ok((manifest, context))
+    }
+
+    pub fn verification(
+        &self,
+        model: &typeql_core::PublishedModel,
+        history: &VerificationHistory,
+    ) -> Result<typeql_core::statistics::verification::VerificationReport, RequestFailure> {
+        let context = verification_context(self.scope.clone(), self.slice.clone())?;
+        let report = model.accept_verification(history, &context)?;
+        if self.run.id() != report.acceptance.run_id {
+            return Err(RequestFailure::invalid("verification history ends with another run"));
+        }
+        Ok(report)
     }
 }
 
@@ -175,6 +198,11 @@ pub(crate) enum SavedRequest {
         slice: Option<String>,
     },
     StatisticsReport(Box<StatisticsInput>),
+    VerificationManifest {
+        scope: typeql_core::statistics::AccessScope,
+        slice: String,
+        request: Box<VerificationRequest>,
+    },
     CompileWithCost {
         request: Box<typeql_core::read_model::DisplayRequest>,
         statistics: Option<Box<StatisticsInput>>,
@@ -203,6 +231,7 @@ pub(crate) enum SavedReply {
     RefreshPlan(Box<typeql_protocol::refresh::RefreshPlan>),
     StatisticsManifest(Box<typeql_core::statistics::StatisticsManifest>),
     StatisticsReport(Value),
+    VerificationManifest(Box<VerificationManifest>),
     OriginalManifestRequired,
     Explorer(Value),
     Lua(Value),
@@ -232,6 +261,7 @@ impl SavedReply {
             Self::DataTests(reply) => wire(reply),
             Self::RefreshPlan(reply) => wire(reply),
             Self::StatisticsManifest(reply) => wire(reply),
+            Self::VerificationManifest(reply) => wire(reply),
             Self::OriginalManifestRequired => Err("Missing statistics manifest".into()),
         }
     }

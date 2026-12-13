@@ -174,7 +174,7 @@ impl PublishedModel {
         self.with_reader_options(None, None, read)
     }
 
-    fn with_reader_options<T>(
+    pub(crate) fn with_reader_options<T>(
         &self,
         max_lag: Option<u64>,
         cost: Option<crate::statistics::PlanningOptions>,
