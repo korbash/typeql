@@ -1,8 +1,9 @@
 # Обновление материализаций TypeQL
 
-Параметры Lua `changes` и `refresh`, команда `typeql refresh` и пример
-исполнителя SQLite доступны в ветке `codex/materialization-refresh`.
-См. [пошаговый запуск](materialization-refresh-guide.md),
+Параметры Lua `changes` и `refresh` задают способ наполнения таблицы.
+Команда `typeql refresh` строит план и по запросу передаёт его исполнителю
+потребителя. См. [пошаговый запуск на SQLite](materialization-refresh-guide.md),
+[переход с предыдущего SDK](materialization-refresh-guide.md#переход-с-предыдущего-sdk),
 [проверки этапов](materialization-refresh-plan.md#зависимости-и-результат-этапов)
 и [замеры](materialization-refresh-benchmarks.md).
 Правила языка и устройства движка задают
