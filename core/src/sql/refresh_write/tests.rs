@@ -13,6 +13,27 @@ fn columns(names: &[&str]) -> Vec<Column> {
 /// supplies the current projection in a database view and restricts it by
 /// the exact evaluation keys requested by the write stage.
 fn run(db: &Connection, target: &Target<'_>, full: bool) -> Vec<Vec<String>> {
+    let mut scopes = vec![Scope {
+        keys: candidate_table(None),
+        columns: target.keys.clone(),
+    }];
+    for slot in target.slots() {
+        let mut columns = target.keys.clone();
+        columns.push(slot.clone());
+        scopes.push(Scope {
+            keys: candidate_table(Some(&slot.0)),
+            columns,
+        });
+    }
+    run_scoped(db, target, full, &scopes)
+}
+
+fn run_scoped(
+    db: &Connection,
+    target: &Target<'_>,
+    full: bool,
+    scopes: &[Scope],
+) -> Vec<Vec<String>> {
     relation::with_interning(|| {
         let requests = RefCell::new(Vec::new());
         let project = |slots: &[Column], candidates: Option<&Candidates>, ctes: &mut Ctes| {
@@ -48,7 +69,7 @@ fn run(db: &Connection, target: &Target<'_>, full: bool) -> Vec<Vec<String>> {
             Ok(stage(ctes, rows.query()))
         };
         let mut ctes = Vec::new();
-        let patch = target.patch(&mut ctes, full, project).unwrap();
+        let patch = target.patch(&mut ctes, full, scopes, project).unwrap();
         let mut tables = BTreeSet::new();
         for query in ctes.iter().map(|(_, q)| q).chain([&patch]) {
             query.visit_tables(&mut |name| {
@@ -67,6 +88,72 @@ fn run(db: &Connection, target: &Target<'_>, full: bool) -> Vec<Vec<String>> {
             .unwrap_or_else(|e| panic!("{e}\n{sql}"));
         requests.into_inner()
     })
+}
+
+#[test]
+fn shared_candidates_reuse_the_first_stage_and_project_each_scope_once() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "
+        CREATE TEMP TABLE _tq_old(id,n,total,minimum);
+        INSERT INTO _tq_old VALUES (1,1,7,7),(2,2,6,2);
+        CREATE TABLE current_rows(id,n,total,minimum);
+        INSERT INTO current_rows VALUES (1,2,9,2),(2,2,8,2),(3,1,NULL,NULL);
+        CREATE TABLE membership(id);
+        INSERT INTO membership VALUES (1),(3);
+        CREATE TABLE amounts(id);
+        INSERT INTO amounts VALUES (1),(2);
+    ",
+    )
+    .unwrap();
+    let cols = columns(&["id", "n", "total", "minimum"]);
+    let target = Target::new(&cols, &["id".into()], BTreeSet::new()).unwrap();
+    let mut jobs = Jobs::default();
+    let scopes = relation::with_interning(|| {
+        let domain = RelationRef::Table("membership".into());
+        let amounts = RelationRef::Table("amounts".into());
+        let slots = vec![
+            (&cols[1], domain.clone()),
+            (&cols[2], amounts.clone()),
+            (&cols[3], amounts),
+        ];
+        jobs.candidates(&target, &[], Dialect::Sqlite, domain, slots)
+            .unwrap()
+    });
+    assert_eq!(jobs.jobs.len(), 4);
+    for job in &jobs.jobs {
+        let JobRole::Candidates { slot } = &job.role else {
+            panic!("expected candidate job")
+        };
+        let RelationRef::Table(output) = candidate_table(slot.as_deref()) else {
+            unreachable!()
+        };
+        db.execute_batch(&format!("CREATE TEMP TABLE {output} AS {}", job.sql))
+            .unwrap();
+        // A later consumer of the same keys cannot repeat the original scan.
+        match slot.as_deref() {
+            None => db.execute_batch("DROP TABLE membership").unwrap(),
+            Some("total") => db.execute_batch("DROP TABLE amounts").unwrap(),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        run_scoped(&db, &target, false, &scopes),
+        [vec!["id", "n"], vec!["id", "total", "minimum"]]
+    );
+    check(&db, "SELECT count(*) FROM patch", 3);
+    check(
+        &db,
+        "SELECT count(*) FROM patch WHERE new_id=2 AND changed_total AND NOT changed_minimum
+               AND NOT changed_n AND new_n=2 AND new_minimum=2 AND new_total=8",
+        1,
+    );
+    check(
+        &db,
+        "SELECT count(*) FROM patch WHERE new_id=3 AND NOT was_present AND write_total
+               AND write_minimum AND new_n=1 AND new_minimum IS NULL",
+        1,
+    );
 }
 
 fn check(db: &Connection, query: &str, expected: i64) {

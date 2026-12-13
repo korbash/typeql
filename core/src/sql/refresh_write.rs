@@ -76,7 +76,7 @@ pub(crate) fn build(
             refresh_reads::project(store, temporary, root, slots, context.new, candidates, ctes)
         };
         let mut jobs = Jobs::default();
-        if !full && !key.is_empty() {
+        let scopes = if !full && !key.is_empty() {
             let old = context.old.ok_or_else(|| {
                 CoreError::Invalid(
                     "full_required: incremental refresh requires an old input cut".into(),
@@ -96,6 +96,12 @@ pub(crate) fn build(
                     )
                 })
                 .collect();
+            let backfill = context
+                .backfill
+                .union(&target.added)
+                .filter(|name| !key.contains(name))
+                .cloned()
+                .collect::<BTreeSet<_>>();
             let mut ctes = Vec::new();
             let impact = refresh_impact::plan(
                 store,
@@ -107,28 +113,32 @@ pub(crate) fn build(
                 context.new,
                 context.breaking,
                 &changed,
+                &backfill,
                 &mut ctes,
             )?;
             jobs.diagnostics.extend(impact.reasons);
-            let fresh_keys = if context.reevaluate_domain
-                || !context.backfill.is_empty()
-                || !target.added.is_empty()
-            {
-                Some(project(&target.keys, None, &mut ctes)?)
-            } else {
-                None
+            let mut fresh_keys = None::<RelationRef>;
+            let mut current_keys = |ctes: &mut Ctes| -> Result<RelationRef> {
+                if let Some(keys) = &fresh_keys {
+                    return Ok(keys.clone());
+                }
+                let keys = project(&target.keys, None, ctes)?;
+                fresh_keys = Some(keys.clone());
+                Ok(keys)
             };
             let domain = if context.reevaluate_domain {
-                target.union_keys(&mut ctes, vec![old_target(), fresh_keys.clone().unwrap()])
+                let new_keys = current_keys(&mut ctes)?;
+                target.union_keys(&mut ctes, vec![old_target(), new_keys])
             } else {
                 impact.domain.relation
             };
-            jobs.candidates(&target, &ctes, dialect, None, domain)?;
-            for (name, _, _) in target.slots() {
-                let keys = if context.backfill.contains(name) || target.added.contains(name) {
+            let mut slots = Vec::new();
+            for slot in target.slots() {
+                let name = &slot.0;
+                let keys = if backfill.contains(name) {
                     jobs.diagnostics
                         .push(format!("{name}: backfill over the complete new domain"));
-                    fresh_keys.clone().unwrap()
+                    current_keys(&mut ctes)?
                 } else {
                     impact
                         .slots
@@ -139,21 +149,25 @@ pub(crate) fn build(
                         .relation
                         .clone()
                 };
-                jobs.candidates(&target, &ctes, dialect, Some(name.clone()), keys)?;
+                slots.push((slot, keys));
             }
             jobs.diagnostics.push(
                 "Compute each measure from all current observations of its candidate groups."
                     .into(),
             );
-        } else if !full {
+            jobs.candidates(&target, &ctes, dialect, domain, slots)?
+        } else {
             // Unit has a single possible key. Its aggregate always needs the
             // entire current input, even when the last observation disappears.
-            jobs.diagnostics.push(
-                "Unit: recompute the single result and compare it with its predecessor.".into(),
-            );
-        }
+            if !full {
+                jobs.diagnostics.push(
+                    "Unit: recompute the single result and compare it with its predecessor.".into(),
+                );
+            }
+            Vec::new()
+        };
         let mut ctes = Vec::new();
-        let patch = target.patch(&mut ctes, full, project)?;
+        let patch = target.patch(&mut ctes, full, &scopes, project)?;
         jobs.jobs.push(Job {
             id: "patch".into(),
             role: JobRole::Patch { batch: None },
@@ -163,24 +177,64 @@ pub(crate) fn build(
     })
 }
 
+/// The first scope is the membership check. Each additional scope is a
+/// different candidate set. All columns in one scope use the same new rows.
+struct Scope {
+    keys: RelationRef,
+    columns: Vec<Column>,
+}
+
+fn candidate_table(slot: Option<&str>) -> RelationRef {
+    RelationRef::Table(match slot {
+        None => "temp._tq_candidates".into(),
+        Some(name) => format!("temp._tq_candidates_{name}"),
+    })
+}
+
 impl Jobs {
     fn candidates(
         &mut self,
         target: &Target<'_>,
-        ctes: &Ctes,
+        ctes: &[(String, Query)],
         dialect: Dialect,
-        slot: Option<String>,
-        source: RelationRef,
-    ) -> Result<()> {
-        let query = target.read_keys(source).query();
-        self.jobs.push(Job {
-            id: slot
-                .as_ref()
-                .map_or_else(|| "domain".into(), |s| format!("slot:{s}")),
-            role: JobRole::Candidates { slot },
-            sql: relation::print_for(ctes, &query, dialect)?,
-        });
-        Ok(())
+        domain: RelationRef,
+        slots: Vec<(&Column, RelationRef)>,
+    ) -> Result<Vec<Scope>> {
+        // Keep per-slot reporting. Only the first reader executes the
+        // impact query. Further readers use its staged keys, and the patch
+        // projects their measures together. Equality here is identity of
+        // a key relation on this request, never text or estimated counts.
+        let mut staged = BTreeMap::<RelationRef, usize>::new();
+        let mut scopes = Vec::<Scope>::new();
+        let readers = std::iter::once((None, domain))
+            .chain(slots.into_iter().map(|(slot, keys)| (Some(slot), keys)));
+        for (column, source) in readers {
+            let slot = column.map(|c| c.0.clone());
+            let (index, sql) = if let Some(&index) = staged.get(&source) {
+                let query = target.read_keys(scopes[index].keys.clone()).query();
+                (index, relation::print_for(&[], &query, dialect)?)
+            } else {
+                let index = scopes.len();
+                staged.insert(source.clone(), index);
+                scopes.push(Scope {
+                    keys: candidate_table(slot.as_deref()),
+                    columns: target.keys.clone(),
+                });
+                let query = target.read_keys(source).query();
+                (index, relation::print_for(ctes, &query, dialect)?)
+            };
+            if let Some(column) = column {
+                scopes[index].columns.push(column.clone());
+            }
+            self.jobs.push(Job {
+                id: slot
+                    .as_ref()
+                    .map_or_else(|| "domain".into(), |s| format!("slot:{s}")),
+                role: JobRole::Candidates { slot },
+                sql,
+            });
+        }
+        Ok(scopes)
     }
 }
 
@@ -303,6 +357,7 @@ impl<'a> Target<'a> {
         &self,
         ctes: &mut Ctes,
         full: bool,
+        scopes: &[Scope],
         project: impl Fn(&[Column], Option<&Candidates>, &mut Ctes) -> Result<RelationRef>,
     ) -> Result<Query> {
         let old = self.marked(
@@ -334,54 +389,61 @@ impl<'a> Target<'a> {
                 relation,
                 keys: self.keys.iter().map(|c| c.0.clone()).collect(),
             };
-            let domain = candidates(RelationRef::Table("temp._tq_candidates".into()));
-            let slots = self
-                .slots()
-                .map(|slot| {
-                    (
-                        slot,
-                        RelationRef::Table(format!("temp._tq_candidates_{}", slot.0)),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let mut scope = vec![domain.relation.clone()];
-            scope.extend(slots.iter().map(|(_, keys)| keys.clone()));
-            select.from = Some(From::aliased(self.union_keys(ctes, scope), "k"));
+            let (membership, measures) = scopes.split_first().ok_or_else(|| {
+                CoreError::Internal("missing refresh membership candidates".into())
+            })?;
+            let domain = candidates(membership.keys.clone());
+            let keys = if measures.is_empty() {
+                domain.relation.clone()
+            } else {
+                self.union_keys(ctes, scopes.iter().map(|s| s.keys.clone()).collect())
+            };
+            select.from = Some(From::aliased(keys, "k"));
 
-            let current = project(&self.keys, Some(&domain), ctes)?;
-            let fresh = self.marked(ctes, current, &self.keys);
-            let tested = self.marked(ctes, domain.relation, &self.keys);
+            let current = project(&membership.columns, Some(&domain), ctes)?;
+            let fresh = self.marked(ctes, current, &membership.columns);
             let was = self.join(&mut select, old.clone(), "prior");
-            let on_domain = self.join(&mut select, tested, "tested");
             let present = self.join(&mut select, fresh.clone(), "fresh");
+            let mut record = |scope: &Scope, evaluated: &Sql, alias: &str| {
+                for (name, _, ty) in &scope.columns[self.keys.len()..] {
+                    computed.insert(
+                        name.clone(),
+                        (evaluated.clone(), Sql::column(alias, name, *ty, true)),
+                    );
+                }
+            };
+            record(membership, &present, "fresh");
             // Outside A(D) membership cannot have changed. Such keys may
             // nevertheless need a new measure.
-            let is = Sql::case([(on_domain, present)], was.clone());
+            if measures.is_empty() {
+                (was, present)
+            } else {
+                let tested = self.marked(ctes, domain.relation, &self.keys);
+                let on_domain = self.join(&mut select, tested, "tested");
+                let is = Sql::case([(on_domain, present)], was.clone());
 
-            // Definition changes can add keys beyond the data-only impact
-            // of a particular slot. Every insertion must compute every slot.
-            let mut inserts = self.read_keys(fresh);
-            let existed = self.join(&mut inserts, old, "prior");
-            inserts.clauses.push(Clause::Where(vec![Sql::unary(
-                relation::Unary::Not,
-                existed,
-                true,
-            )]));
-            let inserted = stage(ctes, inserts.query());
-            for (index, (slot, keys)) in slots.into_iter().enumerate() {
-                let evaluate = candidates(self.union_keys(ctes, vec![keys, inserted.clone()]));
-                let mut columns = self.keys.clone();
-                columns.push(slot.clone());
-                let current = project(&columns, Some(&evaluate), ctes)?;
-                let values = self.marked(ctes, current, &columns);
-                let alias = format!("measure_{index}");
-                let evaluated = self.join(&mut select, values, &alias);
-                computed.insert(
-                    &slot.0,
-                    (evaluated, Sql::column(&alias, &slot.0, slot.2, true)),
-                );
+                // Definition changes can add keys beyond the data-only impact
+                // of a particular slot. Every insertion must compute every slot.
+                let mut inserts = self.read_keys(fresh);
+                let existed = self.join(&mut inserts, old, "prior");
+                inserts.clauses.push(Clause::Where(vec![Sql::unary(
+                    relation::Unary::Not,
+                    existed,
+                    true,
+                )]));
+                let inserted = stage(ctes, inserts.query());
+                for (index, scope) in measures.iter().enumerate() {
+                    let evaluate = candidates(
+                        self.union_keys(ctes, vec![scope.keys.clone(), inserted.clone()]),
+                    );
+                    let current = project(&scope.columns, Some(&evaluate), ctes)?;
+                    let values = self.marked(ctes, current, &scope.columns);
+                    let alias = format!("measure_{index}");
+                    let evaluated = self.join(&mut select, values, &alias);
+                    record(scope, &evaluated, &alias);
+                }
+                (was, is)
             }
-            (was, is)
         };
 
         let values = self.columns.iter().map(|(name, _, ty)| {
