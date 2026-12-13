@@ -241,7 +241,17 @@ impl<'a> Analysis<'a> {
                 let key = row.parts.iter().any(|part| part.column == name);
                 // Even when the endpoints are both present, a delete and
                 // reinsertion may separate two unrelated non-key values.
-                let (changed, states, rule) = if key {
+                let (changed, states, rule) = if key
+                    && crate::model::PhysicalType::logical(&slot.result)?.has_numeric_classes()
+                {
+                    // The key still identifies one fact, but a formula such
+                    // as id:to_string() can observe the numeric class.
+                    (
+                        true,
+                        None,
+                        "is a stable key with observable numeric classes",
+                    )
+                } else if key {
                     (false, None, "is a stable key")
                 } else if removal {
                     (true, None, "may be replaced")

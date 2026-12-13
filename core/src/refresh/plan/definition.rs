@@ -226,8 +226,12 @@ impl Table {
         // Even COUNT(*) depends on enumeration, recovered identity and the
         // row predicate. Neither the observation count nor the SQL text is
         // evidence for unchanged membership.
+        // Version the common read fingerprint. An older incremental result
+        // could miss changes through nested references or numeric classes.
+        // It needs an independent comparison even at unchanged positions.
+        // Neither the physical key nor the accepted raw prefix has changed.
         let population = digest(&(
-            "population",
+            "population_v2",
             &rep.name,
             rep.domain.cell(store)?,
             rep.optional,

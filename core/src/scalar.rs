@@ -36,6 +36,12 @@ impl From<StorageKind> for LogicalScalar<'_> {
 }
 
 impl ScalarKind {
+    /// A single value of this type can be carried as either an integer or
+    /// a real number. Their native text conversions need not coincide.
+    pub(crate) fn has_numeric_classes(self) -> bool {
+        matches!(self, Self::Decimal | Self::Double | Self::Variant)
+    }
+
     pub(crate) fn logical<'a>(value: impl Into<LogicalScalar<'a>>) -> Result<Self> {
         let kind = match value.into() {
             LogicalScalar::Declared(kind) => kind,

@@ -84,6 +84,14 @@ pub struct Slot {
     pub formula: String,
 }
 
+impl Slot {
+    /// SQLite can preserve both INTEGER and REAL for these slots. Numeric
+    /// identity alone does not determine the result of a native text cast.
+    pub fn has_numeric_classes(&self) -> bool {
+        matches!(self.ty.as_str(), "decimal" | "double" | "variant")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {

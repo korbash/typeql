@@ -263,6 +263,43 @@ fn buyer_example_preserves_other_measures_and_elides_cancelled_changes() {
 }
 
 #[test]
+fn a_numeric_key_is_matched_by_value_and_written_from_the_current_projection() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE _tq_old(id, v);
+         INSERT INTO _tq_old VALUES (1,5),(2.0,5);
+         CREATE TEMP TABLE _tq_candidates(id);
+         INSERT INTO _tq_candidates VALUES (1);
+         CREATE TEMP TABLE _tq_candidates_v(id);
+         INSERT INTO _tq_candidates_v VALUES (2);
+         CREATE TABLE current_rows(id, v);
+         INSERT INTO current_rows VALUES (1.0,5),(2.0,6);",
+    )
+    .unwrap();
+    let mut cols = columns(&["id", "v"]);
+    cols[0].2 = PhysicalType::Decimal;
+    let target = Target::new(&cols, &["id".into()], BTreeSet::new()).unwrap();
+    run(&db, &target, false);
+    check(
+        &db,
+        "SELECT count(*) FROM patch WHERE was_present AND is_present",
+        2,
+    );
+    check(
+        &db,
+        "SELECT count(*) FROM patch WHERE new_id=1 AND typeof(new_id)='real'
+          AND changed_id AND NOT changed_v",
+        1,
+    );
+    check(
+        &db,
+        "SELECT count(*) FROM patch WHERE new_id=2 AND typeof(new_id)='real'
+          AND NOT changed_id AND changed_v",
+        1,
+    );
+}
+
+#[test]
 fn missing_tuple_components_are_keys_and_fresh_null_overwrites_old_value() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(

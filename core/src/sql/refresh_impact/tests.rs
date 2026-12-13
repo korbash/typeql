@@ -53,6 +53,37 @@ fn ints(db: &Connection, ctes: &Ctes, relation: &Candidates) -> Vec<i64> {
 }
 
 #[test]
+fn a_numeric_class_change_affects_the_measure_but_not_the_population() {
+    with_interning(|| {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE before(id, buyer, amount);
+             CREATE TABLE after(id, buyer, amount);
+             INSERT INTO before VALUES (1,7,1),(2,8,2.0);
+             INSERT INTO after VALUES (1,7,1.0),(2,8,2.0);",
+        )
+        .unwrap();
+        let mut ctes = Vec::new();
+        let mut amount = field("amount");
+        amount.2 = PhysicalType::Decimal;
+        let pair = Pair::marked(
+            &mut ctes,
+            sides(),
+            &[field("id"), field("buyer"), amount.clone()],
+        );
+        let id = Key(vec![field("id")]);
+        let buyer = Key(vec![field("buyer")]);
+        let group = Some((&buyer, true));
+        let counts = pair.delta(&mut ctes, &id, &buyer, group, None);
+        let sums = pair.delta(&mut ctes, &id, &buyer, group, Some(&amount));
+        let amounts = pair.delta(&mut ctes, &id, &id, None, Some(&amount));
+        assert!(ints(&db, &ctes, &counts).is_empty());
+        assert_eq!(ints(&db, &ctes, &sums), [7]);
+        assert_eq!(ints(&db, &ctes, &amounts), [1]);
+    })
+}
+
+#[test]
 fn old_and_new_contributions_are_independent_of_observation_cancellation() {
     with_interning(|| {
         // These are the old and new Paid contributions, after journal

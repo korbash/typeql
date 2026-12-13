@@ -247,6 +247,10 @@ fn equal(left: Sql, right: Sql) -> Sql {
     Sql::compare(Binary::NullSafe, left, right, true)
 }
 
+fn different(old: Sql, new: Sql) -> Sql {
+    not(Sql::compare(Binary::SameObservation, old, new, true))
+}
+
 fn not(value: Sql) -> Sql {
     Sql::unary(Unary::Not, value, true)
 }
@@ -310,7 +314,7 @@ pub(super) fn patch(
         let changed = if introduced {
             membership.clone()
         } else {
-            let different = not(equal(old.clone(), new.clone()));
+            let different = different(old.clone(), new.clone());
             differences.push(different.clone());
             or([
                 membership.clone(),

@@ -20,7 +20,7 @@ fn column(alias: &str, (name, _, kind): &Column) -> Sql {
 
 fn different(field: &Column) -> Sql {
     let equal = Sql::compare(
-        Binary::NullSafe,
+        Binary::SameObservation,
         column("a", field),
         column("b", field),
         true,
@@ -152,6 +152,16 @@ impl Pair {
             vec![Sql::column("b", "__exists", PhysicalType::Int, true).is_null(false)];
         if let Some((key, _)) = group {
             changed.extend(key.0.iter().map(different));
+        } else if value.is_none() {
+            // Matching numeric keys identify one common fact. Re-evaluate
+            // its stored key values if a formula can distinguish them.
+            changed.extend(
+                identity
+                    .0
+                    .iter()
+                    .filter(|c| c.2.has_numeric_classes())
+                    .map(different),
+            );
         }
         changed.extend(value.map(different));
         let mut predicates = vec![Sql::predicates(false, true, changed)];

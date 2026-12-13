@@ -43,10 +43,16 @@ pub(super) fn run(
     if d.input.is_some() {
         // After composing A -> B -> A the key disappears, even when A is
         // absent or has NULL-valued slots. Every intermediate check already ran.
-        let changed = slots(d, |s| {
-            let (old, new, mask, _) = names(s);
-            format!("{mask}=(was_present<>is_present OR {old} IS NOT {new})")
-        });
+        let changed = d
+            .slots
+            .iter()
+            .map(|slot| {
+                let (old, new, mask, _) = names(&slot.name);
+                let differs = storage::different(slot, &old, &new);
+                format!("{mask}=(was_present<>is_present OR {differs})")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         db.execute(&format!("UPDATE temp._tq_delta SET {changed}"), [])?;
         db.execute(
             &format!("DELETE FROM temp._tq_delta WHERE NOT ({})", logical(d)),
@@ -168,9 +174,15 @@ fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Res
         update.push(format!("{after}=excluded.{after}"));
         written.push(format!("s.{write}"));
         if old.slots.iter().any(|s| s.name == *name) {
-            mismatch.push(format!("s.{before} IS NOT o.{}", quote(name)));
+            let left = format!("s.{before}");
+            mismatch.push(storage::different(
+                slot,
+                &left,
+                &format!("o.{}", quote(name)),
+            ));
+            let differs = storage::different(slot, &left, &format!("s.{after}"));
             mismatch.push(format!(
-                "s.{mask} IS NOT (s.was_present<>s.is_present OR s.{before} IS NOT s.{after})"
+                "s.{mask} IS NOT (s.was_present<>s.is_present OR {differs})"
             ));
         }
         if !slot.nullable {

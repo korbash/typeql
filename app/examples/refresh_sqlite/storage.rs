@@ -226,8 +226,20 @@ fn affinity(slot: &Slot) -> Result<&'static str> {
     match slot.ty.as_str() {
         "int" | "bool" => Ok("INTEGER"),
         "text" | "date" | "timestamp" | "time" => Ok("TEXT"),
-        "decimal" | "double" | "variant" => Ok("ANY"),
+        _ if slot.has_numeric_classes() => Ok("ANY"),
         _ => Err("refresh: unsupported SQLite physical type".into()),
+    }
+}
+
+/// Match the compiler's SameObservation when validating and composing
+/// endpoints. A Number's native cast can distinguish INTEGER from REAL.
+/// Key lookups still match numeric equals across storage classes.
+pub(super) fn different(slot: &Slot, left: &str, right: &str) -> String {
+    let distinct = format!("{left} IS NOT {right}");
+    if slot.has_numeric_classes() {
+        format!("({distinct} OR typeof({left}) <> typeof({right}))")
+    } else {
+        distinct
     }
 }
 
@@ -514,7 +526,11 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
     let mut differs = vec!["j.was_present<>(s.updated_at IS NOT NULL)".to_owned()];
     differs.extend(old.definition.slots.iter().map(|slot| {
         let k = &slot.name;
-        format!("s.{} IS NOT j.{}", quote(k), quote(&format!("old_{k}")))
+        different(
+            slot,
+            &format!("s.{}", quote(k)),
+            &format!("j.{}", quote(&format!("old_{k}"))),
+        )
     }));
     let different = differs.join(" OR ");
     // Reuse the same first-before rows for every candidate job. A -> B -> A
