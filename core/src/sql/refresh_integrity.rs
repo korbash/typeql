@@ -71,7 +71,7 @@ fn unique(column: &str, kind: P, sql: Dialect) -> Result<Job> {
     let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
     let mut group = Select::new(vec![value.clone().aliased("value"), count.aliased("n")]);
     group.from = Some(From::aliased(stage(), "s"));
-    group.clauses.push(Clause::Where(vec![value.is_null(true)]));
+    group.clauses.push(Clause::Where(vec![value.clone().is_null(true)]));
     group.clauses.push(Clause::Group(vec![value]));
     let mut bad = Select::new(vec![Sql::column("g", "value", kind, false).aliased(column)]);
     bad.from = Some(From::aliased(RelationRef::Cte("counts".into()), "g"));

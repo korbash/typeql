@@ -23,7 +23,7 @@ use crate::storage::{
 use keys::{Key, Pair};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) struct Impact {
+pub(super) struct Impact {
     pub domain: Candidates,
     pub slots: BTreeMap<String, Candidates>,
     pub reasons: Vec<String>,
@@ -320,7 +320,7 @@ struct Group {
 /// Build the domain and every slot independently. A slot on an image may
 /// need more groups than the domain, but never narrows another slot.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn plan(
+pub(super) fn plan(
     store: &Store,
     temporary: &LocalCells,
     root: &CellId,
