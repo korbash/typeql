@@ -292,6 +292,10 @@ pub struct AppliedInput {
     /// publication once, including at a diamond in the derivation.
     pub positions: Vec<Position>,
     pub read_equations: Vec<ReadEquation>,
+    /// Positive evidence for this calculation's direct ordinary reads.
+    /// Missing on legacy runs, including their sealed plan IDs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub order_independent: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -365,6 +369,10 @@ pub struct RefreshPlan {
     pub check_definitions: Vec<Definition>,
     #[serde(default)]
     pub read_equations: Vec<ReadEquation>,
+    /// Positive evidence for this calculation's direct ordinary reads.
+    /// Missing on legacy runs, including their sealed plan IDs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub order_independent: bool,
     pub compiler: String,
     pub migration: Migration,
     pub schedule: Option<Schedule>,
@@ -418,6 +426,10 @@ pub struct RefreshReceipt {
     pub definition: Definition,
     #[serde(default)]
     pub read_equations: Vec<ReadEquation>,
+    /// Positive evidence for this calculation's direct ordinary reads.
+    /// Missing on legacy runs, including their sealed plan IDs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub order_independent: bool,
     pub predecessor: Option<Position>,
     pub publication: Position,
     pub positions: Vec<Position>,
@@ -507,6 +519,6 @@ impl RefreshPlan {
 
 mod acceptance;
 pub use acceptance::release::{ReleaseRequest, ReleaseSnapshot};
-pub use acceptance::validate_batches;
+pub use acceptance::{validate_batches, SqliteLineage};
 #[cfg(test)]
 mod tests;

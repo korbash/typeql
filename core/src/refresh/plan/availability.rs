@@ -54,6 +54,19 @@ impl Planner<'_> {
                 }
             }
         }
+        if dialect == "sqlite"
+            && !typeql_protocol::refresh::SqliteLineage::default().compatible(
+                &self.target.definition.address,
+                &state.intervals,
+                None,
+            )
+        {
+            issue.get_or_insert((
+                InputIssue::InconsistentLineage,
+                "SQLite inputs may alias a table or select different numeric representatives"
+                    .into(),
+            ));
+        }
         Ok(issue)
     }
 }

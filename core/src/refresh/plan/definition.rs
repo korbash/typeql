@@ -143,6 +143,19 @@ impl Tables {
         dialect: &str,
     ) -> Result<Vec<ReadEquation>> {
         let writer = self.writer(scan)?;
+        if dialect == "sqlite" && matches!(writer.representation.fill, Fill::Unmanaged) {
+            // A case variant must not turn a managed address into an
+            // independent ordinary scan, even before its first publication.
+            let key = writer.address.sqlite_key();
+            if self.publications().any(|other| {
+                !matches!(other.representation.fill, Fill::Unmanaged)
+                    && other.address.sqlite_key() == key
+            }) {
+                return Err(
+                    format!("refresh: ordinary read {scan} aliases a SQLite writer").into(),
+                );
+            }
+        }
         let mut result = Vec::new();
         for table in self.0.values().filter(|t| address(&t.address) == scan) {
             table.record_equations(store, writer, demand, dialect, &mut result)?;

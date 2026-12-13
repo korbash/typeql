@@ -29,6 +29,7 @@ pub(super) struct Counters {
     pub(super) transitions: Vec<TransitionReport>,
     // Compare paths through any common ancestor at the destination slice.
     ancestors: BTreeMap<Address, Position>,
+    sqlite: typeql_protocol::refresh::SqliteLineage,
     counts: BTreeMap<ObservationKey, u64>,
     pub(super) observations: Vec<Measurement>,
     completed_at: u64,
@@ -65,6 +66,7 @@ impl Counters {
         let mut cursor = first;
         let mut prior = previous.receipts.get(name);
         let mut seen = BTreeMap::new();
+        let mut last_inputs = None;
         for entry in &publications.entries {
             let Publication { plan, receipt } = entry;
             if let Some(retry) = seen.insert(&plan.plan_id, entry) {
@@ -80,6 +82,7 @@ impl Counters {
                 .discovery
                 .as_ref()
                 .ok_or_else(|| missing("unbound publication"))?;
+            last_inputs = (plan.request.dialect == "sqlite").then_some(&discovery.intervals);
             let before = discovery
                 .previous
                 .as_ref()
@@ -173,6 +176,13 @@ impl Counters {
             {
                 return Err(missing("mismatched common ancestor"));
             }
+        }
+        if last_inputs.is_some_and(|inputs| {
+            !self
+                .sqlite
+                .compatible(&last.publication.address, inputs, Some(last))
+        }) {
+            return Err(missing("inconsistent SQLite input lineage"));
         }
         self.receipts.insert(name.into(), last.clone());
         if let Some(value) = count {

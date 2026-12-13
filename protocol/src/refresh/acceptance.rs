@@ -8,6 +8,9 @@ fn require(valid: bool, message: &'static str) -> Result<(), String> {
     valid.then_some(()).ok_or_else(|| message.into())
 }
 
+mod lineage;
+pub use lineage::SqliteLineage;
+
 impl Address {
     fn valid(&self) -> bool {
         !self.database.trim().is_empty() && !self.table.trim().is_empty()
@@ -79,7 +82,8 @@ impl RefreshPlan {
                         && self.jobs.is_empty()
                         && matches!(
                             issue,
-                            InputIssue::StaleDefinition
+                            InputIssue::InconsistentLineage
+                                | InputIssue::StaleDefinition
                                 | InputIssue::StaleEquations
                                 | InputIssue::ExcessiveLag
                         )
@@ -98,6 +102,26 @@ impl RefreshPlan {
                         && !s.policy.trim().is_empty()
                 }),
             "invalid refresh request or access scope",
+        )?;
+        // A metadata-only verification cannot mint new evidence. Partial
+        // rewrites may retain old slots and require a proven predecessor.
+        let prior = req.discovery.as_ref().and_then(|d| d.previous.as_ref());
+        require(
+            !self.order_independent
+                || (!ingest
+                    && req.dialect == "sqlite"
+                    && req
+                        .discovery
+                        .as_ref()
+                        .is_some_and(|d| d.intervals.iter().any(|i| i.definition.is_none()))
+                    && match self.action {
+                        Action::Initial | Action::Full | Action::Reset => true,
+                        Action::Incremental | Action::Verify => {
+                            prior.is_some_and(|p| p.order_independent)
+                        }
+                        _ => false,
+                    }),
+            "missing evidence for order-independent ordinary reads",
         )?;
         let mut reads = BTreeSet::new();
         let mut checks = BTreeSet::new();
@@ -615,6 +639,7 @@ impl RefreshPlan {
                 && receipt.scope == d.scope
                 && receipt.definition == self.definition
                 && receipt.read_equations == self.read_equations
+                && receipt.order_independent == self.order_independent
                 && receipt.completed_at >= d.now
                 && receipt.publication.address == self.definition.address
                 && !receipt.publication.generation.is_empty(),

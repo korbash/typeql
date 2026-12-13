@@ -349,6 +349,7 @@ impl Settings {
             scope: self.scope.clone(),
             definition: d.clone(),
             read_equations: plan.read_equations.clone(),
+            order_independent: plan.order_independent,
             predecessor,
             publication,
             positions,

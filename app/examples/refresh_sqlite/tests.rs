@@ -97,6 +97,7 @@ impl Fixture {
             check_reads: vec![],
             check_definitions: vec![],
             read_equations: vec![],
+            order_independent: false,
             migration: Migration::default(),
             schedule: None,
             jobs: vec![],

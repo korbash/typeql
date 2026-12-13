@@ -62,6 +62,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         check_reads: vec![(address("fk"), definition.slots.clone())],
         check_definitions: vec![],
         read_equations: vec![],
+        order_independent: false,
         migration: Migration::default(),
         schedule: None,
         mode: Mode::Ingest,
@@ -127,6 +128,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         definition,
         predecessor: None,
         read_equations: vec![],
+        order_independent: false,
         publication: position("Deals", 1),
         positions: vec![position("raw", 1)],
         ancestors: vec![],
@@ -161,6 +163,7 @@ fn legacy_plan_ids_survive_and_discovery_refusals_are_scoped() {
     let (mut plan, receipt) = ingest();
     let archived = serde_json::to_string(&plan).unwrap();
     assert!(!archived.contains("read_strategy") && !archived.contains("input_issue"));
+    assert!(!archived.contains("order_independent"));
     let restored: RefreshPlan = serde_json::from_str(&archived).unwrap();
     restored.accept(&receipt).unwrap();
 
@@ -582,6 +585,7 @@ fn rejects_disagreeing_common_ancestors_and_cycles() {
         definition: dependency,
         positions: other.ancestors.clone(),
         read_equations: vec![],
+        order_independent: false,
     });
     intervals.push(other);
     p.seal();
@@ -771,6 +775,7 @@ fn estimates_distinguish_deliveries_journals_and_unknown_groups() {
         definition: source.clone(),
         positions: vec![],
         read_equations: vec![],
+        order_independent: false,
     });
     i.definition = Some(source);
     i.volume = Some(InputVolume {
@@ -859,6 +864,7 @@ fn preview_does_not_require_comparing_discarded_keys() {
         publication: input.to.clone(),
         definition: input.definition.clone().unwrap(),
         read_equations: vec![],
+        order_independent: false,
         positions: vec![],
     });
     input.volume = Some(InputVolume {
@@ -940,6 +946,7 @@ fn release_shares_only_the_exact_positions_of_independently_lagging_heads() {
                 definition: r.definition.clone(),
                 positions: r.positions.clone(),
                 read_equations: r.read_equations.clone(),
+                order_independent: r.order_independent,
             })
             .collect(),
         heads,
@@ -989,11 +996,13 @@ fn transitive_evidence_must_cover_the_exact_reachable_cut() {
             definition: current,
             positions: vec![i.ancestors[0].clone()],
             read_equations: vec![],
+            order_independent: false,
         },
         AppliedInput {
             publication: i.ancestors[0].clone(),
             definition: middle,
             positions: vec![i.ancestors[1].clone()],
+            order_independent: false,
             read_equations: vec![ReadEquation {
                 used: true,
                 address: address("ordinary"),
@@ -1133,4 +1142,131 @@ fn singleton_volume_counts_logical_keys_per_publication() {
         }
     );
     assert_eq!(full.written_rows, full.compared_keys);
+}
+
+#[test]
+fn ordinary_scan_order_is_shared_only_by_one_observation() {
+    let (plan, _) = ingest();
+    let mut d = plan.request.discovery.unwrap();
+    let mut ordinary = d.intervals.pop().unwrap();
+    ordinary.batches.clear();
+    ordinary.history = false;
+    let reader = |name: &str, stable: bool| {
+        let mut i = ordinary.clone();
+        i.to = position(name, 1);
+        let mut definition = plan.definition.clone();
+        definition.address = i.to.address.clone();
+        definition.mode = Mode::Full;
+        definition.input = None;
+        i.definition = Some(definition.clone());
+        i.ancestors = vec![ordinary.to.clone()];
+        i.publications = vec![AppliedInput {
+            publication: i.to.clone(),
+            definition,
+            positions: i.ancestors.clone(),
+            read_equations: vec![],
+            order_independent: stable,
+        }];
+        i
+    };
+    let m = reader("M", false);
+    let n = reader("N", false);
+    let stable = reader("N", true);
+    let accepts =
+        |inputs: &[Interval]| SqliteLineage::default().compatible(&address("T"), inputs, None);
+    assert!(accepts(std::slice::from_ref(&m)));
+    assert!(!accepts(&[m.clone(), ordinary.clone()]));
+    assert!(accepts(&[stable.clone(), ordinary.clone()]));
+    assert!(!accepts(&[m.clone(), n]));
+    assert!(accepts(&[m.clone(), stable.clone()]));
+
+    // A differently cased alias has no independent SQLite snapshot, even
+    // when the original reader did not observe the input order.
+    let mut alias = ordinary.clone();
+    alias.to.address.table.make_ascii_uppercase();
+    assert!(!accepts(&[stable.clone(), alias.clone()]));
+    let mut other = m.clone();
+    other.ancestors[0] = alias.to.clone();
+    other.publications[0].positions[0] = alias.to;
+    assert!(!accepts(&[stable, other]));
+    let mut managed_alias = ordinary.clone();
+    managed_alias.to.address = address("m");
+    assert!(!accepts(&[m.clone(), managed_alias]));
+    assert!(!SqliteLineage::default().compatible(&address("RAW"), std::slice::from_ref(&m), None));
+
+    // Two distinct parents may use exactly the same observation of U.
+    let via_m = |name: &str| {
+        let mut i = reader(name, false);
+        i.publications[0].positions = vec![m.to.clone()];
+        i.ancestors.push(m.to.clone());
+        i.publications.extend(m.publications.clone());
+        i
+    };
+    assert!(accepts(&[via_m("Left"), via_m("Right")]));
+
+    // A verification report can combine several individually valid
+    // endpoints. Apply the same rule across the whole destination cut.
+    let mut counters = SqliteLineage::default();
+    let (_, mut receipt) = ingest();
+    receipt.definition = m.definition.clone().unwrap();
+    receipt.publication = m.to.clone();
+    receipt.positions = vec![ordinary.to.clone()];
+    let direct = std::slice::from_ref(&ordinary);
+    assert!(counters.compatible(&receipt.publication.address, direct, Some(&receipt)));
+    assert!(counters.compatible(&address("T"), &[via_m("Left")], None));
+    receipt.publication = position("N", 1);
+    assert!(!counters.compatible(&receipt.publication.address, direct, Some(&receipt)));
+}
+
+#[test]
+fn release_requires_evidence_for_shared_ordinary_reads() {
+    let (_, mut m) = ingest();
+    m.definition.mode = Mode::Full;
+    m.definition.input = None;
+    m.definition.target = "dwh.M".into();
+    m.definition.address = address("M");
+    m.publication = position("M", 1);
+    let mut t = m.clone();
+    t.definition.target = "dwh.T".into();
+    t.definition.address = address("T");
+    t.publication = position("T", 1);
+    t.positions.push(m.publication.clone());
+    let request = ReleaseRequest {
+        version: VERSION,
+        compiler: "engine".into(),
+        build: "build".into(),
+        scope: m.scope.clone(),
+        targets: [&m, &t]
+            .into_iter()
+            .map(|r| (r.definition.target.clone(), r.publication.address.clone()))
+            .collect(),
+        ordinary: [address("raw")].into(),
+    };
+    let mut snapshot = ReleaseSnapshot {
+        version: VERSION,
+        request_id: fingerprint(&request),
+        scope: request.scope.clone(),
+        pin: "pinned".into(),
+        publications: [&m, &t]
+            .into_iter()
+            .map(|r| AppliedInput {
+                publication: r.publication.clone(),
+                definition: r.definition.clone(),
+                positions: r.positions.clone(),
+                read_equations: vec![],
+                order_independent: false,
+            })
+            .collect(),
+        heads: vec![m, t],
+    };
+    assert!(request.accept(&snapshot).is_err());
+    // Changing only the verification head cannot certify the writing run.
+    snapshot.heads[0].order_independent = true;
+    assert!(request.accept(&snapshot).is_err());
+    snapshot.publications[0].order_independent = true;
+    request.accept(&snapshot).unwrap();
+    // Disguising a managed head as an ordinary source cannot remove its proof.
+    snapshot.heads[1].positions[1].address.table = "m".into();
+    snapshot.publications[1].positions = snapshot.heads[1].positions.clone();
+    assert!(request.accept(&snapshot).is_err());
 }

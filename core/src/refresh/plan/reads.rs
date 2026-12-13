@@ -190,12 +190,16 @@ impl Planner<'_> {
         // An ordinary snapshot pins the bag of rows, not their scan order.
         // Equal positions alone cannot verify a result that observes which
         // numeric representative SQLite chose from that bag.
-        if plan.action == Action::Verify
-            && (dialect != Dialect::Sqlite
-                || inputs.numeric_choices.is_empty()
-                || state.intervals.iter().all(|i| i.definition.is_some()))
-        {
-            return Ok(());
+        let ordinary =
+            dialect == Dialect::Sqlite && state.intervals.iter().any(|i| i.definition.is_none());
+        let prior_proof = state.previous.as_ref().is_some_and(|p| p.order_independent);
+        if plan.action == Action::Verify {
+            // Verification reuses the publication, including its original
+            // proof. Today's projection cannot certify yesterday's plan.
+            plan.order_independent = ordinary && prior_proof;
+            if !ordinary || inputs.numeric_choices.is_empty() {
+                return Ok(());
+            }
         }
         let missing_history = if missing.is_empty() {
             Vec::new()
@@ -223,6 +227,10 @@ impl Planner<'_> {
             backfill: &backfill,
             reevaluate_domain: plan.migration.membership,
             numeric_choices: &inputs.numeric_choices,
+            prove_order: ordinary
+                && inputs.numeric_choices.is_empty()
+                && (matches!(action, Action::Initial | Action::Full)
+                    || (action == Action::Incremental && prior_proof)),
         };
         let build = |action| {
             refresh_write::build(
@@ -236,6 +244,9 @@ impl Planner<'_> {
         };
         match build(if reset { Action::Initial } else { plan.action }) {
             Ok(result) => {
+                if plan.action != Action::Verify {
+                    plan.order_independent = result.order_independent;
+                }
                 plan.jobs = result.jobs;
                 plan.diagnostics.extend(result.diagnostics);
                 plan.migration.missing_history = missing_history;

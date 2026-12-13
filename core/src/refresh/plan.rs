@@ -176,6 +176,7 @@ impl Planner<'_> {
             check_reads: vec![],
             check_definitions: vec![],
             read_equations: vec![],
+            order_independent: false,
             mode: d.mode,
             action: d.action,
             jobs: vec![],
