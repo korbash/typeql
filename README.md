@@ -15,6 +15,11 @@ forward column formulas and inferred recovery. Documentation approval is not imp
 The [engine design proposal](docs/engine-design.md) covers Lua execution, incremental
 analysis and SQL planning, with a [phased rollout and verification plan](docs/engine-rollout.md).
 
+The [materialization refresh proposal](docs/materialization-refresh.md) describes
+how to maintain stored results from batches and snapshots. It includes a
+[worked SQL example](docs/materialization-refresh-example.md) and an
+[implementation plan](docs/materialization-refresh-plan.md).
+
 ## Structure
 
 - `core/`: Rust semantics and Snowflake SQL compilation.
