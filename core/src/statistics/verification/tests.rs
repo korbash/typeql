@@ -42,6 +42,7 @@ fn publication() -> Publication {
         target: INPUT.into(),
         address: position("fixture", 1).address,
         key: vec!["ID".into()],
+        single_row: None,
         domain: "deal".into(),
         slots: vec![wire::Slot {
             name: "ID".into(),

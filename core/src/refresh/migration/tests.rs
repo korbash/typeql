@@ -33,6 +33,7 @@ fn target() -> Definition {
         catalogs: Default::default(),
         address: address("TOTALS"),
         key: vec!["ID".into()],
+        single_row: None,
         domain: "paid.buyers".into(),
         slots: vec![
             slot("ID", "buyer"),

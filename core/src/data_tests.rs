@@ -5,7 +5,7 @@
 use crate::semantic_plan::{identity::BuiltinKind, values::StaticType, Type};
 use crate::storage::bindings::{
     physical_columns,
-    row_key::{RowKey, RowKeyRule},
+    row_key::{requires_unit, RowKey, RowKeyRule},
     BindingKind, Contract, Representation, Storage,
 };
 use crate::storage::{cell_operation::Operation, CellId, CellInput, Store};
@@ -510,6 +510,9 @@ fn table_tests(
             .collect::<Vec<_>>();
         let mut test = DataTest {
             fingerprint: match &query {
+                Ok(TestQuery::Repeated { columns, .. }) if columns.is_empty() => {
+                    fingerprint(&(check, &scope, cells, "at_most_one"))?
+                }
                 Ok(TestQuery::OutsideGraph { vertices, .. }) => {
                     fingerprint(&(check, &scope, cells, vertices))?
                 }
@@ -576,7 +579,7 @@ fn table_tests(
         premises.push(format!("{name}: явный key"));
     }
     match row_key.rule {
-        RowKeyRule::SingleRow => push(
+        RowKeyRule::SingleRow if !representation.optional && requires_unit(store, &domain)? => push(
             "row_key",
             None,
             vec![],
@@ -584,6 +587,15 @@ fn table_tests(
             premises,
             "Таблица множества с одним фактом хранит ровно одну строку-факт. Нарушитель — число строк-фактов, если оно не равно одному.".into(),
             Ok(TestQuery::NotOne),
+        )?,
+        RowKeyRule::SingleRow => push(
+            "row_key",
+            None,
+            vec![],
+            domain_name.clone(),
+            premises,
+            "Пустой ключ допускает не более одной строки-факта. При повторе проверка возвращает число строк-фактов.".into(),
+            Ok(TestQuery::Repeated { columns: vec![], nonnull: false }),
         )?,
         _ => push(
             "row_key",

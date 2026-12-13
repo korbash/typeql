@@ -17,7 +17,7 @@ pub(crate) enum RowKeyRule {
     /// Stored projections of the fact values of an image, a grouping or a
     /// cube: one column per role of the `by` key.
     Projections,
-    /// A dimension with exactly one fact (`Unit`, a grand total): the empty key.
+    /// A subset of Unit has at most one fact and uses the empty key.
     SingleRow,
     /// `materialized_as { key = {...} }`: a trusted uniqueness condition.
     Explicit,
@@ -72,6 +72,18 @@ pub(crate) struct RowKey {
 }
 
 type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
+
+/// A filter or image may have Unit as its upper bound without containing
+/// the unit fact. Check coverage on the resolved population.
+pub(crate) fn requires_unit(store: &Store, cell: &CellId) -> Result<bool> {
+    let domain = store
+        .cell_dimension_domain(cell)?
+        .ok_or("missing single-row domain")?;
+    let source = domain.population();
+    Ok(source.is_unit()
+        || (source.is_group() && source.observed_key().is_none())
+        || domain.covers(&Domain::typed(Type::builtin(BuiltinKind::Unit)))?)
+}
 
 /// The metric under a selected member, a saved alias or a prepared or
 /// published formula, which restricts its body to its domain.

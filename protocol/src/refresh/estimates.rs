@@ -16,15 +16,21 @@ pub struct InputVolume {
 
 impl InputVolume {
     pub(super) fn matches(&self, input: &Interval, scope: &AccessScope) -> bool {
+        let Some(definition) = &input.definition else {
+            return false;
+        };
         self.scope == *scope
             && self.publication == input.to
             && self.from == input.from
-            && input.definition.is_some()
+            && definition.valid_size(self.rows)
             && input.to.version > 0
             && self.journal_rows.is_none_or(|rows| {
                 input.history
                     && input.from.as_ref().is_some_and(|p| {
-                        p.generation == input.to.generation && (p != &input.to || rows == 0)
+                        p.generation == input.to.generation
+                            && (p != &input.to || rows == 0)
+                            && (!definition.key.is_empty()
+                                || rows <= input.to.version.saturating_sub(p.version))
                     })
             })
     }
@@ -115,13 +121,21 @@ impl Estimates {
         // a size; a grouping or filter can have a very different cardinality.
         let new = if plan.action == Action::Verify {
             Some(old)
+        } else if plan.definition.single_row == Some(SingleRow::Required) {
+            Some(1)
         } else {
             d.intervals.iter().find_map(|i| {
                 (i.definition.as_ref()?.domain == plan.definition.domain)
                     .then_some(i.volume.as_ref()?.rows)
             })
         };
-        let union_max = new.and_then(|n| old.checked_add(n));
+        let single = plan.definition.key.is_empty();
+        let union_max = if single {
+            Some(old.max(new.unwrap_or(1)))
+        } else {
+            new.and_then(|n| old.checked_add(n))
+        };
+        let written_max = new.or_else(|| single.then_some(1));
         full.compared_keys = if plan.action == Action::Verify {
             RowRange::exact(old)
         } else {
@@ -136,7 +150,10 @@ impl Estimates {
                 max: union_max,
             }
         };
-        full.written_rows = new.map(RowRange::exact).unwrap_or_default();
+        full.written_rows = RowRange {
+            min: new.unwrap_or(0),
+            max: written_max,
+        };
         result.full = Some(full);
         let continuous = d.intervals.iter().all(|i| {
             i.from
@@ -169,7 +186,10 @@ impl Estimates {
                     min: 0,
                     max: union_max,
                 },
-                written_rows: RowRange { min: 0, max: new },
+                written_rows: RowRange {
+                    min: 0,
+                    max: written_max,
+                },
                 ..Work::default()
             }
         });

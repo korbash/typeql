@@ -197,11 +197,14 @@ impl Planner<'_> {
                 integrity: vec![],
             });
         };
-        let (reads, integrity, catalogs) = refresh_integrity::source_integrity(
+        let (reads, mut integrity, catalogs) = refresh_integrity::source_integrity(
             self.store,
             &self.table.representation,
             &plan.request.dialect,
         )?;
+        if let Some(rule) = plan.definition.single_row {
+            integrity.push(refresh_integrity::single_row(rule, &plan.request.dialect)?);
+        }
         let mut checks = vec![];
         let mut check_definitions = vec![];
         for read in reads.into_iter().collect::<BTreeSet<_>>() {

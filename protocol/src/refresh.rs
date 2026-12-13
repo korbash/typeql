@@ -60,6 +60,9 @@ pub struct Definition {
     pub target: String,
     pub address: Address,
     pub key: Vec<String>,
+    /// Proof for the empty key. Older derived publications omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_row: Option<SingleRow>,
     /// Fingerprint of the resolved domain.
     pub domain: String,
     pub slots: Vec<Slot>,
@@ -72,6 +75,14 @@ pub struct Definition {
     pub mode: Mode,
     pub every: Option<u64>,
     pub max_lag: Option<u64>,
+}
+
+/// Whether the represented set is all of Unit or a possibly empty subset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SingleRow {
+    Required,
+    Optional,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

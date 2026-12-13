@@ -25,6 +25,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         target: "dwh.Deals".into(),
         address: address("Deals"),
         key: vec!["ID".into()],
+        single_row: None,
         domain: "domain".into(),
         slots: vec![Slot {
             name: "ID".into(),
@@ -803,4 +804,97 @@ fn transitive_evidence_must_cover_the_exact_reachable_cut() {
         bad.seal();
         assert!(bad.validate().is_err());
     }
+}
+
+#[test]
+fn empty_key_requires_proof_and_limits_every_staged_state() {
+    use BatchKind::{Delta, Snapshot};
+    let (mut plan, _) = ingest();
+    plan.definition.single_row = Some(SingleRow::Required);
+    plan.seal();
+    assert!(plan.validate().is_err());
+    plan.definition.key.clear();
+    plan.definition.single_row = None;
+    plan.seal();
+    assert!(plan.validate().is_err());
+
+    let singleton = |rule: SingleRow, batches: &[(BatchKind, u64, u64)]| {
+        let (mut plan, mut receipt) = followup(batches);
+        plan.definition.key.clear();
+        plan.definition.single_row = Some(rule);
+        receipt.definition = plan.definition.clone();
+        let d = plan.request.discovery.as_mut().unwrap();
+        d.previous.as_mut().unwrap().definition = plan.definition.clone();
+        plan.jobs.push(Job {
+            id: "final".into(),
+            role: JobRole::Check,
+            sql: "SELECT 1 WHERE FALSE".into(),
+        });
+        receipt.results.push(JobResult {
+            id: "final".into(),
+            rows: 0,
+            duration_us: None,
+        });
+        plan.seal();
+        receipt.plan_id = plan.plan_id.clone();
+        (plan, receipt)
+    };
+    let (plan, mut r) = singleton(SingleRow::Required, &[(Delta, 1, 1), (Delta, 1, 1)]);
+    plan.accept(&r).unwrap();
+    r.counters.deleted = 1;
+    r.counters.inserted = 1;
+    r.counters.written = 1;
+    assert!(plan.accept(&r).is_err());
+    for batches in [
+        [(Delta, 2, 2), (Delta, 2, 2)],
+        [(Snapshot, 0, 1), (Snapshot, 1, 1)],
+        [(Snapshot, 2, 1), (Snapshot, 1, 1)],
+    ] {
+        let (plan, receipt) = singleton(SingleRow::Required, &batches);
+        assert!(plan.accept(&receipt).is_err(), "{batches:?}");
+    }
+    let (plan, receipt) = singleton(SingleRow::Optional, &[(Snapshot, 0, 1), (Snapshot, 1, 1)]);
+    plan.accept(&receipt).unwrap();
+}
+
+#[test]
+fn singleton_volume_counts_logical_keys_per_publication() {
+    let (mut plan, _) = followup(&[(BatchKind::Delta, 2, 1)]);
+    plan.definition.input = None;
+    plan.definition.mode = Mode::Incremental;
+    plan.definition.key.clear();
+    plan.action = Action::Incremental;
+    // Derived publications made before the empty-key proof was transmitted
+    // are still readable. Their physical size is bounded by the empty key.
+    let old = serde_json::to_value(&plan.definition).unwrap();
+    assert!(old.get("single_row").is_none());
+    let previous: Definition = serde_json::from_value(old).unwrap();
+    assert!(previous.valid_size(0));
+    assert!(!previous.valid_size(2));
+    plan.definition.single_row = Some(SingleRow::Required);
+    let discovery = plan.request.discovery.as_mut().unwrap();
+    let input = &mut discovery.intervals[0];
+    input.definition = Some(plan.definition.clone());
+    let mut volume = InputVolume {
+        scope: discovery.scope.clone(),
+        publication: input.to.clone(),
+        from: input.from.clone(),
+        rows: 1,
+        journal_rows: Some(1),
+    };
+    assert!(volume.matches(input, &discovery.scope));
+    volume.rows = 0;
+    assert!(!volume.matches(input, &discovery.scope));
+    volume.rows = 1;
+    volume.journal_rows = Some(2);
+    assert!(!volume.matches(input, &discovery.scope));
+    let full = Estimates::for_plan(&plan).full.unwrap();
+    assert_eq!(
+        full.compared_keys,
+        RowRange {
+            min: 1,
+            max: Some(1)
+        }
+    );
+    assert_eq!(full.written_rows, full.compared_keys);
 }

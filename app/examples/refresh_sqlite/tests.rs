@@ -76,6 +76,7 @@ impl Fixture {
                 target,
                 address: address("dwh", "T"),
                 key: vec!["ID".into()],
+                single_row: None,
                 domain: "test".into(),
                 slots: vec![slot("ID"), slot("V")],
                 contract: "test".into(),

@@ -18,7 +18,7 @@ use crate::{
     CoreError,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{Address, Definition, Mode, ReadEquation, Slot};
+use typeql_protocol::refresh::{Address, Definition, Mode, ReadEquation, SingleRow, Slot};
 
 pub(super) struct Table {
     pub(super) binding: String,
@@ -370,6 +370,18 @@ impl Table {
         let mut fetch = store.fetch();
         let domain = source::for_cell(&root, &mut fetch)?.id().to_string();
         let row_key = store.row_key(&self.binding)?.ok_or("missing row key")?;
+        let single_row = if row_key.rule == row_key::RowKeyRule::SingleRow {
+            Some(if row_key::requires_unit(store, &root)? {
+                SingleRow::Required
+            } else {
+                SingleRow::Optional
+            })
+        } else {
+            None
+        };
+        if row_key.parts.is_empty() != single_row.is_some() {
+            return Err("only a single-row refresh target can have an empty row key".into());
+        }
         let key = row_key
             .parts
             .iter()
@@ -420,6 +432,7 @@ impl Table {
             address: self.address.clone(),
             catalogs: BTreeMap::new(),
             key,
+            single_row,
             domain,
             slots,
             contract,

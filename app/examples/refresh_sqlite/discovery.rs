@@ -313,6 +313,7 @@ mod tests {
                 table: "T".into(),
             },
             key: vec!["ID".into()],
+            single_row: None,
             domain: "domain".into(),
             slots: ["ID", "V"]
                 .into_iter()
