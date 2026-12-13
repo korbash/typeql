@@ -293,16 +293,39 @@ fn derived(
         .map(|position| (&position.address, position))
         .collect();
     for input in &state.intervals {
+        let unchanged = input.from.as_ref() == Some(&input.to);
+        // The applied recipes distinguish ordinary snapshots from managed
+        // publications and raw deliveries. A changed snapshot hash behind
+        // a publication is already covered by that publication's journal.
+        // Leave unclassified ancestors subject to generation checks.
+        let mut ordinary = input
+            .publications
+            .iter()
+            .filter(|applied| applied.definition.input.is_none())
+            .flat_map(|applied| applied.positions.iter().map(|p| &p.address))
+            .collect::<BTreeSet<_>>();
+        for applied in &input.publications {
+            ordinary.remove(&applied.publication.address);
+            if let Some(raw) = &applied.definition.input {
+                ordinary.remove(raw);
+            }
+        }
+        if input.definition.is_none() {
+            ordinary.insert(&input.to.address);
+        }
         for position in std::iter::once(&input.to).chain(&input.ancestors) {
             let Some(&prior) = before.get(&position.address) else {
                 continue;
             };
+            if unchanged && prior != position {
+                plan.select(
+                    Action::Unavailable,
+                    "lineage changed for an unchanged input publication",
+                );
+                return;
+            }
             if prior.generation != position.generation {
-                // The content hash of an ordinary table may itself be its
-                // generation. A change invalidates only dependent scopes.
-                if position != &input.to || input.definition.is_some() {
-                    generation_changed = true;
-                }
+                generation_changed |= !ordinary.contains(&position.address);
             } else if prior.version > position.version {
                 plan.select(
                     Action::Unavailable,
@@ -314,7 +337,6 @@ fn derived(
                 return;
             }
         }
-        let unchanged = input.from.as_ref() == Some(&input.to);
         advanced |= !unchanged;
         comparable |= unchanged || input.history && input.definition.is_some();
     }

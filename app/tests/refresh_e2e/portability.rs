@@ -52,11 +52,19 @@ fn inputs(c: &Case, plan: &RefreshPlan) -> Connection {
     };
     let before = Stage::Before(&deals).name();
     let changed = Stage::Changed(&deals).name();
+    let users = Address {
+        database: "dwh".into(),
+        table: "USERS".into(),
+    };
+    let buyers = Stage::Before(&users).name();
+    let changed_buyers = Stage::Changed(&users).name();
     let old = Stage::Old.name();
     // The documented cut consists of one snapshot and one operation
     // per changed ID. Recreate the prior input directly from that snapshot.
     db.execute_batch(&format!(
-        "CREATE TEMP TABLE {before} AS
+        "CREATE TEMP VIEW {buyers} AS SELECT ID FROM dwh.USERS;
+         CREATE TEMP TABLE {changed_buyers} (ID INTEGER);
+         CREATE TEMP TABLE {before} AS
              SELECT ID,BUYER_ID,AMOUNT,STATUS FROM raw.DEALS WHERE _batch_id=1;
          CREATE TEMP TABLE {changed} AS SELECT ID FROM raw.DEALS WHERE _batch_id=2;"
     ))

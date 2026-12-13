@@ -708,6 +708,12 @@ fn preview_does_not_require_comparing_discarded_keys() {
         target: "dwh.raw".into(),
         ..plan.definition.clone()
     });
+    input.publications.push(AppliedInput {
+        publication: input.to.clone(),
+        definition: input.definition.clone().unwrap(),
+        read_equations: vec![],
+        positions: vec![],
+    });
     input.volume = Some(InputVolume {
         scope: d.scope.clone(),
         publication: input.to.clone(),

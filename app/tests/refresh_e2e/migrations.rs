@@ -86,7 +86,9 @@ fn verify_change(c: &Case, before: &str, after: &str, membership: bool) {
             ),
         );
         assert_eq!(actual, expected, "{table}");
-        assert_eq!(run.receipt.counters.written, expected.len() as u64);
+        let counters = &run.receipt.counters;
+        // Deletes have no physical replacement row.
+        assert_eq!(counters.written + counters.deleted, expected.len() as u64);
         let retry = c.preview(table);
         assert!(retry.migration.backfill.is_empty());
         assert!(!retry.migration.membership);
@@ -400,6 +402,14 @@ report.ID = Deal.id
 report.AMOUNT = Deal.amount
 report.COUNTRY = Deal.country
 dwh.REPORT = report
+
+local selected = Deal:filter(Deal.id:gt(0))
+local child = selected:materialized_as{
+    database="dwh", table="CHILD", refresh={mode="incremental"}}
+child.ID = selected.id
+child.AMOUNT = selected.amount
+child.COUNTRY = selected.country
+dwh.CHILD = child
 "#;
     let c = Case::new(&model);
     c.dwh
@@ -411,6 +421,9 @@ dwh.REPORT = report
     c.users(7..=12);
     c.ingest(1, "snapshot", false, BEFORE);
     assert_eq!(c.run("REPORT", &[]).plan.action, Action::Initial);
+    let first = c.run("CHILD", &[]);
+    assert_eq!(first.plan.action, Action::Initial);
+    assert_eq!(first.position("REPORT"), 1);
 
     // The ordinary table has no journal. Removing its row should store
     // NULL without resumming or rereading every unrelated deal amount.
@@ -441,4 +454,26 @@ dwh.REPORT = report
         ]
     );
     assert_eq!(c.run("REPORT", &[]).plan.action, Action::Verify);
+
+    // The change to GEOGRAPHY is now visible in REPORT's own journal.
+    // Its hash remains in the pinned lineage without resetting CHILD.
+    let child = c.run("CHILD", &[]);
+    assert_eq!(child.plan.action, Action::Incremental);
+    assert_eq!(child.position("REPORT"), result.receipt.publication.version);
+    assert_eq!(
+        child.receipt.publication.generation,
+        first.receipt.publication.generation
+    );
+    assert!(child.plan.migration.backfill.is_empty());
+    assert_eq!(child.receipt.counters.written, 2);
+    assert!(child
+        .receipt
+        .ancestors
+        .iter()
+        .any(|p| p.address.table == "GEOGRAPHY"));
+    assert_eq!(
+        rows(&c.dwh, "SELECT ID,AMOUNT,COUNTRY FROM CHILD ORDER BY ID"),
+        rows(&c.dwh, "SELECT ID,AMOUNT,COUNTRY FROM REPORT ORDER BY ID")
+    );
+    assert_eq!(c.run("CHILD", &[]).plan.action, Action::Verify);
 }

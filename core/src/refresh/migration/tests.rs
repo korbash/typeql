@@ -482,3 +482,53 @@ fn managed_redefinition_rechecks_the_published_target_without_using_obsolete_equ
     state.intervals[0].definition = None;
     assert_eq!(decide_for(&def, &state, &read).action, Action::FullRequired);
 }
+
+#[test]
+fn ordinary_ancestor_snapshots_preserve_managed_and_raw_generation_checks() {
+    use typeql_protocol::refresh::AppliedInput;
+
+    let def = target();
+    let mut state = applied(&def);
+    let report = position("REPORT", 3);
+    let deals = position("DEALS", 41);
+    let raw = position("RAW", 50);
+    let mut geo = position("GEOGRAPHY", 1);
+    let prior = state.previous.as_mut().unwrap();
+    prior.positions = vec![report.clone()];
+    prior.ancestors = vec![deals.clone(), raw.clone(), geo.clone()];
+    geo.generation = "new content".into();
+    let input = &mut state.intervals[0];
+    input.from = Some(report.clone());
+    input.to = position("REPORT", 4);
+    input.ancestors = vec![deals.clone(), raw.clone(), geo.clone()];
+    let published = Definition {
+        target: "dwh.REPORT".into(),
+        address: report.address,
+        ..target()
+    };
+    input.definition = Some(published.clone());
+    input.publications = vec![
+        AppliedInput {
+            publication: input.to.clone(),
+            definition: published,
+            positions: vec![deals.clone(), geo],
+            read_equations: vec![],
+        },
+        AppliedInput {
+            publication: deals,
+            definition: source(),
+            positions: vec![raw],
+            read_equations: vec![],
+        },
+    ];
+    assert_eq!(plan(&def, &state).action, Action::Incremental);
+    for ancestor in [0, 1] {
+        let mut reset = state.clone();
+        reset.previous.as_mut().unwrap().ancestors[ancestor].generation = "earlier".into();
+        assert_eq!(plan(&def, &reset).action, Action::FullRequired);
+        assert_eq!(
+            decide(&def, Some(&reset), true, false, &[]).unwrap().action,
+            Action::Reset
+        );
+    }
+}
