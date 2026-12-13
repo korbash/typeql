@@ -635,7 +635,16 @@ impl Planner<'_> {
     /// An unordered floating-point reduction can change after a physical
     /// rewrite of the same observations. Use only a total fact identity.
     /// Otherwise source_columns marks this reduction as order-sensitive.
-    fn observation_order(&mut self, index: usize) -> Result<Option<Sql>> {
+    fn observation_order(
+        &mut self,
+        index: usize,
+        formula: &CellFormula,
+        node: &super::values::Node,
+    ) -> Result<Option<Sql>> {
+        let ExpressionKind::Aggregate { metric_source: Some(source), .. } = &node.kind else {
+            return Ok(None);
+        };
+        let source = crate::semantic_plan::source::resolve(source, formula, self.fetch())?;
         let stage = &self.stages[index];
         let input = std::slice::from_ref(&stage.scope);
         let parts = stage
@@ -651,8 +660,11 @@ impl Planner<'_> {
         for part in parts {
             let rows = self.rows(part.rows);
             match rows.binding(&key) {
-                Some(Binding::Recovered(_))
-                    if rows.identity.is_some() || !rows.fact_value.is_empty() => {}
+                Some(Binding::Recovered(bound))
+                    if rows.identity.is_some()
+                        && super::refresh_reads::stable_order(
+                            self.attempt, &source, &bound.record.binding,
+                        )? => {}
                 Some(Binding::Product { .. } | Binding::Value { .. }) => {}
                 _ => return Ok(None),
             }
@@ -743,7 +755,7 @@ impl Planner<'_> {
                         .independent
                         .is_some_and(|reads| reads.dialect == Dialect::Sqlite)
                 {
-                    self.observation_order(index)?
+                    self.observation_order(index, formula, node)?
                 } else {
                     None
                 };
