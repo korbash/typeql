@@ -86,3 +86,15 @@ pub(crate) fn execute(executable: &Path, plan: &RefreshPlan) -> Result<RefreshRe
     plan.accept(&receipt)?;
     Ok(receipt)
 }
+
+pub(crate) fn inspect_release(
+    executable: &Path,
+    request: &typeql_protocol::refresh::ReleaseRequest,
+) -> Result<typeql_protocol::refresh::ReleaseSnapshot> {
+    let response = exchange(executable, &AdapterRequest::InspectRelease(request.clone()))?;
+    let AdapterResponse::Release(snapshot) = response else {
+        return Err("expected refresh release snapshot".into());
+    };
+    request.accept(&snapshot)?;
+    Ok(snapshot)
+}

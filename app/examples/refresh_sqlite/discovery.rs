@@ -65,7 +65,7 @@ fn register_hashes(db: &Connection) -> Result<()> {
 
 type Schema = Vec<(String, String)>;
 
-fn schema(db: &Connection, address: &Address) -> Result<Schema> {
+pub(super) fn schema(db: &Connection, address: &Address) -> Result<Schema> {
     let mut query =
         db.prepare("SELECT name, type, hidden FROM pragma_table_xinfo(?1, ?2) ORDER BY cid")?;
     let mut rows = query.query([&address.table, &address.database])?;

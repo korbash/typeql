@@ -14,8 +14,11 @@ use std::{
 };
 use typeql_protocol::refresh::{AccessScope, Action, RefreshPlan, RefreshReceipt, RefreshRequest};
 
+mod release;
+
 pub const REFRESH_USAGE: &str =
-    "usage: typeql refresh NAMESPACE.NAME [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)";
+    "usage: typeql refresh NAMESPACE.NAME [--full|--reset] (--plan [--run EXEC --scope FILE] | --run EXEC --scope FILE)\n\
+     usage: typeql refresh --verify-release [--expect ID] --run EXEC --scope FILE";
 
 #[derive(Debug)]
 struct Options<'a> {
@@ -143,6 +146,9 @@ struct Report {
 }
 
 pub(super) fn run(workspace: Workspace, args: &[String]) -> Result<i32> {
+    if args.first().is_some_and(|s| s == "--verify-release") {
+        return release::run(workspace, &args[1..]);
+    }
     let options = parse(args)?;
     let request = RefreshRequest {
         target: options.target.to_owned(),

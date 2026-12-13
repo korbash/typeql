@@ -112,6 +112,15 @@ impl Case {
     }
 
     pub(super) fn invoke(&self, table: &str, flags: &[&str], failure: Option<&str>) -> Output {
+        self.invoke_refresh(&format!("dwh.{table}"), flags, failure)
+    }
+
+    pub(super) fn invoke_refresh(
+        &self,
+        argument: &str,
+        flags: &[&str],
+        failure: Option<&str>,
+    ) -> Output {
         let cli = Path::new(env!("CARGO_BIN_EXE_typeql-lsp"));
         let adapter = cli
             .parent()
@@ -122,10 +131,10 @@ impl Case {
             adapter.exists(),
             "build app --example refresh_sqlite before these tests"
         );
-        self.trace(&format!("refresh dwh.{table} {flags:?} fail={failure:?}"));
+        self.trace(&format!("refresh {argument} {flags:?} fail={failure:?}"));
         let mut cmd = Command::new(cli);
         cmd.current_dir(&self.project)
-            .args(["refresh", &format!("dwh.{table}"), "--run"])
+            .args(["refresh", argument, "--run"])
             .arg(adapter)
             .arg("--scope")
             .arg(self.project.join("scope.json"))

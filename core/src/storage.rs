@@ -1355,6 +1355,27 @@ impl Store {
             .collect())
     }
 
+    /// Identify the saved build independently of the local revision counter
+    /// and checkout path. The layout hash covers the selected SDK's Lua code.
+    pub(crate) fn saved_build(&self) -> Result<String> {
+        let project = self.project.borrow();
+        let project = project.as_ref().ok_or("missing saved project")?;
+        let mut sources = BTreeMap::new();
+        for (path, hash) in self.input_versions()? {
+            let Some(hash) = hash else { continue };
+            if let Ok(relative) = Path::new(&path).strip_prefix(&project.root) {
+                sources.insert(relative.to_path_buf(), hash);
+            }
+        }
+        let key = canonical_key(&(
+            "saved_build_v1",
+            crate::ENGINE_HASH,
+            &project.input_tree_hash,
+            sources,
+        ))?;
+        Ok(format!("{:x}", Sha256::digest(key)))
+    }
+
     pub(crate) fn observe_loaded_file(&self, path: &str, source: Option<&str>) -> Result<()> {
         self.file(path)?;
         let Some(source) = source else { return Ok(()) };

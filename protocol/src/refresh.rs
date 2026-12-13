@@ -18,6 +18,7 @@ pub fn fingerprint(value: &impl Serialize) -> String {
 pub enum AdapterRequest {
     Discover(RefreshPlan),
     Execute(RefreshPlan),
+    InspectRelease(ReleaseRequest),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -25,6 +26,7 @@ pub enum AdapterRequest {
 pub enum AdapterResponse {
     Discovered(Discovery),
     Published(RefreshReceipt),
+    Release(ReleaseSnapshot),
     Error(String),
 }
 
@@ -332,6 +334,7 @@ impl RefreshPlan {
 }
 
 mod acceptance;
+pub use acceptance::release::{ReleaseHead, ReleaseRequest, ReleaseSnapshot};
 pub use acceptance::validate_batches;
 #[cfg(test)]
 mod tests;

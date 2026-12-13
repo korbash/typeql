@@ -16,6 +16,7 @@ use typeql_protocol::refresh::{
 mod availability;
 mod definition;
 mod reads;
+mod release;
 #[cfg(test)]
 mod tests;
 mod windows;

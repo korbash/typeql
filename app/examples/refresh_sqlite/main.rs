@@ -4,6 +4,7 @@
 mod discovery;
 mod jobs;
 mod pins;
+mod release;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -89,8 +90,11 @@ impl Settings {
     }
 
     fn run(&self, request: AdapterRequest) -> Result<AdapterResponse> {
-        let execute = matches!(request, AdapterRequest::Execute(_));
-        let (AdapterRequest::Discover(plan) | AdapterRequest::Execute(plan)) = request;
+        let (plan, execute) = match request {
+            AdapterRequest::Discover(plan) => (plan, false),
+            AdapterRequest::Execute(plan) => (plan, true),
+            AdapterRequest::InspectRelease(request) => return self.inspect_release(request),
+        };
         plan.validate()?;
         if plan.request.scope.as_ref() != Some(&self.scope) || plan.request.dialect != "sqlite" {
             return Err("refresh: SQLite scope or dialect mismatch".into());
@@ -100,13 +104,7 @@ impl Settings {
         }
         let d = &plan.definition;
         storage::validate(d)?;
-        use rusqlite::config::DbConfig;
-        let mut db = Connection::open_in_memory()?;
-        // Never reinterpret a missing double-quoted identifier as a value.
-        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
-        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-        db.busy_timeout(Duration::from_secs(10))?;
-        db.execute_batch("PRAGMA trusted_schema = OFF")?;
+        let mut db = connection()?;
         // All writes, including the receipt and journal, go to ONE durable
         // file. The in-memory main database only hosts the connection.
         let destination = if !execute && !self.path.try_exists()? {
@@ -273,6 +271,17 @@ impl Settings {
             results,
         })
     }
+}
+
+fn connection() -> Result<Connection> {
+    use rusqlite::config::DbConfig;
+    let db = Connection::open_in_memory()?;
+    // Never reinterpret a missing double-quoted identifier as a value.
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+    db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    db.execute_batch("PRAGMA trusted_schema = OFF")?;
+    Ok(db)
 }
 
 fn now() -> Result<Duration> {

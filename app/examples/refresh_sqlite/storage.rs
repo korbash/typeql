@@ -222,7 +222,7 @@ pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> R
 
 // STRICT ANY keeps large integer observations exact even inside Number slots.
 // A CHECK narrows ANY to the two SQLite numeric storage classes.
-fn affinity(slot: &Slot) -> Result<&'static str> {
+pub(super) fn affinity(slot: &Slot) -> Result<&'static str> {
     match slot.ty.as_str() {
         "int" | "bool" => Ok("INTEGER"),
         "text" | "date" | "timestamp" | "time" => Ok("TEXT"),

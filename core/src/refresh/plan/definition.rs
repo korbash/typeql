@@ -63,13 +63,21 @@ impl Tables {
     }
 
     pub fn load(store: &Store, target: &str) -> Result<Self> {
+        Self::collect(store, Some(target))
+    }
+
+    /// A release covers the entire inventory. Never discard an invalid
+    /// publication merely because it was not needed for a particular plan.
+    pub(super) fn collect(store: &Store, target: Option<&str>) -> Result<Self> {
         let mut tables = BTreeMap::new();
         for (binding, row, cause) in store.bindings_with_causes(BindingKind::Table)? {
             let Contract::Representation(representation) = row.contract else {
                 continue;
             };
             if let Some(error) = cause {
-                if representation.name == target || error.invalidates_command() {
+                if target.is_none_or(|name| representation.name == name)
+                    || error.invalidates_command()
+                {
                     return Err(error);
                 }
                 continue;
@@ -81,7 +89,7 @@ impl Tables {
                 database: database.into(),
                 table: table.into(),
             };
-            tables.insert(
+            let previous = tables.insert(
                 representation.name.clone(),
                 Table {
                     binding,
@@ -89,8 +97,15 @@ impl Tables {
                     address,
                 },
             );
+            if target.is_none() && previous.is_some() {
+                return Err("refresh: ambiguous table publication name".into());
+            }
         }
         Ok(Self(tables))
+    }
+
+    pub(super) fn publications(&self) -> impl Iterator<Item = &Table> {
+        self.0.values()
     }
 
     pub fn target(&self, name: &str) -> Result<&Table> {
