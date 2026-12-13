@@ -126,6 +126,9 @@ fn eager_image_slow_user_measures_and_empty_unit() {
         let deals = c.ingest(id, batch.kind, batch.breaking, &batch.rows);
         let totals = c.run("BUYER_TOTALS", &[]);
         c.check_totals();
+        if totals.plan.action == Action::Incremental {
+            super::candidates::verify(&c, &totals, None);
+        }
         if id == 2 {
             assert_eq!(totals.plan.action, Action::Incremental);
             assert_eq!(totals.candidates(None), 0);
@@ -172,6 +175,9 @@ fn accumulated_batches_and_lost_acknowledgement() {
         let totals = c.run("BUYER_TOTALS", &[]);
         assert_eq!(totals.position("DEALS"), source.receipt.publication.version);
         c.check_totals();
+        if totals.plan.action == Action::Incremental {
+            super::candidates::verify(&c, &totals, None);
+        }
         let applied = rows(
             &c.dwh,
             "SELECT * FROM DEALS_CHANGES ORDER BY version,new_ID,old_ID",

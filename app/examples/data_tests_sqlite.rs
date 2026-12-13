@@ -3,7 +3,9 @@
 //! Use --run app/target/debug/examples/data_tests_sqlite with --slice clean
 //! or --slice dirty and --scope pointing at a file containing
 //! {"connection":"sqlite-fixture","role":"reader","policy":"all"}.
-//! Only summaries are executed. This example has no external data connection.
+//! The refresh integration test opts into a separate single-table fixture
+//! with TYPEQL_DATA_TESTS_SQLITE_FIXTURE=users. It reads managed.db and
+//! prior.db in the isolated test project. No path comes from the manifest.
 use rusqlite::Connection;
 use std::{
     collections::BTreeMap,
@@ -11,7 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use typeql_core::statistics::verification::{
-    VerificationAnswer, VerificationManifest, VERIFICATION_VERSION,
+    VerificationAnswer, VerificationInterval, VerificationManifest, VERIFICATION_VERSION,
 };
 use typeql_core::{
     datum::Datum,
@@ -20,6 +22,7 @@ use typeql_core::{
         SourceEvidence, StatisticsManifest, FORMAT_VERSION,
     },
 };
+use typeql_protocol::refresh::RefreshReceipt;
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
@@ -36,18 +39,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if plan.version != VERIFICATION_VERSION
                 || interval.scope != plan.manifest.scope
                 || plan.manifest.slice.as_ref() != Some(&interval.to)
-                || !matches!(interval.from.as_str(), "clean" | "dirty")
-                || interval.inputs.iter().any(|(name, input)| {
-                    input.previous.database != "prior"
-                        || *name != format!("dwh.{}", input.previous.table)
-                        || input.publications.is_some()
-                })
             {
                 return Err("unsupported fixture history".into());
             }
             let answer = VerificationAnswer {
                 plan_id: plan.plan_id,
-                run: execute_pinned(plan.manifest, Some(&interval.from))?,
+                run: execute_pinned(plan.manifest, Some(interval))?,
             };
             serde_json::to_writer(io::stdout().lock(), &answer)?;
         }
@@ -91,37 +88,54 @@ fn fixture(slice: Option<&str>) -> &'static str {
 
 fn execute_pinned(
     manifest: StatisticsManifest,
-    previous: Option<&str>,
+    interval: Option<&VerificationInterval<RefreshReceipt>>,
 ) -> Result<CompletedRun, Box<dyn std::error::Error>> {
-    let scope = AccessScope {
-        connection: "sqlite-fixture".into(),
-        role: "reader".into(),
-        policy: "all".into(),
-    };
-    let expected_version = if previous.is_some() {
+    let expected_version = if interval.is_some() {
         VERIFICATION_VERSION
     } else {
         FORMAT_VERSION
     };
-    if manifest.version != expected_version
-        || manifest.scope != scope
-        || !matches!(manifest.slice.as_deref(), None | Some("clean" | "dirty"))
-    {
-        return Err("unsupported fixture version, scope or slice".into());
+    if manifest.version != expected_version {
+        return Err("unsupported fixture version".into());
     }
     let db = fixture_database()?;
-    if previous.is_some() {
-        load(&db, fixture(previous), true)?;
-    }
-    let tables = load(&db, fixture(manifest.slice.as_deref()), false)?;
-    db.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
+    let managed = std::env::var("TYPEQL_DATA_TESTS_SQLITE_FIXTURE").as_deref() == Ok("users");
+    let tables = if managed {
+        pin_users(&db, &manifest, interval)?
+    } else {
+        let scope = AccessScope {
+            connection: "sqlite-fixture".into(),
+            role: "reader".into(),
+            policy: "all".into(),
+        };
+        if manifest.scope != scope
+            || !matches!(manifest.slice.as_deref(), None | Some("clean" | "dirty"))
+        {
+            return Err("unsupported fixture scope or slice".into());
+        }
+        if let Some(interval) = interval {
+            if !matches!(interval.from.as_str(), "clean" | "dirty")
+                || interval.inputs.iter().any(|(name, input)| {
+                    input.previous.database != "prior"
+                        || *name != format!("dwh.{}", input.previous.table)
+                        || input.publications.is_some()
+                })
+            {
+                return Err("unsupported fixture history".into());
+            }
+            load(&db, fixture(Some(&interval.from)), true)?;
+        }
+        let tables = load(&db, fixture(manifest.slice.as_deref()), false)?;
+        db.execute_batch("PRAGMA query_only=ON; BEGIN;")?;
+        tables
+    };
     let observed_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let mut run = CompletedRun {
         version: manifest.version,
         compiler: manifest.compiler,
         model: manifest.model,
         dialect: manifest.dialect,
-        scope,
+        scope: manifest.scope,
         slice: manifest.slice,
         observed_at,
         results: vec![],
@@ -153,7 +167,7 @@ fn execute_pinned(
                 input,
                 SourceEvidence {
                     slice: run.slice.clone(),
-                    complete_through: Some(observed_at),
+                    complete_through: (!managed).then_some(observed_at),
                     schema,
                 },
             );
@@ -198,6 +212,98 @@ struct Field {
 }
 
 type Schema = BTreeMap<String, BTreeMap<String, String>>;
+
+// A slice in this fixture is the durable head plan ID. Verify keeps the
+// publication number, but replaces the head. All checks use the same read
+// transaction as the pins, including the independent full copy at "prior".
+fn pin_users(
+    db: &Connection,
+    manifest: &StatisticsManifest,
+    interval: Option<&VerificationInterval<RefreshReceipt>>,
+) -> Result<Schema, Box<dyn std::error::Error>> {
+    let scope = AccessScope {
+        connection: "sqlite".into(),
+        role: "writer".into(),
+        policy: "all".into(),
+    };
+    if manifest.scope != scope
+        || manifest
+            .jobs
+            .iter()
+            .flat_map(|job| job.inputs.keys())
+            .any(|name| name != "dwh.USERS")
+    {
+        return Err("unsupported managed fixture scope".into());
+    }
+    db.execute_batch("ATTACH 'file:managed.db?mode=ro' AS dwh")?;
+    if interval.is_some() {
+        db.execute_batch("ATTACH 'file:prior.db?mode=ro' AS prior")?;
+    }
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN;")?;
+    let pin = |schema: &str,
+               slice: Option<&str>|
+     -> Result<RefreshReceipt, Box<dyn std::error::Error>> {
+        let json: String = db.query_row(
+            &format!(
+                "SELECT r.receipt FROM {schema}._tq_heads h JOIN {schema}._tq_runs r USING(plan_id)
+             WHERE h.address='USERS' AND h.plan_id=?"
+            ),
+            [slice],
+            |r| r.get(0),
+        )?;
+        let head: RefreshReceipt = serde_json::from_str(&json)?;
+        let integer_id: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('USERS',?) WHERE name='ID' AND type='INTEGER')",
+            [schema], |r| r.get(0))?;
+        if !integer_id || Some(head.plan_id.as_str()) != slice || head.scope != scope {
+            return Err("unavailable managed fixture slice".into());
+        }
+        Ok(head)
+    };
+    let current = pin("dwh", manifest.slice.as_deref())?;
+    if let Some(interval) = interval {
+        let prior = pin("prior", Some(&interval.from))?;
+        let input = interval
+            .inputs
+            .get("dwh.USERS")
+            .ok_or("missing users input")?;
+        let chain = input
+            .publications
+            .as_ref()
+            .ok_or("missing publication evidence")?;
+        if interval.inputs.len() != 1
+            || input.previous.database != "prior"
+            || input.previous.table != "USERS"
+            || !input.comparison.as_ref().is_some_and(|c| {
+                c.exact && c.previous == "sqlite-integer-v1" && c.current == c.previous
+            })
+            || chain.from != prior.publication
+            || chain.to != current.publication
+            || !chain.entries.contains(&current)
+        {
+            return Err("unconfirmed managed fixture history".into());
+        }
+        // The compiler verifies the plan, chain and counters. The executor
+        // attests only the actual saved receipts and the pinned lower bound.
+        for (index, receipt) in chain.entries.iter().enumerate() {
+            let (json, before): (String, String) = db.query_row(
+                "SELECT receipt, json_extract(plan,'$.request.discovery.previous.plan_id')
+                 FROM dwh._tq_runs WHERE plan_id=?",
+                [&receipt.plan_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if serde_json::from_str::<RefreshReceipt>(&json)? != *receipt
+                || (index == 0 && before != prior.plan_id)
+            {
+                return Err("unconfirmed managed fixture receipt".into());
+            }
+        }
+    }
+    Ok(BTreeMap::from([(
+        "dwh.USERS".into(),
+        BTreeMap::from([("ID".into(), "integer".into())]),
+    )]))
+}
 
 fn load(
     db: &Connection,

@@ -1,9 +1,13 @@
 //! End-to-end acceptance of the refresh contract. Like the gate, build the
 //! app's debug examples before running cargo test --test integration refresh_e2e.
+mod candidates;
 #[path = "../examples/support/refresh.rs"]
 mod example;
 mod fixture;
 mod generated;
+mod history;
+mod migrations;
+mod recovery;
 
 use fixture::{rows, Case, Deal};
 use rusqlite::types::Value::{Integer, Null, Real};
@@ -72,6 +76,7 @@ fn documented_buyers_patch_and_breaking_move() {
     assert_eq!(run.candidates(None), 3);
     assert_eq!(run.candidates(Some("DEALS")), 3);
     assert_eq!(run.candidates(Some("TOTAL")), 5);
+    candidates::verify(&c, &run, Some((&[7, 8, 12], &[7, 8, 9, 11, 12])));
     let counts = &run.receipt.counters;
     assert_eq!((counts.inserted, counts.updated, counts.deleted), (1, 2, 1));
     assert_eq!((counts.rows_before, counts.rows_after), (4, 4));
@@ -147,6 +152,7 @@ fn documented_buyers_patch_and_breaking_move() {
     assert_eq!(moved.candidates(None), 2);
     assert_eq!(moved.candidates(Some("DEALS")), 2);
     assert_eq!(moved.candidates(Some("TOTAL")), 2);
+    candidates::verify(&c, &moved, Some((&[7, 9], &[7, 9])));
     assert_eq!(moved.receipt.counters.updated, 2);
     c.check_totals();
     let journal = changes();
