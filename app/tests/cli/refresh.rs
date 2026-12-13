@@ -148,7 +148,7 @@ fn refresh_requires_a_checked_discovery_and_a_matching_receipt() {
         .collect();
     let mut reply = json!({"published":{
         "version":plan["version"],"plan_id":plan["plan_id"],"scope":scope,
-        "definition":plan["definition"],"predecessor":null,
+        "definition":plan["definition"],"read_equations":bound["read_equations"],"predecessor":null,
         "publication":{"address":plan["definition"]["address"],"generation":"managed","version":1},
         "positions":[raw],"ancestors":[],"breaking":false,"completed_at":21,
         "counters":{"operations":0,"inserted":0,"updated":0,"deleted":0,"written":0,"rows_before":0,"rows_after":0,"duration_ms":0},

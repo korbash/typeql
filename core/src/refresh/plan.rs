@@ -304,6 +304,7 @@ impl Planner<'_> {
 }
 
 fn finish(mut plan: RefreshPlan) -> Result<RefreshPlan> {
+    plan.estimates = typeql_protocol::refresh::Estimates::for_plan(&plan);
     plan.seal();
     plan.validate()?;
     Ok(plan)

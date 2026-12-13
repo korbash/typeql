@@ -174,6 +174,13 @@ impl RefreshPlan {
                     }),
                 "refresh input predecessor mismatch or regression",
             )?;
+            require(
+                interval
+                    .volume
+                    .as_ref()
+                    .is_none_or(|v| v.matches(interval, &discovery.scope)),
+                "input volume does not match the pinned scope, publication or journal interval",
+            )?;
             unique_positions(&interval.ancestors, address)?;
             for p in std::iter::once(&interval.to).chain(&interval.ancestors) {
                 require(

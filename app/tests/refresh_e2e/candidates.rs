@@ -31,9 +31,22 @@ pub(super) fn stage(c: &Case, run: &Run) -> Connection {
     };
     let before = Stage::Before(&deals).name();
     let changed = Stage::Changed(&deals).name();
+    // The buyers fixture keeps USERS fixed across the observed interval.
+    let users = Address {
+        database: "dwh".into(),
+        table: "USERS".into(),
+    };
+    assert_eq!(
+        previous.positions.iter().find(|p| p.address == users),
+        run.receipt.positions.iter().find(|p| p.address == users)
+    );
+    let buyers = Stage::Before(&users).name();
+    let changed_buyers = Stage::Changed(&users).name();
     let old = Stage::Old.name();
     db.execute_batch(&format!(
-        "CREATE TEMP TABLE {before} AS
+        "CREATE TEMP TABLE {buyers} AS SELECT ID FROM dwh.USERS;
+         CREATE TEMP TABLE {changed_buyers} (ID INTEGER);
+         CREATE TEMP TABLE {before} AS
             WITH ranked AS (
                 SELECT d.*, ROW_NUMBER() OVER (
                     PARTITION BY ID ORDER BY _batch_id DESC, _seq DESC) AS priority

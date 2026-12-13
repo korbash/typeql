@@ -78,6 +78,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         now: 55,
         previous: None,
         intervals: vec![Interval {
+            volume: None,
             from: None,
             to: position("raw", 1),
             ancestors: vec![],
@@ -354,4 +355,82 @@ fn receipt_rejects_replaced_read_evidence_and_expired_age() {
     assert!(plan.check_freshness(now + 3).is_err());
     plan.request.discovery.as_mut().unwrap().intervals[0].lag = None;
     assert!(plan.check_freshness(now).is_err());
+}
+
+#[test]
+fn estimates_distinguish_deliveries_journals_and_unknown_groups() {
+    let (mut plan, mut previous) = ingest();
+    assert_eq!(Estimates::for_plan(&plan).delivery_rows, Some(1));
+    plan.definition.input = None;
+    plan.definition.mode = Mode::Incremental;
+    plan.mode = Mode::Incremental;
+    plan.action = Action::Incremental;
+    plan.jobs[1].role = JobRole::Patch { batch: None };
+    previous.definition = plan.definition.clone();
+    let mut discovery = plan.request.discovery.take().unwrap();
+    let preview = Estimates::for_plan(&plan);
+    assert_eq!(preview.full_rows, None);
+    assert_eq!(preview.incremental_rows, None);
+    assert_eq!(preview.incremental.unwrap().group_rows, None);
+
+    discovery.now = 60;
+    discovery.previous = Some(previous);
+    let i = &mut discovery.intervals[0];
+    i.from = Some(i.to.clone());
+    i.to.version = 2;
+    i.batches.clear();
+    let mut source = plan.definition.clone();
+    source.address = i.to.address.clone();
+    source.target = "dwh.raw".into();
+    source.domain = "deals".into();
+    i.definition = Some(source);
+    i.volume = Some(InputVolume {
+        scope: discovery.scope.clone(),
+        publication: i.to.clone(),
+        from: i.from.clone(),
+        rows: 10_000,
+        journal_rows: Some(1),
+    });
+    plan.request.discovery = Some(discovery);
+    plan.seal();
+    plan.validate().unwrap();
+    let estimate = Estimates::for_plan(&plan);
+    assert_eq!(estimate.full_rows, Some(10_000));
+    assert_eq!(estimate.incremental_rows, Some(1));
+    assert_eq!(estimate.previous_rows, Some(1));
+    let full = estimate.full.unwrap();
+    assert_eq!(full.compared_keys, RowRange { min: 1, max: None });
+    assert_eq!(full.written_rows.max, None);
+    assert_eq!(estimate.incremental.unwrap().group_rows, None);
+
+    for mutate in [
+        (|v: &mut InputVolume| v.scope.role.clear()) as fn(&mut InputVolume),
+        |v| v.from = None,
+        |v| v.publication.version += 1,
+    ] {
+        let mut bad = plan.clone();
+        mutate(
+            bad.request.discovery.as_mut().unwrap().intervals[0]
+                .volume
+                .as_mut()
+                .unwrap(),
+        );
+        bad.seal();
+        assert!(bad.validate().is_err());
+    }
+    plan.action = Action::FullRequired;
+    plan.jobs.clear();
+    plan.request.discovery.as_mut().unwrap().intervals[0].history = false;
+    plan.seal();
+    assert!(plan.validate().is_err());
+    plan.request.discovery.as_mut().unwrap().intervals[0]
+        .volume
+        .as_mut()
+        .unwrap()
+        .journal_rows = None;
+    plan.seal();
+    plan.validate().unwrap();
+    let estimate = Estimates::for_plan(&plan);
+    assert_eq!(estimate.full_rows, Some(10_000));
+    assert!(estimate.incremental.is_none());
 }

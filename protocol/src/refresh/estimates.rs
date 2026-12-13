@@ -1,0 +1,172 @@
+//! Row counts describe work on one pinned cut. They are never used by
+//! migration, SQL selection or the statistics protocol.
+use super::*;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputVolume {
+    pub scope: AccessScope,
+    pub publication: Position,
+    pub from: Option<Position>,
+    /// Complete physical table at publication, within scope.
+    pub rows: u64,
+    /// Journal entries before composition, only for a complete interval.
+    pub journal_rows: Option<u64>,
+}
+
+impl InputVolume {
+    pub(super) fn matches(&self, input: &Interval, scope: &AccessScope) -> bool {
+        self.scope == *scope
+            && self.publication == input.to
+            && self.from == input.from
+            && input.definition.is_some()
+            && input.to.version > 0
+            && self.journal_rows.is_none_or(|rows| {
+                input.history
+                    && input.from.as_ref().is_some_and(|p| {
+                        p.generation == input.to.generation && (p != &input.to || rows == 0)
+                    })
+            })
+    }
+}
+
+/// Input sizes count each selected table or interval once. Do not sum
+/// these with the stages below: one SQL query can fuse several stages.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Estimates {
+    pub full_rows: Option<u64>,
+    pub incremental_rows: Option<u64>,
+    pub delivery_rows: Option<u64>,
+    pub previous_rows: Option<u64>,
+    pub full: Option<Work>,
+    pub incremental: Option<Work>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Work {
+    pub preimage_rows: Option<u64>,
+    pub group_rows: Option<u64>,
+    pub compared_keys: RowRange,
+    /// Includes insertions and updates. Deletions require no new row.
+    pub written_rows: RowRange,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowRange {
+    pub min: u64,
+    pub max: Option<u64>,
+}
+
+impl RowRange {
+    fn exact(n: u64) -> Self {
+        Self {
+            min: n,
+            max: Some(n),
+        }
+    }
+}
+
+impl Estimates {
+    /// Called after discovery validation and strategy selection, before
+    /// sealing. A static proposal exposes stages without assuming any data.
+    pub fn for_plan(plan: &RefreshPlan) -> Self {
+        let discovery = plan.request.discovery.as_ref();
+        let mut result = Self::default();
+        if let Some(d) = discovery {
+            if !d.capabilities.pinned_reads || !d.capabilities.consistent_inputs {
+                return result;
+            }
+            result.previous_rows = Some(d.previous.as_ref().map_or(0, |p| p.counters.rows_after));
+        }
+        if plan.definition.mode == Mode::Ingest {
+            result.delivery_rows = discovery.and_then(|d| {
+                d.intervals
+                    .iter()
+                    .flat_map(|i| &i.batches)
+                    .try_fold(0_u64, |sum, b| sum.checked_add(b.rows))
+            });
+            return result;
+        }
+        if !plan.action.executable() && plan.action != Action::FullRequired {
+            return result;
+        }
+        let mut full = Work {
+            preimage_rows: Some(0),
+            ..Work::default()
+        };
+        let Some(d) = discovery else {
+            result.full = Some(full);
+            result.incremental = Some(Work::default());
+            return result;
+        };
+        result.full_rows = d
+            .intervals
+            .iter()
+            .try_fold(0_u64, |sum, i| sum.checked_add(i.volume.as_ref()?.rows));
+        let old = if plan.action == Action::Reset {
+            0
+        } else {
+            d.previous.as_ref().map_or(0, |p| p.counters.rows_after)
+        };
+        // One row per fact. Only an identical resolved population supplies
+        // a size; a grouping or filter can have a very different cardinality.
+        let new = if plan.action == Action::Verify {
+            Some(old)
+        } else {
+            d.intervals.iter().find_map(|i| {
+                (i.definition.as_ref()?.domain == plan.definition.domain)
+                    .then_some(i.volume.as_ref()?.rows)
+            })
+        };
+        let union_max = new.and_then(|n| old.checked_add(n));
+        full.compared_keys = if plan.action == Action::Verify {
+            RowRange::exact(old)
+        } else {
+            RowRange {
+                min: old.max(new.unwrap_or(0)),
+                max: union_max,
+            }
+        };
+        full.written_rows = new.map(RowRange::exact).unwrap_or_default();
+        result.full = Some(full);
+        let continuous = d.intervals.iter().all(|i| {
+            i.from
+                .as_ref()
+                .is_some_and(|p| p == &i.to || (i.history && p.generation == i.to.generation))
+        });
+        if d.previous.is_none()
+            || !continuous
+            || matches!(plan.action, Action::Reset | Action::FullRequired)
+        {
+            return result;
+        }
+        result.incremental_rows = d.intervals.iter().try_fold(0_u64, |sum, i| {
+            if i.from.as_ref() == Some(&i.to) {
+                Some(sum)
+            } else {
+                sum.checked_add(i.volume.as_ref()?.journal_rows?)
+            }
+        });
+        result.incremental = Some(if plan.action == Action::Verify {
+            Work {
+                preimage_rows: Some(0),
+                group_rows: Some(0),
+                compared_keys: RowRange::exact(0),
+                written_rows: RowRange::exact(0),
+            }
+        } else {
+            Work {
+                compared_keys: RowRange {
+                    min: 0,
+                    max: union_max,
+                },
+                written_rows: RowRange { min: 0, max: new },
+                ..Work::default()
+            }
+        });
+        result
+    }
+}

@@ -277,6 +277,7 @@ fn unavailable(
 #[test]
 fn lag_requires_a_known_bound_only_when_limited() {
     let mut input = Interval {
+        volume: None,
         from: None,
         to: typeql_protocol::refresh::Position {
             address: Address {

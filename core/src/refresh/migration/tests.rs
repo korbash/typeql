@@ -95,6 +95,7 @@ fn applied(old: &Definition) -> Discovery {
             results: vec![],
         }),
         intervals: vec![Interval {
+            volume: None,
             from: Some(to.clone()),
             to,
             definition: old.input.is_none().then(source),

@@ -113,6 +113,7 @@ fn binding(plan: &RefreshPlan) -> Discovery {
         now: 20,
         previous: None,
         intervals: vec![Interval {
+            volume: None,
             from: None,
             to: Position {
                 address: plan.reads[0].clone(),
@@ -153,6 +154,8 @@ fn raw_snapshot_is_bound_to_the_actual_source_and_reviewed_before_writing() -> R
     req.discovery = Some(d);
     let bound = model.refresh_plan(&req)?;
     assert_ne!(bound.plan_id, preview.plan_id);
+    assert_eq!(preview.estimates.delivery_rows, None);
+    assert_eq!(bound.estimates.delivery_rows, Some(0));
     assert!(matches!(bound.jobs[0].role, JobRole::Check));
     assert!(bound
         .jobs
@@ -175,11 +178,22 @@ fn derived_initial_population_requires_the_selected_input_definition() -> Result
     d.intervals[0]
         .ancestors
         .push(binding(&source).intervals.remove(0).to);
+    d.intervals[0].volume = Some(typeql_protocol::refresh::InputVolume {
+        scope: d.scope.clone(),
+        publication: d.intervals[0].to.clone(),
+        from: None,
+        rows: 42,
+        journal_rows: None,
+    });
     d.intervals[0].definition = Some(source.definition);
     req.discovery = Some(d);
     let bound = model.refresh_plan(&req)?;
     assert_eq!(bound.action, Action::Initial);
     assert_eq!(bound.mode, Mode::Full);
+    assert_eq!(bound.estimates.full_rows, Some(42));
+    assert!(bound.estimates.incremental.is_none());
+    let writes = &bound.estimates.full.as_ref().unwrap().written_rows;
+    assert_eq!((writes.min, writes.max), (42, Some(42)));
     assert!(bound
         .jobs
         .iter()

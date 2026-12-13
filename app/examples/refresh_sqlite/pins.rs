@@ -92,6 +92,7 @@ pub(super) fn discover(
             intervals.push(Interval {
                 from,
                 to,
+                volume: None,
                 definition: None,
                 ancestors: vec![],
                 history: false,
@@ -189,6 +190,7 @@ fn raw(
     Ok(Interval {
         from,
         to,
+        volume: None,
         definition: None,
         ancestors: vec![],
         history: true,
@@ -256,6 +258,15 @@ pub(super) fn managed(
     ancestors.extend(r.ancestors);
     ancestors.sort();
     Ok(Interval {
+        // head() checked the complete state count in this scope. The
+        // journal count above was verified separately over (from, to].
+        volume: Some(typeql_protocol::refresh::InputVolume {
+            scope: r.scope,
+            publication: to.clone(),
+            from: from.clone(),
+            rows: r.counters.rows_after,
+            journal_rows: (history && from.is_some()).then_some(expected),
+        }),
         from,
         to,
         definition: Some(d),

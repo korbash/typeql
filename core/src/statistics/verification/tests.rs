@@ -118,6 +118,7 @@ fn publication() -> Publication {
         },
         previous: Some(previous),
         intervals: vec![wire::Interval {
+            volume: None,
             from: Some(position("raw", 5)),
             to: source.clone(),
             ancestors: vec![],

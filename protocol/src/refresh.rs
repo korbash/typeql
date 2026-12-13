@@ -133,6 +133,8 @@ pub struct Interval {
     pub history: bool,
     pub breaking: bool,
     pub lag: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<InputVolume>,
     /// Registry entries for a raw input only.
     pub batches: Vec<Batch>,
 }
@@ -207,12 +209,8 @@ pub enum Action {
     BudgetExceeded,
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Estimates {
-    pub full_rows: Option<u64>,
-    pub incremental_rows: Option<u64>,
-}
+mod estimates;
+pub use estimates::{Estimates, InputVolume, RowRange, Work};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
