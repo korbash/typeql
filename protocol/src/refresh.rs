@@ -1,0 +1,319 @@
+//! Versioned exchange between the planner and a consumer-owned executor.
+//! A discover request is read-only. Execution requires a second, bound plan.
+//! Timestamps are Unix seconds and durations are seconds. Rows, keys and
+//! credentials stay with the executor.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub const VERSION: u32 = 1;
+
+/// Call with deterministic inputs (ordered collections, stable field order).
+pub fn fingerprint(value: &impl Serialize) -> String {
+    let bytes = serde_json::to_vec(value).expect("serializable refresh metadata");
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AdapterRequest {
+    Discover(RefreshPlan),
+    Execute(RefreshPlan),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AdapterResponse {
+    Discovered(Discovery),
+    Published(RefreshReceipt),
+    Error(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessScope {
+    /// Opaque identity only.
+    pub connection: String,
+    pub role: String,
+    pub policy: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Address {
+    pub database: String,
+    pub table: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshRequest {
+    pub target: String,
+    pub scope: Option<AccessScope>,
+    pub dialect: String,
+    pub full: bool,
+    pub reset: bool,
+    pub discovery: Option<Discovery>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition {
+    pub target: String,
+    pub address: Address,
+    pub key: Vec<String>,
+    /// Fingerprint of the resolved domain.
+    pub domain: String,
+    pub slots: Vec<Slot>,
+    /// Fingerprint of the source transition rules.
+    pub contract: String,
+    pub input: Option<Address>,
+    pub mode: Mode,
+    pub every: Option<u64>,
+    pub max_lag: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slot {
+    pub name: String,
+    pub ty: String,
+    pub nullable: bool,
+    /// Fingerprint including resolved inputs.
+    pub formula: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Ingest,
+    Full,
+    Incremental,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Discovery {
+    pub version: u32,
+    /// ID of the submitted static plan.
+    pub plan_id: String,
+    pub scope: AccessScope,
+    pub capabilities: Capabilities,
+    /// Opaque token for revalidating all pins before reading and publishing.
+    pub pin: String,
+    pub now: u64,
+    pub previous: Option<RefreshReceipt>,
+    pub intervals: Vec<Interval>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capabilities {
+    pub transactions: bool,
+    pub atomic_switch: bool,
+    pub pinned_reads: bool,
+    pub consistent_inputs: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Position {
+    pub address: Address,
+    pub generation: String,
+    pub version: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Interval {
+    /// Exclusive lower bound, absent for a new input.
+    pub from: Option<Position>,
+    pub to: Position,
+    /// Transitive inputs included in the upper bound.
+    pub ancestors: Vec<Position>,
+    pub definition: Option<Definition>,
+    pub history: bool,
+    pub breaking: bool,
+    pub lag: Option<u64>,
+    /// Registry entries for a raw input only.
+    pub batches: Vec<Batch>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    pub batch_id: u64,
+    pub kind: BatchKind,
+    pub breaking: bool,
+    pub rows: u64,
+    pub published_at: u64,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchKind {
+    Delta,
+    Snapshot,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadEquation {
+    pub used: bool,
+    pub address: Address,
+    pub formula: String,
+    pub columns: Vec<String>,
+    /// Interpretation of the columns actually used for this formula.
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshPlan {
+    pub version: u32,
+    pub plan_id: String,
+    pub request: RefreshRequest,
+    pub definition: Definition,
+    pub reads: Vec<Address>,
+    /// Subset of reads used only by integrity checks. Covered by the pin,
+    /// excluded from value lineage. Slots describe empty managed relations.
+    pub check_reads: Vec<(Address, Vec<Slot>)>,
+    /// Expected publications for managed integrity-only reads.
+    #[serde(default)]
+    pub check_definitions: Vec<Definition>,
+    #[serde(default)]
+    pub read_equations: Vec<ReadEquation>,
+    pub compiler: String,
+    pub migration: Migration,
+    pub schedule: Option<Schedule>,
+    pub mode: Mode,
+    pub action: Action,
+    pub jobs: Vec<Job>,
+    pub diagnostics: Vec<String>,
+    pub estimates: Estimates,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Ingest,
+    Initial,
+    Reset,
+    Full,
+    Incremental,
+    Verify,
+    MigrationRequired,
+    FullRequired,
+    Unavailable,
+    BudgetExceeded,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Estimates {
+    pub full_rows: Option<u64>,
+    pub incremental_rows: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub id: String,
+    pub role: JobRole,
+    pub sql: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobRole {
+    Check,
+    Candidates { slot: Option<String> },
+    Patch { batch: Option<u64> },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshReceipt {
+    pub version: u32,
+    pub plan_id: String,
+    pub scope: AccessScope,
+    pub definition: Definition,
+    #[serde(default)]
+    pub read_equations: Vec<ReadEquation>,
+    pub predecessor: Option<Position>,
+    pub publication: Position,
+    pub positions: Vec<Position>,
+    pub ancestors: Vec<Position>,
+    pub breaking: bool,
+    pub completed_at: u64,
+    pub counters: Counters,
+    pub results: Vec<JobResult>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Counters {
+    pub operations: u64,
+    pub inserted: u64,
+    pub updated: u64,
+    pub deleted: u64,
+    pub written: u64,
+    pub rows_before: u64,
+    pub rows_after: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobResult {
+    pub duration_us: Option<u64>,
+    pub id: String,
+    /// Output rows. A check must return zero violations.
+    pub rows: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Migration {
+    pub added: Vec<String>,
+    pub backfill: Vec<String>,
+    pub membership: bool,
+    pub transitions: bool,
+    pub incompatible: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Schedule {
+    pub deadline: Option<u64>,
+    pub due: bool,
+    pub overdue: bool,
+    pub lag: Option<u64>,
+}
+
+impl Action {
+    pub fn executable(self) -> bool {
+        matches!(
+            self,
+            Self::Ingest
+                | Self::Initial
+                | Self::Full
+                | Self::Incremental
+                | Self::Reset
+                | Self::Verify
+        )
+    }
+}
+
+impl RefreshPlan {
+    /// Includes the compiler, SQL, input definitions, pins and predecessor.
+    pub fn seal(&mut self) {
+        self.plan_id.clear();
+        self.plan_id = fingerprint(self);
+    }
+}
+
+mod acceptance;
+pub use acceptance::validate_batches;
+#[cfg(test)]
+mod tests;

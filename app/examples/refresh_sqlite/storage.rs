@@ -110,14 +110,53 @@ pub(super) fn head(
     Ok(Some(receipt))
 }
 
-pub(super) fn accepted(db: &Connection, d: &Definition, generation: &str) -> Result<Vec<Batch>> {
+pub(super) fn uninitialized(db: &Connection, d: &Definition) -> Result<bool> {
+    let a = &d.address;
+    let schema = quote(&a.database);
+    Ok(!exists(db, &a.database, &format!("{}_CHANGES", a.table))?
+        && (!exists(db, &a.database, "_tq_publications")?
+            || !db.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {schema}._tq_publications WHERE target=?)"),
+                [&d.target],
+                |r| r.get::<_, bool>(0),
+            )?))
+}
+
+pub(super) fn accepted(
+    db: &Connection,
+    d: &Definition,
+    scope: &AccessScope,
+    generation: &str,
+) -> Result<Vec<Batch>> {
+    if !exists(db, &d.address.database, "_tq_batches")? {
+        return Ok(vec![]);
+    }
+    // The ledger retains one record per accepting target. Compare the union
+    // of prefixes for this scope and raw generation, including a different
+    // consumer's successful first load. Never use max(batch_id) as proof.
+    let schema = quote(&d.address.database);
     let sql = format!(
-        "SELECT batch FROM {}._tq_batches WHERE target=? AND generation=? ORDER BY batch_id",
-        quote(&d.address.database)
+        "SELECT DISTINCT b.batch_id,b.batch FROM {schema}._tq_batches b
+         JOIN {schema}._tq_heads h USING(target) JOIN {schema}._tq_runs r USING(plan_id)
+         WHERE b.generation=? AND json_extract(r.receipt,'$.scope.connection')=?
+           AND json_extract(r.receipt,'$.scope.role')=?
+           AND json_extract(r.receipt,'$.scope.policy')=? ORDER BY b.batch_id"
     );
     let mut statement = db.prepare(&sql)?;
-    let rows = statement.query_map(params![d.target, generation], |row| row.get::<_, String>(0))?;
-    rows.map(|json| Ok(serde_json::from_str(&json?)?)).collect()
+    let rows = statement.query_map(
+        params![generation, scope.connection, scope.role, scope.policy],
+        |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    rows.enumerate()
+        .map(|(index, row)| {
+            let (id, json) = row?;
+            let batch: Batch = serde_json::from_str(&json)?;
+            if index as u64 + 1 != id || batch.batch_id != id {
+                return Err("registry: inconsistent shared batch history".into());
+            }
+            Ok(batch)
+        })
+        .collect()
 }
 
 pub(super) fn save(db: &Connection, plan: &RefreshPlan, r: &RefreshReceipt) -> Result<()> {
@@ -254,12 +293,36 @@ pub(super) fn prepare(
     let old = if action == Action::Reset {
         let prior = previous.ok_or("refresh: reset requires previous generation")?;
         let archive = format!("_tq_archive_{}", prior.publication.generation);
+        // A modern SQLite RENAME also rewrites views, triggers and foreign
+        // keys. Compare their definitions inside this transaction and roll
+        // back rather than silently redirecting a consumer to the archive.
+        db.execute(
+            &format!(
+                "CREATE TEMP TABLE _tq_dependencies AS
+            SELECT type,name,sql FROM {schema}.sqlite_schema
+            WHERE type IN ('view','trigger','table') AND name NOT IN (?,?)"
+            ),
+            params![d.address.table, format!("{}_CHANGES", d.address.table)],
+        )?;
         db.execute_batch(&format!(
             "ALTER TABLE {current} RENAME TO {};
             ALTER TABLE {log} RENAME TO {};",
             quote(&archive),
             quote(&format!("{archive}_changes"))
         ))?;
+        let rewritten: bool = db.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT * FROM temp._tq_dependencies EXCEPT
+              SELECT type,name,sql FROM {schema}.sqlite_schema)"
+            ),
+            [],
+            |r| r.get(0),
+        )?;
+        if rewritten {
+            return Err(
+                "refresh: reset would redirect a dependent view, trigger or foreign key".into(),
+            );
+        }
         None
     } else {
         previous.map(|r| &r.definition)
@@ -371,8 +434,42 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
     let before = quote(&format!("_tq_before_{suffix}"));
     let current = table(&d.address);
     let log = journal(d);
-    let fields = slots(d, |k| format!("s.{}", quote(k)));
-    let old_fields = slots(d, |k| format!("j.{}", quote(&format!("old_{k}"))));
+    // Publish only the actual previous layout. A column added after the
+    // lower bound has no old value; a nullable placeholder is not evidence.
+    let receipt: String = db.query_row(
+        &format!(
+            "SELECT receipt FROM {}._tq_publications WHERE target=? AND generation=? AND version=?",
+            quote(&d.address.database)
+        ),
+        params![d.target, from.generation, from.version],
+        |r| r.get(0),
+    )?;
+    let old: RefreshReceipt = serde_json::from_str(&receipt)?;
+    if old.publication != *from || old.definition.key != d.key {
+        return Err("refresh: unavailable prior key or layout".into());
+    }
+    let mut fields = slots(&old.definition, |k| format!("s.{}", quote(k)));
+    let mut old_fields = slots(&old.definition, |k| {
+        format!("j.{}", quote(&format!("old_{k}")))
+    });
+    for added in d
+        .slots
+        .iter()
+        .filter(|s| !old.definition.slots.iter().any(|o| o.name == s.name))
+    {
+        // A new physical alias may reuse a genuine old observation only
+        // when both the selected formula and its carrier are identical.
+        if let Some(origin) = old.definition.slots.iter().find(|o| {
+            o.formula == added.formula && o.ty == added.ty && o.nullable == added.nullable
+        }) {
+            let alias = quote(&added.name);
+            fields.push_str(&format!(", s.{} AS {alias}", quote(&origin.name)));
+            old_fields.push_str(&format!(
+                ", j.{} AS {alias}",
+                quote(&format!("old_{}", origin.name))
+            ));
+        }
+    }
     let group = if d.key.is_empty() {
         String::new()
     } else {
@@ -406,7 +503,7 @@ pub(super) fn prior_input(db: &Connection, i: &Interval) -> Result<()> {
         )
     };
     let mut differs = vec!["j.was_present<>(s.updated_at IS NOT NULL)".to_owned()];
-    differs.extend(d.slots.iter().map(|slot| {
+    differs.extend(old.definition.slots.iter().map(|slot| {
         let k = &slot.name;
         format!("s.{} IS NOT j.{}", quote(k), quote(&format!("old_{k}")))
     }));
