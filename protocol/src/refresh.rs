@@ -148,7 +148,8 @@ pub struct Definition {
     pub refresh_semantics: Option<RefreshSemantics>,
     pub address: Address,
     pub key: Vec<String>,
-    /// Proof for the empty key. Older derived publications omit this field.
+    /// Domain cardinality, including when an explicit key names physical
+    /// columns. Older publications may omit this proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub single_row: Option<SingleRow>,
     /// Fingerprint of the resolved domain.
@@ -196,17 +197,26 @@ impl Definition {
                         .is_some_and(|b| b.kind == BatchKind::Snapshot)))
     }
 
-    /// A check-only FK lookup between sources needs numeric identity, which
-    /// V2 preserves. This exception must never authorize reads of values.
-    pub fn same_check_layout(&self, applied: &Self) -> bool {
-        if self.mode != Mode::Ingest
-            || self.refresh_semantics != Some(RefreshSemantics::V2)
-            || applied.refresh_semantics.is_some()
-        {
+    /// Only for FK checks between sources. These depend on key identity
+    /// (preserved by V2) and current references, not future transition rules.
+    /// A legacy Unit layout needs a verified physical row count.
+    pub fn same_check_layout(&self, applied: &Self, rows: u64) -> bool {
+        if !self.valid_size(rows) {
+            return false;
+        }
+        if self.mode != Mode::Ingest || applied.mode != Mode::Ingest {
             return self == applied;
         }
         let mut expected = self.clone();
-        expected.refresh_semantics = applied.refresh_semantics;
+        expected.contract.clone_from(&applied.contract);
+        if applied.single_row.is_none() {
+            expected.single_row = None;
+        }
+        if applied.refresh_semantics.is_none()
+            && self.refresh_semantics == Some(RefreshSemantics::V2)
+        {
+            expected.refresh_semantics = None;
+        }
         expected == *applied
     }
 }

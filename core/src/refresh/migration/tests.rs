@@ -152,9 +152,24 @@ fn a_legacy_numeric_source_can_still_prove_identity_for_fk_checks() {
     let mut new = old.clone();
     new.refresh_semantics = Some(RefreshSemantics::V2);
     assert_ne!(new, old);
-    assert!(new.same_check_layout(&old));
+    assert!(new.same_check_layout(&old, 3));
     new.slots[0].formula = "another key".into();
-    assert!(!new.same_check_layout(&old));
+    assert!(!new.same_check_layout(&old, 3));
+}
+
+#[test]
+fn legacy_explicit_unit_checks_require_the_verified_size() {
+    use typeql_protocol::refresh::SingleRow;
+    let old = source();
+    let mut new = old.clone();
+    new.contract = "new rules".into();
+    assert!(new.same_check_layout(&old, 0));
+    new.single_row = Some(SingleRow::Required);
+    assert!(!new.same_check_layout(&old, 0));
+    assert!(new.same_check_layout(&old, 1));
+    assert!(!new.same_check_layout(&old, 2));
+    new.input = Some(address("RAW_V2"));
+    assert!(!new.same_check_layout(&old, 1));
 }
 
 #[test]

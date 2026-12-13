@@ -2,22 +2,6 @@
 //! check-only dependencies too, but these never enter value lineage.
 use super::*;
 
-// An FK check reads the published key image and references. Neither
-// depends on which transitions the other source permits next. Compare the
-// complete definitions except for that one fingerprint. In particular a
-// new input, key, equation, physical type or catalogue must still block.
-fn compatible_check(target: &Definition, expected: &Definition, applied: &Definition) -> bool {
-    if expected == applied {
-        return true;
-    }
-    if target.mode != Mode::Ingest || expected.mode != Mode::Ingest {
-        return false;
-    }
-    let mut same_rules = expected.clone();
-    same_rules.contract.clone_from(&applied.contract);
-    same_rules.same_check_layout(applied)
-}
-
 pub(super) fn discover(
     db: &Connection,
     plan: &RefreshPlan,
@@ -93,7 +77,11 @@ pub(super) fn discover(
         if plan.check_reads.iter().any(|(check, _)| check == a) {
             let expected = plan.check_definitions.iter().find(|d| d.address == *a);
             let hash = match (expected, head.map(|(_, receipt)| receipt), exists) {
-                (Some(def), Some(r), true) if compatible_check(d, def, &r.definition) => {
+                (Some(def), Some(r), true)
+                    if *def == r.definition
+                        || d.mode == Mode::Ingest
+                            && def.same_check_layout(&r.definition, r.counters.rows_after) =>
+                {
                     // Pin the actual publication and its rules too. The
                     // expected definitions enter the outer pin below.
                     Some(fingerprint(&(r.publication, r.definition)))

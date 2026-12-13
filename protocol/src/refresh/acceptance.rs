@@ -26,10 +26,7 @@ impl Definition {
                 && self.input.as_ref().is_none_or(Address::valid)
                 && self.input.as_ref() != Some(&self.address)
                 && self.slots.len() == names.len()
-                && match self.single_row {
-                    Some(_) => self.key.is_empty(),
-                    None => !self.key.is_empty() || self.mode != Mode::Ingest,
-                }
+                && (!self.key.is_empty() || self.single_row.is_some() || self.mode != Mode::Ingest)
                 && !self.slots.is_empty()
                 && self.key.iter().collect::<BTreeSet<_>>().len() == self.key.len()
                 && self.key.iter().all(|key| names.contains(key))
@@ -41,20 +38,22 @@ impl Definition {
         )
     }
 
-    pub(super) fn valid_size(&self, rows: u64) -> bool {
-        !self.key.is_empty()
-            || (rows <= 1 && (self.single_row != Some(SingleRow::Required) || rows == 1))
+    pub fn valid_size(&self, rows: u64) -> bool {
+        match self.single_row {
+            Some(SingleRow::Required) => rows == 1,
+            Some(SingleRow::Optional) => rows <= 1,
+            None => !self.key.is_empty() || rows <= 1,
+        }
     }
 
     fn validate_counts(&self, counts: &Counters) -> Result<(), String> {
         counts.validate()?;
-        // There is only one possible identity. A delete followed by an
-        // insertion of that identity is an update or a cancellation.
+        // Only the empty key has one possible identity. Two different
+        // explicit keys can produce a deletion and insertion in one batch.
         require(
-            !self.key.is_empty()
-                || (counts.rows_before <= 1
-                    && self.valid_size(counts.rows_after)
-                    && (counts.deleted == 0 || counts.inserted == 0)),
+            self.valid_size(counts.rows_after)
+                && (!self.key.is_empty()
+                    || (counts.rows_before <= 1 && (counts.deleted == 0 || counts.inserted == 0))),
             "inconsistent single-row refresh counters",
         )
     }
@@ -719,9 +718,9 @@ impl RefreshPlan {
                             maximum = batch.rows;
                         }
                     }
-                    if self.definition.key.is_empty() {
+                    if let Some(rule) = self.definition.single_row {
                         maximum = maximum.min(1);
-                        if self.definition.single_row == Some(SingleRow::Required) {
+                        if rule == SingleRow::Required {
                             minimum = minimum.max(1);
                         }
                         require(minimum <= maximum, "impossible single-row batch state")?;

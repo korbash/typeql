@@ -5,7 +5,7 @@
 use crate::semantic_plan::{identity::BuiltinKind, values::StaticType, Type};
 use crate::storage::bindings::{
     physical_columns,
-    row_key::{requires_unit, RowKey, RowKeyRule},
+    row_key::{requires_unit, unit_domain, RowKey, RowKeyRule},
     BindingKind, Contract, Representation, Storage,
 };
 use crate::storage::{cell_operation::Operation, CellId, CellInput, Store};
@@ -485,9 +485,9 @@ fn table_tests(
         condition_slots,
     ))?;
     let origin = origin(store, binding)?;
-    let domain_name = match store.require_result(&domain)?.r#type {
-        StaticType::Set(dtype) => Some(dtype.presentation()?),
-        _ => None,
+    let (domain_name, single_row) = match store.require_result(&domain)?.r#type {
+        StaticType::Set(dtype) => (Some(dtype.presentation()?), unit_domain(&dtype)?),
+        _ => (None, false),
     };
     // A statement with a query, or with the reason it has no evidence.
     let mut queries = Vec::new();
@@ -578,26 +578,37 @@ fn table_tests(
     if explicit.is_some() {
         premises.push(format!("{name}: явный key"));
     }
-    match row_key.rule {
-        RowKeyRule::SingleRow if !representation.optional && requires_unit(store, &domain)? => push(
-            "row_key",
+    if single_row {
+        // An explicit key has its own uniqueness check. Its distinct values
+        // cannot justify storing two rows of the sole possible fact.
+        let check = if key.is_empty() {
+            "row_key"
+        } else {
+            "unit_cardinality"
+        };
+        let (description, query) = if !representation.optional && requires_unit(store, &domain)? {
+            (
+                "Таблица множества с одним фактом хранит ровно одну строку-факт. Нарушитель — число строк-фактов, если оно не равно одному.",
+                TestQuery::NotOne,
+            )
+        } else {
+            (
+                "Для подмножества Unit допустимо не более одной строки-факта. При повторе проверка возвращает число строк-фактов.",
+                TestQuery::Repeated { columns: vec![], nonnull: false },
+            )
+        };
+        push(
+            check,
             None,
             vec![],
             domain_name.clone(),
-            premises,
-            "Таблица множества с одним фактом хранит ровно одну строку-факт. Нарушитель — число строк-фактов, если оно не равно одному.".into(),
-            Ok(TestQuery::NotOne),
-        )?,
-        RowKeyRule::SingleRow => push(
-            "row_key",
-            None,
             vec![],
-            domain_name.clone(),
-            premises,
-            "Пустой ключ допускает не более одной строки-факта. При повторе проверка возвращает число строк-фактов.".into(),
-            Ok(TestQuery::Repeated { columns: vec![], nonnull: false }),
-        )?,
-        _ => push(
+            description.into(),
+            Ok(query),
+        )?;
+    }
+    if row_key.rule != RowKeyRule::SingleRow {
+        push(
             "row_key",
             None,
             key.clone(),
@@ -608,7 +619,7 @@ fn table_tests(
                 row_key.rule.name()
             ),
             Ok(TestQuery::Repeated { columns: key.clone(), nonnull: false }),
-        )?,
+        )?;
     }
     // A row whose whole scalar key is NULL gives no fact.
     if let [column] = key.as_slice() {

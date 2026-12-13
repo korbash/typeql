@@ -72,7 +72,9 @@ struct Planner<'a> {
     base_only: bool,
 }
 
+#[derive(Default)]
 struct Inputs {
+    numeric_choices: BTreeSet<String>,
     /// Direct inputs of the chosen implementation, never all alternatives.
     reads: Vec<Address>,
     /// Integrity checks pin their own tables without advancing positions on
@@ -198,16 +200,9 @@ impl Planner<'_> {
 
     fn select_inputs(&self, plan: &RefreshPlan) -> Result<Inputs> {
         let Some(input) = &plan.definition.input else {
-            let (reads, equations, catalogs) = self.sources()?;
-            self.validate_windows(&reads)?;
-            return Ok(Inputs {
-                reads,
-                equations,
-                catalogs,
-                checks: vec![],
-                check_definitions: vec![],
-                integrity: vec![],
-            });
+            let inputs = self.sources()?;
+            self.validate_windows(&inputs.reads)?;
+            return Ok(inputs);
         };
         let (reads, mut integrity, catalogs) = refresh_integrity::source_integrity(
             self.store,
@@ -234,8 +229,8 @@ impl Planner<'_> {
             checks,
             catalogs,
             check_definitions,
-            equations: vec![],
             integrity,
+            ..Default::default()
         })
     }
 
@@ -318,7 +313,7 @@ impl Planner<'_> {
 
     fn jobs(&self, plan: &mut RefreshPlan, inputs: &Inputs, state: &Discovery) -> Result<()> {
         let Fill::Changes(contract) = &self.table.representation.fill else {
-            return self.derived(plan, state);
+            return self.derived(plan, state, inputs);
         };
         if plan.action == Action::Verify {
             return Ok(());

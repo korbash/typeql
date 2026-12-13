@@ -1,7 +1,7 @@
 //! Physical choices belong to this request. A static proposal checks that
 //! selected intermediates can be built independently. The actual published
 //! lineage and input definitions are checked again at the pinned boundary.
-use super::{address, Fill, Planner, Result, Target};
+use super::{address, Fill, Inputs, Planner, Result, Target};
 use crate::{
     sql::{
         planner::refresh_reads::{self, RefreshReads},
@@ -11,7 +11,7 @@ use crate::{
     CoreError,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{Action, Address, Discovery, ReadEquation, RefreshPlan};
+use typeql_protocol::refresh::{Action, Address, Discovery, RefreshPlan};
 
 fn reads_for(target: &Target) -> RefreshReads {
     RefreshReads::new(address(&target.definition.address))
@@ -32,7 +32,7 @@ impl Planner<'_> {
         )
     }
 
-    pub(super) fn sources(&self) -> Result<(Vec<Address>, Vec<ReadEquation>, BTreeSet<String>)> {
+    pub(super) fn sources(&self) -> Result<Inputs> {
         let mut reads = reads_for(&self.target);
         if self.base_only {
             for table in self.tables.derived() {
@@ -42,29 +42,32 @@ impl Planner<'_> {
         let mut excluded = Vec::new();
         loop {
             crate::interrupt::check()?;
-            let refresh_reads::SourceDemand { scans, catalogs } =
-                match refresh_reads::source_columns(
-                    self.store,
-                    &LocalCells::new(),
-                    &self.target.root,
-                    &self.target.expressions,
-                    &reads,
-                ) {
-                    Ok(scans) => scans,
-                    Err(e) if e.invalidates_data_test() => return Err(e),
-                    Err(e) => {
-                        if let Some(limit) = self.target.definition.max_lag {
-                            excluded.push(format!(
-                                "max_lag={limit}s excludes unknown or excessive lag"
-                            ));
-                        }
-                        excluded.push(e.to_string());
-                        return Err(CoreError::UnavailableReference(format!(
-                            "independent calculation unavailable: {}",
-                            excluded.join(", ")
-                        )));
+            let refresh_reads::SourceDemand {
+                scans,
+                catalogs,
+                numeric_choices,
+            } = match refresh_reads::source_columns(
+                self.store,
+                &LocalCells::new(),
+                &self.target.root,
+                &self.target.expressions,
+                &reads,
+            ) {
+                Ok(scans) => scans,
+                Err(e) if e.invalidates_data_test() => return Err(e),
+                Err(e) => {
+                    if let Some(limit) = self.target.definition.max_lag {
+                        excluded.push(format!(
+                            "max_lag={limit}s excludes unknown or excessive lag"
+                        ));
                     }
-                };
+                    excluded.push(e.to_string());
+                    return Err(CoreError::UnavailableReference(format!(
+                        "independent calculation unavailable: {}",
+                        excluded.join(", ")
+                    )));
+                }
+            };
             let mut selected = Vec::new();
             for scan in scans.keys() {
                 let table = self.tables.writer(scan)?;
@@ -95,7 +98,13 @@ impl Planner<'_> {
                         demand.as_ref(),
                     )?);
                 }
-                return Ok((selected, equations, catalogs));
+                return Ok(Inputs {
+                    reads: selected,
+                    equations,
+                    catalogs,
+                    numeric_choices,
+                    ..Default::default()
+                });
             }
         }
     }
@@ -125,7 +134,12 @@ impl Planner<'_> {
         Ok(())
     }
 
-    pub(super) fn derived(&self, plan: &mut RefreshPlan, state: &Discovery) -> Result<()> {
+    pub(super) fn derived(
+        &self,
+        plan: &mut RefreshPlan,
+        state: &Discovery,
+        inputs: &Inputs,
+    ) -> Result<()> {
         use refresh_write::Dialect;
         use typeql_protocol::refresh::Stage;
 
@@ -200,6 +214,7 @@ impl Planner<'_> {
             previous,
             backfill: &backfill,
             reevaluate_domain: plan.migration.membership,
+            numeric_choices: &inputs.numeric_choices,
         };
         let build = |action| {
             refresh_write::build(

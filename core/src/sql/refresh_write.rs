@@ -26,6 +26,7 @@ pub(crate) struct Context<'a> {
     pub(crate) action: Action,
     pub(crate) backfill: &'a BTreeSet<String>,
     pub(crate) reevaluate_domain: bool,
+    pub(crate) numeric_choices: &'a BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -63,7 +64,12 @@ pub(crate) fn build(
             })
             .collect();
         let target = Target::new(columns, key, added)?;
+        let sensitive =
+            |name: &String| dialect == Dialect::Sqlite && context.numeric_choices.contains(name);
         let project = |slots: &[Column], candidates: Option<&Candidates>, ctes: &mut Ctes| {
+            // Filtering the observations before MIN/MAX can change the
+            // winning representative. These scopes already cover all rows.
+            let candidates = candidates.filter(|_| !slots.iter().any(|slot| sensitive(&slot.0)));
             refresh_reads::project(store, temporary, root, slots, context.new, candidates, ctes)
         };
         let mut jobs = Jobs::default();
@@ -71,18 +77,43 @@ pub(crate) fn build(
             && target
                 .slots()
                 .all(|slot| context.backfill.contains(&slot.0) || target.added.contains(&slot.0));
-        let scopes = if !full && !key.is_empty() && all_new {
+        // A logical journal cannot reconstruct scan order. Even an update of
+        // an unrelated field can change which of 1 and 1.0 names a group.
+        let numeric_image = key.iter().any(sensitive);
+        let scopes = if !full && !key.is_empty() && (all_new || numeric_image) {
             // A redefined intermediate may no longer implement the old
             // equations. Compare the stored target to the new domain without
             // evaluating today's formulas against yesterday's input layout.
             let mut ctes = Vec::new();
-            let fresh = project(&target.keys, None, &mut ctes)?;
+            let fields = if numeric_image { columns } else { &target.keys };
+            let fresh = project(fields, None, &mut ctes)?;
             let domain = target.union_keys(&mut ctes, vec![old_target(dialect), fresh.clone()]);
-            let slots = target.slots().map(|slot| (slot, fresh.clone())).collect();
-            jobs.diagnostics.push(
-                "Recheck the stored and current domains and backfill all current slots.".into(),
-            );
-            jobs.candidates(&target, &ctes, dialect, domain, slots)?
+            let slots = target
+                .slots()
+                .map(|slot| {
+                    let keys =
+                        if context.backfill.contains(&slot.0) || target.added.contains(&slot.0) {
+                            &fresh
+                        } else {
+                            &domain
+                        };
+                    (slot, keys.clone())
+                })
+                .collect();
+            let scopes = jobs.candidates(&target, &ctes, dialect, domain, slots)?;
+            if numeric_image {
+                jobs.diagnostics.push(
+                    "SQLite may select a different numeric group key or extremum after input reordering. Compare the stored and current domains with all their slots.".into(),
+                );
+                // Staged keys report the coverage. Compute the current rows
+                // together, without introducing a join that can change order.
+                Vec::new()
+            } else {
+                jobs.diagnostics.push(
+                    "Recheck the stored and current domains and backfill all current slots.".into(),
+                );
+                scopes
+            }
         } else if !full && !key.is_empty() {
             let old = context.old.ok_or_else(|| {
                 CoreError::Invalid(
@@ -109,6 +140,13 @@ pub(crate) fn build(
                 .filter(|name| !key.contains(name))
                 .cloned()
                 .collect::<BTreeSet<_>>();
+            let mut complete_slots = backfill.clone();
+            complete_slots.extend(
+                target
+                    .slots()
+                    .filter(|s| sensitive(&s.0))
+                    .map(|s| s.0.clone()),
+            );
             let mut ctes = Vec::new();
             let impact = refresh_impact::plan(
                 store,
@@ -120,7 +158,7 @@ pub(crate) fn build(
                 context.new,
                 context.breaking,
                 &changed,
-                &backfill,
+                &complete_slots,
                 &mut ctes,
             )?;
             jobs.diagnostics.extend(impact.reasons);
@@ -133,9 +171,16 @@ pub(crate) fn build(
                 fresh_keys = Some(keys.clone());
                 Ok(keys)
             };
-            let domain = if context.reevaluate_domain {
+            let union = if context.reevaluate_domain || complete_slots != backfill {
                 let new_keys = current_keys(&mut ctes)?;
-                target.union_keys(&mut ctes, vec![old_target(dialect), new_keys])
+                Some(target.union_keys(&mut ctes, vec![old_target(dialect), new_keys]))
+            } else {
+                None
+            };
+            let domain = if context.reevaluate_domain {
+                union
+                    .clone()
+                    .expect("membership recheck needs both domains")
             } else {
                 impact.domain.relation
             };
@@ -146,6 +191,13 @@ pub(crate) fn build(
                     jobs.diagnostics
                         .push(format!("{name}: backfill over the complete new domain"));
                     current_keys(&mut ctes)?
+                } else if sensitive(name) {
+                    jobs.diagnostics.push(format!(
+                        "{name}: SQLite may select a different numeric representative after input reordering. Compare this slot on the complete domain."
+                    ));
+                    union
+                        .clone()
+                        .expect("numeric comparisons need both domains")
                 } else {
                     impact
                         .slots
@@ -372,7 +424,10 @@ impl<'a> Target<'a> {
         );
         let mut select = Select::new(Vec::new());
         let mut computed = BTreeMap::new();
-        let (was, is) = if full || self.keys.is_empty() {
+        // A complete comparison still writes only differences unless the
+        // caller explicitly requested a full physical rewrite.
+        let complete = full || self.keys.is_empty() || scopes.is_empty();
+        let (was, is) = if complete {
             let current = project(self.columns, None, ctes)?;
             let fresh = self.marked(ctes, current, self.columns);
             if !self.keys.is_empty() {
@@ -475,7 +530,7 @@ impl<'a> Target<'a> {
                 Some((evaluated, value)) => {
                     Sql::case([(evaluated.clone(), value.clone())], old.clone())
                 }
-                None if full || self.keys.is_empty() => Sql::column("fresh", name, *ty, true),
+                None if complete => Sql::column("fresh", name, *ty, true),
                 None => Sql::column("k", name, *ty, true),
             };
             (name.clone(), old, new, added)

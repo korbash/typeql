@@ -40,6 +40,9 @@ impl PhysicalScope {
             return Ok(None);
         };
         let keys = match query {
+            // Cardinality is a condition on the complete population, even
+            // when Unit uses an explicit nonempty physical key.
+            Some(TestQuery::NotOne) => return Ok(None),
             Some(TestQuery::Repeated { columns, .. }) => columns,
             _ => &table.key,
         };

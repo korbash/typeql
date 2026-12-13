@@ -129,13 +129,14 @@ impl Estimates {
                     .then_some(i.volume.as_ref()?.rows)
             })
         };
-        let single = plan.definition.key.is_empty();
-        let union_max = if single {
+        let empty_key = plan.definition.key.is_empty();
+        let written_max =
+            new.or_else(|| (empty_key || plan.definition.single_row.is_some()).then_some(1));
+        let union_max = if empty_key {
             Some(old.max(new.unwrap_or(1)))
         } else {
-            new.and_then(|n| old.checked_add(n))
+            written_max.and_then(|n| old.checked_add(n))
         };
-        let written_max = new.or_else(|| single.then_some(1));
         full.compared_keys = if plan.action == Action::Verify {
             RowRange::exact(old)
         } else {

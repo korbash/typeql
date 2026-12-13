@@ -358,7 +358,7 @@ impl Batch {
         parameters: Vec<crate::sql::Parameter>,
     ) -> Result<()> {
         let (kind, unit) = match test.check.as_str() {
-            "row_key" => (
+            "row_key" | "unit_cardinality" => (
                 CheckKind::RowKey,
                 if test.columns.is_empty() {
                     Unit::Groups

@@ -201,6 +201,9 @@ pub(crate) fn sources(
 }
 
 pub(crate) struct SourceDemand {
+    /// The chosen computation may pick a representative of numerically equal
+    /// observations with different native SQLite storage classes.
+    pub numeric_choices: BTreeSet<String>,
     pub scans: BTreeMap<String, Option<BTreeSet<String>>>,
     pub catalogs: BTreeSet<String>,
 }
@@ -219,27 +222,44 @@ pub(crate) fn source_columns(
         let independent = Independent::new(reads)?;
         let plan = compile(store, temporary, root, columns, reads, &independent)?;
         let mut used = BTreeMap::new();
-        for body in plan
+        let mut stages = BTreeMap::new();
+        let mut numeric_choices = BTreeSet::new();
+        for (stage, body) in plan
             .ctes
             .iter()
-            .map(|(_, query)| query)
-            .chain([&plan.query])
+            .map(|(name, query)| (Some(name.as_str()), query))
+            .chain([(None, &plan.query)])
         {
-            body.visit_selects(&mut |select| physical_columns(select, &mut used));
+            body.visit_selects(&mut |select| {
+                inspect_select(select, &mut used, &stages, &mut numeric_choices);
+            });
+            if let Some(name) = stage.filter(|_| !numeric_choices.is_empty()) {
+                stages.insert(name, std::mem::take(&mut numeric_choices));
+            }
         }
         for name in plan.scans {
             used.entry(name).or_insert(None);
         }
         Ok(SourceDemand {
+            numeric_choices,
             scans: used,
             catalogs: plan.catalogs,
         })
     })
 }
 
-fn physical_columns(select: &Select, used: &mut BTreeMap<String, Option<BTreeSet<String>>>) {
+/// Follow the actual projection in CTE dependency order. A stored numeric
+/// value has a journal. Only choosing between equal values while computing
+/// a group or extremum can change its class without a changed observation.
+fn inspect_select(
+    select: &Select,
+    used: &mut BTreeMap<String, Option<BTreeSet<String>>>,
+    stages: &BTreeMap<&str, BTreeSet<String>>,
+    choices: &mut BTreeSet<String>,
+) {
     use relation::{Expression, JoinClause};
     let mut scans = BTreeMap::<&str, &str>::new();
+    let mut sensitive = BTreeMap::new();
     let joins = select.joins.iter().map(|join| match join {
         JoinClause::Cross(from)
         | JoinClause::Role(from)
@@ -249,16 +269,25 @@ fn physical_columns(select: &Select, used: &mut BTreeMap<String, Option<BTreeSet
     });
     let inputs = select.from.iter().chain(joins);
     for from in inputs.clone() {
-        if let RelationRef::Table(scan) = &from.relation {
-            if let Some(alias) = &from.alias {
-                scans.insert(alias, scan);
-                used.entry(scan.clone())
-                    .or_insert_with(|| Some(BTreeSet::new()));
-            } else {
-                used.insert(scan.clone(), None);
+        match &from.relation {
+            RelationRef::Table(scan) => {
+                if let Some(alias) = &from.alias {
+                    scans.insert(alias, scan);
+                    used.entry(scan.clone())
+                        .or_insert_with(|| Some(BTreeSet::new()));
+                } else {
+                    used.insert(scan.clone(), None);
+                }
             }
+            RelationRef::Cte(name) => {
+                if let Some(fields) = stages.get(name.as_str()) {
+                    sensitive.insert(from.alias.as_deref().unwrap_or(name), fields);
+                }
+            }
+            _ => {}
         }
     }
+    numeric_choices(select, &sensitive, choices);
     if scans.is_empty() {
         return;
     }
@@ -305,6 +334,65 @@ fn physical_columns(select: &Select, used: &mut BTreeMap<String, Option<BTreeSet
         {
             if let Some(Some(names)) = used.get_mut(scan) {
                 names.extend(keys.iter().map(|key| key.column.clone()));
+            }
+        }
+    }
+}
+
+/// A filter using a chosen value can affect membership. Otherwise propagate
+/// the requirement through only the outputs that read that value, including
+/// expressions such as a cast of a previous stage's MIN.
+fn numeric_choices(
+    select: &Select,
+    inputs: &BTreeMap<&str, &BTreeSet<String>>,
+    out: &mut BTreeSet<String>,
+) {
+    use relation::{Call, Clause, Expression, JoinClause, NativeOp};
+    let reads_choice = |value: &Sql| {
+        value.contains(|node| match node {
+            Expression::Native(NativeOp::Call(Call::Min | Call::Max), args) => {
+                args.len() == 1 && args[0].physical().has_numeric_classes()
+            }
+            Expression::Column(col) => inputs
+                .get(col.relation.as_str())
+                .is_some_and(|fields| fields.contains(&col.name)),
+            _ => false,
+        })
+    };
+    let membership = select
+        .expressions()
+        .skip(select.projection.len())
+        .any(reads_choice)
+        || select.joins.iter().any(|join| match join {
+            JoinClause::Equal { target, keys, .. } => target
+                .alias
+                .as_deref()
+                .and_then(|alias| inputs.get(alias))
+                .is_some_and(|fields| keys.iter().any(|k| fields.contains(&k.column))),
+            _ => false,
+        });
+    let group = select.clauses.iter().find_map(|clause| match clause {
+        Clause::Group(keys) | Clause::GroupingSets { keys, .. } => Some(keys),
+        _ => None,
+    });
+    for value in &select.projection {
+        let numeric_key = select.distinct && value.physical().has_numeric_classes()
+            || group.is_some_and(|keys| {
+                keys.iter().any(|key| {
+                    key.physical().has_numeric_classes()
+                        && value.contains(|node| node == key.0.as_ref())
+                })
+            });
+        if membership || numeric_key || reads_choice(value) {
+            // Flat projection emits named scalar fields before printer aliases.
+            match value.0.as_ref() {
+                Expression::Alias { name, .. } => {
+                    out.insert(name.clone());
+                }
+                Expression::Column(col) => {
+                    out.insert(col.name.clone());
+                }
+                _ => {}
             }
         }
     }

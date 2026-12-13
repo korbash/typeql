@@ -73,6 +73,11 @@ pub(crate) struct RowKey {
 
 type Fetch<'a> = dyn crate::storage::ReadCells + 'a;
 
+/// An explicit physical key does not change the cardinality of the domain.
+pub(crate) fn unit_domain(dtype: &Type) -> Result<bool> {
+    Ok(!dtype.is_empty()? && dtype.subtype(&Type::builtin(BuiltinKind::Unit))?)
+}
+
 /// A filter or image may have Unit as its upper bound without containing
 /// the unit fact. Check coverage on the resolved population.
 pub(crate) fn requires_unit(store: &Store, cell: &CellId) -> Result<bool> {
@@ -270,6 +275,19 @@ pub(crate) fn infer_row_key(
             dtype: dtype.result,
         })
     };
+    let StaticType::Set(dtype) = &domain.r#type else {
+        return Err(match &domain.value {
+            Value::Error(cause) => cause.clone().into(),
+            _ => "materialized_as expects a dimension".into(),
+        });
+    };
+    if explicit.is_none_or(|key| key.is_empty()) && unit_domain(dtype)? {
+        return Ok(RowKey {
+            rule: RowKeyRule::SingleRow,
+            parts: vec![],
+            premises: vec![],
+        });
+    }
     if let Some(explicit) = explicit {
         let mut parts = Vec::new();
         for column in explicit {
@@ -287,20 +305,7 @@ pub(crate) fn infer_row_key(
             premises: vec![],
         });
     }
-    let StaticType::Set(dtype) = &domain.r#type else {
-        return Err(match &domain.value {
-            Value::Error(cause) => cause.clone().into(),
-            _ => "materialized_as expects a dimension".into(),
-        });
-    };
     let null = Type::builtin(BuiltinKind::Null);
-    if !dtype.is_empty()? && dtype.subtype(&Type::builtin(BuiltinKind::Unit))? {
-        return Ok(RowKey {
-            rule: RowKeyRule::SingleRow,
-            parts: vec![],
-            premises: vec![],
-        });
-    }
     // A stored total injective metric (declared or derived by rule 3 of
     // semantics §5.4.1) identifies each fact by one column.
     // A declared inverse, its restriction or a published alias of one is
