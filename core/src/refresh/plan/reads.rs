@@ -160,6 +160,7 @@ impl Planner<'_> {
                     changed_keys.insert(scan, definition.key);
                 } else if interval.from.as_ref() == Some(&interval.to) {
                     old.pin(&scan, &scan)?;
+                    old.unchanged.insert(scan);
                 } else {
                     plan.action = Action::FullRequired;
                     plan.diagnostics

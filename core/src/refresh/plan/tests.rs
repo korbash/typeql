@@ -183,6 +183,52 @@ fn derived_initial_population_requires_the_selected_input_definition() -> Result
 }
 
 #[test]
+fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Result<()> {
+    use typeql_protocol::refresh::RefreshReceipt;
+
+    let model = model(true)?;
+    let source = model.refresh_plan(&request("events"))?;
+    let mut req = request("copy");
+    req.full = true;
+    let preview = model.refresh_plan(&req)?;
+    let mut d = binding(&preview);
+    let input = &mut d.intervals[0];
+    input.ancestors.push(binding(&source).intervals.remove(0).to);
+    input.definition = Some(source.definition);
+    req.discovery = Some(d.clone());
+    let initial = model.refresh_plan(&req)?;
+    assert_eq!(initial.action, Action::Initial);
+
+    let input = &mut d.intervals[0];
+    let mut old = input.to.clone();
+    old.generation = "previous".into();
+    input.from = Some(old.clone());
+    d.previous = Some(RefreshReceipt {
+        version: VERSION,
+        plan_id: "applied".into(),
+        scope: d.scope.clone(),
+        definition: preview.definition.clone(),
+        predecessor: None,
+        publication: Position {
+            address: preview.definition.address,
+            generation: "previous".into(),
+            version: 1,
+        },
+        positions: vec![old],
+        ancestors: input.ancestors.clone(),
+        breaking: false,
+        completed_at: 10,
+        counters: Default::default(),
+        results: vec![],
+    });
+    req.discovery = Some(d);
+    let reset = model.refresh_plan(&req)?;
+    assert_eq!(reset.action, Action::Reset);
+    assert_eq!(reset.jobs, initial.jobs);
+    Ok(())
+}
+
+#[test]
 fn self_is_not_an_independent_implementation_even_for_full_refresh() -> Result<()> {
     let mut req = request("copy");
     req.full = true;

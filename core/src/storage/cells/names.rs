@@ -27,7 +27,7 @@ pub(super) fn table_publication(entry: &Name) -> bool {
 fn binding_member(key: &NameKey) -> bool {
     matches!(
         key,
-        NameKey::Project(ProjectName::Binding(_) | ProjectName::BindingInput { .. })
+        NameKey::Project(ProjectName::Binding(_) | ProjectName::BindingInput { .. } | ProjectName::WriterCandidate { .. })
     )
 }
 
@@ -141,7 +141,8 @@ impl Store {
             NameKey::Project(ProjectName::Binding(_) | ProjectName::Recovery { .. }) => {
                 let root = self.cell(&name.cell)?;
                 let target = match root.formula.operation {
-                    Operation::ImplementationRepresentation { .. } => root.formula.inputs.get(1),
+                    Operation::ImplementationRepresentation { .. }
+                    | Operation::ImplementationWriter(_) => root.formula.inputs.get(1),
                     Operation::ImplementationRecovery { .. } => root.formula.inputs.first(),
                     _ => None,
                 };
@@ -1936,7 +1937,8 @@ impl Store {
             let table = matches!(
                 self.formula(&binding.cell)?
                     .map(|formula| formula.operation),
-                Some(operation::Operation::ImplementationRepresentation { .. })
+                Some(operation::Operation::ImplementationRepresentation { .. }
+                    | operation::Operation::ImplementationWriter(_))
             );
             let named = !table
                 && matches!(
@@ -2108,6 +2110,17 @@ impl Store {
             }
             NameKey::NamespaceIncludes { namespace } => {
                 self.raw_names(&NameKey::include_prefix(namespace), None, None)
+            }
+            NameKey::Project(ProjectName::Writer(address)) => {
+                // Like an ordinary duplicate export, keep one deterministic
+                // holder and reject the other publications at their own sites.
+                // Failed equations and keys reserve no physical address.
+                for (key, name) in self.raw_names(&NameKey::writer_prefix(address), None, None) {
+                    if self.cell_error(&name.cell)?.is_none() {
+                        return Ok(vec![Self::selection_binding(key, name)]);
+                    }
+                }
+                return Ok(Vec::new());
             }
             _ => return Ok(self.current_selector_binding(key).into_iter().collect()),
         };

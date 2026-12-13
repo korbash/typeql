@@ -1,0 +1,328 @@
+//! Consumer-owned SQLite executor. Only protocol metadata and bounded check
+//! diagnostics cross the process boundary. All data operations stay in SQLite.
+//! Build with cargo build --manifest-path app/Cargo.toml --example refresh_sqlite.
+mod discovery;
+mod jobs;
+mod pins;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{env, io};
+use typeql_protocol::refresh::*;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn main() -> Result<()> {
+    let output = (|| {
+        let request = serde_json::from_reader(io::stdin().lock())?;
+        Settings::load()?.run(request)
+    })()
+    .unwrap_or_else(|error| {
+        // Keep driver messages, SQL text, configuration and paths local.
+        let text = error.to_string();
+        let message = if ["check: ", "registry: ", "refresh: ", "stale: "]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+        {
+            text.chars()
+                .filter(|c| !c.is_control())
+                .take(1024)
+                .collect()
+        } else {
+            "refresh: SQLite execution failed".to_owned()
+        };
+        AdapterResponse::Error(message)
+    });
+    serde_json::to_writer(io::stdout().lock(), &output)?;
+    Ok(())
+}
+
+#[derive(Clone)]
+struct Settings {
+    path: PathBuf,
+    raw: Option<PathBuf>,
+    registry: Address,
+    scope: AccessScope,
+    fail: Option<String>,
+}
+
+impl Settings {
+    fn load() -> Result<Self> {
+        let registry = env::var("TYPEQL_REFRESH_BATCHES").unwrap_or_else(|_| "raw.BATCHES".into());
+        let (database, table) = registry
+            .split_once('.')
+            .ok_or("refresh: expected registry database.table")?;
+        Ok(Self {
+            path: env::var_os("TYPEQL_REFRESH_SQLITE")
+                .ok_or("refresh: missing SQLite destination")?
+                .into(),
+            raw: env::var_os("TYPEQL_REFRESH_RAW").map(Into::into),
+            registry: Address {
+                database: database.into(),
+                table: table.into(),
+            },
+            scope: match env::var("TYPEQL_REFRESH_SCOPE") {
+                Ok(value) => serde_json::from_str(&value)?,
+                Err(env::VarError::NotPresent) => AccessScope {
+                    connection: "sqlite".into(),
+                    role: "writer".into(),
+                    policy: "all".into(),
+                },
+                Err(e) => return Err(e.into()),
+            },
+            fail: env::var("TYPEQL_REFRESH_FAIL").ok(),
+        })
+    }
+
+    fn fail_at(&self, phase: &str) -> Result<()> {
+        if self.fail.as_deref() == Some(phase) {
+            return Err(format!("refresh: interrupted {phase}").into());
+        }
+        Ok(())
+    }
+
+    fn run(&self, request: AdapterRequest) -> Result<AdapterResponse> {
+        let execute = matches!(request, AdapterRequest::Execute(_));
+        let (AdapterRequest::Discover(plan) | AdapterRequest::Execute(plan)) = request;
+        plan.validate()?;
+        if plan.request.scope.as_ref() != Some(&self.scope) || plan.request.dialect != "sqlite" {
+            return Err("refresh: SQLite scope or dialect mismatch".into());
+        }
+        if execute != plan.request.discovery.is_some() || (execute && !plan.action.executable()) {
+            return Err("refresh: expected static discovery or executable bound plan".into());
+        }
+        let d = &plan.definition;
+        storage::validate(d)?;
+        use rusqlite::config::DbConfig;
+        let mut db = Connection::open_in_memory()?;
+        // Never reinterpret a missing double-quoted identifier as a value.
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
+        db.busy_timeout(Duration::from_secs(10))?;
+        db.execute_batch("PRAGMA trusted_schema = OFF")?;
+        // All writes, including the receipt and journal, go to ONE durable
+        // file. The in-memory main database only hosts the connection.
+        let destination = if !execute && !self.path.try_exists()? {
+            ":memory:".to_owned()
+        } else if execute {
+            std::path::absolute(&self.path)?
+                .to_str()
+                .ok_or("invalid path")?
+                .to_owned()
+        } else {
+            read_only(&self.path)?
+        };
+        db.execute(
+            "ATTACH DATABASE ? AS ?",
+            params![destination, d.address.database],
+        )?;
+        // A lost response must be recoverable even after the supplier has
+        // gone offline. Check again under the write lock to cover races.
+        if execute && storage::exists(&db, &d.address.database, "_tq_runs")? {
+            if let Some(saved) = storage::replay(&db, d, &plan.plan_id)? {
+                plan.accept(&saved)?;
+                return Ok(AdapterResponse::Published(saved));
+            }
+        }
+        if let Some(input) = &d.input {
+            if !input.database.eq_ignore_ascii_case(&self.registry.database)
+                || input.database.eq_ignore_ascii_case(&d.address.database)
+            {
+                return Err(
+                    "refresh: raw input and registry must share a separate database".into(),
+                );
+            }
+            let raw = self
+                .raw
+                .as_deref()
+                .ok_or("refresh: missing SQLite source")?;
+            if self.path.try_exists()? && raw.canonicalize()? == self.path.canonicalize()? {
+                return Err("refresh: raw and managed SQLite files must be separate".into());
+            }
+            db.execute(
+                "ATTACH DATABASE ? AS ?",
+                params![read_only(raw)?, input.database],
+            )?;
+        }
+        if !execute {
+            let tx = db.transaction()?;
+            let discovered = pins::discover(&tx, &plan, self, now()?.as_secs())?;
+            plan.accept_discovery(&discovered)?;
+            return Ok(AdapterResponse::Discovered(discovered));
+        }
+
+        // Acquire the writer reservation BEFORE rechecking the predecessor.
+        // Another process either replays the saved receipt or must replan.
+        let start = Instant::now();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        storage::initialize(&tx, d)?;
+        if let Some(saved) = storage::replay(&tx, d, &plan.plan_id)? {
+            plan.accept(&saved)?;
+            return Ok(AdapterResponse::Published(saved));
+        }
+        let bound = plan.request.discovery.as_ref().unwrap();
+        let current = pins::discover(&tx, &plan, self, bound.now)?;
+        if current.pin != bound.pin
+            || current.intervals != bound.intervals
+            || current.previous != bound.previous
+        {
+            return Err("stale: inputs or predecessor changed, replan".into());
+        }
+        self.fail_at("before_prepare")?;
+        let receipt = self.apply(&tx, &plan, bound, start)?;
+        plan.accept(&receipt)?;
+        storage::save(&tx, &plan, &receipt)?;
+        self.fail_at("before_commit")?;
+        tx.commit()?;
+        self.fail_at("after_commit")?;
+        Ok(AdapterResponse::Published(receipt))
+    }
+
+    fn apply(
+        &self,
+        db: &Connection,
+        plan: &RefreshPlan,
+        bound: &Discovery,
+        start: Instant,
+    ) -> Result<RefreshReceipt> {
+        let d = &plan.definition;
+        let predecessor = bound.previous.as_ref().map(|r| r.publication.clone());
+        let mut publication = match &predecessor {
+            Some(p) if plan.action != Action::Reset => p.clone(),
+            _ => Position {
+                address: d.address.clone(),
+                generation: uuid::Uuid::new_v4().to_string(),
+                version: 0,
+            },
+        };
+        if plan.action != Action::Verify {
+            publication.version = publication
+                .version
+                .checked_add(1)
+                .ok_or("refresh: version overflow")?;
+        }
+        let mut counters = Counters::default();
+        for batch in bound.intervals.iter().flat_map(|i| &i.batches) {
+            counters.operations = counters
+                .operations
+                .checked_add(batch.rows)
+                .ok_or("refresh: operation count overflow")?;
+        }
+        counters.rows_before = if plan.action == Action::Reset {
+            0
+        } else {
+            bound.previous.as_ref().map_or(0, |r| r.counters.rows_after)
+        };
+        counters.rows_after = counters.rows_before;
+        let results = if plan.action == Action::Verify {
+            vec![]
+        } else {
+            storage::prepare(db, d, bound.previous.as_ref(), plan.action)?;
+            if plan.action == Action::Incremental {
+                for input in bound
+                    .intervals
+                    .iter()
+                    .filter(|i| i.history && i.definition.is_some())
+                {
+                    storage::prior_input(db, input)?;
+                }
+            }
+            let placeholders = storage::empty_checks(db, plan)?;
+            let results = jobs::run(db, plan, bound, self)?;
+            for name in placeholders {
+                db.execute(&format!("DROP TABLE {name}"), [])?;
+            }
+            jobs::publish(db, d, publication.version, &mut counters)?;
+            if matches!(plan.action, Action::Full | Action::Initial | Action::Reset)
+                && d.input.is_none()
+                && counters.written != counters.rows_after
+            {
+                return Err("refresh: incomplete full patch".into());
+            }
+            results
+        };
+        let positions: Vec<_> = bound.intervals.iter().map(|i| i.to.clone()).collect();
+        let mut ancestors = BTreeMap::new();
+        for p in bound.intervals.iter().flat_map(|i| &i.ancestors) {
+            if !positions.contains(p) {
+                ancestors.insert(&p.address, p.clone());
+            }
+        }
+        counters.duration_ms = start.elapsed().as_millis().try_into()?;
+        Ok(RefreshReceipt {
+            version: VERSION,
+            plan_id: plan.plan_id.clone(),
+            scope: self.scope.clone(),
+            definition: d.clone(),
+            predecessor,
+            publication,
+            positions,
+            ancestors: ancestors.into_values().collect(),
+            breaking: bound.intervals.iter().any(|i| i.breaking),
+            completed_at: now()?.as_secs(),
+            counters,
+            results,
+        })
+    }
+}
+
+fn now() -> Result<Duration> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?)
+}
+
+// URI mode=ro prevents an absent input from becoming an empty SQLite file.
+fn read_only(path: &Path) -> Result<String> {
+    let absolute = path.canonicalize()?;
+    let file = absolute
+        .to_str()
+        .ok_or("invalid path")?
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    Ok(format!("file:{file}?mode=ro"))
+}
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+fn table(a: &Address) -> String {
+    format!("{}.{}", quote(&a.database), quote(&a.table))
+}
+fn journal(d: &Definition) -> String {
+    format!(
+        "{}.{}",
+        quote(&d.address.database),
+        quote(&format!("{}_CHANGES", d.address.table))
+    )
+}
+fn slots(d: &Definition, f: impl Fn(&str) -> String) -> String {
+    d.slots
+        .iter()
+        .map(|s| f(&s.name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+fn keys(d: &Definition, f: impl Fn(&str) -> String, join: &str) -> String {
+    if d.key.is_empty() {
+        "1".into()
+    } else {
+        d.key.iter().map(|s| f(s)).collect::<Vec<_>>().join(join)
+    }
+}
+fn key_match(d: &Definition, left: &str, right: &str) -> String {
+    keys(
+        d,
+        |k| {
+            format!(
+                "{left}.{} IS {right}.{}",
+                quote(k),
+                quote(&format!("key_{k}"))
+            )
+        },
+        " AND ",
+    )
+}

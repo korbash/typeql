@@ -80,6 +80,27 @@ local materialized_as=require('typeql.native').file_access(function(path,receive
   if type(path)=='table' then return require('typeql.runtime.declarations').invalid(path.message,path.site) end
   return require('typeql.runtime.declarations').materialized_as(receiver,storage,site)
 end,'materialized_as')
+---@class TypeQLTableAddress
+---@field database string
+---@field table string
+
+---@class TypeQLChanges
+---@field input TypeQLTableAddress Append-only input operations.
+---@field allow_delete? boolean Defaults to false.
+---@field mutable? table<string, true|table<string, string[]>> Physical columns and allowed transitions.
+
+---@class TypeQLRefresh
+---@field mode 'full'|'incremental'
+---@field every? table Positive tq.minutes(n) or tq.hours(n) between successful runs.
+
+---@class TypeQLMaterialization : TypeQLTableAddress
+---@field key? string[] Physical row key.
+---@field optional? boolean Only available for unmanaged tables.
+---@field max_lag? table Non-negative end-to-end delay, independent of refresh.every.
+---@field changes? TypeQLChanges Accept external deliveries. Excludes refresh.
+---@field refresh? TypeQLRefresh Compute from formulas. Excludes changes.
+
+---@param storage TypeQLMaterialization
 function methods.materialized_as(receiver,site,_,storage)
   return materialized_as(receiver,storage,site)
 end

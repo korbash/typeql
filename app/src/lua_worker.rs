@@ -11,7 +11,7 @@ use std::{
 };
 use typeql_core::CoreError;
 
-pub const ABI: u64 = 23;
+pub const ABI: u64 = 24;
 type Channel = Rc<RefCell<Transport>>;
 mod sdk_syntax;
 mod source_files;

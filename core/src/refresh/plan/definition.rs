@@ -186,10 +186,7 @@ impl Table {
         let (mode, input, every, contract) = match &rep.fill {
             Fill::Changes(changes) => (
                 Mode::Ingest,
-                Some(Address {
-                    database: changes.input.database.clone(),
-                    table: changes.input.table.clone(),
-                }),
+                Some(changes.input.clone()),
                 None,
                 digest(&(changes.allow_delete, &changes.mutable))?,
             ),

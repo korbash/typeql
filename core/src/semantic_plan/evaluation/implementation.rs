@@ -73,8 +73,26 @@ impl Evaluator {
             plan.expression = Expr::ImplementationChoice(alternatives);
             return Completed::new(Value::Metric(plan), StaticType::Metric(dtype));
         }
+        if let Operation::ImplementationWriter(_) = &formula.operation {
+            let (candidate, checked) = input(0, fetch)?;
+            if matches!(checked.value, Value::Error(_)) {
+                return Ok(checked);
+            }
+            let (selected, result) = input(2, fetch)?;
+            if let Value::Error(cause) = result.value {
+                return Err(cause.into());
+            }
+            let named = fetch.read(&selected)?.0;
+            let [CellInput::Cell(holder), CellInput::Name(address)] = named.inputs.as_slice() else {
+                return Err("managed table has no selected writer".into());
+            };
+            if *holder != candidate {
+                return Err(format!("duplicate {address}").into());
+            }
+            return Ok(checked);
+        }
         if let Operation::ImplementationRepresentation {
-            table, key, catalog_rows, unused, optional, ..
+            table, key, catalog_rows, unused, optional, fill, ..
         } = &formula.operation
         {
             // The trailing inputs are the explicit row conditions. Their
@@ -228,6 +246,12 @@ impl Evaluator {
                     }
                     .into());
                 }
+                if !fill.unmanaged() && !result.subtype(&computed)? {
+                    return Err(format!(
+                        "cannot write {label}: formula type {} does not fit physical column type {}",
+                        result.presentation()?, computed.presentation()?
+                    ).into());
+                }
             }
             if let Some(rows) = catalog_rows {
                 self.validate_catalog_rows(rows, members, &types, fetch)?;
@@ -238,7 +262,7 @@ impl Evaluator {
                 Ok(fetch.read(cell)?.0)
             })?;
             // Every table representation has a row key (semantics §5.4).
-            crate::storage::bindings::infer_row_key(
+            let row_key = crate::storage::bindings::infer_row_key(
                 table.as_deref(),
                 &domain_cell,
                 &domain,
@@ -246,6 +270,36 @@ impl Evaluator {
                 key.as_deref(),
                 fetch,
             )?;
+            if !fill.unmanaged() {
+                if let Some(column) = row.keys().find(|column| !types.contains_key(*column)) {
+                    return Err(format!("managed column {column} requires a short binding").into());
+                }
+                // An explicit key promises unique rows. Recovering a fact
+                // also needs an identity derived from the actual equations.
+                if key.is_some() {
+                    crate::storage::bindings::infer_row_key(
+                        table.as_deref(), &domain_cell, &domain, members, None, fetch,
+                    ).map_err(|error| {
+                        if error.invalidates_command() { error } else {
+                            format!("managed table requires recoverable fact identity: {error}").into()
+                        }
+                    })?;
+                }
+                if let crate::refresh::Fill::Changes(changes) = fill {
+                    let string = self.builtins.require("String")?;
+                    for (column, rule) in &changes.mutable {
+                        let dtype = types.get(column)
+                            .ok_or_else(|| format!("unknown changes.mutable column {column}"))?;
+                        if row_key.parts.iter().any(|part| &part.column == column) {
+                            return Err(format!("changes.mutable cannot include key column {column}").into());
+                        }
+                        if matches!(rule, crate::refresh::Mutation::Graph(_))
+                            && !(dtype.subtype(string)? && string.subtype(dtype)?) {
+                            return Err(format!("changes.mutable.{column} graph requires non-null tq.String").into());
+                        }
+                    }
+                }
+            }
             return Completed::new(
                 Value::Composition {
                     members: vec![],

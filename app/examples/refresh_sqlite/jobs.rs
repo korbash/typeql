@@ -1,0 +1,288 @@
+//! Execute only read queries supplied by the compiler. Staging, composition
+//! and publication are adapter-owned SQL in a single transaction.
+use super::*;
+
+pub(super) fn run(
+    db: &Connection,
+    plan: &RefreshPlan,
+    bound: &Discovery,
+    settings: &Settings,
+) -> Result<Vec<JobResult>> {
+    let d = &plan.definition;
+    let old = bound
+        .previous
+        .as_ref()
+        .filter(|_| plan.action != Action::Reset)
+        .map_or(d, |r| &r.definition);
+    let mut results = Vec::new();
+    for job in &plan.jobs {
+        let start = Instant::now();
+        let sql = job.sql.trim().trim_end_matches(';');
+        let rows = match &job.role {
+            JobRole::Check => {
+                check(db, &job.id, sql)?;
+                0
+            }
+            JobRole::Candidates { slot } => {
+                let name = quote(&slot.as_ref().map_or_else(
+                    || "_tq_candidates".to_owned(),
+                    |s| format!("_tq_candidates_{s}"),
+                ));
+                materialize(db, &name, sql)?
+            }
+            JobRole::Patch { batch } => {
+                let rows = materialize(db, "_tq_stage", sql)?;
+                stage(db, d, old, batch.is_some())?;
+                rows
+            }
+        };
+        settings.fail_at("during_prepare")?;
+        results.push(JobResult {
+            id: job.id.clone(),
+            rows,
+            duration_us: Some(start.elapsed().as_micros().try_into()?),
+        });
+    }
+    if d.input.is_some() {
+        // After composing A -> B -> A the key disappears, even when A is
+        // absent or has NULL-valued slots. Every intermediate check already ran.
+        let changed = slots(d, |s| {
+            let (old, new, mask, _) = names(s);
+            format!("{mask}=(was_present<>is_present OR {old} IS NOT {new})")
+        });
+        db.execute(&format!("UPDATE temp._tq_delta SET {changed}"), [])?;
+        db.execute(
+            &format!("DELETE FROM temp._tq_delta WHERE NOT ({})", logical(d)),
+            [],
+        )?;
+    }
+    Ok(results)
+}
+
+fn materialize(db: &Connection, name: &str, sql: &str) -> Result<u64> {
+    // Untyped staging avoids affinity conversions in CREATE TABLE AS
+    // SELECT (notably a large integer passing through a Number expression).
+    let select = format!("SELECT * FROM ({sql})");
+    let fields = db
+        .prepare(&select)?
+        .column_names()
+        .iter()
+        .map(|s| quote(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    db.execute(&format!("CREATE TEMP TABLE {name} ({fields})"), [])?;
+    db.execute(&format!("INSERT INTO temp.{name} {select}"), [])?;
+    Ok(
+        db.query_row(&format!("SELECT count(*) FROM temp.{name}"), [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+fn check(db: &Connection, id: &str, sql: &str) -> Result<()> {
+    use rusqlite::types::ValueRef;
+    let mut query = db.prepare(&format!("SELECT * FROM ({sql}) LIMIT 1"))?;
+    let mut rows = query.query([])?;
+    if let Some(row) = rows.next()? {
+        let mut sample = Vec::new();
+        for (i, column) in row.as_ref().column_names().iter().enumerate().take(12) {
+            let value = match row.get_ref(i)? {
+                ValueRef::Null => "NULL".into(),
+                ValueRef::Integer(n) => n.to_string(),
+                ValueRef::Real(n) => n.to_string(),
+                ValueRef::Text(s) => String::from_utf8_lossy(&s[..s.len().min(96)]).into_owned(),
+                ValueRef::Blob(_) => "<blob>".into(),
+            };
+            sample.push(format!("{column}={value}"));
+        }
+        return Err(format!("check: {id} {}", sample.join(", ")).into());
+    }
+    Ok(())
+}
+
+fn names(s: &str) -> (String, String, String, String) {
+    (
+        quote(&format!("old_{s}")),
+        quote(&format!("new_{s}")),
+        quote(&format!("changed_{s}")),
+        quote(&format!("write_{s}")),
+    )
+}
+
+fn logical(d: &Definition) -> String {
+    let mut terms = vec!["was_present<>is_present".to_owned()];
+    terms.extend(d.slots.iter().map(|s| names(&s.name).2));
+    terms.join(" OR ")
+}
+
+fn stage(db: &Connection, d: &Definition, old: &Definition, ingest: bool) -> Result<()> {
+    let mut columns = vec!["was_present".to_owned(), "is_present".to_owned()];
+    let mut select = vec!["s.was_present".to_owned(), "s.is_present".to_owned()];
+    let mut update = vec!["is_present=excluded.is_present".to_owned()];
+    let mut mismatch = vec![
+        "s.was_present IS NOT (o._tq_present IS NOT NULL)".to_owned(),
+        "s.is_present IS NOT 1 AND s.is_present IS NOT 0".into(),
+        "s.is_present=0 AND s.was_present=0".into(),
+    ];
+    let mut written = vec![];
+    for slot in &d.slots {
+        let name = &slot.name;
+        let (before, after, mask, write) = names(name);
+        columns.extend([before.clone(), after.clone(), mask.clone()]);
+        select.extend([
+            format!("s.{before}"),
+            format!("s.{after}"),
+            format!("s.{mask}"),
+        ]);
+        update.push(format!("{after}=excluded.{after}"));
+        written.push(format!("s.{write}"));
+        if old.slots.iter().any(|s| s.name == *name) {
+            mismatch.push(format!("s.{before} IS NOT o.{}", quote(name)));
+            mismatch.push(format!(
+                "s.{mask} IS NOT (s.was_present<>s.is_present OR s.{before} IS NOT s.{after})"
+            ));
+        }
+        if !slot.nullable {
+            mismatch.push(format!("s.is_present AND s.{after} IS NULL"))
+        }
+        if d.key.contains(name) {
+            columns.push(quote(&format!("key_{name}")));
+            select.push(format!(
+                "CASE WHEN s.was_present THEN s.{before} ELSE s.{after} END"
+            ));
+            mismatch.push(format!(
+                "s.was_present AND s.is_present AND s.{before} IS NOT s.{after}"
+            ));
+        }
+    }
+    mismatch.push(format!("s.is_present AND NOT ({})", written.join(" OR ")));
+    let join = keys(
+        d,
+        |k| {
+            let (before, after, _, _) = names(k);
+            format!(
+                "o.{} IS (CASE WHEN s.was_present THEN s.{before} ELSE s.{after} END)",
+                quote(k)
+            )
+        },
+        " AND ",
+    );
+    // Verify that each batch starts exactly where the preceding one ended.
+    let bad: bool = db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM temp._tq_stage s
+         LEFT JOIN (SELECT *,1 AS _tq_present FROM temp._tq_old) o ON {join}
+         WHERE {})",
+            mismatch.join(" OR ")
+        ),
+        [],
+        |r| r.get(0),
+    )?;
+    if bad {
+        return Err("refresh: patch does not match previous state or presence mask".into());
+    }
+
+    let conflict = if ingest {
+        let key = keys(
+            d,
+            |k| {
+                let (before, after, _, _) = names(k);
+                format!("CASE WHEN was_present THEN {before} ELSE {after} END")
+            },
+            ", ",
+        );
+        let group = if d.key.is_empty() {
+            String::new()
+        } else {
+            format!(" GROUP BY {key}")
+        };
+        let duplicate: bool = db.query_row(
+            &format!("SELECT EXISTS(SELECT count(*) FROM temp._tq_stage{group} HAVING count(*)>1)"),
+            [],
+            |r| r.get(0),
+        )?;
+        if duplicate {
+            return Err("refresh: duplicated normalized key".into());
+        }
+        // Keep the FIRST before and the LAST after. Masks are recomputed
+        // after the last batch, independently of physical write timestamps.
+        format!(" ON CONFLICT DO UPDATE SET {}", update.join(", "))
+    } else {
+        String::new()
+    };
+    db.execute(
+        &format!(
+            "INSERT INTO temp._tq_delta ({}) SELECT {} FROM temp._tq_stage s WHERE true{conflict}",
+            columns.join(", "),
+            select.join(", ")
+        ),
+        [],
+    )?;
+    db.execute("DROP TABLE temp._tq_stage", [])?;
+    if ingest {
+        let join = key_match(d, "t", "p");
+        let fields = slots(d, |s| format!("t.{}", quote(s)));
+        let after = slots(d, |s| format!("p.{}", names(s).1));
+        db.execute_batch(&format!(
+            "DROP VIEW temp._tq_old;
+             CREATE TEMP VIEW _tq_old AS
+                 SELECT {fields} FROM {} t WHERE NOT EXISTS (SELECT 1 FROM temp._tq_delta p WHERE {join})
+                 UNION ALL SELECT {after} FROM temp._tq_delta p WHERE p.is_present;",table(&d.address)))?;
+    }
+    Ok(())
+}
+
+pub(super) fn publish(
+    db: &Connection,
+    d: &Definition,
+    version: u64,
+    c: &mut Counters,
+) -> Result<()> {
+    let changed = logical(d);
+    (c.inserted, c.updated, c.deleted, c.written) = db.query_row(
+        &format!(
+            "SELECT count(*) FILTER(WHERE NOT was_present AND is_present),
+                count(*) FILTER(WHERE was_present AND is_present AND ({changed})),
+                count(*) FILTER(WHERE was_present AND NOT is_present),
+                count(*) FILTER(WHERE is_present) FROM temp._tq_delta"
+        ),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let log = journal(d);
+    let current = table(&d.address);
+    let join = key_match(d, "t", "p");
+    let fields = slots(d, quote);
+    let after = slots(d, |s| names(s).1);
+    // Explicit column lists matter after a compatible ALTER TABLE.
+    let mut data = vec!["was_present".to_owned(), "is_present".to_owned()];
+    for slot in &d.slots {
+        if d.key.contains(&slot.name) {
+            data.push(quote(&format!("key_{}", slot.name)))
+        }
+        let (before, after, mask, _) = names(&slot.name);
+        data.extend([before, after, mask]);
+    }
+    let columns = data.join(", ");
+    db.execute(
+        &format!(
+            "INSERT INTO {log} (version,{columns})
+        SELECT ?,{columns} FROM temp._tq_delta WHERE {changed}"
+        ),
+        [version],
+    )?;
+    if c.deleted + c.written > 0 {
+        db.execute(
+            &format!(
+                "DELETE FROM {current} AS t
+            WHERE EXISTS (SELECT 1 FROM temp._tq_delta p WHERE p.was_present AND {join})"
+            ),
+            [],
+        )?;
+        let timestamp: u64 = now()?.as_micros().try_into()?;
+        db.execute(&format!(
+            "INSERT INTO {current} ({fields},updated_at) SELECT {after},? FROM temp._tq_delta WHERE is_present"),[timestamp])?;
+    }
+    c.rows_after = db.query_row(&format!("SELECT count(*) FROM {current}"), [], |r| r.get(0))?;
+    Ok(())
+}

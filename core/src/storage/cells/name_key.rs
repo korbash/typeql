@@ -75,6 +75,14 @@ pub enum ProjectName {
     Namespace(String),
     DefaultNamespace(String),
     Binding(String),
+    /// One writer for a physical table, independently of read aliases.
+    Writer(String),
+    /// A locally checked candidate, indexed by scan so changes to a
+    /// different physical table never invalidate this writer.
+    WriterCandidate {
+        address: String,
+        publication: String,
+    },
     BindingInput {
         binding: String,
         slot: String,
@@ -243,6 +251,10 @@ impl NameKey {
                 Some(Self::Project(ProjectName::RecoverySource(source.clone()))),
                 None,
             ),
+            Self::Project(ProjectName::WriterCandidate { address, .. }) => (
+                Some(Self::Project(ProjectName::Writer(address.clone()))),
+                None,
+            ),
             _ => (None, None),
         };
         members.into_iter().chain(family)
@@ -282,6 +294,12 @@ impl NameKey {
     pub(super) const BINDING_PREFIX: &'static [u8] = &[8];
     pub(super) const DISPLAY_PREFIX: &'static [u8] = &[6];
 
+    pub(super) fn writer_prefix(address: &str) -> Vec<u8> {
+        let mut key = vec![9];
+        push_segment(&mut key, address);
+        key
+    }
+
     pub(super) fn recovery_prefix(source: &str) -> Vec<u8> {
         let mut key = vec![7];
         push_segment(&mut key, source);
@@ -315,6 +333,7 @@ impl NameKey {
             Self::Project(ProjectName::DisplayValue(_)) => Self::DISPLAY_PREFIX.to_vec(),
             Self::Project(ProjectName::Recovery { source, .. }) => Self::recovery_prefix(source),
             Self::Project(ProjectName::Binding(_)) => Self::BINDING_PREFIX.to_vec(),
+            Self::Project(ProjectName::WriterCandidate { address, .. }) => Self::writer_prefix(address),
             Self::FileScope(_) => vec![0],
             _ => vec![4],
         }
@@ -372,6 +391,10 @@ impl std::fmt::Display for NameKey {
                     write!(f, "binding {binding}")
                 }
                 ProjectName::Namespace(namespace) => write!(f, "namespace {namespace}"),
+                ProjectName::Writer(address) => write!(f, "writer for {address}"),
+                ProjectName::WriterCandidate { address, publication } => {
+                    write!(f, "{publication} writing {address}")
+                }
                 ProjectName::DefaultNamespace(path) => write!(f, "default namespace of {path}"),
                 ProjectName::BindingInput { binding, slot } => {
                     write!(f, "input {slot} of binding {binding}")

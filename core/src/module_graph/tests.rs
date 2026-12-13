@@ -32,6 +32,98 @@ fn row_fixture(mut records: Vec<Value>) -> Value {
 }
 
 #[test]
+fn published_changes_are_canonical_and_survive_the_physical_codec() -> Result<()> {
+    use crate::refresh::{Address, Changes, Fill, Mutation};
+    use crate::storage::bindings::{BindingKind, Contract, PhysicalBinding};
+    let mut engine = crate::Engine::memory()?;
+    engine.command(crate::Transaction::Begin)?;
+    engine.saved_names_begin("model")?;
+    let mut records = vec![
+        json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d","name":"id",
+            "returns":"number","options":{"kind":"table","entries":{"s:inverse":{"value":true}}}}),
+        json!({"kind":"field","ref":"@typeql:status","domain":"@typeql:d","name":"status",
+            "returns":"string"}),
+    ];
+    let mut table = table_with_key("Deals", json!([
+        {"name":"ID","value":{"reference":"@typeql:id"}},
+        {"name":"Status","value":{"reference":"@typeql:status"}},
+    ]), json!({"n:1":{"value":"ID"}}));
+    table[1]["table"]["storage"]["entries"]["s:changes"] = json!({"kind":"table","entries":{
+        "s:input":{"kind":"table","entries":{"s:database":{"value":"raw"},"s:table":{"value":"Deals"}}},
+        "s:mutable":{"kind":"table","entries":{"s:Status":{"kind":"table","entries":{
+            "s:pending":{"kind":"table","entries":{"n:1":{"value":"paid"},"n:2":{"value":"pending"}}},
+            "s:paid":{"kind":"table","entries":{}}
+        }}}}
+    }});
+    records.extend(table);
+    append_fixture(&engine, row_fixture(records))?;
+    engine.saved_names_finish()?;
+    engine.validate_declarations()?;
+    engine.command(crate::Transaction::Commit)?;
+    engine.with(|| {
+        let store = &crate::context::current().store;
+        let tables = store.published_bindings(BindingKind::Table)?;
+        assert_eq!(tables.len(), 1);
+        let bytes = crate::storage::canonical_key(&tables[0].1)?;
+        let physical: PhysicalBinding = rmp_serde::from_slice(&bytes).unwrap();
+        let Contract::Representation(table) = physical.contract else { panic!("table expected") };
+        assert_eq!(table.fill, Fill::Changes(Changes {
+            input: Address {database:"raw".into(), table:"Deals".into()},
+            allow_delete: false,
+            mutable: BTreeMap::from([("Status".into(), Mutation::Graph(BTreeMap::from([
+                ("paid".into(), BTreeSet::new()),
+                ("pending".into(), BTreeSet::from(["paid".into()])),
+            ])))]),
+        }));
+        Ok(())
+    })
+}
+
+#[test]
+fn rejected_writers_do_not_reserve_or_partially_publish_a_table() -> Result<()> {
+    use crate::storage::bindings::{BindingKind, Contract};
+    for (reject, message, holder) in [
+        (true, "key column ID", "dwh.B"),
+        (false, "duplicate writer for main.data.rows", "dwh.A"),
+    ] {
+        let mut engine = crate::Engine::memory()?;
+        engine.command(crate::Transaction::Begin)?;
+        engine.saved_names_begin("model")?;
+        let mut records = vec![json!({"kind":"field","ref":"@typeql:id","domain":"@typeql:d",
+            "name":"id","returns":"number",
+            "options":{"kind":"table","entries":{"s:inverse":{"value":true}}}})];
+        for (name, database, table) in [("A", "main.data", "rows"), ("B", "main", "data.rows")] {
+            let mut writer = table_with_key(name, json!([
+                {"name":"ID","value":{"reference":"@typeql:id"}}
+            ]), json!({"n:1":{"value":"ID"}}));
+            let entries = &mut writer[1]["table"]["storage"]["entries"];
+            entries["s:database"]["value"] = json!(database);
+            entries["s:table"]["value"] = json!(table);
+            if name == "A" && reject {
+                entries["s:changes"] = json!({"kind":"table","entries":{
+                    "s:input":{"kind":"table","entries":{"s:database":{"value":"raw"},"s:table":{"value":"operations"}}},
+                    "s:mutable":{"kind":"table","entries":{"s:ID":{"value":true}}}
+                }});
+            } else {
+                entries["s:refresh"] = json!({"kind":"table","entries":{"s:mode":{"value":"full"}}});
+            }
+            records.extend(writer);
+        }
+        append_fixture(&engine, row_fixture(records))?;
+        engine.saved_names_finish()?;
+        let errors = engine.declaration_diagnostics(Some("/model.lua"))?;
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains(message), "{errors:?}");
+        engine.command(crate::Transaction::Commit)?;
+        let tables = engine.with(|| crate::context::current().store.published_bindings(BindingKind::Table))?;
+        assert_eq!(tables.len(), 1);
+        let Contract::Representation(table) = &tables[0].1.contract else { panic!("table expected") };
+        assert_eq!(table.name, holder);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_retired_from_declaration_is_not_a_wire_alias() {
     let error = serde_json::from_value::<crate::lua_boundary::SdkConstruction>(json!({
         "name":"binding_from", "ref":"@typeql:old", "target":"@typeql:d",

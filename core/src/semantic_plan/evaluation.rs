@@ -178,6 +178,7 @@ impl Evaluator {
             PreparedProjection(path) => self.prepare_projection(formula, path, &mut fetch),
             PreparedFields(_) => self.prepared_fields(formula, &mut fetch),
             ImplementationRead(_)
+            | ImplementationWriter(_)
             | ImplementationRepresentation { .. }
             | ImplementationColumn(_)
             | ImplementationSlot(_)

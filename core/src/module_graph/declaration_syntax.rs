@@ -1,6 +1,7 @@
 //! Validate Lua packet contents before lowering logical or physical declarations.
 use super::*;
 use crate::lua_boundary::{DimensionInput, LuaArgument, TableBinding};
+use crate::refresh::{Address, Changes, Fill, Mutation, Refresh, RefreshMode, TransitionGraph};
 use crate::storage::cell_operation::{Datum, TableKey};
 
 pub(super) fn record_field<'a>(key: &'a TableKey, constructor: &str) -> Result<&'a str> {
@@ -52,13 +53,21 @@ pub(super) fn storage_tables(argument: &LuaArgument) -> Result<Vec<Option<Dimens
 /// Read only the SDK duration constructor. The evaluated temporal value is
 /// floating point, so use the original count to preserve large integers.
 pub(super) fn max_lag(graph: &Graph, entries: &Entries) -> Result<Option<u64>> {
+    duration(graph, entries, "max_lag")
+}
+
+fn duration(graph: &Graph, entries: &Entries, field: &str) -> Result<Option<u64>> {
     use crate::semantic_plan::values::StaticType;
     use crate::storage::CellInput;
 
-    let Some(argument) = option(entries, "max_lag") else {
+    let Some(argument) = option(entries, field) else {
         return Ok(None);
     };
-    let message = "max_lag expects a non-negative integer duration in minutes or hours";
+    let message = if field == "every" {
+        "refresh.every expects a positive integer duration in minutes or hours"
+    } else {
+        "max_lag expects a non-negative integer duration in minutes or hours"
+    };
     let cell = graph.syntax_cell(argument.reference().ok_or(message)?.clone())?;
     let store = &crate::context::current().store;
     let lifted = store.formula(&cell)?.ok_or(message)?;
@@ -89,13 +98,106 @@ pub(super) fn max_lag(graph: &Graph, entries: &Entries) -> Result<Option<u64>> {
     } else {
         return Err(message.into());
     };
-    let count = if value.as_f64() == Some(0.) {
+    let count = if field == "max_lag" && value.as_f64() == Some(0.) {
         0
     } else {
         value.positive_integer().ok_or(message)?
     };
-    let seconds = count.checked_mul(step).ok_or("max_lag overflows seconds")?;
+    let seconds = count
+        .checked_mul(step)
+        .ok_or_else(|| format!("{field} overflows seconds"))?;
     Ok(Some(seconds))
+}
+
+fn mutation(column: &str, value: &LuaArgument) -> Result<Mutation> {
+    let path = format!("changes.mutable.{column}");
+    if matches!(
+        value.scalar().map(|s| &s.value),
+        Some(crate::lua_boundary::LuaDatum::Boolean(true))
+    ) {
+        return Ok(Mutation::Any);
+    }
+    let entries = options(value, &format!("{path} expects true or a transition graph"))?;
+    let mut graph = TransitionGraph::new();
+    for (state, edges) in entries {
+        let TableKey::Name(state) = state else {
+            return Err(format!("{path} requires string states").into());
+        };
+        let message = format!("{path}.{state} expects a dense list of destination strings");
+        let mut targets = BTreeSet::new();
+        for target in dense_list(options(edges, &message)?, &message)? {
+            let target = target.string().ok_or(message.as_str())?;
+            if !entries.contains_key(&TableKey::Name(target.into())) {
+                return Err(format!("{path}.{state} names undeclared state {target}").into());
+            }
+            if !targets.insert(target.to_owned()) {
+                return Err(format!("{path}.{state} repeats destination {target}").into());
+            }
+        }
+        // A self-loop is implicit, but an explicitly repeated edge is an error.
+        targets.remove(state);
+        graph.insert(state.clone(), targets);
+    }
+    Ok(Mutation::Graph(graph))
+}
+
+fn table_fill(graph: &Graph, storage: &Entries) -> Result<Fill> {
+    match (option(storage, "changes"), option(storage, "refresh")) {
+        (None, None) => Ok(Fill::Unmanaged),
+        (Some(_), Some(_)) => {
+            Err("materialized_as changes and refresh are mutually exclusive".into())
+        }
+        (Some(changes), None) => {
+            let changes = options(changes, "changes expects a table")?;
+            option_names(changes, &["input", "allow_delete", "mutable"], "changes")?;
+            let input = option(changes, "input")
+                .and_then(LuaArgument::entries)
+                .ok_or("changes.input requires a table address")?;
+            option_names(input, &["database", "table"], "changes.input")?;
+            let field = |key| {
+                option(input, key)
+                    .and_then(LuaArgument::string)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("changes.input.{key} requires a nonempty string"))
+            };
+            let input = Address {
+                database: field("database")?,
+                table: field("table")?,
+            };
+            let allow_delete =
+                match option(changes, "allow_delete").map(|v| v.scalar().map(|s| &s.value)) {
+                    None => false,
+                    Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
+                    _ => return Err("changes.allow_delete expects a boolean".into()),
+                };
+            let mut mutable = BTreeMap::new();
+            if let Some(fields) = option(changes, "mutable") {
+                for (column, value) in options(fields, "changes.mutable expects a table")? {
+                    let name = record_field(column, "changes.mutable")?;
+                    mutable.insert(name.to_owned(), mutation(name, value)?);
+                }
+            }
+            Ok(Fill::Changes(Changes {
+                input,
+                allow_delete,
+                mutable,
+            }))
+        }
+        (None, Some(refresh)) => {
+            let refresh = options(refresh, "refresh expects a table")?;
+            option_names(refresh, &["mode", "every"], "refresh")?;
+            let mode = match option(refresh, "mode").and_then(LuaArgument::string) {
+                Some("full") => RefreshMode::Full,
+                Some("incremental") => RefreshMode::Incremental,
+                _ => return Err("refresh.mode must be full or incremental".into()),
+            };
+            Ok(Fill::Refresh(Refresh {
+                mode,
+                every: duration(graph, refresh, "every")?,
+            }))
+        }
+    }
 }
 
 pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<TableBinding> {
@@ -103,7 +205,9 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
     let storage = options(storage, message)?;
     option_names(
         storage,
-        &["database", "table", "key", "optional", "max_lag"],
+        &[
+            "database", "table", "key", "optional", "max_lag", "changes", "refresh",
+        ],
         "materialized_as",
     )?;
     let string = |name| {
@@ -139,17 +243,19 @@ pub(super) fn table_binding(graph: &Graph, storage: &LuaArgument) -> Result<Tabl
         })
         .transpose()?;
     // A table of the whole set whose row a fact may lack (semantics §5.3).
-    let optional = match option(storage, "optional").map(|value| value.scalar().map(|value| &value.value)) {
-        None => false,
-        Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
-        Some(_) => return Err("materialized_as optional expects a boolean".into()),
-    };
+    let optional =
+        match option(storage, "optional").map(|value| value.scalar().map(|value| &value.value)) {
+            None => false,
+            Some(Some(crate::lua_boundary::LuaDatum::Boolean(value))) => *value,
+            Some(_) => return Err("materialized_as optional expects a boolean".into()),
+        };
     Ok(TableBinding {
         database: string("database")?,
         table: string("table")?,
         key,
         optional,
         max_lag: max_lag(graph, storage)?,
+        fill: table_fill(graph, storage)?,
     })
 }
 
