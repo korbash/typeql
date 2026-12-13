@@ -12,6 +12,7 @@ use crate::{
         values::{self, StaticType, Value},
         Type,
     },
+    sql::refresh_integrity,
     storage::{
         bindings::{self, row_key, BindingKind, Contract, Representation},
         CellId, Store,
@@ -20,7 +21,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{
-    Address, Definition, Mode, ReadEquation, RefreshSemantics, SingleRow, Slot,
+    Address, Definition, Job, Mode, ReadEquation, RefreshSemantics, SingleRow, Slot,
 };
 
 pub(super) struct Table {
@@ -133,6 +134,50 @@ impl Tables {
             .filter(|table| matches!(table.representation.fill, Fill::Refresh(_)))
     }
 
+    pub(super) fn source_integrity(
+        &self,
+        store: &Store,
+        source: &Table,
+        dialect: &str,
+    ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
+        refresh_integrity::source_integrity(
+            store,
+            &source.representation,
+            dialect,
+            |name, demand| {
+                let alias = self.target(name)?;
+                let mut owners = self.publications().filter(|t| {
+                    !t.representation.fill.unmanaged()
+                        && refresh_integrity::same_address(&t.address, &alias.address, dialect)
+                });
+                let Some(writer) = owners.next() else {
+                    return Ok(alias.address.clone());
+                };
+                if owners.next().is_some()
+                    || !matches!(writer.representation.fill, Fill::Changes(_))
+                {
+                    return Err(CoreError::UnavailableReference(format!(
+                        "refresh: {name} has no unique current source for integrity checks"
+                    )));
+                }
+                alias.checked_read_columns(store, writer, demand, dialect)?;
+                Ok(writer.address.clone())
+            },
+        )
+    }
+
+    pub(super) fn source_definition(
+        &self,
+        store: &Store,
+        table: &Table,
+        dialect: &str,
+    ) -> Result<Definition> {
+        let mut definition = table.resolve_for(store, dialect)?.definition;
+        let (_, _, catalogs) = self.source_integrity(store, table, dialect)?;
+        definition.catalogs = Self::catalogs(store, &catalogs)?;
+        Ok(definition)
+    }
+
     /// One physical scan can combine several publications. A change to a
     /// read-only alias is significant even if the writer never changed.
     pub fn read_equations(
@@ -216,14 +261,6 @@ impl Table {
             definition.refresh_semantics = Some(RefreshSemantics::V2);
         }
         Ok(target)
-    }
-
-    pub(super) fn source_definition(&self, store: &Store, dialect: &str) -> Result<Definition> {
-        let mut definition = self.resolve_for(store, dialect)?.definition;
-        let (_, _, catalogs) =
-            crate::sql::refresh_integrity::source_integrity(store, &self.representation, dialect)?;
-        definition.catalogs = Tables::catalogs(store, &catalogs)?;
-        Ok(definition)
     }
 
     /// Only writer slots can be read through an ordinary alias. Technical

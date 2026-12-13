@@ -206,6 +206,7 @@ pub(crate) fn sources(
     })
 }
 
+#[derive(Default)]
 pub(crate) struct SourceDemand {
     /// The chosen computation depends on SQLite's input order through
     /// numeric representatives or a reduction without a proven order.
@@ -227,31 +228,40 @@ pub(crate) fn source_columns(
     relation::with_interning(|| {
         let independent = Independent::new(reads)?;
         let plan = compile(store, temporary, root, columns, reads, &independent)?;
-        let mut used = BTreeMap::new();
+        let mut demand = SourceDemand::from_query(&plan.ctes, &plan.query);
+        for name in plan.scans {
+            demand.scans.entry(name).or_insert(None);
+        }
+        demand.catalogs = plan.catalogs;
+        Ok(demand)
+    })
+}
+
+impl SourceDemand {
+    /// Inspect the unredirected reads while physical aliases and the CTE
+    /// dependency order are still available to both refresh and FK plans.
+    pub(in crate::sql) fn from_query(ctes: &[(String, Query)], query: &Query) -> Self {
+        let mut demand = Self::default();
         let mut stages = BTreeMap::new();
-        let mut numeric_choices = BTreeSet::new();
-        for (stage, body) in plan
-            .ctes
+        for (stage, body) in ctes
             .iter()
             .map(|(name, query)| (Some(name.as_str()), query))
-            .chain([(None, &plan.query)])
+            .chain([(None, query)])
         {
             body.visit_selects(&mut |select| {
-                inspect_select(select, &mut used, &stages, &mut numeric_choices);
+                inspect_select(
+                    select,
+                    &mut demand.scans,
+                    &stages,
+                    &mut demand.numeric_choices,
+                );
             });
-            if let Some(name) = stage.filter(|_| !numeric_choices.is_empty()) {
-                stages.insert(name, std::mem::take(&mut numeric_choices));
+            if let Some(name) = stage.filter(|_| !demand.numeric_choices.is_empty()) {
+                stages.insert(name, std::mem::take(&mut demand.numeric_choices));
             }
         }
-        for name in plan.scans {
-            used.entry(name).or_insert(None);
-        }
-        Ok(SourceDemand {
-            numeric_choices,
-            scans: used,
-            catalogs: plan.catalogs,
-        })
-    })
+        demand
+    }
 }
 
 /// Follow the actual projection in CTE dependency order. A stored numeric

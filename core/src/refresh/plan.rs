@@ -204,11 +204,9 @@ impl Planner<'_> {
             self.validate_windows(&inputs.reads)?;
             return Ok(inputs);
         };
-        let (reads, mut integrity, catalogs) = refresh_integrity::source_integrity(
-            self.store,
-            &self.table.representation,
-            &plan.request.dialect,
-        )?;
+        let (reads, mut integrity, catalogs) =
+            self.tables
+                .source_integrity(self.store, self.table, &plan.request.dialect)?;
         if let Some(rule) = plan.definition.single_row {
             integrity.push(refresh_integrity::single_row(rule, &plan.request.dialect)?);
         }
@@ -219,7 +217,9 @@ impl Planner<'_> {
             if matches!(table.representation.fill, Fill::Unmanaged) {
                 checks.push((read, table.check_slots(self.store)?));
             } else {
-                let definition = table.source_definition(self.store, &plan.request.dialect)?;
+                let definition =
+                    self.tables
+                        .source_definition(self.store, table, &plan.request.dialect)?;
                 checks.push((read, definition.slots.clone()));
                 check_definitions.push(definition);
             }

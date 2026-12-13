@@ -72,7 +72,7 @@ impl Tables {
         }
         let table = self.writer(&scan)?;
         let expected = match table.representation.fill {
-            Fill::Changes(_) => table.source_definition(store, dialect)?,
+            Fill::Changes(_) => self.source_definition(store, table, dialect)?,
             Fill::Refresh(_) => {
                 let mut expected = table.resolve(store)?.definition;
                 expected.catalogs = Tables::catalogs(store, applied.definition.catalogs.keys())?;

@@ -2,6 +2,7 @@
 //! transaction. Unlike incremental data tests, they require no prior witness:
 //! every staged key and every referencing row is in scope (§2 and §9).
 use super::data_tests::{crosschecks, integrity};
+use super::planner::refresh_reads::SourceDemand;
 use super::relation::{self, Call, Clause, Dialect, From, Query, RelationRef, Select};
 use super::{PhysicalType as P, Result, Sql};
 use crate::data_tests::{untrusted_type, ReadAs, TestRelation};
@@ -28,6 +29,13 @@ fn address(rep: &Representation) -> Result<Address> {
 
 fn physical(addr: &Address) -> String {
     format!("{}.{}", addr.database, addr.table)
+}
+
+pub(crate) fn same_address(a: &Address, b: &Address, dialect: &str) -> bool {
+    a == b
+        || (dialect == "sqlite"
+            && a.database.eq_ignore_ascii_case(&b.database)
+            && a.table.eq_ignore_ascii_case(&b.table))
 }
 
 fn stage(sql: Dialect) -> RelationRef {
@@ -132,6 +140,27 @@ impl Table<'_> {
     fn managed(&self) -> bool {
         matches!(self.rows.representation.fill, Fill::Changes(_))
     }
+
+    /// Validate a witness before redirecting self references or dropping
+    /// the binding name. The SQL and discovery must use the same owner.
+    fn pin(
+        &self,
+        ctes: &mut crosschecks::Ctes,
+        query: &mut Query,
+        resolve_alias: impl Fn(&str, Option<&BTreeSet<String>>) -> Result<Address>,
+    ) -> Result<Option<Address>> {
+        let Some(alias) = self.address.as_ref().filter(|_| !self.managed()) else {
+            return Ok(self.address.clone());
+        };
+        let scan = physical(alias);
+        let demand = SourceDemand::from_query(ctes, query);
+        let columns = demand.scans.get(&scan).and_then(Option::as_ref);
+        let owner = resolve_alias(&self.rows.representation.name, columns)?;
+        if &owner != alias {
+            redirect(ctes, query, &scan, RelationRef::Table(physical(&owner)))?;
+        }
+        Ok(Some(owner))
+    }
 }
 
 /// Each distinct selected receiver is checked independently (buyer and
@@ -202,12 +231,9 @@ fn reference(
     actual: &Table<'_>,
     target: &Table<'_>,
     probes: &[Reference<'_>],
-    source: &Address,
-    sql: Dialect,
-    id: &str,
-) -> Result<Job> {
+) -> Result<(crosschecks::Ctes, Query)> {
     let mut ctes = Vec::new();
-    let mut violations = if let [probe] = probes {
+    let violations = if let [probe] = probes {
         let (values, _) = crosschecks::read(
             store,
             &mut ctes,
@@ -232,14 +258,14 @@ fn reference(
             .collect::<Vec<_>>();
         crosschecks::consistency::violations(store, &mut ctes, &actual.rows, &keys)?
     };
-    redirect(&mut ctes, &mut violations, &physical(source), stage(sql))?;
-    check(id.into(), &ctes, violations, sql)
+    Ok((ctes, violations))
 }
 
 pub(crate) fn source_integrity(
     store: &Store,
     source: &Representation,
     dialect_name: &str,
+    resolve_alias: impl Fn(&str, Option<&BTreeSet<String>>) -> Result<Address>,
 ) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
     let sql = Dialect::try_from(dialect_name)?;
     let address_of_source = address(source)?;
@@ -302,7 +328,13 @@ pub(crate) fn source_integrity(
                 for (domain, probes) in groups(store, actual, inbound.then_some(staged.domain))? {
                     let mut candidates = tables
                         .iter()
-                        .filter(|t| t.domain == domain && (!inbound || t.address == staged.address))
+                        .filter(|t| {
+                            t.domain == domain
+                                && (!inbound
+                                    || t.address.as_ref().is_some_and(|a| {
+                                        same_address(a, &address_of_source, dialect_name)
+                                    }))
+                        })
                         .collect::<Vec<_>>();
                     candidates.sort_by_key(|t| {
                         (
@@ -320,25 +352,28 @@ pub(crate) fn source_integrity(
                     );
                     let mut failure = None;
                     let mut selected = None;
+                    let witness = |target: &Table<'_>| -> Result<_> {
+                        let (mut ctes, mut query) = reference(store, actual, target, &probes)?;
+                        let pin = target.pin(&mut ctes, &mut query, &resolve_alias)?;
+                        redirect(
+                            &mut ctes,
+                            &mut query,
+                            &physical(&address_of_source),
+                            stage(sql),
+                        )?;
+                        Ok((pin, check(id.clone(), &ctes, query, sql)?))
+                    };
                     for target in candidates {
-                        match reference(
-                            store,
-                            actual,
-                            target,
-                            &probes,
-                            &address_of_source,
-                            sql,
-                            &id,
-                        ) {
-                            Ok(job) => {
-                                selected = Some((target, job));
+                        match witness(target) {
+                            Ok((pin, job)) => {
+                                selected = Some((target, pin, job));
                                 break;
                             }
                             Err(error) if error.invalidates_data_test() => return Err(error),
                             Err(error) => failure = Some(error),
                         }
                     }
-                    let (target, job) = selected.ok_or_else(|| {
+                    let (target, pin, job) = selected.ok_or_else(|| {
                         CoreError::UnavailableReference(format!(
                             "{}.{}: no_evidence: {}",
                             actual.rows.representation.name,
@@ -349,16 +384,14 @@ pub(crate) fn source_integrity(
                             )
                         ))
                     })?;
-                    for table in [actual, target] {
-                        match &table.address {
-                            Some(addr) if addr != &address_of_source => {
-                                reads.insert(addr.clone());
-                            }
-                            None => {
-                                catalogs.insert(table.rows.binding.to_owned());
-                            }
-                            _ => {}
+                    if inbound {
+                        reads.insert(actual_address.clone());
+                    } else if let Some(addr) = pin {
+                        if addr != address_of_source {
+                            reads.insert(addr);
                         }
+                    } else {
+                        catalogs.insert(target.rows.binding.to_owned());
                     }
                     jobs.push(job);
                 }

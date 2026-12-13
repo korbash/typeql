@@ -1,4 +1,4 @@
-use super::{example, initial};
+use super::{example, initial, Case, Deal};
 use typeql_protocol::refresh::Action;
 
 fn changed_rules() -> String {
@@ -49,4 +49,86 @@ fn switching_rules_still_validates_the_sources_own_state() {
     assert!(error.contains("STATUS"), "{error}");
     c.revise(&changed_rules());
     assert_eq!(c.run("DEALS", &[]).receipt.publication.version, 2);
+}
+
+#[test]
+fn integrity_witness_uses_only_projected_source_columns_and_can_retry_an_alias() {
+    let model = example::model();
+    let (users, deals) = model.split_once("shop.Deal =").unwrap();
+    let c = Case::new(users);
+    c.users(7..=7);
+    let deals = deals
+        .split_once("local Paid =")
+        .unwrap()
+        .0
+        .replace("Deal.buyer.id", "Deal.buyer.code");
+    let source = |witness: &str| {
+        format!(
+            r#"{users}
+User:declare("code",tq.Integer,{{inverse=true}})
+User:declare("unused",tq.String)
+{witness}
+shop.Deal ={deals}"#
+        )
+    };
+    let bad = r#"
+local alias=User:materialized_as{database="dwh",table="USERS"}
+alias.ID=User.id
+alias.CODE=User.code
+dwh.BAD=alias
+"#;
+    c.revise(&source(bad));
+    let plan = c.preview("DEALS");
+    assert_eq!(plan.action, Action::Unavailable);
+    assert!(
+        plan.diagnostics.iter().any(|d| d.contains("CODE")),
+        "{:?}",
+        plan.diagnostics
+    );
+
+    // Alternate names use the writer's actual SQLite pin. UNUSED is
+    // absent from the source, but this witness never projects it.
+    let good = r#"
+local alias=User:materialized_as{database="DWH",table="users"}
+alias.ID=User.code
+alias.UNUSED=User.unused
+dwh.GOOD=alias
+"#;
+    c.revise(&source(good).replace(
+        "User:declare(\"code\",tq.Integer",
+        "User:declare(\"code\",tq.String",
+    ));
+    assert_eq!(c.preview("DEALS").action, Action::Unavailable);
+
+    c.revise(&source(&format!("{bad}{good}")));
+    c.ingest(1, "snapshot", false, &[Deal(17, 7, Some(12), "paid")]);
+    let plan = c.preview("DEALS");
+    assert_eq!(plan.action, Action::Verify);
+    assert_eq!(plan.check_definitions[0].target, "dwh.USERS");
+    c.run("USERS", &[]);
+}
+
+#[test]
+fn ordinary_alias_cannot_use_a_derived_copy_as_an_integrity_witness() {
+    let model = example::model();
+    let (users, deals) = model.split_once("shop.Deal =").unwrap();
+    let c = Case::new(users);
+    c.users(7..=7);
+    let deals = deals
+        .split_once("local Paid =")
+        .unwrap()
+        .0
+        .replace("Deal.buyer.id", "Deal.buyer.code");
+    c.revise(&format!(
+        r#"{users}
+User:declare("code",tq.Integer,{{inverse=true}})
+local copy=User:materialized_as{{database="dwh",table="COPY",refresh={{mode="full"}}}}
+copy.ID=User.id
+dwh.COPY=copy
+local alias=User:materialized_as{{database="DWH",table="copy"}}
+alias.ID=User.code
+dwh.ALIAS=alias
+shop.Deal ={deals}"#
+    ));
+    assert_eq!(c.preview("DEALS").action, Action::Unavailable);
 }
