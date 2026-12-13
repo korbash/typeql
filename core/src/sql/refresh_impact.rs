@@ -333,9 +333,28 @@ pub(super) fn plan(
     backfill: &BTreeSet<String>,
     ctes: &mut Ctes,
 ) -> Result<Impact> {
-    if old.target != new.target || old.pins.keys().ne(new.pins.keys()) {
+    if old.target != new.target
+        || old
+            .pins
+            .keys()
+            .any(|address| !new.pins.contains_key(address))
+        || old.pins.is_empty() && !new.pins.is_empty()
+    {
         return Err("incremental refresh needs matching old and new input pins".into());
     }
+    // The writer can backfill a slot from an input available only at the
+    // new cut. Impact must use the same set of implementations at each
+    // boundary, including every intermediate projection of an aggregate.
+    let mut comparable;
+    let new = if old.pins.len() != new.pins.len() {
+        comparable = new.clone();
+        comparable
+            .pins
+            .retain(|scan, _| old.pins.contains_key(scan));
+        &comparable
+    } else {
+        new
+    };
     if key.is_empty() {
         return Err("an unkeyed singleton needs one complete calculation".into());
     }

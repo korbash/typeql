@@ -20,11 +20,16 @@ pub(crate) fn identity(rep: &Representation) -> Result<String> {
 #[derive(Clone, Debug)]
 pub(crate) enum ReadConstraint {
     Pinned(String),
+    /// Only the pinned binding's own finite rows. No SQL scan is permitted.
+    Catalog,
     Excluding(String),
 }
 
 impl ReadConstraint {
     pub(crate) fn pinned(rep: &Representation) -> Result<Self> {
+        if matches!(rep.storage, super::Storage::Finite { .. }) {
+            return Ok(Self::Catalog);
+        }
         identity(rep).map(Self::Pinned)
     }
 
@@ -41,6 +46,7 @@ impl ReadConstraint {
     pub(crate) fn allows_scan(&self, name: &str) -> bool {
         match self {
             Self::Pinned(expected) => expected == name,
+            Self::Catalog => false,
             // A consumer may resolve case variants to the same object. Be
             // conservative here even though SQL quotes every component.
             Self::Excluding(denied) => !denied.eq_ignore_ascii_case(name),

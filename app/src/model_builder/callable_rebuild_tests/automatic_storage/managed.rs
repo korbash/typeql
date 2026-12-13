@@ -105,16 +105,15 @@ fn rejected_table(p: &mut Project, options: &str, body: &str, expected: &str) {
     rejected_table_with_diagnostics(p, options, body, &[expected]);
 }
 
-fn rejected_table_with_diagnostics(
-    p: &mut Project,
-    options: &str,
-    body: &str,
-    expected: &[&str],
-) {
+fn rejected_table_with_diagnostics(p: &mut Project, options: &str, body: &str, expected: &[&str]) {
     p.write("storage.lua", Some(&table(options, body)));
     let model = build(p);
     let diagnostics = model.checked_diagnostics(None).unwrap();
-    assert_eq!(diagnostics.len(), expected.len(), "{options}, {body}: {diagnostics:?}");
+    assert_eq!(
+        diagnostics.len(),
+        expected.len(),
+        "{options}, {body}: {diagnostics:?}"
+    );
     for (diagnostic, expected) in diagnostics.iter().zip(expected) {
         let message = diagnostic.to_string();
         assert!(

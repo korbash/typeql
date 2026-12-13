@@ -2,6 +2,8 @@
 //! See docs/materialization-refresh-benchmarks.md.
 #[path = "support/refresh.rs"]
 mod refresh;
+#[path = "support/refresh_replay.rs"]
+mod replay;
 
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -208,9 +210,7 @@ fn summary(db: &Connection, table: &str, before: (i64, i64), output: &Value) -> 
     }))
 }
 
-// On this workload every changed amount increases the group's total. Verify
-// that the incremental plan selects precisely those groups before measuring
-// their full membership. Timed work excludes these independent checks.
+// Verify the published result and the independent replay outside the timed run.
 fn verify(db: &Connection, case: Case, full: bool, result: &mut Value) -> Result<()> {
     let mismatches: i64 = db.query_row(
         "WITH expected AS (
@@ -237,12 +237,6 @@ fn verify(db: &Connection, case: Case, full: bool, result: &mut Value) -> Result
         assert_eq!(result["candidates"]["domain"], 0);
         number(&result["candidates"], "TOTAL")?
     };
-    let members: i64 = db.query_row(
-        "SELECT COUNT(*) FROM DEALS WHERE STATUS='paid' AND
-         (? OR BUYER_ID IN (SELECT new_BUYER_ID FROM BUYER_TOTALS_CHANGES WHERE version=?))",
-        params![full, number(result, "version")?],
-        |r| r.get(0),
-    )?;
     let expected = if full || case == Case::Mass {
         DEALS
     } else if case == Case::Skew {
@@ -250,9 +244,16 @@ fn verify(db: &Connection, case: Case, full: bool, result: &mut Value) -> Result
     } else {
         changed * (DEALS / GROUPS)
     };
-    assert_eq!(members, expected);
+    assert_eq!(
+        result["group_members"], expected,
+        "SUM steps for {case:?} full={full}"
+    );
+    assert_eq!(
+        result["count_steps"],
+        if full { DEALS } else { 0 },
+        "COUNT steps for {case:?} full={full}"
+    );
     result["groups_compared"] = json!(groups);
-    result["group_members"] = json!(members);
     Ok(())
 }
 
@@ -287,6 +288,7 @@ fn measure(project: &Project, case: Case, run: usize) -> Result<()> {
         let output = project.apply(&raw, &managed, "dwh.BUYER_TOTALS", full)?;
         let db = Connection::open(managed)?;
         let mut target = summary(&db, "BUYER_TOTALS", before.1, &output)?;
+        replay::observe(&raw, &base, &output["plan"], &mut target)?;
         verify(&db, case, full, &mut target)?;
         println!(
             "{}",

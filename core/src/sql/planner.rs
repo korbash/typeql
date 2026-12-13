@@ -16,7 +16,7 @@ mod apply;
 mod calls;
 mod conditions;
 mod context;
-use context::{Attempt,Request};
+use context::{Attempt, Request};
 mod data_tests;
 pub(super) use data_tests::{compile_test, Untrusted, Wrap};
 mod display;
@@ -31,25 +31,28 @@ mod search;
 pub(crate) use recoveries::QueryRecoveries;
 mod reuse;
 pub(crate) use reuse::Plans;
+mod layout;
+mod materializations;
 mod rows;
 mod scope;
 mod stages;
 mod stored;
-mod layout;
-mod materializations;
 mod values;
 
 use super::relation::{From, Query, Select};
 use super::{scalar::PhysicalType, CompiledQuery, ResultColumn, ResultColumnType, Sql};
 use crate::dimension_display::DisplayFormulas;
 use crate::interrupt::Phase;
+use crate::lua_boundary::DeclarationLocation;
 use crate::semantic_plan::values::Completed;
 use crate::storage::{CellFormula, CellId, CellOverlay, LocalCells, ReadCells, Store};
-use crate::lua_boundary::DeclarationLocation;
-use scope::{RowChange, CteRows, LookupTarget, PopulationRows, ProductRole, RowInput, Rows, RowsId, Scope, StageKey, TranslationKey};
+use layout::Value;
+use scope::{
+    CteRows, LookupTarget, PopulationRows, ProductRole, RowChange, RowInput, Rows, RowsId, Scope,
+    StageKey, TranslationKey,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use layout::Value;
 
 pub(crate) struct DisplayedPopulation {
     pub name: String,
@@ -120,14 +123,23 @@ impl Failure {
                 })
             }
             Self::Undisplayable => crate::CoreError::from(display::DISPLAY_TYPE_ERROR),
-            Self::Uncovered(stage) => crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
-                message: format!("SQL planner defect: an uncovered read of the restricted stage {}", stage.population()),
-                location: None,
-            }),
-            Self::LateMeasure(cell) => crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
-                message: format!("SQL planner defect: missing measure {cell} after rebuilding its group"),
-                location: None,
-            }),
+            Self::Uncovered(stage) => {
+                crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
+                    message: format!(
+                        "SQL planner defect: an uncovered read of the restricted stage {}",
+                        stage.population()
+                    ),
+                    location: None,
+                })
+            }
+            Self::LateMeasure(cell) => {
+                crate::CoreError::Read(crate::ReadFailure::SqlPlannerDefect {
+                    message: format!(
+                        "SQL planner defect: missing measure {cell} after rebuilding its group"
+                    ),
+                    location: None,
+                })
+            }
             Self::NoStorage { message, .. } => message.into(),
             Self::Error(error) => error,
         }
@@ -147,7 +159,13 @@ pub(crate) fn compile(
     temporary: LocalCells,
 ) -> std::result::Result<CompiledQuery, crate::CoreError> {
     let _planning = Phase::Planning.enter();
-    let view = View { root, columns, places, population_place, diagnostic_path };
+    let view = View {
+        root,
+        columns,
+        places,
+        population_place,
+        diagnostic_path,
+    };
     reuse::compile(store, &view, formulas, temporary).map_err(Failure::into_error)
 }
 
@@ -174,7 +192,14 @@ fn compile_view(
     }
     let request = Request::new(store, started, search::MAX_BUDGET_MS, mode);
     QueryRecoveries::plan(request, |attempt, mode| {
-        compile_attempt(attempt, view, &formulas, display_error.clone(), temporary, mode)
+        compile_attempt(
+            attempt,
+            view,
+            &formulas,
+            display_error.clone(),
+            temporary,
+            mode,
+        )
     })
 }
 
@@ -186,10 +211,25 @@ fn compile_attempt(
     projection: &LocalCells,
     mode: materializations::Mode,
 ) -> Result<reuse::Plan> {
-    with_decisions(attempt, view.root, view.columns, formulas, projection, mode,
+    with_decisions(
+        attempt,
+        view.root,
+        view.columns,
+        formulas,
+        projection,
+        mode,
         |temporary, reader_conditions, decisions| {
-            plan(attempt, temporary, formulas, reader_conditions, decisions, view, display_error.clone())
-        })
+            plan(
+                attempt,
+                temporary,
+                formulas,
+                reader_conditions,
+                decisions,
+                view,
+                display_error.clone(),
+            )
+        },
+    )
 }
 
 /// A formula projection and a display share reader discovery, storage
@@ -201,8 +241,11 @@ fn with_decisions<T>(
     formulas: &DisplayFormulas,
     projection: &LocalCells,
     mode: materializations::Mode,
-    mut build: impl FnMut(&LocalCells, &HashMap<scope::StageInput, conditions::Restricted>,
-        &materializations::Decisions) -> Result<T>,
+    mut build: impl FnMut(
+        &LocalCells,
+        &HashMap<scope::StageInput, conditions::Restricted>,
+        &materializations::Decisions,
+    ) -> Result<T>,
 ) -> Result<T> {
     // A read that the restriction of its stage does not cover is never
     // served: the query is planned again with that stage whole. Each retry
@@ -218,7 +261,14 @@ fn with_decisions<T>(
         // An unsupported optional proof can fall back to the full input. Keep
         // resource, cancellation and engine failures visible to the request.
         let (reader_conditions, demand) = match conditions::collect(
-            attempt, temporary, &mut evaluator, root, columns, formulas, whole, late,
+            attempt,
+            temporary,
+            &mut evaluator,
+            root,
+            columns,
+            formulas,
+            whole,
+            late,
         ) {
             Ok(collected) => collected,
             Err(crate::CoreError::Invalid(_) | crate::CoreError::Semantic(_)) => {
@@ -230,7 +280,8 @@ fn with_decisions<T>(
         };
         drop(demand_phase);
         let choice_phase = Phase::Choice.enter();
-        let decisions = materializations::decide_all(attempt, &demand, mode, attempt.request.deadline)?;
+        let decisions =
+            materializations::decide_all(attempt, &demand, mode, attempt.request.deadline)?;
         if mode.every {
             attempt.recoveries.borrow_mut().probe(&decisions);
         }
@@ -340,9 +391,23 @@ fn plan(
     display_error: Option<crate::CoreError>,
 ) -> Result<reuse::Plan> {
     let _phase = Phase::Translation.enter();
-    let View { root, columns, places, population_place, diagnostic_path } = *view;
-    let mut planner = planner(attempt, temporary, formulas, reader_conditions, decisions, diagnostic_path)?;
-    let translated = planner.display(root, columns, places, population_place, display_error)
+    let View {
+        root,
+        columns,
+        places,
+        population_place,
+        diagnostic_path,
+    } = *view;
+    let mut planner = planner(
+        attempt,
+        temporary,
+        formulas,
+        reader_conditions,
+        decisions,
+        diagnostic_path,
+    )?;
+    let translated = planner
+        .display(root, columns, places, population_place, display_error)
         .and_then(|(mut query, columns)| Ok((planner.finish(&mut query)?, query, columns)));
     // A missing demand can hide a viable branch even if translation fails.
     attempt.misses(planner.materialization_misses);
@@ -377,13 +442,17 @@ fn output_roles(planner: &mut Planner<'_>) -> super::relation::Roles {
     for (shape, id) in &planner.shapes {
         match shape {
             ValueShape::Roles(fields) => {
-                roles.fields.insert(*id, fields.iter().map(|field| field.as_str().into()).collect());
+                roles.fields.insert(
+                    *id,
+                    fields.iter().map(|field| field.as_str().into()).collect(),
+                );
             }
             ValueShape::Domain(FactDomain::Nominal(base)) => {
                 let name = match base {
                     BaseIdentity::Builtin(kind) => kind.name().into(),
-                    BaseIdentity::Declared(key) if entity_names[key.name.as_str()] > 1 =>
-                        format!("{}.{}", key.namespace, key.name).into(),
+                    BaseIdentity::Declared(key) if entity_names[key.name.as_str()] > 1 => {
+                        format!("{}.{}", key.namespace, key.name).into()
+                    }
                     BaseIdentity::Declared(key) => key.name.as_str().into(),
                 };
                 roles.entities.insert(*id, name);
@@ -413,7 +482,9 @@ pub(crate) fn compile_metrics(
         }
         let places = vec![None; columns.len()];
         let formulas = DisplayFormulas::prepare(store, root, &columns, None, &mut temporary);
-        compile(store, root, &columns, formulas, &places, None, None, temporary)
+        compile(
+            store, root, &columns, formulas, &places, None, None, temporary,
+        )
     })
 }
 
@@ -458,7 +529,8 @@ pub(super) struct Planner<'a> {
     /// key): the predicates of the filters over it.
     outer_conditions: Vec<(String, Vec<CellId>)>,
     /// The premises of rows of a population under outer filters, once each.
-    outer_facts: HashMap<(String, Vec<CellId>), Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
+    outer_facts:
+        HashMap<(String, Vec<CellId>), Arc<crate::semantic_plan::evaluation::FilterAssumptions>>,
     pending_images: HashMap<String, usize>,
     /// Key reads supplied by the row operator, indexed by the expression
     /// node and row origin that produced them.
@@ -535,14 +607,24 @@ impl Planner<'_> {
         // The assumption object is owned by interned rows for the lifetime
         // of the planner. Aliases and row stages retain the same object.
         let part_id = std::sync::Arc::as_ptr(part);
-        let missing = cells.iter().copied()
+        let missing = cells
+            .iter()
+            .copied()
             .filter(|cell| !self.assumed_types.contains_key(&(*cell, part_id)))
             .collect::<Vec<_>>();
-        let types = self.evaluator.types_assuming(&missing, &part.assumption(), &mut self.fetch)?;
-        self.assumed_types.extend(missing.into_iter().zip(types).map(|(cell, value)| {
-            ((cell, part_id), value)
-        }));
-        Ok(cells.iter().map(|cell| self.assumed_types[&(*cell, part_id)].clone()).collect())
+        let types = self
+            .evaluator
+            .types_assuming(&missing, &part.assumption(), &mut self.fetch)?;
+        self.assumed_types.extend(
+            missing
+                .into_iter()
+                .zip(types)
+                .map(|(cell, value)| ((cell, part_id), value)),
+        );
+        Ok(cells
+            .iter()
+            .map(|cell| self.assumed_types[&(*cell, part_id)].clone())
+            .collect())
     }
 
     fn fetch(&mut self) -> &mut dyn ReadCells {
@@ -574,7 +656,12 @@ impl Planner<'_> {
     }
 
     /// An owner may register a relation once by its row operation and input.
-    fn row_cte(&mut self, rows: CteRows, query: &Query, hint: &str) -> super::relation::RelationRef {
+    fn row_cte(
+        &mut self,
+        rows: CteRows,
+        query: &Query,
+        hint: &str,
+    ) -> super::relation::RelationRef {
         if let Some(name) = self.cte_rows.get(&rows) {
             return super::relation::RelationRef::Cte(name.clone());
         }
@@ -596,7 +683,13 @@ impl Planner<'_> {
         self.ctes.push((name, query));
     }
 
-    fn record_target(&mut self, key: LookupTarget, query: Query, mut rows: Rows, hint: &str) -> RowsId {
+    fn record_target(
+        &mut self,
+        key: LookupTarget,
+        query: Query,
+        mut rows: Rows,
+        hint: &str,
+    ) -> RowsId {
         let name = self.cte_name(hint);
         rows.lookup_filter |= matches!(key, LookupTarget::Filtered { .. });
         rows.relation = super::relation::RelationRef::Cte(name.clone());
@@ -635,15 +728,27 @@ impl Planner<'_> {
         let next = self.shapes.len();
         match shape {
             crate::formula::ValueShape::Roles(fields)
-                if fields.iter().enumerate().all(|(index, role)| role == &(index + 1).to_string()) =>
+                if fields
+                    .iter()
+                    .enumerate()
+                    .all(|(index, role)| role == &(index + 1).to_string()) =>
             {
-                super::relation::Shape::Product { roles: None, arity: fields.len() }
+                super::relation::Shape::Product {
+                    roles: None,
+                    arity: fields.len(),
+                }
             }
             crate::formula::ValueShape::Roles(fields) => {
                 let arity = fields.len();
-                let index = *self.shapes.entry(crate::formula::ValueShape::Roles(fields.clone())).or_insert(next);
+                let index = *self
+                    .shapes
+                    .entry(crate::formula::ValueShape::Roles(fields.clone()))
+                    .or_insert(next);
                 self.field_roles.entry(index).or_insert(fields);
-                super::relation::Shape::Product { roles: Some(index), arity }
+                super::relation::Shape::Product {
+                    roles: Some(index),
+                    arity,
+                }
             }
             shape => super::relation::Shape::Identity(*self.shapes.entry(shape).or_insert(next)),
         }
@@ -686,7 +791,10 @@ impl Planner<'_> {
                 if let Some(base) = expected.branch_start {
                     expected.branch_start = Some(self.derived[&(base, change)]);
                 }
-                assert!(expected == *self.rows(known), "derived row context mismatch");
+                assert!(
+                    expected == *self.rows(known),
+                    "derived row context mismatch"
+                );
             }
             return known;
         }
@@ -818,7 +926,9 @@ impl Planner<'_> {
                 .iter()
                 .zip(places.iter().chain(std::iter::repeat(&None)))
             {
-                let context = place.as_ref().and_then(|place| self.store.diagnostic_place(place));
+                let context = place
+                    .as_ref()
+                    .and_then(|place| self.store.diagnostic_place(place));
                 // A form the planner does not build names the column and
                 // where it is declared.
                 let shown = self
@@ -830,7 +940,9 @@ impl Planner<'_> {
                                 None => format!("{form} in display column {name}"),
                             };
                             match failure {
-                                Failure::Unsupported(..) => Failure::Unsupported(form, place.clone()),
+                                Failure::Unsupported(..) => {
+                                    Failure::Unsupported(form, place.clone())
+                                }
                                 _ => Failure::Defect(form, place.clone()),
                             }
                         }
@@ -840,9 +952,15 @@ impl Planner<'_> {
                             )),
                             None => display::type_error_of(name),
                         }),
-                        Failure::NoStorage { message, population, definition } => Failure::NoStorage {
+                        Failure::NoStorage {
+                            message,
+                            population,
+                            definition,
+                        } => Failure::NoStorage {
                             message: match &context {
-                                Some(place) => format!("{message} in display column {name} ({place})"),
+                                Some(place) => {
+                                    format!("{message} in display column {name} ({place})")
+                                }
                                 None => format!("{message} in display column {name}"),
                             },
                             population,
@@ -875,10 +993,13 @@ impl Planner<'_> {
                 .map(|value| value.physical())
                 .collect::<HashSet<_>>();
             let physical = match kinds.len() {
-                0 => parts.iter().filter_map(|(projection, _)| {
-                    let value = &projection[index];
-                    (!value.is_untyped_null()).then(|| value.physical())
-                }).reduce(PhysicalType::common)
+                0 => parts
+                    .iter()
+                    .filter_map(|(projection, _)| {
+                        let value = &projection[index];
+                        (!value.is_untyped_null()).then(|| value.physical())
+                    })
+                    .reduce(PhysicalType::common)
                     .filter(|kind| *kind != PhysicalType::Variant)
                     .unwrap_or(PhysicalType::Text),
                 1 => *kinds.iter().next().expect("one kind"),
@@ -916,8 +1037,10 @@ impl Planner<'_> {
                 .any(|(projection, _)| projection[index].nullable());
             carriers.push((physical, nullable));
         }
-        let mut result_columns = columns.iter().zip(&carriers).map(
-            |((name, _), &(physical, nullable))| ResultColumn {
+        let mut result_columns = columns
+            .iter()
+            .zip(&carriers)
+            .map(|((name, _), &(physical, nullable))| ResultColumn {
                 name: name.clone(),
                 kind: match physical {
                     PhysicalType::Bool => ResultColumnType::Bool,
@@ -931,8 +1054,8 @@ impl Planner<'_> {
                     PhysicalType::Variant => ResultColumnType::Variant,
                 },
                 nullable,
-            },
-        ).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
         if result_columns.is_empty() {
             result_columns.push(ResultColumn {
                 name: "__row".into(),
@@ -948,12 +1071,14 @@ impl Planner<'_> {
                 .zip(&carriers)
                 .zip(columns)
                 .map(|((value, (physical, _)), (name, _))| {
-                    let value =
-                        if several && layout::always_null(&value) && value.physical() != *physical {
-                            super::scalar::typed_null(*physical)
-                        } else {
-                            value
-                        };
+                    let value = if several
+                        && layout::always_null(&value)
+                        && value.physical() != *physical
+                    {
+                        super::scalar::typed_null(*physical)
+                    } else {
+                        value
+                    };
                     value.aliased(name)
                 })
                 .collect::<Vec<_>>();
@@ -963,9 +1088,11 @@ impl Planner<'_> {
             let current = self.rows(scope.rows);
             if let Some((origin, population)) = current.origin.zip(current.whole.clone()) {
                 if let Some(windows) = self.window_columns.get(&(origin, population)) {
-                    self.display_windows.extend(windows.iter().map(|(value, column)| {
-                        (value.clone(), column.clone())
-                    }));
+                    self.display_windows.extend(
+                        windows
+                            .iter()
+                            .map(|(value, column)| (value.clone(), column.clone())),
+                    );
                 }
             }
             selects.push(self.select(projection, scope)?);
@@ -989,9 +1116,9 @@ impl Planner<'_> {
                     })
                     .collect::<Vec<_>>();
                 if projection.is_empty() {
-                    projection.push(Sql::column(
-                        &alias, "__row", PhysicalType::Int, false,
-                    ).aliased("__row"));
+                    projection.push(
+                        Sql::column(&alias, "__row", PhysicalType::Int, false).aliased("__row"),
+                    );
                 }
                 let mut select = Select::new(projection);
                 select.from = Some(From::aliased(rows, &alias));
@@ -1003,12 +1130,7 @@ impl Planner<'_> {
     /// The displayed value of a column on `rows`. On the facts of a part the
     /// type of the column is the type the narrowing engine gives it under the
     /// part's assumption.
-    fn shown(
-        &mut self,
-        root: &CellId,
-        column: &Option<CellId>,
-        scope: &Scope,
-    ) -> Result<Sql> {
+    fn shown(&mut self, root: &CellId, column: &Option<CellId>, scope: &Scope) -> Result<Sql> {
         let rows = scope.rows;
         let shown = match column {
             None => self.displayed_fact(root, rows),
@@ -1114,8 +1236,14 @@ impl Planner<'_> {
     /// scope. The rows themselves are unchanged, so values found on them are
     /// still theirs. The one owner of this step for the input of a select
     /// and for each role of a product.
-    fn read_relation(&mut self, scope: &mut Scope, alias: &str) -> Result<super::relation::RelationRef> {
-        scope.read_conditions.append(&mut scope.local_read_conditions);
+    fn read_relation(
+        &mut self,
+        scope: &mut Scope,
+        alias: &str,
+    ) -> Result<super::relation::RelationRef> {
+        scope
+            .read_conditions
+            .append(&mut scope.local_read_conditions);
         let rows = self.rows(scope.rows).clone();
         let filtered = match rows.bindings.iter().find_map(|(_, binding)| match binding {
             scope::Binding::Read { binding } if !scope.read_conditions.is_empty() => {
@@ -1123,7 +1251,9 @@ impl Planner<'_> {
             }
             _ => None,
         }) {
-            Some(binding) => self.filtered_read(&binding, &rows.relation, alias, &mut scope.read_conditions)?,
+            Some(binding) => {
+                self.filtered_read(&binding, &rows.relation, alias, &mut scope.read_conditions)?
+            }
             None => None,
         };
         scope.conditions.append(&mut scope.read_conditions);
@@ -1175,7 +1305,12 @@ impl Planner<'_> {
         alias: &str,
     ) -> super::relation::RelationRef {
         use super::relation::RelationRef;
-        if !self.rows(rows).bindings.iter().any(|(_, binding)| matches!(binding, scope::Binding::Read { .. })) {
+        if !self
+            .rows(rows)
+            .bindings
+            .iter()
+            .any(|(_, binding)| matches!(binding, scope::Binding::Read { .. }))
+        {
             return relation;
         }
         let key = RowInput {
@@ -1195,9 +1330,14 @@ impl Planner<'_> {
     }
 
     /// Named CTEs in reference order, the table reads first.
-    fn finish(
+    fn finish(&mut self, root: &mut Query) -> Result<Vec<(String, Query)>> {
+        self.finish_with_catalogs(root, None)
+    }
+
+    fn finish_with_catalogs(
         &mut self,
         root: &mut Query,
+        catalogs: Option<&mut std::collections::BTreeSet<String>>,
     ) -> Result<Vec<(String, Query)>> {
         let stages_phase = Phase::Stages.enter();
         self.finish_metric_parts()?;
@@ -1221,12 +1361,17 @@ impl Planner<'_> {
             }
         }
         let reachable = reads.into_inner();
+        if let Some(selected) = catalogs {
+            self.reads.collect_catalogs(&reachable, selected);
+        }
         let counts = counts.into_inner();
         // A row input passes its relation through unchanged; the shared
         // lookups it gathered are separate CTEs over it. A product role
         // reads its relation itself, so each pairing that scans the role's
         // rows is visible as a read of them.
-        let forwarded = self.row_inputs.iter()
+        let forwarded = self
+            .row_inputs
+            .iter()
             .filter(|(_, name)| {
                 self.role_inputs.contains(*name)
                     || counts.get(*name).copied().unwrap_or_default() <= 1
@@ -1237,19 +1382,24 @@ impl Planner<'_> {
         if !forwarded.is_empty() {
             *root = root.map_ctes(&forward);
         }
-        let mut ctes =
-            std::mem::take(&mut self.reads).finish(&reachable, |roles| {
-                if roles.is_empty() {
-                    super::relation::Shape::Product { roles: None, arity: 2 }
-                } else {
-                    self.shape(crate::formula::ValueShape::Roles(roles.to_vec()))
+        let mut ctes = std::mem::take(&mut self.reads).finish(&reachable, |roles| {
+            if roles.is_empty() {
+                super::relation::Shape::Product {
+                    roles: None,
+                    arity: 2,
                 }
-            })?;
+            } else {
+                self.shape(crate::formula::ValueShape::Roles(roles.to_vec()))
+            }
+        })?;
         // A discarded lookup can leave behind a wildcard stage whose read
         // was also discarded. Lower only the stages of the live plan.
-        ctes.extend(stages.into_iter()
-            .filter(|(name, _)| reachable.contains(name) && !forwarded.contains_key(name))
-            .map(|(name, query)| (name, query.map_ctes(&forward))));
+        ctes.extend(
+            stages
+                .into_iter()
+                .filter(|(name, _)| reachable.contains(name) && !forwarded.contains_key(name))
+                .map(|(name, query)| (name, query.map_ctes(&forward))),
+        );
         Ok(ctes)
     }
 
@@ -1259,10 +1409,15 @@ impl Planner<'_> {
         }
         // Stages have been retained from the original demands. Replacing an
         // inline window may use an existing stage, never make a dead one live.
-        let live = self.ctes.iter().map(|(name, _)| name.clone()).collect::<HashSet<_>>();
+        let live = self
+            .ctes
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<HashSet<_>>();
         let mut rewrite = |mut select: Select| {
             let mut replace = Sql::rewriter(|_, node| {
-                self.display_windows.get(node)
+                self.display_windows
+                    .get(node)
                     .filter(|column| live.contains(&column.stage))
                     .map(|column| column.read.clone())
             });
@@ -1295,7 +1450,9 @@ fn value_type(value: &Completed) -> Result<&crate::semantic_plan::Type> {
 fn dependency_order(
     ctes: Vec<(String, Query)>,
 ) -> std::result::Result<Vec<(String, Query)>, crate::CoreError> {
-    let positions = ctes.iter().enumerate()
+    let positions = ctes
+        .iter()
+        .enumerate()
         .map(|(index, (name, _))| (name.as_str(), index))
         .collect::<HashMap<_, _>>();
     let mut degree = vec![0; ctes.len()];
@@ -1330,7 +1487,9 @@ fn dependency_order(
         }
     }
     if remaining != 0 {
-        return Err(crate::CoreError::Internal("cyclic SQL stage dependencies".into()));
+        return Err(crate::CoreError::Internal(
+            "cyclic SQL stage dependencies".into(),
+        ));
     }
     let last = passes.iter().copied().max().unwrap_or_default();
     let mut ordered = vec![Vec::new(); last + 1];

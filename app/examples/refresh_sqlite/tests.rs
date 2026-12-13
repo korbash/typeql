@@ -79,6 +79,7 @@ impl Fixture {
                 domain: "test".into(),
                 slots: vec![slot("ID"), slot("V")],
                 contract: "test".into(),
+                catalogs: Default::default(),
                 input: Some(input.clone()),
                 mode: Mode::Ingest,
                 every: None,
@@ -628,5 +629,78 @@ fn added_alias_recovers_the_actual_lower_bound() -> Result<()> {
         r.get(0)
     })?;
     assert_eq!(v, 15);
+    Ok(())
+}
+
+#[test]
+fn transition_example_prioritizes_the_key_and_both_offending_values() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut p = f.bound()?;
+    p.jobs[0].sql = "SELECT 'forbidden edge for STATUS' AS violation,1 AS batch,2 AS seq,
+        1 AS was_present,1 AS is_present,100 AS old_AMOUNT,120 AS new_AMOUNT,
+        7 AS old_BUYER_ID,7 AS new_BUYER_ID,17 AS old_ID,17 AS new_ID,
+        'paid' AS old_STATUS,'pending' AS new_STATUS"
+        .into();
+    p.seal();
+    let reason = f.execute(p).unwrap_err().to_string();
+    for field in [
+        "forbidden edge for STATUS",
+        "batch=1",
+        "seq=2",
+        "old_STATUS=paid",
+        "new_STATUS=pending",
+        "old_ID=17",
+        "new_ID=17",
+    ] {
+        assert!(reason.contains(field), "{reason}");
+    }
+    Ok(())
+}
+
+#[test]
+fn descendants_attest_the_equations_at_the_consumed_version_not_the_head() -> Result<()> {
+    let f = Fixture::new()?;
+    f.execute(f.bound()?)?;
+    let mut copy = derived(&f, Action::Initial, false)?;
+    copy.read_equations.push(ReadEquation {
+        address: address("dwh", "T"),
+        used: true,
+        formula: "V".into(),
+        columns: vec!["V".into()],
+        fingerprint: "old".into(),
+    });
+    copy.seal();
+    let old = f.execute(copy)?;
+    let mut child = derived(&f, Action::Initial, false)?;
+    child.definition.address.table = "Child".into();
+    child.definition.target = "shop.Child".into();
+    child.request.target = child.definition.target.clone();
+    child.reads = vec![address("dwh", "D")];
+    child.jobs[0].sql = child.jobs[0].sql.replace("dwh.T", "dwh.D");
+    child.request.discovery = None;
+    child.request.discovery = Some(f.discover(child.clone())?);
+    child.seal();
+    let prior = f.execute(child)?;
+    let mut changed = derived(&f, Action::Full, false)?;
+    changed.read_equations = old.read_equations.clone();
+    changed.read_equations[0].fingerprint = "other".into();
+    changed.seal();
+    f.execute(changed)?;
+    let db = Connection::open_in_memory()?;
+    db.execute("ATTACH ? AS dwh", [f.0.path.to_str().unwrap()])?;
+    let cut = pins::managed(&db, prior.clone(), None, now()?.as_secs())?;
+    assert_eq!(cut.publications.len(), 3);
+    let at = cut
+        .publications
+        .iter()
+        .find(|p| p.publication == old.publication)
+        .unwrap();
+    assert_eq!(at.read_equations, old.read_equations);
+    db.execute(
+        "DELETE FROM dwh._tq_publications WHERE target='shop.D' AND version=1",
+        [],
+    )?;
+    let error = pins::managed(&db, prior, None, now()?.as_secs()).unwrap_err();
+    assert!(error.to_string().contains("upstream unavailable"));
     Ok(())
 }

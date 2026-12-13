@@ -30,6 +30,7 @@ fn slot(name: &str, formula: &str) -> Slot {
 fn target() -> Definition {
     Definition {
         target: "dwh.TOTALS".into(),
+        catalogs: Default::default(),
         address: address("TOTALS"),
         key: vec!["ID".into()],
         domain: "paid.buyers".into(),
@@ -95,6 +96,7 @@ fn applied(old: &Definition) -> Discovery {
             results: vec![],
         }),
         intervals: vec![Interval {
+            publications: vec![],
             volume: None,
             from: Some(to.clone()),
             to,
@@ -413,4 +415,70 @@ fn source_checks_distinguish_early_discovery_and_verified_noop() {
         .batches
         .push(batch(1, BatchKind::Snapshot));
     assert_eq!(plan(&def, &state).action, Action::Ingest);
+}
+
+#[test]
+fn missing_history_is_scoped_by_physical_reads_if_another_input_is_covered() {
+    let def = target();
+    let mut state = applied(&def);
+    let mut ordinary = state.intervals[0].clone();
+    ordinary.definition = None;
+    ordinary.history = false;
+    let prior = position("GEOGRAPHY", 1);
+    ordinary.from = Some(prior.clone());
+    ordinary.to = prior.clone();
+    ordinary.to.generation = "different content".into();
+    state.previous.as_mut().unwrap().positions.push(prior);
+    state.intervals.push(ordinary);
+    assert_eq!(plan(&def, &state).action, Action::Incremental);
+
+    state.intervals[0].to.version += 1;
+    assert_eq!(plan(&def, &state).action, Action::Incremental);
+    state.intervals[0].history = false;
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+    state.intervals[0].history = true;
+    state.intervals[0].to.generation = "unknown identities".into();
+    assert_eq!(plan(&def, &state).action, Action::FullRequired);
+}
+
+#[test]
+fn managed_redefinition_rechecks_the_published_target_without_using_obsolete_equations() {
+    let mut def = target();
+    let mut state = applied(&def);
+    let mut read = ReadEquation {
+        address: address("DEALS"),
+        columns: vec!["AMOUNT".into()],
+        formula: "amount".into(),
+        fingerprint: "paid".into(),
+        used: true,
+    };
+    state
+        .previous
+        .as_mut()
+        .unwrap()
+        .read_equations
+        .push(read.clone());
+    read.fingerprint = "refunded".into();
+    let decide_for = |def: &Definition, state: &Discovery, eq: &ReadEquation| {
+        decide(def, Some(state), false, false, std::slice::from_ref(eq)).unwrap()
+    };
+    def.slots[1].formula = "sum_refunds".into();
+    assert_eq!(decide_for(&def, &state, &read).action, Action::FullRequired);
+    state.intervals[0].to.version += 1;
+    let migrated = decide_for(&def, &state, &read);
+    assert_eq!(migrated.action, Action::Incremental);
+    assert!(migrated.migration.membership);
+    assert_eq!(migrated.migration.backfill, ["TOTAL", "DEALS"]);
+    assert_eq!(
+        decide_for(&target(), &state, &read).action,
+        Action::FullRequired
+    );
+    let mut renamed = read.clone();
+    renamed.columns = vec!["OTHER".into()];
+    assert_eq!(
+        decide_for(&def, &state, &renamed).action,
+        Action::FullRequired
+    );
+    state.intervals[0].definition = None;
+    assert_eq!(decide_for(&def, &state, &read).action, Action::FullRequired);
 }

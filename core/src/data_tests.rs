@@ -96,6 +96,30 @@ pub(crate) enum TestQuery {
     Null { column: String },
     /// Facts whose non-null value of `column` lies outside `declared`.
     OutsideType { column: String, declared: Type },
+    /// State membership only. A pair of snapshots cannot witness an edge.
+    OutsideGraph {
+        column: String,
+        vertices: Vec<String>,
+    },
+}
+
+/// Only the admitted physical states belong to a snapshot's contract.
+/// Graphs include sink vertices and are ordered by the declaration map.
+fn graph_vertices(table: &Representation) -> BTreeMap<&str, Vec<&str>> {
+    use crate::refresh::{Fill, Mutation};
+    let Fill::Changes(changes) = &table.fill else {
+        return BTreeMap::new();
+    };
+    changes
+        .mutable
+        .iter()
+        .filter_map(|(name, rule)| match rule {
+            Mutation::Graph(graph) => {
+                Some((name.as_str(), graph.keys().map(String::as_str).collect()))
+            }
+            Mutation::Any => None,
+        })
+        .collect()
 }
 
 const QUERY: &str = "query";
@@ -485,7 +509,12 @@ fn table_tests(
             .map(|name| (name, physical.get(name), stored.get(name)))
             .collect::<Vec<_>>();
         let mut test = DataTest {
-            fingerprint: fingerprint(&(check, &scope, cells))?,
+            fingerprint: match &query {
+                Ok(TestQuery::OutsideGraph { vertices, .. }) => {
+                    fingerprint(&(check, &scope, cells, vertices))?
+                }
+                _ => fingerprint(&(check, &scope, cells))?,
+            },
             id,
             check: check.into(),
             table: name.clone(),
@@ -581,6 +610,7 @@ fn table_tests(
             Ok(TestQuery::NullKey { column: column.clone() }),
         )?;
     }
+    let vertices = graph_vertices(representation);
     for (column, declared) in &relation.columns {
         if representation.unused.contains(column) {
             continue;
@@ -599,6 +629,23 @@ fn table_tests(
                 ),
                 Ok(TestQuery::Null { column: column.clone() }),
             )?;
+        }
+        // Graphs require exactly non-null String at publication. The usual
+        // not_null check above remains independent of the vertex list.
+        if let Some(allowed) = vertices.get(column.as_str()) {
+            push(
+                "value_type",
+                Some(column),
+                vec![column.clone()],
+                subject_of(column)?,
+                vec![],
+                format!("Непустое значение колонки {column} принадлежит вершинам графа {allowed:?}. Нарушитель — ключ строки и значение вне графа."),
+                Ok(TestQuery::OutsideGraph {
+                    column: column.clone(),
+                    vertices: allowed.iter().map(|s| (*s).to_owned()).collect(),
+                }),
+            )?;
+            continue;
         }
         let shown = declared.without_null(&null)?.presentation()?;
         let description = format!(

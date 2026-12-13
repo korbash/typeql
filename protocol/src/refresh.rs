@@ -65,6 +65,9 @@ pub struct Definition {
     pub slots: Vec<Slot>,
     /// Fingerprint of the source transition rules.
     pub contract: String,
+    /// Fingerprints of literal catalogues used by this definition.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub catalogs: std::collections::BTreeMap<String, String>,
     pub input: Option<Address>,
     pub mode: Mode,
     pub every: Option<u64>,
@@ -123,6 +126,17 @@ pub struct Position {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AppliedInput {
+    pub publication: Position,
+    pub definition: Definition,
+    /// Only immediate inputs. The enclosing interval stores each managed
+    /// publication once, including at a diamond in the derivation.
+    pub positions: Vec<Position>,
+    pub read_equations: Vec<ReadEquation>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Interval {
     /// Exclusive lower bound, absent for a new input.
     pub from: Option<Position>,
@@ -130,6 +144,9 @@ pub struct Interval {
     /// Transitive inputs included in the upper bound.
     pub ancestors: Vec<Position>,
     pub definition: Option<Definition>,
+    /// Exact applied equations at the upper cut, without nested receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub publications: Vec<AppliedInput>,
     pub history: bool,
     pub breaking: bool,
     pub lag: Option<u64>,
@@ -274,6 +291,10 @@ pub struct JobResult {
 pub struct Migration {
     pub added: Vec<String>,
     pub backfill: Vec<String>,
+    /// Old inputs unavailable for these slots. The planner must cover
+    /// membership independently and recompute each slot on the new domain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_history: Vec<(Address, Vec<String>)>,
     pub membership: bool,
     pub transitions: bool,
     pub incompatible: Vec<String>,

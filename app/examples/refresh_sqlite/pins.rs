@@ -93,6 +93,7 @@ pub(super) fn discover(
                 from,
                 to,
                 volume: None,
+                publications: vec![],
                 definition: None,
                 ancestors: vec![],
                 history: false,
@@ -191,6 +192,7 @@ fn raw(
         from,
         to,
         volume: None,
+        publications: vec![],
         definition: None,
         ancestors: vec![],
         history: true,
@@ -200,12 +202,67 @@ fn raw(
     })
 }
 
+// A downstream target can lag several versions behind its ancestors. Read
+// immutable receipts by exact generation and version. The current head maps
+// a physical address to its owner only, never to the desired historical cut.
+fn applied_inputs(db: &Connection, r: &RefreshReceipt) -> Result<Vec<AppliedInput>> {
+    let schema = quote(&r.publication.address.database);
+    let mut statement = db.prepare(&format!(
+        "SELECT p.receipt FROM {schema}._tq_heads h
+         LEFT JOIN {schema}._tq_publications p ON p.target=h.target
+             AND p.generation=? AND p.version=?
+         WHERE h.address=?"
+    ))?;
+    let mut evidence = Vec::new();
+    for position in std::iter::once(&r.publication)
+        .chain(&r.positions)
+        .chain(&r.ancestors)
+    {
+        if position.address.database != r.publication.address.database {
+            continue; // raw delivery
+        }
+        let stored: Option<Option<String>> = statement
+            .query_row(
+                params![
+                    position.generation,
+                    position.version,
+                    position.address.table
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let unavailable = "refresh: upstream unavailable, missing applied publication";
+        let Some(record) = stored else {
+            // Ordinary reads are pinned by the fingerprint of their contents.
+            // Managed generations always carry a UUID.
+            if position == &r.publication || uuid::Uuid::parse_str(&position.generation).is_ok() {
+                return Err(unavailable.into());
+            }
+            continue;
+        };
+        let json = record.ok_or(unavailable)?;
+        let saved: RefreshReceipt = serde_json::from_str(&json).map_err(|_| unavailable)?;
+        if saved.publication != *position || saved.scope != r.scope || saved.version != VERSION {
+            return Err(unavailable.into());
+        }
+        evidence.push(AppliedInput {
+            publication: saved.publication,
+            definition: saved.definition,
+            positions: saved.positions,
+            read_equations: saved.read_equations,
+        });
+    }
+    evidence.sort_by(|a, b| a.publication.cmp(&b.publication));
+    Ok(evidence)
+}
+
 pub(super) fn managed(
     db: &Connection,
     r: RefreshReceipt,
     from: Option<Position>,
     time: u64,
 ) -> Result<Interval> {
+    let publications = applied_inputs(db, &r)?;
     let to = r.publication;
     let d = r.definition;
     let lower = from
@@ -258,6 +315,7 @@ pub(super) fn managed(
     ancestors.extend(r.ancestors);
     ancestors.sort();
     Ok(Interval {
+        publications,
         // head() checked the complete state count in this scope. The
         // journal count above was verified separately over (from, to].
         volume: Some(typeql_protocol::refresh::InputVolume {

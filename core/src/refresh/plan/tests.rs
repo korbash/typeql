@@ -2,17 +2,19 @@ use super::*;
 use crate::{Engine, Transaction};
 use serde_json::json;
 use typeql_protocol::refresh::{
-    AccessScope, Batch, BatchKind, Capabilities, Interval, JobRole, Mode, Position,
+    AccessScope, AppliedInput, Batch, BatchKind, Capabilities, Interval, JobRole, Mode, Position,
+    RefreshReceipt,
 };
 
 /// Publish actual declaration packets. The publication keys deliberately
 /// differ from physical addresses and from the raw operation table.
 fn model(with_source: bool) -> Result<PublishedModel> {
-    model_with_bindings(with_source, |_| {})
+    model_with_bindings(with_source, false, |_| {})
 }
 
 fn model_with_bindings(
     with_source: bool,
+    with_ledger: bool,
     configure: impl Fn(&mut serde_json::Value),
 ) -> Result<PublishedModel> {
     let mut engine = Engine::memory()?;
@@ -47,7 +49,10 @@ fn model_with_bindings(
         json!({"kind":"field","ref":"@typeql:tax","domain":"@typeql:d","namespace":"shop",
             "name":"tax","returns":{"$typeql_builtin":"Number"},"location":location}),
     ];
-    for (name, table) in [("events", "ORDERS"), ("copy", "COPY")] {
+    for (name, table) in [("events", "ORDERS"), ("copy", "COPY"), ("ledger", "LEDGER")] {
+        if !with_ledger && name == "ledger" {
+            continue;
+        }
         if !with_source && name == "events" {
             continue;
         }
@@ -113,6 +118,7 @@ fn binding(plan: &RefreshPlan) -> Discovery {
         now: 20,
         previous: None,
         intervals: vec![Interval {
+            publications: vec![],
             volume: None,
             from: None,
             to: Position {
@@ -128,6 +134,21 @@ fn binding(plan: &RefreshPlan) -> Discovery {
             batches: vec![],
         }],
     }
+}
+
+fn applied(input: &mut Interval, upstream: &RefreshPlan, positions: Vec<Position>) {
+    input.definition = Some(upstream.definition.clone());
+    input.ancestors = positions.clone();
+    input.publications = vec![AppliedInput {
+        publication: input.to.clone(),
+        definition: upstream.definition.clone(),
+        positions,
+        read_equations: upstream.read_equations.clone(),
+    }];
+}
+
+fn bind_source(input: &mut Interval, source: &RefreshPlan) {
+    applied(input, source, vec![binding(source).intervals.remove(0).to]);
 }
 
 #[test]
@@ -175,9 +196,7 @@ fn derived_initial_population_requires_the_selected_input_definition() -> Result
     assert_eq!(preview.reads, [source.definition.address.clone()]);
     assert_eq!(preview.mode, Mode::Incremental);
     let mut d = binding(&preview);
-    d.intervals[0]
-        .ancestors
-        .push(binding(&source).intervals.remove(0).to);
+    bind_source(&mut d.intervals[0], &source);
     d.intervals[0].volume = Some(typeql_protocol::refresh::InputVolume {
         scope: d.scope.clone(),
         publication: d.intervals[0].to.clone(),
@@ -185,7 +204,6 @@ fn derived_initial_population_requires_the_selected_input_definition() -> Result
         rows: 42,
         journal_rows: None,
     });
-    d.intervals[0].definition = Some(source.definition);
     req.discovery = Some(d);
     let bound = model.refresh_plan(&req)?;
     assert_eq!(bound.action, Action::Initial);
@@ -202,6 +220,7 @@ fn derived_initial_population_requires_the_selected_input_definition() -> Result
     d.intervals[0].definition.as_mut().unwrap().slots[0]
         .formula
         .push('x');
+    d.intervals[0].publications[0].definition = d.intervals[0].definition.clone().unwrap();
     let unavailable = model.refresh_plan(&req)?;
     assert_eq!(unavailable.action, Action::Unavailable);
     assert!(unavailable.jobs.is_empty());
@@ -209,20 +228,59 @@ fn derived_initial_population_requires_the_selected_input_definition() -> Result
 }
 
 #[test]
-fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Result<()> {
-    use typeql_protocol::refresh::RefreshReceipt;
+fn stale_input_is_unavailable_even_when_the_old_side_is_lost() -> Result<()> {
+    let model = model(true)?;
+    let mut source = model.refresh_plan(&request("events"))?;
+    let mut req = request("copy");
+    let preview = model.refresh_plan(&req)?;
+    let mut d = binding(&preview);
+    let input = &mut d.intervals[0];
+    let old = input.to.clone();
+    input.to.version += 1;
+    input.from = Some(old.clone());
+    input.history = false;
+    source.definition.slots[0].formula.push('x');
+    bind_source(input, &source);
+    d.previous = Some(RefreshReceipt {
+        version: VERSION,
+        plan_id: "applied".into(),
+        scope: d.scope.clone(),
+        definition: preview.definition.clone(),
+        read_equations: preview.read_equations.clone(),
+        predecessor: None,
+        publication: Position {
+            address: preview.definition.address,
+            generation: "one".into(),
+            version: 1,
+        },
+        positions: vec![old],
+        ancestors: input.ancestors.clone(),
+        breaking: false,
+        completed_at: 10,
+        counters: Default::default(),
+        results: vec![],
+    });
+    req.discovery = Some(d);
+    let plan = model.refresh_plan(&req)?;
+    assert_eq!(plan.action, Action::Unavailable);
+    assert!(plan.jobs.is_empty());
+    assert!(plan
+        .diagnostics
+        .iter()
+        .any(|d| d.starts_with("refresh: upstream unavailable")));
+    assert!(!plan.diagnostics.iter().any(|d| d.contains("--full")));
+    Ok(())
+}
 
+#[test]
+fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Result<()> {
     let model = model(true)?;
     let source = model.refresh_plan(&request("events"))?;
     let mut req = request("copy");
     req.full = true;
     let preview = model.refresh_plan(&req)?;
     let mut d = binding(&preview);
-    let input = &mut d.intervals[0];
-    input
-        .ancestors
-        .push(binding(&source).intervals.remove(0).to);
-    input.definition = Some(source.definition);
+    bind_source(&mut d.intervals[0], &source);
     req.discovery = Some(d.clone());
     let initial = model.refresh_plan(&req)?;
     assert_eq!(initial.action, Action::Initial);
@@ -257,30 +315,29 @@ fn reset_rebuilds_an_incompatible_derived_generation_as_an_initial_write() -> Re
     Ok(())
 }
 
+fn ordinary(amount: &str, tax: &str, ledger: bool) -> Result<PublishedModel> {
+    model_with_bindings(true, ledger, |table| {
+        table["storage"]["entries"]
+            .as_object_mut()
+            .unwrap()
+            .remove("s:changes");
+        table["columns"][1]["name"] = json!(amount);
+        table["columns"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":tax,"value":{"reference":"@typeql:tax"}}));
+    })
+}
+
 #[test]
 fn ordinary_binding_swap_requires_comparison_even_at_the_same_position() -> Result<()> {
-    use typeql_protocol::refresh::RefreshReceipt;
-
-    let ordinary = |amount: &str, tax: &str| {
-        model_with_bindings(true, |table| {
-            table["storage"]["entries"]
-                .as_object_mut()
-                .unwrap()
-                .remove("s:changes");
-            table["columns"][1]["name"] = json!(amount);
-            table["columns"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"name":tax,"value":{"reference":"@typeql:tax"}}));
-        })
-    };
     let mut req = request("copy");
-    let prior = ordinary("A", "B")?.refresh_plan(&req)?;
+    let prior = ordinary("A", "B", false)?.refresh_plan(&req)?;
     assert!(prior
         .read_equations
         .iter()
         .any(|eq| eq.used && eq.columns == ["A"]));
-    let revised = ordinary("B", "A")?;
+    let revised = ordinary("B", "A", false)?;
     let preview = revised.refresh_plan(&req)?;
     assert_eq!(prior.definition, preview.definition);
     assert_ne!(prior.read_equations, preview.read_equations);
@@ -311,6 +368,52 @@ fn ordinary_binding_swap_requires_comparison_even_at_the_same_position() -> Resu
     let blocked = revised.refresh_plan(&req)?;
     assert_eq!(blocked.action, Action::FullRequired);
     assert!(blocked.jobs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn ordinary_binding_swap_disqualifies_a_stored_copy_but_keeps_bases_available() -> Result<()> {
+    let original = ordinary("A", "B", true)?;
+    let revised = ordinary("B", "A", true)?;
+    let copy = original.refresh_base_plan(&request("copy"))?;
+    let updated = revised.refresh_base_plan(&request("copy"))?;
+    assert_eq!(copy.definition, updated.definition);
+    assert_ne!(copy.read_equations, updated.read_equations);
+
+    // Pin LEDGER -> COPY -> ORDERS regardless of whether an unconstrained
+    // search happens to prefer reading the ordinary table directly.
+    let mut cut = binding(&copy);
+    let input = &mut cut.intervals[0];
+    let orders = input.to.clone();
+    input.to.address = copy.definition.address.clone();
+    applied(input, &copy, vec![orders.clone()]);
+    let check = |model: &PublishedModel| {
+        model.with_reader_options(None, None, |store, _| {
+            let tables = Tables::load(store, "orders.ledger")?;
+            let table = tables.target("orders.ledger")?;
+            Planner {
+                store,
+                tables: &tables,
+                table,
+                target: table.resolve(store)?,
+                base_only: false,
+            }
+            .check_inputs(&cut, "sqlite")
+        })
+    };
+    check(&original)?;
+    let stale = check(&revised).unwrap_err();
+    assert!(
+        stale.to_string().contains("applied read equations"),
+        "{stale}"
+    );
+
+    let mut ledger = request("ledger");
+    let base = revised.refresh_base_plan(&ledger)?;
+    assert_eq!(base.reads, [orders.address]);
+    ledger.discovery = Some(binding(&base));
+    let fresh = revised.refresh_base_plan(&ledger)?;
+    assert_eq!(fresh.action, Action::Initial);
     Ok(())
 }
 

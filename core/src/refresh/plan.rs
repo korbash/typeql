@@ -13,10 +13,12 @@ use typeql_protocol::refresh::{
     VERSION,
 };
 
+mod availability;
 mod definition;
 mod reads;
 #[cfg(test)]
 mod tests;
+mod windows;
 use definition::{Table, Tables, Target};
 
 type Result<T> = std::result::Result<T, CoreError>;
@@ -75,13 +77,14 @@ struct Inputs {
     /// Integrity checks pin their own tables without advancing positions on
     /// those tables. In particular inbound and outbound FKs can coexist.
     checks: Vec<(Address, Vec<Slot>)>,
+    catalogs: BTreeSet<String>,
     check_definitions: Vec<Definition>,
     equations: Vec<ReadEquation>,
     integrity: Vec<Job>,
 }
 
 impl Planner<'_> {
-    fn build(&self, request: &RefreshRequest) -> Result<RefreshPlan> {
+    fn build(mut self, request: &RefreshRequest) -> Result<RefreshPlan> {
         let mut proposed = request.clone();
         proposed.discovery = None;
         let mut plan = self.decision(&proposed, &[])?;
@@ -90,6 +93,12 @@ impl Planner<'_> {
             Err(error) if request.discovery.is_some() => return Err(error),
             Err(error) => return self.blocked(plan, error),
         };
+        // Inline reads have no adapter positions. Seal the exact same
+        // content in discovery, in the migration decision and in receipts.
+        self.target.definition.catalogs = Tables::catalogs(self.store, &inputs.catalogs)?;
+        plan.definition
+            .catalogs
+            .clone_from(&self.target.definition.catalogs);
         if let Err(error) = self.explain(&mut plan, &inputs) {
             return self.blocked(plan, error);
         }
@@ -101,6 +110,23 @@ impl Planner<'_> {
         // response. A save between discovery and execution can change a
         // formula, a chosen implementation or an integrity check.
         preview.accept_discovery(discovery)?;
+        // The independent calculation must exist on this cut even for a
+        // full refresh. In particular a missing old side is not a reason to
+        // recommend --full when the *new* intermediate is stale. Return the
+        // original choice so the caller can discover a new base-only pin.
+        if preview.definition.input.is_none() {
+            if let Err(error) = self.check_inputs(discovery, &request.dialect) {
+                let mut plan = preview;
+                plan.request = request.clone();
+                if error.invalidates_data_test() {
+                    return self.blocked(plan, error);
+                }
+                plan.action = Action::Unavailable;
+                plan.diagnostics
+                    .push(format!("refresh: upstream unavailable {error}"));
+                return finish(plan);
+            }
+        }
         let mut plan = self.decision(request, &inputs.equations)?;
         if let Err(error) = self.explain(&mut plan, &inputs) {
             return self.blocked(plan, error);
@@ -160,16 +186,18 @@ impl Planner<'_> {
 
     fn select_inputs(&self, plan: &RefreshPlan) -> Result<Inputs> {
         let Some(input) = &plan.definition.input else {
-            let (reads, equations) = self.sources()?;
+            let (reads, equations, catalogs) = self.sources()?;
+            self.validate_windows(&reads)?;
             return Ok(Inputs {
                 reads,
                 equations,
+                catalogs,
                 checks: vec![],
                 check_definitions: vec![],
                 integrity: vec![],
             });
         };
-        let (reads, integrity) = refresh_integrity::source_integrity(
+        let (reads, integrity, catalogs) = refresh_integrity::source_integrity(
             self.store,
             &self.table.representation,
             &plan.request.dialect,
@@ -181,7 +209,7 @@ impl Planner<'_> {
             if matches!(table.representation.fill, Fill::Unmanaged) {
                 checks.push((read, table.check_slots(self.store)?));
             } else {
-                let definition = table.resolve(self.store)?.definition;
+                let definition = table.source_definition(self.store, &plan.request.dialect)?;
                 checks.push((read, definition.slots.clone()));
                 check_definitions.push(definition);
             }
@@ -189,6 +217,7 @@ impl Planner<'_> {
         Ok(Inputs {
             reads: vec![input.clone()],
             checks,
+            catalogs,
             check_definitions,
             equations: vec![],
             integrity,

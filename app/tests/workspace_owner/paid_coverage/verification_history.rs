@@ -163,6 +163,58 @@ fn scoped_checks_replay_from_the_full_verification_for_reporting_and_planning() 
 }
 
 #[test]
+fn full_fallback_still_requires_pinned_inputs_for_reporting_and_planning() {
+    let fixture = project(true, "");
+    // Keep only DEALS so no multi-input consistency check could reject the
+    // answer on behalf of the single-table physical size observation.
+    let (one_table, _) = MODEL.split_once("local p = shop.Paid").unwrap();
+    fs::write(
+        fixture.0.join("model.lua"),
+        format!("{one_table}\nreturn true"),
+    )
+    .unwrap();
+    batch(&fixture, "a", "");
+    let baseline = read(&fixture, "archive.json");
+    let mut interval = interval(&fixture, "a", "b");
+    interval["inputs"] = json!({});
+    write(
+        &fixture,
+        "request.json",
+        &json!({"history":{"baseline":baseline},"interval":interval}),
+    );
+    let plan = cli(
+        &fixture,
+        &["data-tests", "--batch", "--history", "request.json"],
+        "b",
+    );
+    assert_eq!(plan["scoped_jobs"], json!([]));
+    execute_batch(&fixture, "b", "", plan["manifest"].clone());
+    let mut history = json!({"baseline":baseline,"steps":[{
+        "interval":interval,"answer":{"plan_id":plan["plan_id"],"run":read(&fixture,"raw.json")}
+    }]});
+    write(&fixture, "chain.json", &history);
+    cli(&fixture, &["data-tests", "--report", "chain.json"], "b");
+    history["steps"][0]["answer"]["run"]["sources"] = json!({});
+    write(&fixture, "chain.json", &history);
+    for args in [
+        &["data-tests", "--report", "chain.json"][..],
+        &["sql", "id.lua", "--json", "--statistics", "chain.json"],
+    ] {
+        let output = fixture
+            .command()
+            .args(args)
+            .args(["--scope", "scope.json", "--slice", "b"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unconfirmed current input versions"),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
 fn failed_or_unattested_checks_require_full_work() {
     let fixture = project(true, "");
     batch(&fixture, "a", "");

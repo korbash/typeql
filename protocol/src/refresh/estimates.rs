@@ -126,7 +126,13 @@ impl Estimates {
             RowRange::exact(old)
         } else {
             RowRange {
-                min: old.max(new.unwrap_or(0)),
+                // FullRequired can still turn into Reset when --full is
+                // requested. Only the new keys are then mandatory.
+                min: if plan.action == Action::FullRequired {
+                    new.unwrap_or(0)
+                } else {
+                    old.max(new.unwrap_or(0))
+                },
                 max: union_max,
             }
         };

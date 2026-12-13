@@ -33,7 +33,10 @@ impl Evaluator {
         };
         if matches!(formula.operation, Operation::ImplementationChoice) {
             if formula.inputs.len() < 2
-                || !formula.inputs.iter().all(|i| matches!(i, CellInput::Cell(_)))
+                || !formula
+                    .inputs
+                    .iter()
+                    .all(|i| matches!(i, CellInput::Cell(_)))
             {
                 return Err(crate::CoreError::Internal(
                     "implementation choice needs at least two recipes".into(),
@@ -83,7 +86,8 @@ impl Evaluator {
                 return Err(cause.into());
             }
             let named = fetch.read(&selected)?.0;
-            let [CellInput::Cell(holder), CellInput::Name(address)] = named.inputs.as_slice() else {
+            let [CellInput::Cell(holder), CellInput::Name(address)] = named.inputs.as_slice()
+            else {
                 return Err("managed table has no selected writer".into());
             };
             if *holder != candidate {
@@ -92,7 +96,13 @@ impl Evaluator {
             return Ok(checked);
         }
         if let Operation::ImplementationRepresentation {
-            table, key, catalog_rows, unused, optional, fill, ..
+            table,
+            key,
+            catalog_rows,
+            unused,
+            optional,
+            fill,
+            ..
         } = &formula.operation
         {
             // The trailing inputs are the explicit row conditions. Their
@@ -118,14 +128,18 @@ impl Evaluator {
                 };
             };
             // `t:row` and the full bindings (semantics §5.3).
-            let composition = |index: usize, fetch: &mut dyn crate::storage::ReadCells| -> Result<Vec<(String, CellId)>> {
+            let composition = |index: usize,
+                               fetch: &mut dyn crate::storage::ReadCells|
+             -> Result<Vec<(String, CellId)>> {
                 if formula.inputs.get(index).is_none() {
                     return Ok(Vec::new());
                 }
                 match input(index, fetch)?.1.value {
                     Value::Composition { members, .. } => Ok(members),
                     Value::Error(cause) => Err(cause.into()),
-                    _ => Err(crate::CoreError::Internal("table row parameter is not a composition".into())),
+                    _ => Err(crate::CoreError::Internal(
+                        "table row parameter is not a composition".into(),
+                    )),
                 }
             };
             let row_cells = composition(2, fetch)?;
@@ -192,9 +206,12 @@ impl Evaluator {
                     if !identities.contains(label) {
                         continue;
                     }
-                    let column = matches!(fetch.read(expression)?.0.operation, Operation::RowColumn(_));
+                    let column =
+                        matches!(fetch.read(expression)?.0.operation, Operation::RowColumn(_));
                     let candidate = (!column, label.clone());
-                    let entry = join.entry(formulas[label].clone()).or_insert_with(|| candidate.clone());
+                    let entry = join
+                        .entry(formulas[label].clone())
+                        .or_insert_with(|| candidate.clone());
                     if candidate < *entry {
                         *entry = candidate;
                     }
@@ -212,24 +229,46 @@ impl Evaluator {
                 if let Value::Error(cause) = value.value {
                     return Err(cause.into());
                 }
-                row_expression(expression, &domain_cell, stored, &row, unused, &mut checked, fetch)?;
-                let untyped = matches!(expression_formula.operation, Operation::RowColumn(_)) && expression_formula.inputs.len() == 1;
+                row_expression(
+                    expression,
+                    &domain_cell,
+                    stored,
+                    &row,
+                    unused,
+                    &mut checked,
+                    fetch,
+                )?;
+                let untyped = matches!(expression_formula.operation, Operation::RowColumn(_))
+                    && expression_formula.inputs.len() == 1;
                 // A column the short form names without `t:row` holds the
                 // formula's value; in an optional table it may be NULL too.
                 let declared = match expression_formula.inputs.get(2) {
-                    Some(crate::storage::CellInput::Cell(declared)) if join.contains(label) => Some(declared.clone()),
+                    Some(crate::storage::CellInput::Cell(declared)) if join.contains(label) => {
+                        Some(declared.clone())
+                    }
                     _ => None,
                 };
                 let computed = match (untyped, value.value, value.r#type) {
                     (true, _, _) if !*optional || join.contains(label) => continue,
-                    _ if declared.is_some() => match fetch.read(&declared.expect("declared"))?.1.r#type {
-                        StaticType::Set(declared) => declared,
-                        _ => return Err(crate::CoreError::Internal("t:row type is not a type".into())),
-                    },
+                    _ if declared.is_some() => {
+                        match fetch.read(&declared.expect("declared"))?.1.r#type {
+                            StaticType::Set(declared) => declared,
+                            _ => {
+                                return Err(crate::CoreError::Internal(
+                                    "t:row type is not a type".into(),
+                                ))
+                            }
+                        }
+                    }
                     (true, _, _) => result.union(self.builtins.require("Null")?)?,
                     (_, _, StaticType::Metric(dtype)) => dtype.result,
                     (_, _, StaticType::Literal(dtype)) => dtype,
-                    _ => return Err("t[выражение]: выражение должно быть скалярным значением над row".into()),
+                    _ => {
+                        return Err(
+                            "t[выражение]: выражение должно быть скалярным значением над row"
+                                .into(),
+                        )
+                    }
                 };
                 if !computed.subtype(result)? {
                     return Err(match &expression_formula.operation {
@@ -258,9 +297,10 @@ impl Evaluator {
             }
             // The row key is inferred from the slots that are one column; an
             // explicit key may name any column of `t:row` (semantics §5.4).
-            let members = &crate::storage::bindings::key_columns(members, &row_cells, &slots, &mut |cell| {
-                Ok(fetch.read(cell)?.0)
-            })?;
+            let members =
+                &crate::storage::bindings::key_columns(members, &row_cells, &slots, &mut |cell| {
+                    Ok(fetch.read(cell)?.0)
+                })?;
             // Every table representation has a row key (semantics §5.4).
             let row_key = crate::storage::bindings::infer_row_key(
                 table.as_deref(),
@@ -285,28 +325,46 @@ impl Evaluator {
                             return Err(format!(
                                 "managed scalar row key {} must be non-null",
                                 part.column
-                            ).into());
+                            )
+                            .into());
                         }
                     }
                     crate::storage::bindings::infer_row_key(
-                        table.as_deref(), &domain_cell, &domain, members, None, fetch,
-                    ).map_err(|error| {
-                        if error.invalidates_command() { error } else {
-                            format!("managed table requires recoverable fact identity: {error}").into()
+                        table.as_deref(),
+                        &domain_cell,
+                        &domain,
+                        members,
+                        None,
+                        fetch,
+                    )
+                    .map_err(|error| {
+                        if error.invalidates_command() {
+                            error
+                        } else {
+                            format!("managed table requires recoverable fact identity: {error}")
+                                .into()
                         }
                     })?;
                 }
                 if let crate::refresh::Fill::Changes(changes) = fill {
                     let string = self.builtins.require("String")?;
                     for (column, rule) in &changes.mutable {
-                        let dtype = types.get(column)
+                        let dtype = types
+                            .get(column)
                             .ok_or_else(|| format!("unknown changes.mutable column {column}"))?;
                         if row_key.parts.iter().any(|part| &part.column == column) {
-                            return Err(format!("changes.mutable cannot include key column {column}").into());
+                            return Err(format!(
+                                "changes.mutable cannot include key column {column}"
+                            )
+                            .into());
                         }
                         if matches!(rule, crate::refresh::Mutation::Graph(_))
-                            && !(dtype.subtype(string)? && string.subtype(dtype)?) {
-                            return Err(format!("changes.mutable.{column} graph requires non-null tq.String").into());
+                            && !(dtype.subtype(string)? && string.subtype(dtype)?)
+                        {
+                            return Err(format!(
+                                "changes.mutable.{column} graph requires non-null tq.String"
+                            )
+                            .into());
                         }
                     }
                 }
@@ -359,7 +417,10 @@ impl Evaluator {
                     properties: plan.properties,
                     unique: plan.unique,
                 }),
-                StaticType::Metric(MetricType { domain, result: dtype.result }),
+                StaticType::Metric(MetricType {
+                    domain,
+                    result: dtype.result,
+                }),
             );
         }
         let Operation::ImplementationColumn(name) = &formula.operation else {
@@ -369,11 +430,16 @@ impl Evaluator {
         let mut physical = None;
         if let Some(CellInput::Cell(row)) = formula.inputs.get(2) {
             let (_, row) = fetch.read(row)?;
-            if let Value::Composition { members: declared, .. } = row.value {
+            if let Value::Composition {
+                members: declared, ..
+            } = row.value
+            {
                 if let Some((_, column)) = declared.iter().find(|(column, _)| column == name) {
                     let (_, column) = fetch.read(column)?;
                     match (column.value, column.r#type) {
-                        (Value::Metric(plan), StaticType::Metric(dtype)) => physical = Some((plan, dtype)),
+                        (Value::Metric(plan), StaticType::Metric(dtype)) => {
+                            physical = Some((plan, dtype))
+                        }
                         (Value::Error(cause), _) => return Err(cause.into()),
                         _ => return Err("t:row column must be a typed column".into()),
                     }
@@ -447,7 +513,8 @@ impl Evaluator {
         }
         // A declared inverse for a catalog column promises distinct literals.
         for (name, cell) in members {
-            let crate::semantic_plan::subject::Term::Leaf(leaf) = crate::semantic_plan::subject::term(cell, fetch)?
+            let crate::semantic_plan::subject::Term::Leaf(leaf) =
+                crate::semantic_plan::subject::term(cell, fetch)?
             else {
                 continue;
             };
@@ -583,6 +650,10 @@ fn operation_name(operation: &Operation) -> String {
     match operation {
         Operation::Call { method, .. } => format!("{method:?}"),
         Operation::Member(_) => "чтение метрики".into(),
-        other => format!("{other:?}").split(['{', '(', ' ']).next().unwrap_or_default().to_owned(),
+        other => format!("{other:?}")
+            .split(['{', '(', ' '])
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
     }
 }

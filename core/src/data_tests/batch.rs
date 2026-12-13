@@ -96,6 +96,12 @@ pub(crate) fn inputs(
             .map(|c| c.cell(store))
             .collect::<Result<Vec<_>>>()?,
     ))?;
+    let vertices = super::graph_vertices(r);
+    let contract = if vertices.is_empty() {
+        contract
+    } else {
+        fingerprint(&(contract, vertices))?
+    };
     Ok(BTreeMap::from([(address(database, table), contract)]))
 }
 

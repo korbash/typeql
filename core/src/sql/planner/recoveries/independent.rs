@@ -6,7 +6,10 @@ use crate::sql::{
     planner::{self, Untrusted},
     ResultColumn,
 };
-use crate::storage::{bindings::ReadKind, LocalCells};
+use crate::storage::{
+    bindings::{constraints::ReadConstraint, ReadKind},
+    LocalCells,
+};
 use std::sync::Arc;
 
 pub(super) fn restrict(eligible: &mut Vec<(String, Recovery)>, inputs: &BTreeSet<String>) {
@@ -55,7 +58,9 @@ impl QueryRecoveries {
     ) -> Core<Input> {
         let inputs = Arc::new(BTreeSet::from([pin.binding.clone()]));
         let result = Self::plan_reference(store, temporary, root, columns, inputs, Some(pin))?;
-        if !pin.verify(&result.0, &result.1)? {
+        // Inline reads are checked by binding before lowering. Still verify
+        // all SQL scans: even a deferred physical lookup is prohibited there.
+        if !pin.verify(&result.0, &result.1)? && !matches!(pin.scan, ReadConstraint::Catalog) {
             return Err(crate::CoreError::UnavailableReference(
                 "в плане сравнения отсутствует физический вход".into(),
             ));
@@ -114,6 +119,14 @@ fn attempt(
     let mut plan = planner::planner(context, temporary, &formulas, &conditions, &decisions, None)?;
     plan.untrusted = pin;
     let (mut output, result_columns) = plan.display(root, columns, &[], None, None)?;
+    if let Some(pin) = pin {
+        if matches!(pin.scan, ReadConstraint::Catalog) && !plan.reads.reads_catalog(&pin.binding) {
+            return Err(crate::CoreError::UnavailableReference(
+                "в плане сравнения отсутствует выбранный каталог".into(),
+            )
+            .into());
+        }
+    }
     let ctes = plan.finish(&mut output)?;
     if !plan.parameters.is_empty() {
         return planner::unsupported("a reference requiring values of query parameters");

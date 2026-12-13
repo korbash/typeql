@@ -160,6 +160,7 @@ impl RefreshPlan {
             .filter(|a| !self.check_reads.iter().any(|(check, _)| check == *a))
             .collect();
         let mut lineage = BTreeMap::new();
+        let mut proofs = BTreeMap::new();
         for interval in &discovery.intervals {
             let address = &interval.to.address;
             let previous = discovery
@@ -182,6 +183,7 @@ impl RefreshPlan {
                 "input volume does not match the pinned scope, publication or journal interval",
             )?;
             unique_positions(&interval.ancestors, address)?;
+            validate_publications(interval, &mut proofs)?;
             for p in std::iter::once(&interval.to).chain(&interval.ancestors) {
                 require(
                     p.address != *target
@@ -210,6 +212,53 @@ impl RefreshPlan {
         require(reads.is_empty(), "missing refresh input position")
     }
 
+    // The compiler proves which projections depend on each missing input.
+    // The wire contract checks that every gap has an exact address, a
+    // retained source for keys and explicit candidate jobs for all backfills.
+    fn sufficient_history(&self, discovery: &Discovery) -> bool {
+        let mut gaps = BTreeSet::new();
+        let mut comparable = false;
+        for input in &discovery.intervals {
+            let Some(from) = &input.from else {
+                return false;
+            };
+            if from.generation == input.to.generation && (from == &input.to || input.history) {
+                comparable = true;
+            } else if input.history
+                || (input.definition.is_some() && from.generation != input.to.generation)
+            {
+                return false;
+            } else {
+                gaps.insert(&input.to.address);
+            }
+        }
+        if gaps.is_empty() {
+            return self.migration.missing_history.is_empty();
+        }
+        let candidates = self
+            .jobs
+            .iter()
+            .filter_map(|job| match &job.role {
+                JobRole::Candidates { slot } => Some(slot.as_deref()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        comparable
+            && !self.definition.key.is_empty()
+            && candidates.contains(&None)
+            && self.migration.missing_history.iter().all(|(input, slots)| {
+                gaps.remove(input)
+                    && !slots.is_empty()
+                    && slots.iter().collect::<BTreeSet<_>>().len() == slots.len()
+                    && slots.iter().all(|slot| {
+                        !self.definition.key.contains(slot)
+                            && self.migration.backfill.contains(slot)
+                            && candidates.contains(&Some(slot.as_str()))
+                    })
+            })
+            && gaps.is_empty()
+    }
+
     fn validate_execution(&self, discovery: &Discovery) -> Result<(), String> {
         let c = &discovery.capabilities;
         require(
@@ -222,11 +271,6 @@ impl RefreshPlan {
             .intervals
             .iter()
             .any(|i| i.from.as_ref() != Some(&i.to));
-        let continuous = discovery.intervals.iter().all(|i| {
-            i.from
-                .as_ref()
-                .is_some_and(|p| p.generation == i.to.generation && (p == &i.to || i.history))
-        });
         let allowed = match self.action {
             Action::Initial => !source && previous.is_none(),
             Action::Ingest => {
@@ -250,7 +294,7 @@ impl RefreshPlan {
             Action::Incremental => {
                 !source
                     && previous.is_some()
-                    && continuous
+                    && self.sufficient_history(discovery)
                     && !self.request.full
                     && self.definition.mode == Mode::Incremental
             }
@@ -406,7 +450,21 @@ impl RefreshPlan {
             receipt.results.len() == self.jobs.len(),
             "incomplete refresh job results",
         )?;
+        if matches!(self.action, Action::Ingest | Action::Incremental)
+            && self.migration.added.is_empty()
+        {
+            require(
+                counts.inserted.checked_add(counts.updated) == Some(counts.written),
+                "physical writes do not match changes",
+            )?;
+        }
+        // Patches contain distinct changed keys, not operations. Between
+        // snapshots the executor reports no intermediate table size, so
+        // propagate its possible range through every individual patch.
+        let mut batches = d.intervals.iter().flat_map(|i| &i.batches);
+        let (mut minimum, mut maximum) = (before, before);
         let mut source_patches = 0u64;
+        let mut largest_patch = 0u64;
         for (job, result) in self.jobs.iter().zip(&receipt.results) {
             require(job.id == result.id, "mismatched refresh job result")?;
             match &job.role {
@@ -418,27 +476,142 @@ impl RefreshPlan {
                     "inconsistent refresh patch count",
                 )?,
                 JobRole::Patch { batch: Some(_) } => {
+                    // validate_execution already matched each patch to the
+                    // registry in order, even across intervening check jobs.
+                    let batch = batches.next().ok_or("missing patch batch")?;
+                    let patched = result.rows;
+                    // At most one insertion/deletion per changed key. When
+                    // patched > maximum, the excess keys must be insertions.
+                    minimum = minimum
+                        .saturating_sub(patched)
+                        .max(patched.saturating_sub(maximum));
+                    maximum = maximum.saturating_add(patched);
+                    match batch.kind {
+                        BatchKind::Delta => {
+                            require(patched <= batch.rows, "delta patch exceeds operations")?
+                        }
+                        BatchKind::Snapshot => {
+                            // Includes the upper bound patched <= old + new,
+                            // and forces patched == new on an empty base.
+                            require(
+                                (minimum..=maximum).contains(&batch.rows),
+                                "impossible snapshot patch count",
+                            )?;
+                            minimum = batch.rows;
+                            maximum = batch.rows;
+                        }
+                    }
+                    largest_patch = largest_patch.max(patched);
                     source_patches = source_patches
-                        .checked_add(result.rows)
+                        .checked_add(patched)
                         .ok_or("source patch count overflow")?;
                 }
                 _ => {}
             }
         }
-        // A key can be patched more than once, including a return to the
-        // starting state. Only the final net difference enters the journal.
+        // Each cancellation in the largest patch requires at least one
+        // other patch to the same key. With one batch the net change must
+        // therefore equal its patch size exactly.
         if self.definition.input.is_some() {
+            let least_changes = largest_patch.saturating_sub(source_patches - largest_patch);
             require(
-                counts
-                    .inserted
-                    .checked_add(counts.updated)
-                    .and_then(|n| n.checked_add(counts.deleted))
-                    .is_some_and(|n| n <= source_patches),
-                "insufficient source patch results",
+                (minimum..=maximum).contains(&counts.rows_after)
+                    && counts
+                        .inserted
+                        .checked_add(counts.updated)
+                        .and_then(|n| n.checked_add(counts.deleted))
+                        .is_some_and(|n| (least_changes..=source_patches).contains(&n)),
+                "inconsistent source size or net change count",
             )?;
         }
         Ok(())
     }
+}
+
+/// Validate a flat, exact proof of the pinned cut. Only positions, definitions
+/// and read equations cross this boundary. A reachability count also catches
+/// cycles without recursively walking untrusted adapter data.
+fn validate_publications<'a>(
+    interval: &'a Interval,
+    shared: &mut BTreeMap<&'a Position, &'a AppliedInput>,
+) -> Result<(), String> {
+    let Some(definition) = &interval.definition else {
+        return require(
+            interval.publications.is_empty() && interval.ancestors.is_empty(),
+            "unmanaged refresh input has publication evidence",
+        );
+    };
+    let mut incoming = std::iter::once(&interval.to)
+        .chain(&interval.ancestors)
+        .map(|p| (p, 0_usize))
+        .collect::<BTreeMap<_, _>>();
+    let mut nodes = BTreeMap::new();
+    for applied in &interval.publications {
+        let p = &applied.publication;
+        applied.definition.validate()?;
+        unique_positions(&applied.positions, &p.address)?;
+        require(
+            p.version > 0
+                && applied.definition.address == p.address
+                && incoming.contains_key(p)
+                && nodes.insert(p, applied).is_none()
+                && shared
+                    .insert(p, applied)
+                    .is_none_or(|other| other == applied),
+            "invalid, repeated or inconsistent managed publication",
+        )?;
+        let direct = applied
+            .positions
+            .iter()
+            .map(|pos| &pos.address)
+            .collect::<BTreeSet<_>>();
+        require(
+            applied
+                .definition
+                .input
+                .as_ref()
+                .is_none_or(|raw| direct.len() == 1 && direct.contains(raw))
+                && applied.read_equations.iter().all(|e| {
+                    direct.contains(&e.address)
+                        && !e.formula.is_empty()
+                        && !e.fingerprint.is_empty()
+                        && e.columns.iter().all(|name| !name.is_empty())
+                }),
+            "applied equation does not match the recorded input positions",
+        )?;
+        for input in &applied.positions {
+            *incoming
+                .get_mut(input)
+                .ok_or("publication uses an unpinned input")? += 1;
+        }
+    }
+    require(
+        nodes
+            .get(&interval.to)
+            .is_some_and(|node| node.definition == *definition)
+            && incoming[&interval.to] == 0,
+        "missing or conflicting root publication",
+    )?;
+    let mut ready = vec![&interval.to];
+    let mut reached = 0;
+    while let Some(p) = ready.pop() {
+        reached += 1;
+        if let Some(node) = nodes.get(p) {
+            for input in &node.positions {
+                let count = incoming
+                    .get_mut(input)
+                    .ok_or("unreachable publication input")?;
+                *count -= 1;
+                if *count == 0 {
+                    ready.push(input);
+                }
+            }
+        }
+    }
+    require(
+        reached == incoming.len(),
+        "incomplete, unrelated or cyclic publication evidence",
+    )
 }
 
 fn ancestors(discovery: &Discovery) -> BTreeSet<&Position> {

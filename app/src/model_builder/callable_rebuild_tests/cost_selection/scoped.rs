@@ -307,3 +307,116 @@ fn unchanged_strings_still_require_full_checks_when_collation_changes() {
     assert_eq!(conflicts.len(), 1);
     assert_eq!(conflicts[0][1], Cell::Integer(2));
 }
+
+const GRAPH: &str = r#"
+local shop = tq.namespace("shop")
+local dwh = tq.namespace("dwh")
+tq.use(shop)
+tq.set_default_namespace(shop)
+shop.Deal = tq.dimension()
+local Deal = shop.Deal
+Deal:declare("id", tq.Number, {inverse = true})
+Deal:declare("status", tq.String)
+local d = Deal:materialized_as{
+    database = "dwh", table = "DEALS",
+    changes = {
+        input = {database = "raw", table = "DEALS"},
+        mutable = {STATUS = {pending = {"paid"}, paid = {}, ["can't"] = {}}},
+    },
+}
+d.ID = Deal.id
+d.STATUS = Deal.status
+dwh.DEALS = d
+"#;
+
+fn graph_model(source: &str) -> (Project, Model) {
+    let mut project = Project::new();
+    project.write("model.lua", Some(source));
+    let model = Model::new(&mut project);
+    (project, model)
+}
+
+fn vertex_check(manifest: &StatisticsManifest) -> &Check {
+    manifest
+        .checks
+        .iter()
+        .find(|c| c.kind == CheckKind::ValueType && c.guarantee.contains("STATUS"))
+        .expect("physical STATUS vertex membership")
+}
+
+#[test]
+fn graph_state_checks_observe_external_writes_without_claiming_edges() {
+    let (_project, model) = graph_model(GRAPH);
+    let (partial, scoped) = plan(&model, &["DEALS"]);
+    let check = vertex_check(&partial);
+    assert!(evidence(check).unwrap().contains("earlier"));
+    assert!(partial.jobs.iter().any(|job| scoped.contains(&job.id)
+        && job.columns.iter().any(|c| matches!(&c.source,
+            CounterSource::Violations { checks } if checks.contains(&check.id)))));
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "ATTACH ':memory:' AS dwh;
+         ATTACH ':memory:' AS earlier;
+         CREATE TABLE dwh.DEALS(ID INTEGER, STATUS TEXT);
+         INSERT INTO dwh.DEALS VALUES (1,'paid'), (2,'paid'), (3,'pending'), (4,'can''t');
+         CREATE TABLE earlier.DEALS AS SELECT * FROM dwh.DEALS;",
+    )
+    .unwrap();
+    assert!(verify(&model, &db, &partial).values().all(|&n| n == 0));
+    // No journal is involved. Both endpoints of paid -> pending are
+    // vertices, even though the edge would be forbidden during ingest.
+    db.execute_batch(
+        "UPDATE dwh.DEALS SET STATUS='pending' WHERE ID=1;
+         UPDATE dwh.DEALS SET STATUS='bogus' WHERE ID=2;
+         UPDATE dwh.DEALS SET STATUS=NULL WHERE ID=3;
+         INSERT INTO dwh.DEALS VALUES (5,'PAID');",
+    )
+    .unwrap();
+    let counts = verify(&model, &db, &partial);
+    assert_eq!(counts[&check.id], 2);
+    let missing = partial
+        .checks
+        .iter()
+        .find(|c| c.kind == CheckKind::NotNull && c.guarantee.contains("STATUS"))
+        .unwrap();
+    assert_eq!(counts[&missing.id], 1);
+    let expected = vec![
+        vec![Cell::Integer(2), Cell::Text("bogus".into())],
+        vec![Cell::Integer(5), Cell::Text("PAID".into())],
+    ];
+    assert_eq!(rows(&db, evidence(check).unwrap()), expected);
+    // An incompatible collation requires a full check. It still must not
+    // silently equate vertex names differing in case.
+    db.execute_batch(
+        "ALTER TABLE dwh.DEALS RENAME TO OLD;
+         CREATE TABLE dwh.DEALS(ID INTEGER, STATUS TEXT COLLATE NOCASE);
+         INSERT INTO dwh.DEALS SELECT * FROM dwh.OLD;",
+    )
+    .unwrap();
+    let full = vertex_check(&model.manifest);
+    assert_eq!(rows(&db, evidence(full).unwrap()), expected);
+    assert_eq!(verify(&model, &db, &model.manifest)[&full.id], 2);
+}
+
+#[test]
+fn vertex_list_binds_the_check_and_its_physical_input() {
+    let fingerprints = |source: &str| {
+        let (_project, model) = graph_model(source);
+        let check = vertex_check(&model.manifest);
+        let input = model
+            .manifest
+            .jobs
+            .iter()
+            .find_map(|job| job.inputs.get("dwh.DEALS"))
+            .unwrap();
+        (check.id.clone(), input.clone())
+    };
+    let original = fingerprints(GRAPH);
+    let extra = fingerprints(&GRAPH.replace("paid = {}", "paid = {}, refunded = {}"));
+    assert_ne!(original.0, extra.0);
+    assert_ne!(original.1, extra.1);
+    assert_eq!(
+        original,
+        fingerprints(&GRAPH.replace("pending = {\"paid\"}", "pending = {}"))
+    );
+}

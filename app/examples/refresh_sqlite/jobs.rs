@@ -20,7 +20,7 @@ pub(super) fn run(
         let sql = job.sql.trim().trim_end_matches(';');
         let rows = match &job.role {
             JobRole::Check => {
-                check(db, &job.id, sql)?;
+                check(db, &job.id, sql, &d.key)?;
                 0
             }
             JobRole::Candidates { slot } => {
@@ -76,13 +76,45 @@ fn materialize(db: &Connection, name: &str, sql: &str) -> Result<u64> {
     )
 }
 
-fn check(db: &Connection, id: &str, sql: &str) -> Result<()> {
+fn check(db: &Connection, id: &str, sql: &str, keys: &[String]) -> Result<()> {
     use rusqlite::types::ValueRef;
     let mut query = db.prepare(&format!("SELECT * FROM ({sql}) LIMIT 1"))?;
     let mut rows = query.query([])?;
     if let Some(row) = rows.next()? {
         let mut sample = Vec::new();
-        for (i, column) in row.as_ref().column_names().iter().enumerate().take(12) {
+        // Transition checks return every old/new field. In a wide table a
+        // physical column can be far past the limit of our bounded example.
+        let reason = row
+            .get_ref("violation")
+            .ok()
+            .and_then(|v| v.as_str().ok())
+            .unwrap_or("");
+        let mut columns: Vec<_> = row
+            .as_ref()
+            .column_names()
+            .into_iter()
+            .enumerate()
+            .collect();
+        fn physical(column: &str) -> Option<&str> {
+            column
+                .strip_prefix("old_")
+                .or_else(|| column.strip_prefix("new_"))
+                .or_else(|| column.strip_prefix("key_"))
+        }
+        columns.sort_by_key(|(_, column)| match *column {
+            "violation" | "batch" | "seq" | "_batch_id" | "_seq" => 0,
+            c if physical(c).is_some_and(|s| {
+                reason
+                    .strip_suffix(s)
+                    .is_some_and(|prefix| prefix.ends_with(' '))
+            }) =>
+            {
+                1
+            }
+            c if keys.iter().any(|k| k == physical(c).unwrap_or(c)) => 2,
+            _ => 3,
+        });
+        for (i, column) in columns.into_iter().take(12) {
             let value = match row.get_ref(i)? {
                 ValueRef::Null => "NULL".into(),
                 ValueRef::Integer(n) => n.to_string(),
@@ -90,8 +122,10 @@ fn check(db: &Connection, id: &str, sql: &str) -> Result<()> {
                 ValueRef::Text(s) => String::from_utf8_lossy(&s[..s.len().min(96)]).into_owned(),
                 ValueRef::Blob(_) => "<blob>".into(),
             };
-            sample.push(format!("{column}={value}"));
+            let label: String = column.chars().take(64).collect();
+            sample.push(format!("{label}={value}"));
         }
+        let id: String = id.chars().take(128).collect();
         return Err(format!("check: {id} {}", sample.join(", ")).into());
     }
     Ok(())

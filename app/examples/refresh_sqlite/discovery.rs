@@ -324,6 +324,7 @@ mod tests {
                 })
                 .collect(),
             contract: "contract".into(),
+            catalogs: Default::default(),
             input: Some(raw("T")),
             mode: Mode::Ingest,
             every: None,

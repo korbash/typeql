@@ -33,6 +33,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
             formula: "id".into(),
         }],
         contract: "contract".into(),
+        catalogs: Default::default(),
         input: Some(address("raw")),
         mode: Mode::Ingest,
         every: None,
@@ -78,6 +79,7 @@ fn ingest() -> (RefreshPlan, RefreshReceipt) {
         now: 55,
         previous: None,
         intervals: vec![Interval {
+            publications: vec![],
             volume: None,
             from: None,
             to: position("raw", 1),
@@ -227,6 +229,163 @@ fn binds_each_result_to_the_exact_interval_job_and_definition() {
 }
 
 #[test]
+fn first_snapshot_neither_loses_nor_invents_rows() {
+    let (plan, receipt) = ingest();
+    for rows in [0, 2] {
+        let mut bad = receipt.clone();
+        bad.counters.inserted = rows;
+        bad.counters.written = rows;
+        bad.counters.rows_after = rows;
+        bad.results[1].rows = rows;
+        assert!(plan.accept(&bad).is_err());
+    }
+}
+
+// Continue the initial one-row publication. The default result is a net
+// no-op, independently of how many intermediate states are reported.
+fn followup(batches: &[(BatchKind, u64, u64)]) -> (RefreshPlan, RefreshReceipt) {
+    let (mut plan, mut receipt) = ingest();
+    let d = plan.request.discovery.as_mut().unwrap();
+    d.now = 57;
+    d.previous = Some(receipt.clone());
+    let input = &mut d.intervals[0];
+    input.from = Some(input.to.clone());
+    input.batches.clear();
+    input.breaking = false;
+    receipt.breaking = false;
+    receipt.completed_at = 58;
+    receipt.predecessor = Some(receipt.publication.clone());
+    receipt.publication.version += 1;
+    receipt.counters = Counters {
+        rows_before: 1,
+        rows_after: 1,
+        ..Counters::default()
+    };
+    plan.jobs.clear();
+    receipt.results.clear();
+    for &(kind, rows, patch) in batches {
+        input.to.version += 1;
+        let batch_id = input.to.version;
+        input.batches.push(Batch {
+            batch_id,
+            kind,
+            rows,
+            breaking: false,
+            published_at: 56,
+            fingerprint: format!("batch-{batch_id}"),
+        });
+        receipt.counters.operations += rows;
+        for (role, n) in [
+            (JobRole::Check, 0),
+            (
+                JobRole::Patch {
+                    batch: Some(batch_id),
+                },
+                patch,
+            ),
+        ] {
+            let id = plan.jobs.len().to_string();
+            plan.jobs.push(Job {
+                id: id.clone(),
+                role,
+                sql: "SELECT 1".into(),
+            });
+            receipt.results.push(JobResult {
+                id,
+                rows: n,
+                duration_us: None,
+            });
+        }
+    }
+    receipt.positions[0] = input.to.clone();
+    plan.seal();
+    receipt.plan_id = plan.plan_id.clone();
+    (plan, receipt)
+}
+
+#[test]
+fn single_batch_requires_exact_changes_and_cannot_inflate_writes() {
+    let (plan, mut r) = followup(&[(BatchKind::Delta, 0, 0)]);
+    plan.accept(&r).unwrap();
+    r.counters.written = 1;
+    assert!(plan.accept(&r).is_err());
+    r.counters.inserted = 1;
+    r.counters.rows_after = 2;
+    r.results[1].rows = 1;
+    assert!(plan.accept(&r).is_err());
+
+    let (plan, mut r) = followup(&[(BatchKind::Delta, 2, 1)]);
+    assert!(plan.accept(&r).is_err());
+    r.counters.updated = 1;
+    r.counters.written = 1;
+    plan.accept(&r).unwrap();
+
+    let (plan, mut r) = followup(&[(BatchKind::Snapshot, 2, 1)]);
+    r.counters.updated = 1;
+    r.counters.written = 1;
+    assert!(plan.accept(&r).is_err());
+    r.counters.updated = 0;
+    r.counters.inserted = 1;
+    r.counters.rows_after = 2;
+    plan.accept(&r).unwrap();
+}
+
+#[test]
+fn each_patch_bounds_the_next_table_even_when_changes_cancel() {
+    use BatchKind::{Delta, Snapshot};
+    let (plan, r) = followup(&[(Delta, 1, 1), (Snapshot, 1, 1)]);
+    plan.accept(&r).unwrap();
+    for batches in [
+        [(Delta, 0, 1), (Snapshot, 1, 1)],
+        [(Snapshot, 1, 3), (Delta, 3, 3)],
+        [(Snapshot, 0, 1), (Delta, 0, 0)],
+        [(Delta, 1, 1), (Snapshot, 4, 1)],
+    ] {
+        let (plan, r) = followup(&batches);
+        assert!(plan.accept(&r).is_err(), "{batches:?}");
+    }
+    let (plan, r) = followup(&[(Delta, 1, 1), (Snapshot, 2, 4), (Delta, 3, 3)]);
+    plan.accept(&r).unwrap();
+}
+
+#[test]
+fn unchanged_rows_may_be_written_for_full_refresh_or_new_slots() {
+    let (mut plan, mut r) = followup(&[(BatchKind::Delta, 0, 0)]);
+    plan.action = Action::Incremental;
+    plan.definition.input = None;
+    plan.mode = Mode::Incremental;
+    plan.definition.mode = Mode::Incremental;
+    let d = plan.request.discovery.as_mut().unwrap();
+    d.previous.as_mut().unwrap().definition = plan.definition.clone();
+    d.intervals[0].batches.clear();
+    r.definition = plan.definition.clone();
+    plan.jobs[1].role = JobRole::Patch { batch: None };
+    r.results[1].rows = 1;
+    r.counters.written = 1;
+    plan.seal();
+    r.plan_id = plan.plan_id.clone();
+    assert!(plan.accept(&r).is_err());
+    plan.action = Action::Full;
+    plan.mode = Mode::Full;
+    plan.request.full = true;
+    plan.seal();
+    r.plan_id = plan.plan_id.clone();
+    plan.accept(&r).unwrap();
+    plan.request.full = false;
+    plan.action = Action::Incremental;
+    plan.mode = Mode::Incremental;
+    plan.migration.added.push("NEW".into());
+    plan.definition.slots.push(Slot {
+        name: "NEW".into(),
+        ..plan.definition.slots[0].clone()
+    });
+    r.definition = plan.definition.clone();
+    plan.seal();
+    r.plan_id = plan.plan_id.clone();
+    plan.accept(&r).unwrap();
+}
+
+#[test]
 fn verification_may_advance_only_completion_time() {
     let (mut plan, mut receipt) = ingest();
     plan.action = Action::Verify;
@@ -268,6 +427,16 @@ fn rejects_disagreeing_common_ancestors_and_cycles() {
     let mut other = intervals[0].clone();
     other.to = position("dependent", 7);
     other.ancestors.push(position("raw", 1));
+    let mut dependency = p.definition.clone();
+    dependency.target = "dwh.dependent".into();
+    dependency.address = other.to.address.clone();
+    other.definition = Some(dependency.clone());
+    other.publications.push(AppliedInput {
+        publication: other.to.clone(),
+        definition: dependency,
+        positions: other.ancestors.clone(),
+        read_equations: vec![],
+    });
     intervals.push(other);
     p.seal();
     p.validate().unwrap();
@@ -275,6 +444,72 @@ fn rejects_disagreeing_common_ancestors_and_cycles() {
         p.request.discovery.as_mut().unwrap().intervals[1].ancestors = vec![ancestor];
         p.seal();
         assert!(p.validate().is_err());
+    }
+}
+
+#[test]
+fn missing_slot_history_requires_a_bound_backfill_and_an_independent_key_source() {
+    let (mut plan, mut previous) = ingest();
+    plan.action = Action::Incremental;
+    plan.mode = Mode::Incremental;
+    plan.definition.mode = Mode::Incremental;
+    plan.definition.input = None;
+    let mut slot = plan.definition.slots[0].clone();
+    slot.name = "amount".into();
+    slot.formula = "amount".into();
+    plan.definition.slots.push(slot);
+    previous.definition = plan.definition.clone();
+    previous.positions.push(position("amounts", 1));
+    plan.reads.push(address("amounts"));
+    let d = plan.request.discovery.as_mut().unwrap();
+    d.now = 57;
+    d.previous = Some(previous);
+    let key = &mut d.intervals[0];
+    key.from = Some(key.to.clone());
+    key.batches.clear();
+    key.history = false;
+    key.breaking = false;
+    let mut input = key.clone();
+    input.from = Some(position("amounts", 1));
+    input.to = position("amounts", 2);
+    input.to.generation = "changed file".into();
+    d.intervals.push(input);
+    plan.jobs[1].role = JobRole::Patch { batch: None };
+    for (id, slot) in [("keys", None), ("slot", Some("amount".into()))] {
+        plan.jobs.insert(
+            1,
+            Job {
+                id: id.into(),
+                role: JobRole::Candidates { slot },
+                sql: "SELECT 1".into(),
+            },
+        );
+    }
+    plan.migration.backfill.push("amount".into());
+    plan.seal();
+    assert!(plan.validate().is_err());
+    plan.migration
+        .missing_history
+        .push((address("amounts"), vec!["amount".into()]));
+    plan.seal();
+    plan.validate().unwrap();
+    for change in [
+        (|p: &mut RefreshPlan| p.migration.backfill.clear()) as fn(&mut RefreshPlan),
+        |p| p.migration.missing_history[0].0 = address("raw"),
+        |p| p.migration.missing_history[0].1.clear(),
+        |p| {
+            p.request.discovery.as_mut().unwrap().intervals[0]
+                .to
+                .version += 1
+        },
+        |p| {
+            p.jobs.remove(1);
+        },
+    ] {
+        let mut bad = plan.clone();
+        change(&mut bad);
+        bad.seal();
+        assert!(bad.validate().is_err());
     }
 }
 
@@ -311,6 +546,8 @@ fn reset_requires_an_explicit_new_source_and_a_fresh_publication_generation() {
     assert!(plan.accept(&receipt).is_err());
     receipt.publication.generation = "generation-b".into();
     plan.accept(&receipt).unwrap();
+    receipt.results[1].rows = 2;
+    assert!(plan.accept(&receipt).is_err());
     plan.request.reset = false;
     plan.seal();
     assert!(plan.validate().is_err());
@@ -383,6 +620,12 @@ fn estimates_distinguish_deliveries_journals_and_unknown_groups() {
     source.address = i.to.address.clone();
     source.target = "dwh.raw".into();
     source.domain = "deals".into();
+    i.publications.push(AppliedInput {
+        publication: i.to.clone(),
+        definition: source.clone(),
+        positions: vec![],
+        read_equations: vec![],
+    });
     i.definition = Some(source);
     i.volume = Some(InputVolume {
         scope: discovery.scope.clone(),
@@ -433,4 +676,125 @@ fn estimates_distinguish_deliveries_journals_and_unknown_groups() {
     let estimate = Estimates::for_plan(&plan);
     assert_eq!(estimate.full_rows, Some(10_000));
     assert!(estimate.incremental.is_none());
+}
+
+// A full-required preview can lead to either a full comparison or a
+// fresh-generation write. Its range must cover both.
+#[test]
+fn preview_does_not_require_comparing_discarded_keys() {
+    let (mut plan, mut previous) = ingest();
+    plan.definition.input = None;
+    plan.definition.mode = Mode::Incremental;
+    plan.mode = Mode::Incremental;
+    plan.action = Action::FullRequired;
+    plan.jobs.clear();
+    previous.definition = plan.definition.clone();
+    previous.counters = Counters {
+        inserted: 10,
+        written: 10,
+        rows_after: 10,
+        ..Counters::default()
+    };
+    let d = plan.request.discovery.as_mut().unwrap();
+    d.now = 60;
+    d.previous = Some(previous);
+    let input = &mut d.intervals[0];
+    input.from = Some(input.to.clone());
+    input.to.generation = "replacement".into();
+    input.batches.clear();
+    input.history = false;
+    input.definition = Some(Definition {
+        address: input.to.address.clone(),
+        target: "dwh.raw".into(),
+        ..plan.definition.clone()
+    });
+    input.volume = Some(InputVolume {
+        scope: d.scope.clone(),
+        publication: input.to.clone(),
+        from: input.from.clone(),
+        rows: 2,
+        journal_rows: None,
+    });
+    plan.seal();
+    plan.validate().unwrap();
+    let preview = Estimates::for_plan(&plan);
+    assert_eq!(preview.previous_rows, Some(10));
+    assert_eq!(preview.full.unwrap().compared_keys.min, 2);
+
+    plan.request.full = true;
+    plan.mode = Mode::Full;
+    plan.action = Action::Reset;
+    plan.jobs.push(Job {
+        id: "rebuild".into(),
+        role: JobRole::Patch { batch: None },
+        sql: "SELECT 1".into(),
+    });
+    plan.seal();
+    plan.validate().unwrap();
+    let reset = Estimates::for_plan(&plan);
+    assert_eq!(
+        reset.full.unwrap().compared_keys,
+        RowRange {
+            min: 2,
+            max: Some(2)
+        }
+    );
+}
+
+#[test]
+fn transitive_evidence_must_cover_the_exact_reachable_cut() {
+    let (mut plan, _) = ingest();
+    plan.definition.input = None;
+    plan.definition.mode = Mode::Incremental;
+    plan.action = Action::Initial;
+    plan.mode = Mode::Full;
+    plan.jobs[1].role = JobRole::Patch { batch: None };
+    let i = &mut plan.request.discovery.as_mut().unwrap().intervals[0];
+    i.batches.clear();
+    let mut current = plan.definition.clone();
+    current.address = i.to.address.clone();
+    let mut middle = current.clone();
+    middle.address = address("middle");
+    i.definition = Some(current.clone());
+    i.ancestors = vec![position("middle", 2), position("ordinary", 1)];
+    i.publications = vec![
+        AppliedInput {
+            publication: i.to.clone(),
+            definition: current,
+            positions: vec![i.ancestors[0].clone()],
+            read_equations: vec![],
+        },
+        AppliedInput {
+            publication: i.ancestors[0].clone(),
+            definition: middle,
+            positions: vec![i.ancestors[1].clone()],
+            read_equations: vec![ReadEquation {
+                used: true,
+                address: address("ordinary"),
+                formula: "value".into(),
+                columns: vec!["B".into()],
+                fingerprint: "identity".into(),
+            }],
+        },
+    ];
+    plan.seal();
+    plan.validate().unwrap();
+    let changes: &[fn(&mut Interval)] = &[
+        |i| i.publications.clear(),
+        |i| {
+            i.publications.pop();
+        },
+        |i| i.publications.push(i.publications[0].clone()),
+        |i| i.publications[0].definition.domain = "wrong".into(),
+        |i| i.publications[0].positions[0].version += 1,
+        |i| i.publications[1].positions.push(i.to.clone()),
+        |i| i.publications[1].read_equations[0].address = address("other"),
+        |i| i.ancestors.push(position("other", 1)),
+    ];
+    for change in changes {
+        let mut bad = plan.clone();
+        change(&mut bad.request.discovery.as_mut().unwrap().intervals[0]);
+        bad.seal();
+        assert!(bad.validate().is_err());
+    }
 }

@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use typeql_protocol::refresh::{Address, Definition, Mode, ReadEquation, Slot};
 
 pub(super) struct Table {
-    binding: String,
+    pub(super) binding: String,
     pub representation: Representation,
     pub address: Address,
 }
@@ -36,6 +36,32 @@ pub(super) struct Target {
 pub(super) struct Tables(BTreeMap<String, Table>);
 
 impl Tables {
+    /// Resolve only the catalog publications actually used by this plan
+    /// or by the supplied applied upstream. A removed binding cannot prove
+    /// the validity of an already materialized intermediate.
+    pub(super) fn catalogs<'a>(
+        store: &Store,
+        names: impl IntoIterator<Item = &'a String>,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut catalogs = BTreeMap::new();
+        for binding in names {
+            crate::interrupt::check()?;
+            let rep = match store
+                .checked_physical_binding(binding)?
+                .map(|record| record.contract)
+            {
+                Some(Contract::Representation(rep)) if rep.storage.table().is_none() => rep,
+                _ => {
+                    return Err(CoreError::UnavailableReference(format!(
+                        "unavailable catalog binding {binding}"
+                    )))
+                }
+            };
+            catalogs.insert(binding.clone(), input_fingerprint(store, &rep)?);
+        }
+        Ok(catalogs)
+    }
+
     pub fn load(store: &Store, target: &str) -> Result<Self> {
         let mut tables = BTreeMap::new();
         for (binding, row, cause) in store.bindings_with_causes(BindingKind::Table)? {
@@ -141,7 +167,32 @@ impl Physical {
     }
 }
 
+fn input_fingerprint(store: &Store, rep: &Representation) -> Result<String> {
+    digest(&(
+        rep.domain.cell(store)?,
+        rep.selection.cell(store)?,
+        rep.row.as_ref().map(|c| c.cell(store)).transpose()?,
+        rep.slots.as_ref().map(|c| c.cell(store)).transpose()?,
+        rep.row_inverse
+            .iter()
+            .map(|c| c.cell(store))
+            .collect::<Result<Vec<_>>>()?,
+        &rep.storage,
+        rep.optional,
+        &rep.fill,
+        rep.max_lag,
+    ))
+}
+
 impl Table {
+    pub(super) fn source_definition(&self, store: &Store, dialect: &str) -> Result<Definition> {
+        let mut definition = self.resolve(store)?.definition;
+        let (_, _, catalogs) =
+            crate::sql::refresh_integrity::source_integrity(store, &self.representation, dialect)?;
+        definition.catalogs = Tables::catalogs(store, &catalogs)?;
+        Ok(definition)
+    }
+
     fn record_equations(
         &self,
         store: &Store,
@@ -252,21 +303,7 @@ impl Table {
     /// Seal the static proposal against a change to any input equation,
     /// including custom left-hand expressions on ordinary readable tables.
     pub fn describe_input(&self, store: &Store) -> Result<String> {
-        let rep = &self.representation;
-        let fingerprint = digest(&(
-            rep.domain.cell(store)?,
-            rep.selection.cell(store)?,
-            rep.row.as_ref().map(|c| c.cell(store)).transpose()?,
-            rep.slots.as_ref().map(|c| c.cell(store)).transpose()?,
-            rep.row_inverse
-                .iter()
-                .map(|c| c.cell(store))
-                .collect::<Result<Vec<_>>>()?,
-            &rep.storage,
-            rep.optional,
-            &rep.fill,
-            rep.max_lag,
-        ))?;
+        let fingerprint = input_fingerprint(store, &self.representation)?;
         Ok(format!("read {} ({fingerprint})", address(&self.address)))
     }
 
@@ -381,6 +418,7 @@ impl Table {
         let definition = Definition {
             target: rep.name.clone(),
             address: self.address.clone(),
+            catalogs: BTreeMap::new(),
             key,
             domain,
             slots,

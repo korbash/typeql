@@ -364,9 +364,9 @@ impl<'a> Chain<'a> {
             return Err(missing("wrong verification plan or out of order result"));
         }
         for job in &plan.manifest.jobs {
-            if plan.scoped_jobs.contains(&job.id)
-                && !job.inputs.keys().all(|input| pinned(&answer.run, input))
-            {
+            // Version 2 binds every result to the destination slice, including
+            // a single physical count produced by a full fallback job.
+            if !job.inputs.keys().all(|input| pinned(&answer.run, input)) {
                 return Err(missing("unconfirmed current input versions"));
             }
         }

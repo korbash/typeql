@@ -279,7 +279,8 @@ fn snapshots_include_paths_through_absence_but_deltas_check_every_edge() {
         execute(&db, &rules, &delta).unwrap_err(),
         "forbidden edge for STATUS"
     );
-    db.execute_batch("UPDATE raw.stream SET STATUS='bogus'").unwrap();
+    db.execute_batch("UPDATE raw.stream SET STATUS='bogus'")
+        .unwrap();
     assert_eq!(
         execute(&db, &rules, &snapshot).unwrap_err(),
         "unknown vertex for STATUS"

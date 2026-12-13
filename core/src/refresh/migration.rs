@@ -125,6 +125,11 @@ fn schedule(definition: &Definition, state: &Discovery) -> Result<Schedule, Stri
 
 fn compare(plan: &mut Decision, old: &Definition, new: &Definition) {
     let migration = &mut plan.migration;
+    let catalog_changed = old.catalogs != new.catalogs;
+    // Both endpoints of the SQL plan would inline today's catalog. On a
+    // derived table, compare every new value to the actual published row
+    // and include the previously published keys to detect removals.
+    let recheck = catalog_changed && new.mode != Mode::Ingest;
     let mut slots: BTreeMap<_, _> = old.slots.iter().map(|slot| (&slot.name, slot)).collect();
     if old.key != new.key {
         migration.incompatible.push("row key layout changed".into());
@@ -141,7 +146,7 @@ fn compare(plan: &mut Decision, old: &Definition, new: &Definition) {
                 .incompatible
                 .push(format!("{name}: physical type or nullability changed"));
         }
-        if applied.formula != slot.formula {
+        if applied.formula != slot.formula || (recheck && !new.key.contains(name)) {
             if new.key.contains(name) {
                 migration
                     .incompatible
@@ -156,8 +161,15 @@ fn compare(plan: &mut Decision, old: &Definition, new: &Definition) {
             "{name}: column removed or renamed without a mapping"
         ));
     }
-    migration.membership = old.domain != new.domain;
+    migration.membership = old.domain != new.domain || recheck;
     migration.transitions = old.contract != new.contract;
+    if catalog_changed {
+        plan.diagnostics.push(if recheck {
+            "inline catalog changed, compare membership and every computed slot".into()
+        } else {
+            "reference catalog changed, check the current source against its new contents".into()
+        });
+    }
     if migration.membership {
         plan.diagnostics
             .push("recheck membership on the union of the old and new domains".into());
@@ -268,7 +280,11 @@ fn derived(
     equations: &[ReadEquation],
 ) {
     let mut generation_changed = !plan.migration.incompatible.is_empty();
-    let mut history_lost = previous.positions.len() != state.intervals.len();
+    let coverage_changed = previous.positions.len() != state.intervals.len()
+        || state.intervals.iter().any(|input| input.from.is_none());
+    // Missing history on one of several inputs is a question for the
+    // physical projections of individual slots, not a target-wide veto.
+    let mut comparable = false;
     let mut advanced = false;
     let before: BTreeMap<_, _> = previous
         .positions
@@ -282,11 +298,9 @@ fn derived(
                 continue;
             };
             if prior.generation != position.generation {
-                // For an unmanaged table the content hash may itself be the
-                // generation. A different hash needs a full comparison only.
-                if position == &input.to && input.definition.is_none() {
-                    history_lost = true;
-                } else {
+                // The content hash of an ordinary table may itself be its
+                // generation. A change invalidates only dependent scopes.
+                if position != &input.to || input.definition.is_some() {
                     generation_changed = true;
                 }
             } else if prior.version > position.version {
@@ -300,10 +314,9 @@ fn derived(
                 return;
             }
         }
-        if input.from.as_ref() != Some(&input.to) {
-            advanced = true;
-            history_lost |= input.from.is_none() || !input.history;
-        }
+        let unchanged = input.from.as_ref() == Some(&input.to);
+        advanced |= !unchanged;
+        comparable |= unchanged || input.history && input.definition.is_some();
     }
     // The ancestry of a pinned publication is immutable. A new cut can
     // legitimately add or drop ancestors only if at least one read changed.
@@ -321,6 +334,7 @@ fn derived(
             return;
         }
     }
+    let incompatible = incompatible_reads(&previous.read_equations, equations);
     if generation_changed {
         if full {
             plan.select(
@@ -333,7 +347,7 @@ fn derived(
                 "incompatible layout or generation change, use --full to establish a new generation",
             );
         }
-    } else if history_lost {
+    } else if coverage_changed || advanced && !comparable {
         plan.select(
             if plan.mode == Mode::Full {
                 Action::Full
@@ -342,7 +356,48 @@ fn derived(
             },
             "missing history or changed input coverage requires a full comparison",
         );
-    } else if !compatible_reads(&previous.read_equations, equations) {
+    } else if !incompatible.is_empty() {
+        // A managed upstream may have published a new filter or aggregate
+        // together with the consumer's definition change. Never apply the
+        // new equations to old rows. Compare the new domain and all its
+        // values with the consumer's own last publication by its proven key.
+        if plan.mode == Mode::Incremental
+            && (plan.migration.membership || !plan.migration.backfill.is_empty())
+            && incompatible.iter().all(|address| {
+                let columns = |reads: &[ReadEquation]| {
+                    reads
+                        .iter()
+                        .filter(|eq| &eq.address == *address)
+                        .map(|eq| eq.columns.clone())
+                        .collect::<BTreeSet<_>>()
+                };
+                let applied = columns(&previous.read_equations);
+                !applied.is_empty()
+                    && applied == columns(equations)
+                    && state.intervals.iter().any(|input| {
+                        &input.to.address == *address
+                            && input.definition.is_some()
+                            && input.history
+                            && input.from.as_ref().is_some_and(|prior| {
+                                prior.generation == input.to.generation
+                                    && prior.version < input.to.version
+                            })
+                    })
+            })
+        {
+            plan.migration.membership = true;
+            plan.migration.backfill = new
+                .slots
+                .iter()
+                .map(|slot| &slot.name)
+                .filter(|name| !new.key.contains(name))
+                .cloned()
+                .collect();
+            plan.diagnostics.push(
+                "managed input equations advanced with the target definition, recheck membership and backfill all non-key slots".into(),
+            );
+            return;
+        }
         plan.select(
             if plan.mode == Mode::Full {
                 Action::Full
@@ -363,15 +418,24 @@ fn derived(
 /// today's equations we must also prove that the *interpretation* of the
 /// columns we use is unchanged. Check both directions: the old calculation
 /// may have depended on a different physical path.
-fn compatible_reads(old: &[ReadEquation], new: &[ReadEquation]) -> bool {
+pub(super) fn compatible_reads(old: &[ReadEquation], new: &[ReadEquation]) -> bool {
+    incompatible_reads(old, new).is_empty()
+}
+
+fn incompatible_reads<'a>(
+    old: &'a [ReadEquation],
+    new: &'a [ReadEquation],
+) -> BTreeSet<&'a Address> {
     fn exact(eq: &ReadEquation) -> (&Address, &str, &str, &[String]) {
         (&eq.address, &eq.formula, &eq.fingerprint, &eq.columns)
     }
     let before = old.iter().map(exact).collect::<BTreeSet<_>>();
     let after = new.iter().map(exact).collect::<BTreeSet<_>>();
-    if old.iter().any(|eq| eq.used && !after.contains(&exact(eq))) {
-        return false;
-    }
+    let mut changed = old
+        .iter()
+        .filter(|eq| eq.used && !after.contains(&exact(eq)))
+        .map(|eq| &eq.address)
+        .collect::<BTreeSet<_>>();
     let old_columns = old
         .iter()
         .flat_map(|eq| eq.columns.iter().map(move |name| (&eq.address, name)))
@@ -381,21 +445,25 @@ fn compatible_reads(old: &[ReadEquation], new: &[ReadEquation]) -> bool {
         .filter(|eq| after.contains(&exact(eq)))
         .map(|eq| (&eq.address, &eq.formula, &eq.fingerprint))
         .collect::<BTreeSet<_>>();
-    new.iter().filter(|eq| eq.used).all(|eq| {
+    for eq in new.iter().filter(|eq| eq.used) {
         if before.contains(&exact(eq)) {
-            return true;
+            continue;
         }
         // The only new column readable on the old side is an additional
         // direct copy of an existing typed slot. Its old value comes from
         // that slot, including NULL. An existing name rebound to a different
         // formula is never such a copy. Ordinary left expressions include
         // their exact physical inputs in the fingerprint.
-        let [column] = eq.columns.as_slice() else {
-            return false;
-        };
-        !old_columns.contains(&(&eq.address, column))
-            && surviving.contains(&(&eq.address, &eq.formula, &eq.fingerprint))
-    })
+        if let [column] = eq.columns.as_slice() {
+            if !old_columns.contains(&(&eq.address, column))
+                && surviving.contains(&(&eq.address, &eq.formula, &eq.fingerprint))
+            {
+                continue;
+            }
+        }
+        changed.insert(&eq.address);
+    }
+    changed
 }
 
 #[cfg(test)]

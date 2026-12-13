@@ -68,9 +68,9 @@ pub(crate) fn build(
         };
         let mut jobs = Jobs::default();
         let all_new = context.reevaluate_domain
-            && target.slots().all(|slot| {
-                context.backfill.contains(&slot.0) || target.added.contains(&slot.0)
-            });
+            && target
+                .slots()
+                .all(|slot| context.backfill.contains(&slot.0) || target.added.contains(&slot.0));
         let scopes = if !full && !key.is_empty() && all_new {
             // A redefined intermediate may no longer implement the old
             // equations. Compare the stored target to the new domain without

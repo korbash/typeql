@@ -71,7 +71,9 @@ fn unique(column: &str, kind: P, sql: Dialect) -> Result<Job> {
     let count = Sql::call(Call::Count, [Sql::int(1)]).group_aggregate();
     let mut group = Select::new(vec![value.clone().aliased("value"), count.aliased("n")]);
     group.from = Some(From::aliased(stage(sql), "s"));
-    group.clauses.push(Clause::Where(vec![value.clone().is_null(true)]));
+    group
+        .clauses
+        .push(Clause::Where(vec![value.clone().is_null(true)]));
     group.clauses.push(Clause::Group(vec![value]));
     let mut bad = Select::new(vec![Sql::column("g", "value", kind, false).aliased(column)]);
     bad.from = Some(From::aliased(RelationRef::Cte("counts".into()), "g"));
@@ -92,7 +94,8 @@ fn unique(column: &str, kind: P, sql: Dialect) -> Result<Job> {
 struct Table<'a> {
     rows: TestRelation<'a>,
     domain: CellId,
-    address: Address,
+    /// Inline catalogs are immutable model inputs, without a database address.
+    address: Option<Address>,
 }
 
 impl Table<'_> {
@@ -207,10 +210,11 @@ pub(crate) fn source_integrity(
     store: &Store,
     source: &Representation,
     dialect_name: &str,
-) -> Result<(Vec<Address>, Vec<Job>)> {
+) -> Result<(Vec<Address>, Vec<Job>, BTreeSet<String>)> {
     let sql = Dialect::try_from(dialect_name)?;
     let address_of_source = address(source)?;
-    let published = store.published_bindings(BindingKind::Table)?;
+    let mut published = store.published_bindings(BindingKind::Table)?;
+    published.extend(store.published_bindings(BindingKind::Catalog)?);
     let mut tables = Vec::new();
     for (binding, record) in &published {
         let Contract::Representation(rep) = &record.contract else {
@@ -228,7 +232,10 @@ pub(crate) fn source_integrity(
                 .ok_or("missing source domain")?
                 .key()?,
             rows: TestRelation::new(store, binding, rep)?,
-            address: address(rep)?,
+            address: rep.storage.table().map(|(database, table)| Address {
+                database: database.into(),
+                table: table.into(),
+            }),
         });
     }
     let staged = tables
@@ -236,6 +243,7 @@ pub(crate) fn source_integrity(
         .find(|t| t.rows.representation.name == source.name)
         .ok_or("missing published ingest source")?;
     let mut reads = BTreeSet::new();
+    let mut catalogs = BTreeSet::new();
     let mut jobs = Vec::new();
     relation::with_interning(|| {
         Type::with_proof_memo(|| {
@@ -256,22 +264,29 @@ pub(crate) fn source_integrity(
                 // Outbound references need their key image. For incoming
                 // references, deletion or a changed alternate ID can orphan a
                 // completely untouched referencing row.
-                let inbound = actual.address != address_of_source;
+                let actual_address = actual
+                    .address
+                    .as_ref()
+                    .ok_or("expected physical ingest source")?;
+                let inbound = actual_address != &address_of_source;
                 for (domain, probes) in groups(store, actual, inbound.then_some(staged.domain))? {
                     let mut candidates = tables
                         .iter()
-                        .filter(|t| {
-                            t.domain == domain && (!inbound || t.address == address_of_source)
-                        })
+                        .filter(|t| t.domain == domain && (!inbound || t.address == staged.address))
                         .collect::<Vec<_>>();
                     candidates.sort_by_key(|t| {
-                        (t.address != address_of_source, !t.managed(), t.rows.binding)
+                        (
+                            t.address != staged.address,
+                            !t.managed(),
+                            t.address.is_some(),
+                            t.rows.binding,
+                        )
                     });
                     let column = probes[0].slot.display_name();
                     let id = format!(
                         "reference_{}_{}.{column}",
                         jobs.len(),
-                        physical(&actual.address)
+                        physical(actual_address)
                     );
                     let mut failure = None;
                     let mut selected = None;
@@ -305,14 +320,20 @@ pub(crate) fn source_integrity(
                         ))
                     })?;
                     for table in [actual, target] {
-                        if table.address != address_of_source {
-                            reads.insert(table.address.clone());
+                        match &table.address {
+                            Some(addr) if addr != &address_of_source => {
+                                reads.insert(addr.clone());
+                            }
+                            None => {
+                                catalogs.insert(table.rows.binding.to_owned());
+                            }
+                            _ => {}
                         }
                     }
                     jobs.push(job);
                 }
             }
-            Ok((reads.into_iter().collect(), jobs))
+            Ok((reads.into_iter().collect(), jobs, catalogs))
         })
     })
 }

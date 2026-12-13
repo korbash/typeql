@@ -84,14 +84,25 @@ pub(in crate::sql) fn violations(
     let mut first: Option<(Rows, String)> = None;
     let mut valid = Vec::new();
     for (i, ((_, key, target), probe)) in keys.iter().zip(&probes).enumerate() {
-        let (image, _) = read(
-            store,
-            ctes,
-            target,
-            Some(Projection::Identity(*key)),
-            None,
-            &[],
-        )?;
+        // A catalog's ordinal is not a column. Use the first selected
+        // injective metric as shared identity within that same catalog.
+        // The lookup below checks its multiplicity too, before accepting
+        // any row, so a duplicate cannot masquerade as agreement.
+        let projection = if matches!(
+            target.representation.storage,
+            crate::storage::bindings::Storage::Finite { .. }
+        ) {
+            if target.binding != keys[0].2.binding {
+                return Err(absent("нет общего каталога для сравнения ключей ссылки"));
+            }
+            Projection::Value {
+                key: Some(keys[0].1),
+                path: std::slice::from_ref(key),
+            }
+        } else {
+            Projection::Identity(*key)
+        };
+        let (image, _) = read(store, ctes, target, Some(projection), None, &[])?;
         if image.keys.is_empty() {
             return Err(absent("нет общего ключа для сравнения фактов ссылки"));
         }

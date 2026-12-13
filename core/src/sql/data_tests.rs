@@ -323,8 +323,8 @@ impl crate::recoverability::Build for TestRows<'_, '_> {
 
 pub(crate) mod crosschecks;
 pub(crate) mod derived;
-pub(in crate::sql) mod integrity;
 mod equations;
+pub(in crate::sql) mod integrity;
 pub(crate) mod scope;
 
 use crate::data_tests::batch::{inputs, Batch};
@@ -459,7 +459,9 @@ fn compile_query(
     let (checked, check) = match query {
         TestQuery::Repeated { columns, .. } => (columns.clone(), None),
         TestQuery::NotOne => (vec![], None),
-        TestQuery::NullKey { column } | TestQuery::Null { column } => (vec![column.clone()], None),
+        TestQuery::NullKey { column }
+        | TestQuery::Null { column }
+        | TestQuery::OutsideGraph { column, .. } => (vec![column.clone()], None),
         TestQuery::OutsideType { column, declared } => {
             (vec![column.clone()], Some((column, declared)))
         }
@@ -647,18 +649,20 @@ fn shape(
         }
         TestQuery::NullKey { column }
         | TestQuery::Null { column }
-        | TestQuery::OutsideType { column, .. } => {
-            let outside = matches!(query, TestQuery::OutsideType { .. });
+        | TestQuery::OutsideType { column, .. }
+        | TestQuery::OutsideGraph { column, .. } => {
             // The input of an individual check already excludes a missing
             // key, except for NullKey. The summary guards the same predicate
             // explicitly because both populations share a scan there.
-            let predicate = if outside {
-                Predicate::Outside(
+            let predicate = match query {
+                TestQuery::OutsideType { .. } => Predicate::Outside(
                     column.clone(),
                     shown.last().ok_or("missing membership")?.name.clone(),
-                )
-            } else {
-                Predicate::Null(column.clone())
+                ),
+                TestQuery::OutsideGraph { vertices, .. } => {
+                    Predicate::OutsideGraph(column.clone(), vertices.clone())
+                }
+                _ => Predicate::Null(column.clone()),
             };
             let condition = predicate.conditions(shown, None)?;
             // The key of the row, then the checked value.
@@ -666,6 +670,10 @@ fn shape(
                 TestQuery::NullKey { .. } => vec![],
                 _ => key.to_vec(),
             };
+            let outside = matches!(
+                query,
+                TestQuery::OutsideType { .. } | TestQuery::OutsideGraph { .. }
+            );
             if (output.is_empty() || outside) && !output.contains(column) {
                 output.push(column.clone());
             }
@@ -845,6 +853,7 @@ enum Predicate {
     NullKey(String),
     Null(String),
     Outside(String, String),
+    OutsideGraph(String, Vec<String>),
     Flag(String),
     Facts,
     All,
@@ -865,6 +874,18 @@ impl Predicate {
             Self::Outside(column, test) => {
                 conditions.push(displayed(shown, column)?.is_null(true));
                 conditions.push(Sql::unary(Unary::Not, displayed(shown, test)?, false));
+            }
+            Self::OutsideGraph(column, vertices) => {
+                let value = displayed(shown, column)?;
+                conditions.push(value.clone().is_null(true));
+                if !vertices.is_empty() {
+                    // NULLIF(x, NULL) preserves the actual value and storage
+                    // class. In SQLite the expression drops the source column's
+                    // implicit collation, so even NOCASE compares in binary.
+                    let exact = Sql::call(Call::NullIf, [value, Sql::null()]);
+                    let known = Sql::in_list(exact, vertices.iter().map(Sql::text), true);
+                    conditions.push(Sql::unary(Unary::Not, known, false));
+                }
             }
             Self::Flag(name) => conditions.push(displayed(shown, name)?),
             Self::Facts | Self::All => {}
@@ -936,7 +957,8 @@ pub(crate) fn summaries(
         let column = match &query {
             TestQuery::NullKey { column }
             | TestQuery::Null { column }
-            | TestQuery::OutsideType { column, .. } => column,
+            | TestQuery::OutsideType { column, .. }
+            | TestQuery::OutsideGraph { column, .. } => column,
             _ => unreachable!(),
         };
         let value = rows.column_value(column)?;
@@ -944,6 +966,7 @@ pub(crate) fn summaries(
         let p = match query {
             TestQuery::NullKey { .. } => Predicate::NullKey(name),
             TestQuery::Null { .. } => Predicate::Null(name),
+            TestQuery::OutsideGraph { vertices, .. } => Predicate::OutsideGraph(name, vertices),
             TestQuery::OutsideType { declared, .. } => {
                 let test = membership(rows.cells, value, &declared)?;
                 Predicate::Outside(name, values.add(rows.cells, population, CHECK, test)?)

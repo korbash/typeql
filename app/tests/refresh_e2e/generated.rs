@@ -287,3 +287,51 @@ fn reference_changes_and_union_preserve_complete_window_partitions() {
         }
     }
 }
+
+#[test]
+fn refresh_requires_a_proven_order_even_when_recomputing_whole_partitions() {
+    let source = example::model();
+    let c = Case::new(&source);
+    c.users(7..=7);
+    c.ingest(
+        1,
+        "snapshot",
+        false,
+        &[Deal(2, 7, Some(40), "paid"), Deal(1, 7, Some(10), "paid")],
+    );
+    let model = |expr: &str| {
+        format!(
+            r#"{source}
+local lines = Deal:materialized_as{{
+    database="dwh", table="LINES", refresh={{mode="incremental"}}}}
+lines.ID = Deal.id
+lines.POSITION_IN_GROUP = {expr}
+dwh.LINES = lines
+"#
+        )
+    };
+    for (name, expr) in [
+        ("ROW_NUMBER", "Deal.id:row_number{order_by=Deal.status}"),
+        (
+            "LAG",
+            "Deal.amount:lag{partition_by=Deal.buyer.id, order_by=Deal.status}:coalesce(0)",
+        ),
+    ] {
+        c.revise(&model(expr));
+        let error = c.reject("LINES", None);
+        assert!(
+            error.contains(name) && error.contains("deterministic order"),
+            "{error}"
+        );
+    }
+    c.revise(&model(
+        "Deal.id:row_number{partition_by=Deal.buyer.id, order_by={Deal.status, Deal.id}}",
+    ));
+    c.run("LINES", &[]);
+    c.compare(
+        "LINES",
+        "ID,POSITION_IN_GROUP",
+        1,
+        "SELECT ID, ROW_NUMBER() OVER(PARTITION BY BUYER_ID ORDER BY STATUS, ID) FROM live_deals",
+    );
+}

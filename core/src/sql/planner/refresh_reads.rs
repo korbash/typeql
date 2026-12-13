@@ -33,6 +33,9 @@ pub(crate) struct RefreshReads {
     /// Old-side inputs proven unchanged by equal positions (including
     /// generation). Equal SQL table names alone never establish this.
     pub(crate) unchanged: BTreeSet<String>,
+    /// Once the selected input set is bound, a narrower projection must
+    /// not introduce an unrecorded inline publication or an unpinned scan.
+    pub(crate) bound_catalogs: Option<BTreeSet<String>>,
     pub dependencies: BTreeMap<String, Vec<String>>,
 }
 
@@ -71,6 +74,7 @@ impl RefreshReads {
 pub(super) struct Independent {
     denied: BTreeSet<String>,
     available: BTreeSet<String>,
+    bound: bool,
 }
 
 impl Independent {
@@ -110,6 +114,7 @@ impl Independent {
         Ok(Self {
             denied,
             available: reads.pins.keys().cloned().collect(),
+            bound: reads.bound_catalogs.is_some() || !reads.pins.is_empty(),
         })
     }
 
@@ -118,7 +123,7 @@ impl Independent {
     }
 
     fn available(&self, scan: &str) -> bool {
-        self.allows(scan) && (self.available.is_empty() || self.available.contains(scan))
+        self.allows(scan) && (!self.bound || self.available.contains(scan))
     }
 
     pub(super) fn permits(&self, source: &Representation) -> bool {
@@ -172,6 +177,7 @@ struct Projection {
     ctes: Ctes,
     query: Query,
     scans: BTreeSet<String>,
+    catalogs: BTreeSet<String>,
 }
 
 /// Original physical input addresses, before substituting the pinned
@@ -190,6 +196,11 @@ pub(crate) fn sources(
     })
 }
 
+pub(crate) struct SourceDemand {
+    pub scans: BTreeMap<String, Option<BTreeSet<String>>>,
+    pub catalogs: BTreeSet<String>,
+}
+
 /// Exact column demand after pruning and before substituting the pinned
 /// relations. A wildcard or a scan without a local alias conservatively
 /// requires every equation of that scan.
@@ -199,7 +210,7 @@ pub(crate) fn source_columns(
     root: &CellId,
     columns: &[Column],
     reads: &RefreshReads,
-) -> Result<BTreeMap<String, Option<BTreeSet<String>>>> {
+) -> Result<SourceDemand> {
     relation::with_interning(|| {
         let independent = Independent::new(reads)?;
         let plan = compile(store, temporary, root, columns, reads, &independent)?;
@@ -215,7 +226,10 @@ pub(crate) fn source_columns(
         for name in plan.scans {
             used.entry(name).or_insert(None);
         }
-        Ok(used)
+        Ok(SourceDemand {
+            scans: used,
+            catalogs: plan.catalogs,
+        })
     })
 }
 
@@ -405,7 +419,15 @@ fn compile(
                 let mut planner =
                     super::planner(&attempt, local, &formulas, conditions, decisions, None)?;
                 let mut output = planner.raw_projection(root, columns)?;
-                let ctes = planner.finish(&mut output)?;
+                let mut catalogs = BTreeSet::new();
+                let ctes = planner.finish_with_catalogs(&mut output, Some(&mut catalogs))?;
+                if reads
+                    .bound_catalogs
+                    .as_ref()
+                    .is_some_and(|known| !catalogs.is_subset(known))
+                {
+                    return super::unsupported("unrecorded refresh catalog");
+                }
                 if !planner.parameters.is_empty() {
                     return super::unsupported("a refresh formula requiring query parameters");
                 }
@@ -421,7 +443,12 @@ fn compile(
                 if let Some(scan) = scans.iter().find(|scan| !independent.available(scan)) {
                     return super::unsupported(format!("excluded refresh source {scan}"));
                 }
-                Ok(Projection { ctes, query, scans })
+                Ok(Projection {
+                    ctes,
+                    query,
+                    scans,
+                    catalogs,
+                })
             },
         );
         match result {

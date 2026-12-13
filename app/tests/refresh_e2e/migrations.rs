@@ -302,3 +302,143 @@ fn sqlite_rejects_an_untagged_cube_axis_before_publishing_a_display_key() {
     )
     .is_empty());
 }
+
+#[test]
+fn only_selected_inline_catalog_revisions_reopen_the_published_result() {
+    let source = r#"
+local shop=tq.namespace("shop")
+local dwh=tq.namespace("dwh")
+tq.use(shop)
+tq.set_default_namespace(shop)
+
+local function catalog(name,rows)
+    shop[name]=tq.dimension()
+    local D=shop[name]
+    D:declare("code",tq.String,{inverse=true})
+    D:declare("label",tq.String)
+    local contents=tq.catalog{schema=D,rows=rows}
+    contents.code=D.code
+    contents.label=D.label
+    dwh[name]=contents
+    return D
+end
+
+local Europe=catalog("Europe",{{code="DE", label="Germany"},{code="FR", label="France"}})
+catalog("Asia",{{code="JP", label="Japan"}})
+local copy=Europe:materialized_as{
+    database="dwh", table="COUNTRIES", refresh={mode="incremental"}}
+copy.CODE=Europe.code
+copy.LABEL=Europe.label
+dwh.COUNTRIES=copy
+"#;
+    let c = Case::new(source);
+    let initial = c.run("COUNTRIES", &[]);
+    assert_eq!(initial.plan.action, Action::Initial);
+    assert!(initial.receipt.positions.is_empty());
+    assert_eq!(initial.receipt.definition.catalogs.len(), 1);
+    c.compare(
+        "COUNTRIES",
+        "CODE,LABEL",
+        1,
+        "SELECT 'DE','Germany' UNION ALL SELECT 'FR','France'",
+    );
+
+    let unrelated = source.replace("Japan", "Nippon");
+    c.revise(&unrelated);
+    let verified = c.run("COUNTRIES", &[]);
+    assert_eq!(verified.plan.action, Action::Verify);
+    assert_eq!(
+        verified.receipt.definition.catalogs,
+        initial.receipt.definition.catalogs
+    );
+
+    // All column formulas and all adapter positions stayed identical.
+    // Membership changed, as did a value of a surviving key.
+    let revised = unrelated
+        .replace("Germany", "Deutschland")
+        .replace("FR", "ES")
+        .replace("France", "Spain");
+    c.revise(&revised);
+    let refresh = c.run("COUNTRIES", &[]);
+    assert_eq!(refresh.plan.action, Action::Incremental);
+    assert_ne!(
+        refresh.receipt.definition.catalogs,
+        initial.receipt.definition.catalogs
+    );
+    assert_eq!(
+        refresh.receipt.definition.slots,
+        initial.receipt.definition.slots
+    );
+    assert_eq!(refresh.receipt.positions, initial.receipt.positions);
+    assert!(refresh.plan.migration.membership);
+    assert_eq!(refresh.plan.migration.backfill, ["LABEL"]);
+    let counts = refresh.receipt.counters;
+    assert_eq!((counts.inserted, counts.deleted, counts.updated), (1, 1, 1));
+    c.compare(
+        "COUNTRIES",
+        "CODE,LABEL",
+        1,
+        "SELECT 'DE','Deutschland' UNION ALL SELECT 'ES','Spain'",
+    );
+    assert_eq!(c.preview("COUNTRIES").action, Action::Verify);
+}
+
+#[test]
+fn ordinary_dimension_without_history_widens_only_its_slot() {
+    let model = example::model()
+        + r#"
+Deal:declare("country", tq.String | nil)
+local geography = Deal:materialized_as{
+    database="dwh", table="GEOGRAPHY", optional=true}
+geography.ID = Deal.id
+geography.COUNTRY = Deal.country
+dwh.GEOGRAPHY = geography
+
+local report = Deal:materialized_as{
+    database="dwh", table="REPORT", refresh={mode="incremental"}}
+report.ID = Deal.id
+report.AMOUNT = Deal.amount
+report.COUNTRY = Deal.country
+dwh.REPORT = report
+"#;
+    let c = Case::new(&model);
+    c.dwh
+        .execute_batch(
+            "CREATE TABLE GEOGRAPHY(ID INTEGER PRIMARY KEY, COUNTRY TEXT);
+         INSERT INTO GEOGRAPHY VALUES (17,'GB'),(18,'ES');",
+        )
+        .unwrap();
+    c.users(7..=12);
+    c.ingest(1, "snapshot", false, BEFORE);
+    assert_eq!(c.run("REPORT", &[]).plan.action, Action::Initial);
+
+    // The ordinary table has no journal. Removing its row should store
+    // NULL without resumming or rereading every unrelated deal amount.
+    c.dwh
+        .execute_batch("DELETE FROM GEOGRAPHY WHERE ID=17")
+        .unwrap();
+    c.ingest(2, "delta", false, &[Deal(22, 11, Some(25), "paid")]);
+    let result = c.run("REPORT", &[]);
+    assert_eq!(result.plan.action, Action::Incremental);
+    assert_eq!(result.plan.migration.backfill, ["COUNTRY"]);
+    assert_eq!(result.plan.migration.missing_history.len(), 1);
+    let (source, slots) = &result.plan.migration.missing_history[0];
+    assert_eq!(source.table, "GEOGRAPHY");
+    assert_eq!(slots, &["COUNTRY"]);
+    assert_eq!(result.candidates(None), 0);
+    assert_eq!(result.candidates(Some("AMOUNT")), 1);
+    assert_eq!(result.candidates(Some("COUNTRY")), BEFORE.len() as u64);
+    assert_eq!(result.receipt.counters.written, 2);
+    assert_eq!(
+        rows(
+            &c.dwh,
+            "SELECT ID,AMOUNT,COUNTRY FROM REPORT WHERE ID IN (17,18,22) ORDER BY ID"
+        ),
+        [
+            vec![Integer(17), Real(100.), Value::Null],
+            vec![Integer(18), Real(40.), Value::Text("ES".into())],
+            vec![Integer(22), Real(25.), Value::Null],
+        ]
+    );
+    assert_eq!(c.run("REPORT", &[]).plan.action, Action::Verify);
+}

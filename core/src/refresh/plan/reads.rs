@@ -11,9 +11,7 @@ use crate::{
     CoreError,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use typeql_protocol::refresh::{
-    Action, Address, Definition, Discovery, Interval, ReadEquation, RefreshPlan,
-};
+use typeql_protocol::refresh::{Action, Address, Discovery, ReadEquation, RefreshPlan};
 
 fn reads_for(target: &Target) -> RefreshReads {
     RefreshReads::new(address(&target.definition.address))
@@ -34,7 +32,7 @@ impl Planner<'_> {
         )
     }
 
-    pub(super) fn sources(&self) -> Result<(Vec<Address>, Vec<ReadEquation>)> {
+    pub(super) fn sources(&self) -> Result<(Vec<Address>, Vec<ReadEquation>, BTreeSet<String>)> {
         let mut reads = reads_for(&self.target);
         if self.base_only {
             for table in self.tables.derived() {
@@ -44,28 +42,29 @@ impl Planner<'_> {
         let mut excluded = Vec::new();
         loop {
             crate::interrupt::check()?;
-            let scans = match refresh_reads::source_columns(
-                self.store,
-                &LocalCells::new(),
-                &self.target.root,
-                &self.target.expressions,
-                &reads,
-            ) {
-                Ok(scans) => scans,
-                Err(e) if e.invalidates_data_test() => return Err(e),
-                Err(e) => {
-                    if let Some(limit) = self.target.definition.max_lag {
-                        excluded.push(format!(
-                            "max_lag={limit}s excludes unknown or excessive lag"
-                        ));
+            let refresh_reads::SourceDemand { scans, catalogs } =
+                match refresh_reads::source_columns(
+                    self.store,
+                    &LocalCells::new(),
+                    &self.target.root,
+                    &self.target.expressions,
+                    &reads,
+                ) {
+                    Ok(scans) => scans,
+                    Err(e) if e.invalidates_data_test() => return Err(e),
+                    Err(e) => {
+                        if let Some(limit) = self.target.definition.max_lag {
+                            excluded.push(format!(
+                                "max_lag={limit}s excludes unknown or excessive lag"
+                            ));
+                        }
+                        excluded.push(e.to_string());
+                        return Err(CoreError::UnavailableReference(format!(
+                            "independent calculation unavailable: {}",
+                            excluded.join(", ")
+                        )));
                     }
-                    excluded.push(e.to_string());
-                    return Err(CoreError::UnavailableReference(format!(
-                        "independent calculation unavailable: {}",
-                        excluded.join(", ")
-                    )));
-                }
-            };
+                };
             let mut selected = Vec::new();
             for scan in scans.keys() {
                 let table = self.tables.writer(scan)?;
@@ -96,7 +95,7 @@ impl Planner<'_> {
                         demand.as_ref(),
                     )?);
                 }
-                return Ok((selected, equations));
+                return Ok((selected, equations, catalogs));
             }
         }
     }
@@ -126,36 +125,22 @@ impl Planner<'_> {
         Ok(())
     }
 
-    fn upstream(&self, interval: &Interval) -> Result<Option<Definition>> {
-        let scan = address(&interval.to.address);
-        let table = self.tables.writer(&scan)?;
-        Ok(match table.representation.fill {
-            Fill::Unmanaged => None,
-            _ => Some(table.resolve(self.store)?.definition),
-        })
-    }
-
     pub(super) fn derived(&self, plan: &mut RefreshPlan, state: &Discovery) -> Result<()> {
         use refresh_write::Dialect;
         use typeql_protocol::refresh::Stage;
 
         let dialect = Dialect::try_from(plan.request.dialect.as_str())?;
         let mut new = reads_for(&self.target);
-        let mut old = reads_for(&self.target);
+        new.bound_catalogs = Some(plan.definition.catalogs.keys().cloned().collect());
+        let mut old = new.clone();
         let mut changed_keys = BTreeMap::new();
         let mut aliases = BTreeSet::new();
         let mut breaking = BTreeSet::new();
+        let mut missing = BTreeMap::new();
         for interval in &state.intervals {
-            let expected = self.upstream(interval)?;
+            let expected = interval.definition.clone();
             let read = &interval.to.address;
             let scan = address(read);
-            if let Some(reason) = unavailable(expected.as_ref(), interval, plan.definition.max_lag)
-            {
-                plan.action = Action::Unavailable;
-                plan.diagnostics
-                    .push(format!("refresh: upstream unavailable {scan}: {reason}"));
-                return Ok(());
-            }
             let dependencies = interval
                 .ancestors
                 .iter()
@@ -182,14 +167,20 @@ impl Planner<'_> {
                     old.pin(&scan, &scan)?;
                     old.unchanged.insert(scan);
                 } else {
-                    plan.action = Action::FullRequired;
-                    plan.diagnostics
-                        .push(format!("no old snapshot for {scan}, use --full"));
-                    return Ok(());
+                    // This address remains available for current values only.
+                    missing.insert(scan, (read, Vec::new()));
                 }
             }
         }
         if plan.action == Action::Verify {
+            return Ok(());
+        }
+        let missing_history = if missing.is_empty() {
+            Vec::new()
+        } else {
+            self.scope_missing(plan, &new, &old, missing)?
+        };
+        if plan.action == Action::FullRequired {
             return Ok(());
         }
         let reset = plan.action == Action::Reset;
@@ -224,6 +215,7 @@ impl Planner<'_> {
             Ok(result) => {
                 plan.jobs = result.jobs;
                 plan.diagnostics.extend(result.diagnostics);
+                plan.migration.missing_history = missing_history;
             }
             Err(error) if plan.action == Action::Incremental && !error.invalidates_data_test() => {
                 // Never recommend a full refresh that cannot be computed
@@ -238,65 +230,81 @@ impl Planner<'_> {
         }
         Ok(())
     }
-}
 
-/// Never read an uninitialized managed table as an ordinary source. The
-/// applied formulas and transition assumptions must describe this exact cut.
-fn unavailable(
-    expected: Option<&Definition>,
-    interval: &Interval,
-    limit: Option<u64>,
-) -> Option<String> {
-    if let Some(limit) = limit {
-        match interval.lag {
-            Some(lag) if lag <= limit => {}
-            Some(lag) => return Some(format!("observed lag {lag}s exceeds max_lag {limit}s")),
-            None => return Some(format!("unknown observed lag with max_lag {limit}s")),
+    /// Ask the ordinary planner which physical scans each requested
+    /// projection actually uses. A slot may join a dimension which neither
+    /// enumerates the target nor contributes to any of its other slots.
+    fn scope_missing(
+        &self,
+        plan: &mut RefreshPlan,
+        new: &RefreshReads,
+        old: &RefreshReads,
+        mut missing: BTreeMap<String, (&Address, Vec<String>)>,
+    ) -> Result<Vec<(Address, Vec<String>)>> {
+        let local = LocalCells::new();
+        let key = &self.target.definition.key;
+        let mut columns = self
+            .target
+            .expressions
+            .iter()
+            .filter(|(name, _, _)| key.contains(name))
+            .cloned()
+            .collect::<Vec<_>>();
+        let sources = |columns: &[_], reads| {
+            refresh_reads::sources(self.store, &local, &self.target.root, columns, reads)
+        };
+        // Even membership needs a physical implementation on the old side.
+        // A second independent enumerator may still be available there.
+        let covered = if key.is_empty() || missing.len() == plan.reads.len() {
+            false
+        } else {
+            match sources(&columns, old) {
+                Ok(_) => true,
+                Err(CoreError::UnavailableReference(_)) => false,
+                Err(error) => return Err(error),
+            }
+        };
+        if !covered {
+            let lost = missing.keys().cloned().collect::<Vec<_>>().join(", ");
+            plan.action = Action::FullRequired;
+            plan.diagnostics.push(format!(
+                "missing history for {lost} prevents independent membership and key comparison, use --full"
+            ));
+            return Ok(Vec::new());
         }
-    }
-    if expected != interval.definition.as_ref() {
-        return Some("applied input definition does not match the saved publication".into());
-    }
-    if let Some(definition) = expected {
-        if interval.to.version == 0 {
-            return Some("no published version".into());
-        }
-        if let Some(raw) = &definition.input {
-            if !interval
-                .ancestors
-                .iter()
-                .any(|p| &p.address == raw && p.version > 0)
-            {
-                return Some("missing source generation and accepted delivery position".into());
+        for column in &self.target.expressions {
+            let name = &column.0;
+            if key.contains(name) {
+                continue;
+            }
+            crate::interrupt::check()?;
+            columns.push(column.clone());
+            let scans = sources(&columns, new)?;
+            columns.pop();
+            for scan in scans {
+                if let Some((_, slots)) = missing.get_mut(&scan) {
+                    slots.push(name.clone());
+                    if !plan.migration.backfill.contains(name) {
+                        plan.migration.backfill.push(name.clone());
+                    }
+                }
             }
         }
+        let mut history = Vec::new();
+        for (scan, (read, slots)) in missing {
+            if slots.is_empty() {
+                plan.action = Action::FullRequired;
+                plan.diagnostics.push(format!(
+                    "could not isolate impact of missing history for {scan}, use --full"
+                ));
+                return Ok(Vec::new());
+            }
+            plan.diagnostics.push(format!(
+                "no old snapshot for {scan}, compare {} on the entire current domain",
+                slots.join(", ")
+            ));
+            history.push((read.clone(), slots));
+        }
+        Ok(history)
     }
-    None
-}
-
-#[test]
-fn lag_requires_a_known_bound_only_when_limited() {
-    let mut input = Interval {
-        volume: None,
-        from: None,
-        to: typeql_protocol::refresh::Position {
-            address: Address {
-                database: "store".into(),
-                table: "rates".into(),
-            },
-            generation: "snapshot".into(),
-            version: 1,
-        },
-        ancestors: vec![],
-        definition: None,
-        history: false,
-        breaking: false,
-        lag: None,
-        batches: vec![],
-    };
-    assert!(unavailable(None, &input, None).is_none());
-    assert!(unavailable(None, &input, Some(60)).is_some());
-    input.lag = Some(60);
-    assert!(unavailable(None, &input, Some(60)).is_none());
-    assert!(unavailable(None, &input, Some(59)).is_some());
 }

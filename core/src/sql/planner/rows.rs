@@ -1,7 +1,9 @@
 //! Populations as rows: a recovered population is read from the table or
 //! catalog its recovery selects; its filters are conditions on the rows.
-use super::scope::{Binding, CteRows, HeldRead, PopulationRows, ProductRole, RecoveredBinding, Rows, RowsId, Scope};
 use super::layout::Value;
+use super::scope::{
+    Binding, CteRows, HeldRead, PopulationRows, ProductRole, RecoveredBinding, Rows, RowsId, Scope,
+};
 use super::{defect, unsupported, Planner, Result};
 use crate::datum::Datum;
 use crate::model::{Column, StorageKind};
@@ -76,8 +78,11 @@ impl Planner<'_> {
                     && crate::semantic_plan::source::cell_source(&cell, self.fetch())?
                         .is_some_and(|resolved| resolved.address() == key)
                 {
-                    if let Some(domain) = crate::semantic_plan::domains::Domain::dimension_cell(&id, self.fetch())? {
-                        let origin = crate::sql::relation::cost::Origin::population(id, domain.key()?);
+                    if let Some(domain) =
+                        crate::semantic_plan::domains::Domain::dimension_cell(&id, self.fetch())?
+                    {
+                        let origin =
+                            crate::sql::relation::cost::Origin::population(id, domain.key()?);
                         self.reads.populations.insert(key.clone(), origin);
                     }
                 }
@@ -99,7 +104,9 @@ impl Planner<'_> {
         }
         if !self.reader_conditions.is_empty() {
             // Readers of restricted stages are checked against its premises.
-            self.population_sources.entry(key.clone()).or_insert_with(|| source.clone());
+            self.population_sources
+                .entry(key.clone())
+                .or_insert_with(|| source.clone());
         }
         let mut scopes = self.selects_of(formula, source, &key, conditions)?;
         for scope in &mut scopes {
@@ -287,7 +294,10 @@ impl Planner<'_> {
             // scan predicate of the stored instant.
             let terms = match condition.0.as_ref() {
                 Expression::Native(NativeOp::Predicates { and: true, .. }, terms)
-                    if !condition.row_may_raise() => terms.clone(),
+                    if !condition.row_may_raise() =>
+                {
+                    terms.clone()
+                }
                 _ => vec![condition],
             };
             implied.extend(self.implied_raw_range(formula, predicate, rows)?);
@@ -313,11 +323,7 @@ impl Planner<'_> {
         }
         // If more than one conjunct remains and a part may fail, preserve
         // the expression's own evaluation order.
-        if parts.len() > 1
-            && parts
-                .iter()
-                .any(|(condition, _)| condition.row_may_raise())
-        {
+        if parts.len() > 1 && parts.iter().any(|(condition, _)| condition.row_may_raise()) {
             let condition = self.expr(formula, predicate, rows)?.sql;
             parts = vec![(condition, false)];
         }
@@ -338,8 +344,7 @@ impl Planner<'_> {
                     // The latest guarded result subsumes earlier fallible tests.
                     // Total conjuncts remain independent scan predicates.
                     scope.conditions.retain(|test| {
-                        Some(test) == scope.first_fallible_filter.as_ref()
-                            || !test.row_may_raise()
+                        Some(test) == scope.first_fallible_filter.as_ref() || !test.row_may_raise()
                     });
                     scope.guarded_read_conditions = (
                         scope.read_conditions.len(),
@@ -370,7 +375,10 @@ impl Planner<'_> {
         scope.rows = self.filtered(scope.rows);
         scope.rows = self.premise(scope.rows, predicate, true)?;
         for (_, conjunct) in &conjuncts {
-            if matches!(predicate, Expr::Input(original) if matches!(conjunct, Expr::Input(term) if original == term)) { continue; }
+            if matches!(predicate, Expr::Input(original) if matches!(conjunct, Expr::Input(term) if original == term))
+            {
+                continue;
+            }
             scope.rows = self.premise(scope.rows, conjunct, true)?;
         }
         Ok(scope)
@@ -393,8 +401,16 @@ impl Planner<'_> {
             let sides = self.product_side(formula, part, key, position)?;
             let role = (*count == 1).then(|| roles[position].clone());
             position += count;
-            let extend = |planner: &mut Self, scope, mut fields: Vec<Value>, mut parts: Vec<_>, (side, fact): (Option<Scope>, Value)| -> Result<_> {
-                if let Some(part) = side.as_ref().and_then(|side| planner.rows(side.rows).part.clone()) {
+            let extend = |planner: &mut Self,
+                          scope,
+                          mut fields: Vec<Value>,
+                          mut parts: Vec<_>,
+                          (side, fact): (Option<Scope>, Value)|
+             -> Result<_> {
+                if let Some(part) = side
+                    .as_ref()
+                    .and_then(|side| planner.rows(side.rows).part.clone())
+                {
                     parts.push((role.clone(), part));
                 }
                 let scope = planner.cross_product(scope, side)?;
@@ -409,14 +425,21 @@ impl Planner<'_> {
             };
             combinations = match sides.as_slice() {
                 [] => return Ok(Vec::new()),
-                [side] => combinations.into_iter().map(|(scope, fields, parts)| {
-                    extend(self, scope, fields, parts, side.clone())
-                }).collect::<Result<_>>()?,
+                [side] => combinations
+                    .into_iter()
+                    .map(|(scope, fields, parts)| extend(self, scope, fields, parts, side.clone()))
+                    .collect::<Result<_>>()?,
                 _ => {
                     let mut next = Vec::new();
                     for (scope, fields, parts) in combinations {
                         for side in &sides {
-                            next.push(extend(self, scope.clone(), fields.clone(), parts.clone(), side.clone())?);
+                            next.push(extend(
+                                self,
+                                scope.clone(),
+                                fields.clone(),
+                                parts.clone(),
+                                side.clone(),
+                            )?);
                         }
                     }
                     next
@@ -467,7 +490,10 @@ impl Planner<'_> {
                     let applied = Term::Apply {
                         function: Arc::new(subject.clone()),
                         selected: *selected,
-                        domain: crate::semantic_plan::subject::application_domain(selected, &mut self.fetch)?,
+                        domain: crate::semantic_plan::subject::application_domain(
+                            selected,
+                            &mut self.fetch,
+                        )?,
                         receiver: receiver.clone(),
                     };
                     facts.push((applied, bound.clone()));
@@ -484,12 +510,17 @@ impl Planner<'_> {
         Ok(self.in_part(rows, Arc::new(super::scope::Part { facts, population })))
     }
 
-    fn cross_product(&mut self, left: Option<Scope>, right: Option<Scope>) -> Result<Option<Scope>> {
+    fn cross_product(
+        &mut self,
+        left: Option<Scope>,
+        right: Option<Scope>,
+    ) -> Result<Option<Scope>> {
         let (mut combined, mut other) = match (left, right) {
             (Some(left), Some(right)) => (left, right),
             (left, right) => return Ok(left.or(right)),
         };
-        let alias = self.rows(other.rows)
+        let alias = self
+            .rows(other.rows)
             .alias()
             .ok_or_else(|| crate::CoreError::Internal("product operand without rows".into()))?
             .to_owned();
@@ -500,7 +531,11 @@ impl Planner<'_> {
         if let crate::sql::relation::RelationRef::Cte(name) = &relation {
             self.role_inputs.insert(name.clone());
         }
-        combined.joins.push(crate::sql::relation::JoinClause::Role(From::aliased(relation, &alias)));
+        combined
+            .joins
+            .push(crate::sql::relation::JoinClause::Role(From::aliased(
+                relation, &alias,
+            )));
         combined.joins.append(&mut other.joins);
         combined.conditions.append(&mut other.conditions);
         combined.guarded_read_conditions = (0, 0);
@@ -517,7 +552,9 @@ impl Planner<'_> {
         let alias = self.alias("q");
         rows.origin = None;
         rows.access = super::scope::Access::Alias(alias.clone());
-        scope.conditions.iter_mut()
+        scope
+            .conditions
+            .iter_mut()
             .chain(scope.first_fallible_filter.iter_mut())
             .chain(scope.read_conditions.iter_mut())
             .chain(scope.local_read_conditions.iter_mut())
@@ -649,7 +686,10 @@ impl Planner<'_> {
                 // is outside the other members too.
                 let mut part = match self.rows(scope.rows).part.clone() {
                     Some(part) => (*part).clone(),
-                    None => super::scope::Part { facts: Vec::new(), population: None },
+                    None => super::scope::Part {
+                        facts: Vec::new(),
+                        population: None,
+                    },
                 };
                 match &mut part.population {
                     Some(population) => {
@@ -889,18 +929,24 @@ impl Planner<'_> {
             .map(|(_, fact)| fact.clone())
             .collect::<Vec<_>>();
         let (tagged, laid) = self.union_inputs(&facts);
-        let physical = laid.iter().map(Sql::physical)
+        let physical = laid
+            .iter()
+            .map(Sql::physical)
             .reduce(PhysicalType::common)
             .ok_or_else(|| crate::CoreError::Internal("union without values".into()))?;
         // The fact read back keeps the shape the members share: the tagged
         // layout of facts of several bases, else the shape of a member.
         let layout = self.selection_type(facts.iter(), None);
-        let template = facts[0].clone().without_part_proof().with_sql(laid[0].clone());
+        let template = facts[0]
+            .clone()
+            .without_part_proof()
+            .with_sql(laid[0].clone());
         let template = if tagged {
             template.with_access(super::layout::Access::EncodedIdentity)
         } else {
             template
-        }.with_type(layout);
+        }
+        .with_type(layout);
         let mut selects = Vec::new();
         for ((scope, _), fact) in inputs.into_iter().zip(laid) {
             selects.push(self.select(vec![fact.aliased("value")], scope)?);
@@ -986,7 +1032,10 @@ impl Planner<'_> {
             NativeOp::Binary {
                 op:
                     Binary::Operator(
-                        Operator::Less | Operator::LessEqual | Operator::Greater | Operator::GreaterEqual,
+                        Operator::Less
+                        | Operator::LessEqual
+                        | Operator::Greater
+                        | Operator::GreaterEqual,
                     ),
                 ..
             },
@@ -1040,7 +1089,10 @@ impl Planner<'_> {
                     .unwrap_or_default();
                 let population = format!("{}{place}", shown.name);
                 return Err(super::Failure::NoStorage {
-                    message: super::recoveries::storage_message(self.store, &format!("set {population}")),
+                    message: super::recoveries::storage_message(
+                        self.store,
+                        &format!("set {population}"),
+                    ),
                     population: shown.name,
                     definition,
                 });
@@ -1119,7 +1171,11 @@ impl Planner<'_> {
         let mut parts = Vec::new();
         for index in selected {
             let (cell, part) = &populations[index];
-            let Plan::Set { source: Some(source), .. } = &cell.result.value else {
+            let Plan::Set {
+                source: Some(source),
+                ..
+            } = &cell.result.value
+            else {
                 return defect("a part without a population");
             };
             let part_key = part.address().to_owned();
@@ -1127,7 +1183,8 @@ impl Planner<'_> {
                 StaticType::Set(dtype) => Some(dtype.clone()),
                 _ => None,
             };
-            let mut scopes = self.rows_with_conditions(&cell.formula, source, Some(&part_key), &mut Vec::new())?;
+            let mut scopes =
+                self.rows_with_conditions(&cell.formula, source, Some(&part_key), &mut Vec::new())?;
             let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
                 return defect("a part of a recovered union of several selects");
             };
@@ -1144,7 +1201,10 @@ impl Planner<'_> {
                 parts.push(scope);
                 continue;
             }
-            let recovered = Binding::Recovered(RecoveredBinding { record: record.clone(), read: HeldRead::Enumerating(0) });
+            let recovered = Binding::Recovered(RecoveredBinding {
+                record: record.clone(),
+                read: HeldRead::Enumerating(0),
+            });
             let mut rows = self.rows(scope.rows).clone();
             rows.bindings.push((union_key.clone(), recovered.clone()));
             rows.bindings.push((key.to_owned(), recovered));
@@ -1155,7 +1215,9 @@ impl Planner<'_> {
                 .iter()
                 .map(|projection| (projection.path.clone(), projection.field.clone()))
                 .collect();
-            if !rows.fact_value.is_empty() { rows.recovered_type = fact_type.clone(); }
+            if !rows.fact_value.is_empty() {
+                rows.recovered_type = fact_type.clone();
+            }
             let excluded = populations
                 .iter()
                 .enumerate()
@@ -1232,7 +1294,10 @@ impl Planner<'_> {
         let mut rows = self.read_rows(&recovery.reads[enumerator].population)?;
         rows.bindings.push((
             key.to_owned(),
-            Binding::Recovered(RecoveredBinding { record: record.clone(), read: HeldRead::Enumerating(enumerator) }),
+            Binding::Recovered(RecoveredBinding {
+                record: record.clone(),
+                read: HeldRead::Enumerating(enumerator),
+            }),
         ));
         self.recovered_facts(&mut rows, recovery)?;
         rows.whole = Some(key.to_owned());
@@ -1288,7 +1353,10 @@ impl Planner<'_> {
             return defect("a recovered population without a source");
         };
         let mut scopes = self.rows_with_conditions(
-            &cell.formula, source, Some(resolved.address()), &mut Vec::new(),
+            &cell.formula,
+            source,
+            Some(resolved.address()),
+            &mut Vec::new(),
         )?;
         let (Some(mut scope), true) = (scopes.pop(), scopes.is_empty()) else {
             return defect("a recovered population of several selects");
@@ -1340,25 +1408,31 @@ impl Planner<'_> {
     /// The relation of a physical read, registered for `finish`.
     pub(super) fn read(&mut self, binding: &str) -> Result<RelationRef> {
         if !self.attempt.recoveries.borrow().permits_reference(binding) {
-            return Err(crate::CoreError::UnavailableReference(
-                format!("эталон требует исключённый источник {binding}"),
-            ).into());
+            return Err(crate::CoreError::UnavailableReference(format!(
+                "эталон требует исключённый источник {binding}"
+            ))
+            .into());
         }
         if let Some(read) = self.reads.get(binding) {
             return Ok(RelationRef::Cte(read.name.clone()));
         }
         let store = self.store;
-        let checked = store.checked_physical_binding(binding)?.ok_or_else(|| {
-            super::Failure::NoStorage {
-                message: format!("selected physical source {binding} no longer exists"),
-                population: binding.into(),
-                definition: None,
-            }
-        })?;
+        let checked =
+            store
+                .checked_physical_binding(binding)?
+                .ok_or_else(|| super::Failure::NoStorage {
+                    message: format!("selected physical source {binding} no longer exists"),
+                    population: binding.into(),
+                    definition: None,
+                })?;
         let Contract::Representation(source) = checked.contract else {
             return defect("implementation read is not a representation");
         };
-        if self.attempt.independent.is_some_and(|allowed| !allowed.permits(&source)) {
+        if self
+            .attempt
+            .independent
+            .is_some_and(|allowed| !allowed.permits(&source))
+        {
             return Err(super::Failure::NoStorage {
                 message: format!("excluded refresh source {}", source.name),
                 population: source.name,
@@ -1370,11 +1444,15 @@ impl Planner<'_> {
         if self.untrusted.is_some_and(|test| test.binding != binding) {
             return Err(crate::CoreError::UnavailableReference(
                 "условие проверки требует другую таблицу".into(),
-            ).into());
+            )
+            .into());
         }
         if self.untrusted.is_none() && !source.meets_lag(store.query_max_lag) {
             return Err(super::Failure::NoStorage {
-                message: super::recoveries::storage_message(store, &format!("table {}", source.name)),
+                message: super::recoveries::storage_message(
+                    store,
+                    &format!("table {}", source.name),
+                ),
                 population: source.name,
                 definition: None,
             });
@@ -1420,7 +1498,10 @@ impl Planner<'_> {
                 },
             );
         }
-        let scan = source.storage.table().filter(|_| store.query_cost.is_some())
+        let scan = source
+            .storage
+            .table()
+            .filter(|_| store.query_cost.is_some())
             .map(|(database, table)| (database.to_owned(), table.to_owned()));
         let (storage, key) = match source.storage {
             Storage::Table {
@@ -1443,7 +1524,12 @@ impl Planner<'_> {
                 } else {
                     key
                 };
-                (ReadStorage::Table(crate::storage::bindings::constraints::scan(&database, &table)), key)
+                (
+                    ReadStorage::Table(crate::storage::bindings::constraints::scan(
+                        &database, &table,
+                    )),
+                    key,
+                )
             }
             Storage::Finite { rows } => (ReadStorage::Rows(rows), Vec::new()),
         };
@@ -1463,7 +1549,11 @@ impl Planner<'_> {
         // same rows, and one scan predicate is one variant of that read.
         if let ReadStorage::Table(table) = &storage {
             if let Some(owner) = self.reads.tables.get(table).cloned() {
-                let read = self.reads.reads.get_mut(&owner).expect("registered table read");
+                let read = self
+                    .reads
+                    .reads
+                    .get_mut(&owner)
+                    .expect("registered table read");
                 let compatible = read.key == key
                     && members.iter().all(|(name, column)| {
                         read.members.get(name).is_none_or(|known| {
@@ -1509,42 +1599,48 @@ impl Planner<'_> {
         alias: &str,
         predicates: &mut Vec<Sql>,
     ) -> Result<Option<RelationRef>> {
-        let read =
-            self.reads.get(binding).ok_or_else(|| {
-                crate::CoreError::Internal("filter of an unregistered read".into())
-            })?;
+        let read = self
+            .reads
+            .get(binding)
+            .ok_or_else(|| crate::CoreError::Internal("filter of an unregistered read".into()))?;
         // A read variant already carries its own scan predicates: a later
         // pushed predicate narrows the same scan.
         let base = match source {
             _ if !matches!(read.storage, ReadStorage::Table(_)) => return Ok(None),
             RelationRef::Cte(name) if name == &read.name => Vec::new(),
-            RelationRef::Cte(name) => match read.variants.iter().find(|(variant, _)| variant == name) {
-                Some((_, predicates)) => predicates.clone(),
-                // Do not replace an already filtered/materialized population or
-                // cross a window boundary by returning to its original carrier.
-                None => return Ok(None),
-            },
+            RelationRef::Cte(name) => {
+                match read.variants.iter().find(|(variant, _)| variant == name) {
+                    Some((_, predicates)) => predicates.clone(),
+                    // Do not replace an already filtered/materialized population or
+                    // cross a window boundary by returning to its original carrier.
+                    None => return Ok(None),
+                }
+            }
             _ => return Ok(None),
         };
-        let (pushed, decoded): (Vec<_>, Vec<_>) = std::mem::take(predicates)
-            .into_iter()
-            .partition(|predicate| {
-                let mut raw = true;
-                predicate.visit_columns(&mut |column| {
-                    raw &= column.relation == alias
-                        && read.members.get(&column.name).is_some_and(|member| member.stored_key.is_none());
+        let (pushed, decoded): (Vec<_>, Vec<_>) =
+            std::mem::take(predicates)
+                .into_iter()
+                .partition(|predicate| {
+                    let mut raw = true;
+                    predicate.visit_columns(&mut |column| {
+                        raw &= column.relation == alias
+                            && read
+                                .members
+                                .get(&column.name)
+                                .is_some_and(|member| member.stored_key.is_none());
+                    });
+                    raw
                 });
-                raw
-            });
         *predicates = decoded;
         if pushed.is_empty() {
             return Ok(None);
         }
         let name = self.cte_name(&format!("read_{}", &binding[..12.min(binding.len())]));
-        let read =
-            self.reads.get_mut(binding).ok_or_else(|| {
-                crate::CoreError::Internal("filter of an unregistered read".into())
-            })?;
+        let read = self
+            .reads
+            .get_mut(binding)
+            .ok_or_else(|| crate::CoreError::Internal("filter of an unregistered read".into()))?;
         let ReadStorage::Table(table) = &read.storage else {
             unreachable!("checked above");
         };
@@ -1559,7 +1655,11 @@ impl Planner<'_> {
                 predicates.push(predicate);
             }
         }
-        if let Some((name, _)) = read.variants.iter().find(|(_, conditions)| conditions == &predicates) {
+        if let Some((name, _)) = read
+            .variants
+            .iter()
+            .find(|(_, conditions)| conditions == &predicates)
+        {
             return Ok(Some(RelationRef::Cte(name.clone())));
         }
         read.variants.push((name.clone(), predicates));
@@ -1568,10 +1668,10 @@ impl Planner<'_> {
 
     /// The stored value of a column as it is, without reading its kinds.
     pub(super) fn raw_column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
-        let read =
-            self.reads.get_mut(binding).ok_or_else(|| {
-                crate::CoreError::Internal("column of an unregistered read".into())
-            })?;
+        let read = self
+            .reads
+            .get_mut(binding)
+            .ok_or_else(|| crate::CoreError::Internal("column of an unregistered read".into()))?;
         let Some(column) = read.members.get(name) else {
             return defect("column outside the representation");
         };
@@ -1586,10 +1686,10 @@ impl Planner<'_> {
 
     /// A stored column of a read, demanded from its CTE.
     pub(super) fn column(&mut self, binding: &str, rows: &Rows, name: &str) -> Result<Sql> {
-        let read =
-            self.reads.get_mut(binding).ok_or_else(|| {
-                crate::CoreError::Internal("column of an unregistered read".into())
-            })?;
+        let read = self
+            .reads
+            .get_mut(binding)
+            .ok_or_else(|| crate::CoreError::Internal("column of an unregistered read".into()))?;
         let Some(column) = read.members.get(name) else {
             return defect("column outside the representation");
         };
@@ -1642,6 +1742,31 @@ enum ReadStorage {
 }
 
 impl Reads {
+    pub(super) fn reads_catalog(&self, binding: &str) -> bool {
+        self.get(binding)
+            .is_some_and(|read| matches!(read.storage, ReadStorage::Rows(_)))
+    }
+
+    /// Once the read is lowered into literal SELECTs there is no physical
+    /// table name to visit. Keep only the bindings of reachable catalog
+    /// reads, including publications sharing an identical literal relation.
+    pub(super) fn collect_catalogs(
+        &self,
+        reachable: &HashSet<String>,
+        selected: &mut std::collections::BTreeSet<String>,
+    ) {
+        for binding in self.catalogs.values() {
+            if reachable.contains(&self.reads[binding].name) {
+                selected.insert(binding.clone());
+            }
+        }
+        for (binding, owner) in &self.aliases {
+            if selected.contains(owner) {
+                selected.insert(binding.clone());
+            }
+        }
+    }
+
     fn get(&self, binding: &str) -> Option<&Read> {
         let owner = self.aliases.get(binding).map_or(binding, String::as_str);
         self.reads.get(owner)
@@ -1659,7 +1784,9 @@ impl Reads {
         if !matches!(read.storage, ReadStorage::Table(_)) {
             return None;
         }
-        let RelationRef::Cte(name) = relation else { return None };
+        let RelationRef::Cte(name) = relation else {
+            return None;
+        };
         (name == &read.name || read.variants.iter().any(|(variant, _)| variant == name))
             .then(|| read.key.iter().map(String::as_str).collect())
     }
@@ -1667,13 +1794,18 @@ impl Reads {
     /// Whether `relation` is the read of a stored table itself (every
     /// stored row), not a scan variant of it.
     pub(super) fn is_whole_read(&self, binding: &str, relation: &RelationRef) -> bool {
-        let Some(read) = self.get(binding) else { return false };
+        let Some(read) = self.get(binding) else {
+            return false;
+        };
         matches!(read.storage, ReadStorage::Table(_))
             && matches!(relation, RelationRef::Cte(name) if name == &read.name)
     }
 
     pub(super) fn physical_names(&self) -> HashSet<String> {
-        self.reads.values().flat_map(|read| read.members.keys().cloned()).collect()
+        self.reads
+            .values()
+            .flat_map(|read| read.members.keys().cloned())
+            .collect()
     }
 
     /// The CTE of every registered read with its demanded columns.
@@ -1710,7 +1842,8 @@ impl Reads {
                                 .cloned(),
                         );
                     }
-                    let base = read.query(&common, &mut shape, self.scan_origins.get(&read.name))?;
+                    let base =
+                        read.query(&common, &mut shape, self.scan_origins.get(&read.name))?;
                     if !variants.is_empty() {
                         forwarded = base.forward_projection(alias)?;
                     }
@@ -1735,7 +1868,8 @@ impl Reads {
                             (column.relation == raw).then(|| column.at(alias, &column.name))
                         }));
                         let mut select = Select::new(forwarded.clone());
-                        select.cost_origin = self.scan_origins.get(name).cloned().unwrap_or_default();
+                        select.cost_origin =
+                            self.scan_origins.get(name).cloned().unwrap_or_default();
                         select.from =
                             Some(From::aliased(RelationRef::Cte(read.name.clone()), alias));
                         if !residual.is_empty() {
@@ -1789,16 +1923,18 @@ fn shared_filtered_scan_forwards_columns_through_its_value_stage() {
                 members,
                 demanded: ["id".into(), "amount".into()].into(),
                 raw: Default::default(),
-                variants: vec![(
-                    "filtered".into(),
-                    vec![positive, small],
-                )],
+                variants: vec![("filtered".into(), vec![positive, small])],
             },
         )]),
         ..Reads::default()
     };
     let used = ["items".into(), "filtered".into()].into();
-    let ctes = reads.finish(&used, |_| crate::sql::relation::Shape::Product { roles: None, arity: 2 }).unwrap();
+    let ctes = reads
+        .finish(&used, |_| crate::sql::relation::Shape::Product {
+            roles: None,
+            arity: 2,
+        })
+        .unwrap();
     let mut select = Select::new(vec![Sql::column("s", "id", PhysicalType::Int, false)]);
     select.from = Some(From::aliased(RelationRef::Cte("filtered".into()), "s"));
     super::super::relation::print(&ctes, &select.query()).unwrap();
@@ -1816,13 +1952,22 @@ impl Read {
             return Ok(raw.aliased(&column.name));
         };
         let raw = raw.typed(PhysicalType::Variant);
-        let decoded = crate::sql::decode_stored(raw.clone(), layout, &mut Vec::new(), &|path| {
-            let value = path
-                .iter()
-                .copied()
-                .fold(raw.clone(), crate::sql::stored_element);
-            Some(Sql::call(crate::sql::relation::Call::Typeof, [value]).typed(PhysicalType::Text))
-        }, shape)?;
+        let decoded = crate::sql::decode_stored(
+            raw.clone(),
+            layout,
+            &mut Vec::new(),
+            &|path| {
+                let value = path
+                    .iter()
+                    .copied()
+                    .fold(raw.clone(), crate::sql::stored_element);
+                Some(
+                    Sql::call(crate::sql::relation::Call::Typeof, [value])
+                        .typed(PhysicalType::Text),
+                )
+            },
+            shape,
+        )?;
         Ok(decoded.aliased(&column.name))
     }
 
@@ -1874,7 +2019,8 @@ impl Read {
                     // table. A nullable physical key needs a real filter.
                     let key_only = predicates.is_empty()
                         && matches!(self.key.as_slice(), [name] if self.members.get(name).is_some_and(|column| !column.nullable));
-                    select.cost_origin = crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
+                    select.cost_origin =
+                        crate::sql::relation::cost::Origin::scan(database, table, key_only, origin);
                 }
                 // A row whose whole scalar key is null is not a fact.
                 let mut conditions = predicates.to_vec();
@@ -1889,12 +2035,16 @@ impl Read {
                         );
                         // A pushed predicate may already be this test.
                         let tested = |condition: &Sql| match condition.0.as_ref() {
-                            crate::sql::relation::Expression::Native(NativeOp::IsNull { negated: true, .. }, operands)
-                            | crate::sql::relation::Expression::Value(crate::sql::relation::ValueOp::IsNull(true), operands) => {
-                                operands[0].as_column().is_some_and(|column| {
-                                    column.relation == alias && &column.name == key_name
-                                })
-                            }
+                            crate::sql::relation::Expression::Native(
+                                NativeOp::IsNull { negated: true, .. },
+                                operands,
+                            )
+                            | crate::sql::relation::Expression::Value(
+                                crate::sql::relation::ValueOp::IsNull(true),
+                                operands,
+                            ) => operands[0].as_column().is_some_and(|column| {
+                                column.relation == alias && &column.name == key_name
+                            }),
                             _ => false,
                         };
                         conditions.retain(|condition| !tested(condition));
@@ -2024,11 +2174,14 @@ fn filter_chain(source: Source) -> (Source, Vec<crate::semantic_plan::Expr>) {
     // reads the facts of its own side.
     if let Source::Product { parts, roles } = current {
         let mut local = Vec::new();
-        let parts = parts.into_iter().map(|(part, count)| {
-            let (part, conditions) = filter_chain(part);
-            local.extend(conditions);
-            (part, count)
-        }).collect();
+        let parts = parts
+            .into_iter()
+            .map(|(part, count)| {
+                let (part, conditions) = filter_chain(part);
+                local.extend(conditions);
+                (part, count)
+            })
+            .collect();
         local.extend(predicates);
         return (Source::Product { parts, roles }, local);
     }

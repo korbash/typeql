@@ -1,12 +1,14 @@
 //! End-to-end acceptance of the refresh contract. Like the gate, build the
 //! app's debug examples before running cargo test --test integration refresh_e2e.
 mod candidates;
+mod catalog_fk;
 #[path = "../examples/support/refresh.rs"]
 mod example;
 mod fixture;
 mod generated;
 mod history;
 mod migrations;
+mod portability;
 mod recovery;
 
 use fixture::{rows, Case, Deal};
@@ -198,7 +200,14 @@ fn cancelled_changes_are_still_validated_before_collapse() {
     c.stage(4, &[Deal(20, 9, Some(60), "pending"), BEFORE[3]]);
     c.publish("DEALS", 4, "delta", false);
     let error = c.reject("DEALS", None);
-    assert!(error.to_ascii_uppercase().contains("STATUS"), "{error}");
+    for field in [
+        "OLD_ID=20",
+        "NEW_ID=20",
+        "OLD_STATUS=PAID",
+        "NEW_STATUS=PENDING",
+    ] {
+        assert!(error.to_ascii_uppercase().contains(field), "{error}");
+    }
     assert_eq!(state(), initial);
 }
 

@@ -50,6 +50,7 @@ fn publication() -> Publication {
             formula: "id".into(),
         }],
         contract: "rules".into(),
+        catalogs: Default::default(),
         input: Some(source.address.clone()),
         mode: wire::Mode::Ingest,
         every: None,
@@ -118,6 +119,7 @@ fn publication() -> Publication {
         },
         previous: Some(previous),
         intervals: vec![wire::Interval {
+            publications: vec![],
             volume: None,
             from: Some(position("raw", 5)),
             to: source.clone(),
